@@ -1,4 +1,5 @@
 import type { BasProjectData, ProjectAsset, SerializedAudioMetadata } from "@/types/storage";
+import { AppError } from "@/core/errors";
 import { isDesktopApp } from "@/utils/desktop";
 import { pickDesktopDirectory, readDesktopAudio } from "./desktopProjectFile";
 import { pickProjectDirectory } from "./browserProjectFile";
@@ -32,11 +33,16 @@ export async function bundleProject(projectId: string, snapshot: () => BasProjec
       let file: File;
       if (external && typeof sourceDirectory === "string") file = await readDesktopAudio(external, meta.type);
       else if (relative && sourceDirectory) file = await readProjectAudio(sourceDirectory, relative, meta.type);
-      else throw new Error("AUDIO_SOURCE_UNAVAILABLE");
+      else throw new AppError("AUDIO_SOURCE_UNAVAILABLE", { details: { assetName: meta.name || id } });
       const extension = /\.([a-z0-9]{1,10})$/i.exec(meta.name)?.[1]?.toLowerCase();
       files.push({ id, file, name: `${crypto.randomUUID()}${extension ? `.${extension}` : ""}` });
-    } catch {
-      throw new Error(`AUDIO_OFFLINE: ${meta.name || id}`);
+    } catch (cause) {
+      const assetName = meta.name || id;
+      throw new AppError("AUDIO_OFFLINE", {
+        message: `AUDIO_OFFLINE: ${assetName}`,
+        details: { assetName },
+        cause
+      });
     }
   }
 

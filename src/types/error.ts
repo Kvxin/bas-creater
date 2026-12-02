@@ -1,0 +1,54 @@
+export type AppErrorCode =
+  | "DIRECTORY_PICKER_UNSUPPORTED"
+  | "FILE_PICKER_UNSUPPORTED"
+  | "DIRECTORY_PERMISSION_REQUIRED"
+  | "MEDIA_PERMISSION_REQUIRED"
+  | "INVALID_PROJECT_DIRECTORY"
+  | "INVALID_PROJECT_FILE_NAME"
+  | "INVALID_PROJECT_ID"
+  | "INVALID_RECENT_PROJECTS"
+  | "INVALID_ASSET_NAME"
+  | "INVALID_BACKUP_NAME"
+  | "PROJECT_NOT_FOUND"
+  | "PROJECT_FILE_NOT_FOUND"
+  | "PROJECT_FILE_NOT_FOUND_OR_AMBIGUOUS"
+  | "PROJECT_ALREADY_EXISTS"
+  | "PROJECT_ID_MISMATCH"
+  | "PROJECT_MODIFIED_EXTERNALLY"
+  | "PROJECT_NOT_OPEN"
+  | "PROJECT_SYMLINK_NOT_ALLOWED"
+  | "BACKUP_SYMLINK_NOT_ALLOWED"
+  | "SUPPORT_DIRECTORY_CONFLICT"
+  | "BACKUPS_UNAVAILABLE"
+  | "ASSET_ALREADY_EXISTS"
+  | "ASSET_NOT_FOUND"
+  | "ASSET_SYMLINK_NOT_ALLOWED"
+  | "AUDIO_FILE_NOT_FOUND"
+  | "UNSUPPORTED_AUDIO_FILE"
+  | "AUDIO_FILE_TOO_LARGE"
+  | "AUDIO_SOURCE_UNAVAILABLE"
+  | "AUDIO_OFFLINE"
+  | "STORAGE_QUOTA_EXCEEDED"
+  | "PROJECT_JSON_PARSE_FAILED"
+  | "UNSUPPORTED_PROJECT_VERSION"
+  | "INVALID_PROJECT_SCHEMA"
+  | "UNKNOWN_ERROR";
+
+export type AppErrorDetails = {
+  path?: string;
+  fileName?: string;
+  directoryName?: string;
+  projectId?: string;
+  expectedId?: string;
+  actualId?: string;
+  version?: number;
+  maxVersion?: number;
+  assetName?: string;
+  reason?: string;
+  matchedCount?: number;
+};
+
+export type StructuredError = {
+  code: AppErrorCode;
+  details?: AppErrorDetails;
+};

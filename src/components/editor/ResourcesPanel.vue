@@ -12,6 +12,8 @@ import type { SerializedAudioMetadata } from "@/types/storage";
 import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 import { pickBrowserAudio } from "@/services/storage/browserMediaFile";
 import { getItemName } from "@/utils/resourceUtils";
+import { isAbortError, toStructuredError } from "@/core/errors";
+import { formatErrorMessage } from "@/utils/errorMessage";
 import { extractAudioCover } from "@/utils/audio/audio-cover";
 import { LayoutGrid, List } from "lucide-vue-next";
 import {
@@ -299,8 +301,9 @@ const handleAudioUpload = async (file: File, sourcePath?: string) => {
       throw error;
     }
   } catch (error) {
-    console.error("Failed to import audio", error);
-    window.alert(t("projects.copyAudioFailed"));
+    const structured = toStructuredError(error);
+    console.error("Failed to import audio", { structured, error });
+    window.alert(formatErrorMessage(structured, { fallbackKey: "projects.copyAudioFailed" }));
   }
 };
 
@@ -349,9 +352,10 @@ const relinkAudio = async (meta: SerializedAudioMetadata) => {
       location: sourcePath ? { kind: "external", path: sourcePath } : relativePath ? { kind: "project", path: relativePath } : undefined
     });
   } catch (error) {
-    if (!(error instanceof DOMException && error.name === "AbortError")) {
-      console.error("Failed to relink audio", error);
-      window.alert(t("projects.relinkFailed"));
+    if (!isAbortError(error)) {
+      const structured = toStructuredError(error);
+      console.error("Failed to relink audio", { structured, error });
+      window.alert(formatErrorMessage(structured, { fallbackKey: "projects.relinkFailed" }));
     }
   }
 };
