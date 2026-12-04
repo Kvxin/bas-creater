@@ -6,6 +6,32 @@ import { createTimelineId, getTimelineDuration, getTrackLanes, visitTimelineClip
 import { clearTrackTypeIfEmpty, cloneClip, isTrackEmpty } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "./context";
 
+/** 与摄像机作用域解析一致：跳过隐藏轨道，嵌套分组只有允许外部摄像机穿透时才收集其中的片段。 */
+const collectResourceIds = (scopeTracks: TimelineTrack[]): string[] =>
+  scopeTracks
+    .filter((track) => track.visible)
+    .flatMap((track) => track.clips)
+    .flatMap((clip) =>
+      clip.kind === "group"
+        ? clip.cameraPassthrough === false
+          ? []
+          : collectResourceIds(clip.tracks)
+        : clip.kind === "resource"
+          ? [clip.id]
+          : []
+    );
+
+/** 片段离开父轨道后，“父轨道”摄像机把它们记为额外作用片段，保持画面不变。 */
+const keepTrackCamerasOn = (track: TimelineTrack, clipIds: string[]) => {
+  if (!clipIds.length) return;
+  for (const subTrack of track.subTracks ?? []) {
+    for (const camera of subTrack.clips) {
+      if (camera.kind !== "camera" || (camera.scope ?? "track") !== "track") continue;
+      camera.targetClipIds = [...new Set([...(camera.targetClipIds ?? []), ...clipIds])];
+    }
+  }
+};
+
 export const createTimelineGroups = (ctx: TimelineStoreContext) => {
   const {
     rootTracks,
@@ -179,7 +205,8 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
         clip.trackId = childTrackId;
       }
       track.clips = track.clips.filter((clip) => !selectedIds.has(clip.id));
-      // 子轨道留在原轨道上，避免同一子轨道同时出现在两处。
+      // 子轨道留在原轨道上，避免同一子轨道同时出现在两处；分组默认允许外部摄像机穿透。
+      if (track.visible) keepTrackCamerasOn(track, collectResourceIds([{ ...track, clips }]));
       return {
         id: childTrackId,
         name: track.name,
@@ -203,16 +230,9 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
       kind: "group", id: createTimelineId("clip"), trackId: groupTrackId,
       name, startTime, duration: getTimelineDuration(childTracks), tracks: childTracks
     };
-    // 片段全部移走但带摄像机子轨道的轨道直接承载分组，“父轨道”摄像机仍作用于分组内的片段。
-    const host = sourceTracks.find((track) => !track.clips.length && track.subTracks?.length);
-    if (host) {
-      group.trackId = host.id;
-      host.clips = [group];
-    } else {
-      scope.splice(insertIndex, 0, {
-        id: groupTrackId, name, type: "danmu", clips: [group], visible: true, muted: false, locked: false
-      });
-    }
+    scope.splice(insertIndex, 0, {
+      id: groupTrackId, name, type: "danmu", clips: [group], visible: true, muted: false, locked: false
+    });
     for (const sourceTrack of sourceTracks) {
       if (isTrackEmpty(sourceTrack)) scope.splice(scope.indexOf(sourceTrack), 1);
     }
@@ -233,23 +253,8 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
     const { clip: group, track, clipIndex } = location;
     const insertIndex = tracks.value.indexOf(track);
     track.clips.splice(clipIndex, 1);
-    // 与摄像机作用域解析一致：跳过隐藏轨道，嵌套分组只有允许外部摄像机穿透时才收集其中的片段。
-    const collectResourceIds = (scopeTracks: TimelineTrack[]): string[] =>
-      scopeTracks
-        .filter((childTrack) => childTrack.visible)
-        .flatMap((childTrack) => childTrack.clips)
-        .flatMap((child) =>
-          child.kind === "group"
-            ? child.cameraPassthrough === false
-              ? []
-              : collectResourceIds(child.tracks)
-            : child.kind === "resource"
-              ? [child.id]
-              : []
-        );
     // 解组前后画面不变：组内父轨道随轨道移出，作用范围仍然成立；组内全局摄像机收敛为组内片段。
-    // 分组所在轨道的“父轨道”摄像机原本也作用于组内片段，改为指定该轨道剩余片段和组内片段。
-    // 转换后的摄像机保留原作用范围的优先级。
+    // 转换后的摄像机保留原作用范围的优先级；分组所在轨道的“父轨道”摄像机额外作用于移出的组内片段。
     const groupResourceIds = collectResourceIds(group.tracks);
     for (const subTrack of group.tracks.flatMap((childTrack) => childTrack.subTracks ?? [])) {
       for (const child of subTrack.clips) {
@@ -259,17 +264,7 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
         child.targetClipIds = groupResourceIds;
       }
     }
-    if (group.cameraPassthrough !== false && groupResourceIds.length) {
-      const hostIds = [...new Set([...collectResourceIds([track]), ...groupResourceIds])];
-      for (const subTrack of track.subTracks ?? []) {
-        for (const child of subTrack.clips) {
-          if (child.kind !== "camera" || (child.scope ?? "track") !== "track") continue;
-          child.scope = "targets";
-          child.scopePriority = "track";
-          child.targetClipIds = hostIds;
-        }
-      }
-    }
+    if (group.cameraPassthrough !== false && track.visible) keepTrackCamerasOn(track, groupResourceIds);
     for (const childTrack of group.tracks) {
       childTrack.visible = track.visible && childTrack.visible;
       for (const lane of [childTrack, ...(childTrack.subTracks ?? [])]) {

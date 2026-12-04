@@ -118,6 +118,7 @@ export interface TimelineCameraClip extends TimelineClipBase {
   kind: "camera";
   cameraModel?: CameraModel;
   scope?: CameraScopeMode;
+  /** targets 的作用片段；track 作用范围下为父轨道之外额外作用的片段（成组/解组时移走的片段）。 */
   targetClipIds?: string[];
   /** 解组时转为指定片段的摄像机沿用原作用范围的优先级，避免与其他摄像机的优先顺序改变。 */
   scopePriority?: CameraScopeMode;

@@ -71,7 +71,7 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     newClip.startTime = Math.max(0, startTime);
 
     // 确保轨道类型匹配
-    if (!track.type && sourceTrackType) {
+    if ((!track.type || isTrackEmpty(track)) && sourceTrackType) {
       applyTrackType(track, sourceTrackType);
     }
 

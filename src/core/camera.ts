@@ -345,7 +345,7 @@ export const buildCameraSceneContext = (
             model: clip.cameraModel ?? "one-node",
             scope: clip.scope ?? "track",
             priority: CAMERA_SCOPE_PRIORITY[clip.scopePriority ?? clip.scope ?? "track"],
-            targetClipIds: clip.scope === "targets" ? new Set(clip.targetClipIds ?? []) : null
+            targetClipIds: clip.scope === "composition" ? null : new Set(clip.targetClipIds ?? [])
           });
         }
       }
@@ -394,7 +394,8 @@ const isCameraActiveAtTime = (entry: CameraEntry, timeMs: number, inclusiveEnd: 
 
 const cameraMatchesClip = (entry: CameraEntry, targetClipId: string, anchor: ClipScopeAnchor): boolean => {
   if (entry.scope === "composition") return true;
-  if (entry.scope === "track") return anchor.trackId === entry.parentTrackId;
+  // “父轨道”摄像机动态匹配父轨道上的片段，另外包含成组/解组时从父轨道移走的片段。
+  if (entry.scope === "track") return anchor.trackId === entry.parentTrackId || Boolean(entry.targetClipIds?.has(targetClipId));
   return Boolean(entry.targetClipIds?.has(targetClipId));
 };
 

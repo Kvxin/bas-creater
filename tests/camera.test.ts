@@ -874,37 +874,57 @@ test("grouping and ungrouping keep camera sub-tracks unique, on their host track
       })
     );
 
-  // 部分片段成组：子轨道留在原轨道，不会重复
+  // 部分片段成组：子轨道留在原轨道，不会重复；父轨道摄像机额外作用于移走的片段
   timeline.setSelectedClips(["second"]);
   const partial = timeline.createGroup()!;
   assert.equal(timeline.trackLanes.filter((track) => track.id === "host_cam").length, 1);
-  assert.doesNotThrow(save);
-  timeline.setSelectedClips([partial.id]);
-  assert.equal(timeline.ungroupClip(partial.id), true);
-
-  // 全部片段成组：带摄像机的轨道直接承载分组，父轨道摄像机仍作用于组内片段
-  const host = timeline.tracks.find((track) => track.id === "host")!;
-  timeline.setSelectedClips(host.clips.map((clip) => clip.id));
-  const full = timeline.createGroup()!;
-  assert.equal(full.trackId, "host");
-  assert.equal(findClipLocation(timeline.tracks, trackCam.id)?.parentTrack?.id, "host");
+  assert.deepEqual(trackCam.targetClipIds, ["second"]);
+  assert.equal(trackCam.scope, "track");
   assert.doesNotThrow(save);
   let scene = buildCameraSceneContext(timeline.rootTracks);
-  assert.equal(resolveActiveCameraForClipAtTime(scene, "first", 1000).cameraClipId, trackCam.id);
-  assert.equal(resolveActiveCameraForClipAtTime(scene, "c_other", 1000).cameraClipId, globalCam.id);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "second", 6000).cameraClipId, trackCam.id);
+  timeline.setSelectedClips([partial.id]);
+  assert.equal(timeline.ungroupClip(partial.id), true);
+  assert.deepEqual(trackCam.targetClipIds, ["second"]);
 
-  // 解组：承载轨道保留摄像机，作用对象和优先级不变
-  timeline.setSelectedClips([full.id]);
-  assert.equal(timeline.ungroupClip(full.id), true);
+  // 全部片段成组：带摄像机的轨道保留，分组放在新轨道
+  timeline.setSelectedClips(["first", "c_other"]);
+  const full = timeline.createGroup()!;
+  assert.notEqual(full.trackId, "host");
   assert.equal(findClipLocation(timeline.tracks, trackCam.id)?.parentTrack?.id, "host");
-  const converted = findClipLocation(timeline.tracks, trackCam.id)!.clip as TimelineCameraClip;
-  assert.equal(converted.scope, "targets");
-  assert.equal(converted.scopePriority, "track");
-  assert.deepEqual(converted.targetClipIds, ["first"]);
+  assert.deepEqual(trackCam.targetClipIds, ["second", "first"]);
+  assert.doesNotThrow(save);
   scene = buildCameraSceneContext(timeline.rootTracks);
   assert.equal(resolveActiveCameraForClipAtTime(scene, "first", 1000).cameraClipId, trackCam.id);
   assert.equal(resolveActiveCameraForClipAtTime(scene, "c_other", 1000).cameraClipId, globalCam.id);
+
+  // 解组后父轨道摄像机仍按父轨道动态匹配，新加到父轨道的片段也受影响
+  timeline.setSelectedClips([full.id]);
+  assert.equal(timeline.ungroupClip(full.id), true);
+  assert.equal(trackCam.scope, "track");
+  scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "first", 1000).cameraClipId, trackCam.id);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "c_other", 1000).cameraClipId, globalCam.id);
+  const added = timeline.addClip(useDanmuStore().danmus[0]!, "host", 0)!;
+  scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, added.id, 1000).cameraClipId, trackCam.id);
   assert.doesNotThrow(save);
+});
+
+test("an empty track whose last camera was removed takes the type of a pasted audio clip", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  timeline.loadTimeline([makeTrack("music", []), makeTrack("host", [])]);
+  const audio = { id: "aud_paste", type: "audio-file", name: "aud", url: "", file: {} as File, duration: 1000 } as const;
+  timeline.addClip(audio, "music", 0);
+  const cam = timeline.addCameraClip({ trackId: "host", startTime: 0, duration: 1000 })!;
+  timeline.removeClip(cam.id);
+  const host = timeline.tracks[1]!;
+  assert.equal(host.subTracks, undefined);
+  assert.equal(host.type, undefined);
+  timeline.copyClipToClipboard(timeline.tracks[0]!.clips[0]!);
+  assert.ok(timeline.pasteClipFromClipboard("host", 0));
+  assert.equal(host.type, "audio");
 });
 
 test("ungrouping keeps a parent-track camera ahead of a group-wide camera", () => {

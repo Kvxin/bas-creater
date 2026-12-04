@@ -436,6 +436,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (!parent.subTracks.length) {
       delete parent.subTracks;
       delete parent.subTracksCollapsed;
+      clearTrackTypeIfEmpty(parent);
     }
   };
 
