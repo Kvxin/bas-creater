@@ -908,37 +908,62 @@ interface BakedSamplePoint {
 const parsePercentNumeric = (value: number | string | undefined, axis: "x" | "y", ref: CoordinateReferenceSize): number =>
   parsePercentOrPixels(value, axis, ref);
 
-// 锚点离开画面超过该距离（画布宽度百分比 × 当前缩放）时视为整体不可见，覆盖常见弹幕尺寸。
-const OFFSCREEN_MARGIN_NORM = 60;
-
-const isOffscreen = (xPct: number, yPct: number, scale: number, aspect: number) => {
-  const margin = OFFSCREEN_MARGIN_NORM * Math.max(scale, 0);
-  return Math.abs(xPct - 50) > 50 + margin || Math.abs(yPct - 50) > 50 + margin / aspect;
+const parseLengthPx = (value: number | string | undefined, base: number): number => {
+  if (typeof value === "number") return value;
+  if (typeof value !== "string") return Number.NaN;
+  const parsed = Number.parseFloat(value);
+  return value.trim().endsWith("%") ? (parsed / 100) * base : parsed;
 };
 
-const segmentPerpError = (a: BakedSamplePoint, b: BakedSamplePoint, p: BakedSamplePoint, aspect: number): number => {
+/**
+ * 保守估计 scale=1 时图层绘制范围的半径（画面宽度百分比）：取未缩放尺寸对角线的两倍，
+ * 覆盖任意锚点位置与倾斜透视。无法从资源推断尺寸时返回 Infinity，不做画面外判定。
+ */
+const estimateLayerExtentPct = (resource: AnyDanmu, ref: CoordinateReferenceSize): number => {
+  let widthPx: number;
+  let heightPx: number;
+  if (resource.type === "path") {
+    const box = (resource.viewBox ?? "").trim().split(/[\s,]+/).map(Number);
+    widthPx = resource.width !== undefined ? parseLengthPx(resource.width, ref.width) : box[2] ?? Number.NaN;
+    heightPx = resource.height !== undefined ? parseLengthPx(resource.height, ref.height) : box[3] ?? Number.NaN;
+  } else {
+    const fontPx = parseLengthPx(resource.fontSize, Math.max(ref.width, ref.height));
+    const lines = String((resource.type === "text" ? resource.content : resource.text) ?? "").split("\n");
+    const padEm = resource.type === "button" ? 2 : 0;
+    widthPx = (Math.max(1, ...lines.map(line => [...line].length)) + padEm) * fontPx;
+    heightPx = (lines.length * 1.5 + padEm) * fontPx;
+  }
+  const diagonal = Math.hypot(widthPx, heightPx) * Math.max(1, Math.abs(resource.scale ?? 1));
+  return Number.isFinite(diagonal) ? ((2 * diagonal) / ref.width) * 100 : Number.POSITIVE_INFINITY;
+};
+
+const isOffscreen = (point: Pick<BakedSamplePoint, "xPct" | "yPct" | "scale">, extentPct: number, aspect: number) => {
+  const margin = extentPct * Math.max(point.scale, 0);
+  return Math.abs(point.xPct - 50) > 50 + margin || Math.abs(point.yPct - 50) > 50 + margin / aspect;
+};
+
+const segmentPerpError = (
+  a: BakedSamplePoint,
+  b: BakedSamplePoint,
+  p: BakedSamplePoint,
+  extentPct: number,
+  aspect: number
+): number => {
   if (a.visibility <= 1e-6 && b.visibility <= 1e-6 && p.visibility <= 1e-6) {
     return 0;
   }
   const span = b.timeMs - a.timeMs;
   const t = span > 1e-6 ? clamp((p.timeMs - a.timeMs) / span, 0, 1) : 0;
   const lerp = (v0: number, v1: number) => v0 + (v1 - v0) * t;
-  // 真实轨迹与线性插值在该时刻都位于画面外（或已被近裁剪）时，误差不可见。
-  const hiddenAt = (xPct: number, yPct: number, scale: number, visibility: number) =>
-    visibility <= 1e-6 || isOffscreen(xPct, yPct, scale, aspect);
-  if (
-    hiddenAt(p.xPct, p.yPct, p.scale, p.visibility) &&
-    hiddenAt(lerp(a.xPct, b.xPct), lerp(a.yPct, b.yPct), lerp(a.scale, b.scale), lerp(a.visibility, b.visibility))
-  ) {
+  const interpolated = { xPct: lerp(a.xPct, b.xPct), yPct: lerp(a.yPct, b.yPct), scale: lerp(a.scale, b.scale) };
+  // 采样值与 BAS 线性插值值的整个绘制范围都在画面外时，误差不可见。
+  if (isOffscreen(p, extentPct, aspect) && isOffscreen(interpolated, extentPct, aspect)) {
     return 0;
   }
-
-  // 远离屏幕可视区的区间适当放宽精度，减少不可见区域的关键帧体积。
-  const offscreenFactor =
-    Math.max(0, Math.abs(p.xPct - 50) - 90, Math.abs(p.yPct - 50) - 90) * 0.08 + 1;
-  const posTol = 0.06 * offscreenFactor;
-  const scaleTol = 0.004 * offscreenFactor;
-  const rotTol = 0.25 * offscreenFactor;
+  // 可视区误差约 0.15% 画面宽度（1000px 画布约 1.5px）。
+  const posTol = 0.15;
+  const scaleTol = 0.008;
+  const rotTol = 0.5;
   const visTol = 0.01;
 
   return Math.max(
@@ -952,7 +977,7 @@ const segmentPerpError = (a: BakedSamplePoint, b: BakedSamplePoint, p: BakedSamp
   );
 };
 
-const rdpSimplifyRange = (points: BakedSamplePoint[], aspect: number): BakedSamplePoint[] => {
+const rdpSimplifyRange = (points: BakedSamplePoint[], extentPct: number, aspect: number): BakedSamplePoint[] => {
   if (points.length <= 2) return points;
   const first = points[0]!;
   const last = points[points.length - 1]!;
@@ -960,7 +985,7 @@ const rdpSimplifyRange = (points: BakedSamplePoint[], aspect: number): BakedSamp
   let maxIndex = -1;
 
   for (let i = 1; i < points.length - 1; i += 1) {
-    const err = segmentPerpError(first, last, points[i]!, aspect);
+    const err = segmentPerpError(first, last, points[i]!, extentPct, aspect);
     if (err > maxErr) {
       maxErr = err;
       maxIndex = i;
@@ -968,8 +993,8 @@ const rdpSimplifyRange = (points: BakedSamplePoint[], aspect: number): BakedSamp
   }
 
   if (maxErr > 1 && maxIndex > 0) {
-    const left = rdpSimplifyRange(points.slice(0, maxIndex + 1), aspect);
-    const right = rdpSimplifyRange(points.slice(maxIndex), aspect);
+    const left = rdpSimplifyRange(points.slice(0, maxIndex + 1), extentPct, aspect);
+    const right = rdpSimplifyRange(points.slice(maxIndex), extentPct, aspect);
     return [...left.slice(0, -1), ...right];
   }
   return [first, last];
@@ -1017,6 +1042,7 @@ export const bakeClipWithCamera = (params: {
     ? params.reference
     : DEFAULT_COORDINATE_REFERENCE;
   const resolvedBase = resolveDanmuDefaults(resource);
+  const layerExtentPct = estimateLayerExtentPct(resolvedBase, ref);
   const includeRotation = params.includeRotation ?? resource.type === "text";
   const relevantCameras = collectRelevantCamerasForClip(scene, clip.id);
 
@@ -1175,7 +1201,7 @@ export const bakeClipWithCamera = (params: {
         rollingEuler = { rotateX: preSample.rotateX, rotateY: preSample.rotateY, rotateZ: preSample.rotateZ };
         segmentSamples.push(preSample);
       }
-      const kept = rdpSimplifyRange(segmentSamples, ref.height / ref.width);
+      const kept = rdpSimplifyRange(segmentSamples, layerExtentPct, ref.height / ref.width);
       for (let k = 1; k < kept.length; k += 1) {
         simplifiedPoints.push(kept[k]!);
       }

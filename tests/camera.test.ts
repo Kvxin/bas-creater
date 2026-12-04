@@ -20,7 +20,7 @@ import {
 } from "../src/core/camera";
 import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { convertParsedBas } from "../src/core/basImport";
-import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
+import { evaluateClipZAtTime, getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
 import { findClipLocation } from "../src/core/timelineTracks";
 import { useAssetsStore } from "../src/stores/assets";
@@ -410,9 +410,9 @@ test("button/path 3D layers are wrapped in a hidden text camera rig carrying the
 });
 
 /** 按 BAS 的 set 链语义（每段从上一段的终值线性插值到本段目标）求某属性在绝对时刻的值。 */
-const basValueAt = (bas: string, name: string, key: "x" | "alpha", timeSec: number) => {
+const basValueAt = (bas: string, name: string, key: "x" | "alpha" | "scale", timeSec: number) => {
   const def = bas.match(new RegExp(`def \\w+ ${name} \\{([^}]*)\\}`))?.[1] ?? "";
-  let value = Number.parseFloat(def.match(new RegExp(`\\n\\s+${key} = (-?[\\d.]+)`))?.[1] ?? (key === "alpha" ? "1" : "0"));
+  let value = Number.parseFloat(def.match(new RegExp(`\\n\\s+${key} = (-?[\\d.]+)`))?.[1] ?? (key === "x" ? "0" : "1"));
   let time = 0;
   for (const line of bas.split("\n")) {
     const match = line.match(new RegExp(`^(?:then )?set ${name} \\{(.*)\\} ([\\d.]+)s$`));
@@ -546,4 +546,97 @@ test("ungrouping keeps a below-scoped camera off the tracks above it and expands
   const ungrouped = findClipLocation(timeline.tracks, cam.id)!.clip as TimelineCameraClip;
   assert.equal(ungrouped.scope, "targets");
   assert.deepEqual(ungrouped.targetClipIds, ["below", "nested"]);
+});
+
+test("parented clips follow their 3D parent's camera instead of baking their own", () => {
+  const parent = makeText("parent", { content: "PARENT", x: "60%" });
+  const child = makeText("child", { content: "CHILD", x: "10%", y: "10%" });
+  const cParent = makeResourceClip("c_parent", "t_parent", "parent", { threeD: true, z: 20 });
+  const cChild = makeResourceClip("c_child", "t_child", "child", { threeD: true, z: 80, parentClipId: "c_parent" });
+  const cam = makeCameraClip("cam", "t_cam", {
+    keyframes: [{ id: "k", timeMs: 4000, properties: { rotateY: 30 }, interpolation: "linear" }]
+  });
+  const bas = compileTimelineToBas(
+    [makeTrack("t_cam", [cam]), makeTrack("t_parent", [cParent]), makeTrack("t_child", [cChild])],
+    [parent, child],
+    { reference: REF }
+  );
+  assert.match(bas, /set obj_c_parent \{[^}]*rotateY = /);
+  assert.doesNotMatch(bas, /set obj_c_child /);
+  assert.match(bas.match(/def text obj_c_child \{[^}]*\}/)?.[0] ?? "", /x = 10%[\s\S]*parent = "obj_c_parent"/);
+  assert.equal(parseBas(bas).defs.length, 2);
+});
+
+test("v6 projects open as v7 with clips, keyframes and effects preserved", () => {
+  const danmu = makeText("res_v6", { content: "Legacy" });
+  const v6 = {
+    version: 6,
+    id: "proj_v6",
+    name: "Legacy",
+    createdAt: 1,
+    updatedAt: 2,
+    canvas: REF,
+    timeline: { duration: 4000 },
+    assets: [{ id: danmu.id, type: "text", binId: null, danmu }],
+    bins: [],
+    tracks: [
+      makeTrack("tr", [
+        makeResourceClip("c_v6", "tr", danmu.id, {
+          keyframes: [{ id: "k", timeMs: 2000, properties: { x: "70%", opacity: 0.5 }, interpolation: "linear" }]
+        })
+      ])
+    ]
+  };
+  const before = structuredClone(v6);
+  const normalized = normalizeProjectData(structuredClone(v6));
+  assert.equal(normalized.version, PROJECT_VERSION);
+  const clip = normalized.tracks[0]!.clips[0] as TimelineResourceClip;
+  assert.deepEqual(clip.keyframes, before.tracks[0]!.clips[0]!.keyframes);
+  assert.equal(clip.threeD, undefined);
+  assert.deepEqual(normalized.assets, before.assets);
+  const roundTrip = normalizeProjectData(serializeProjectData(normalized));
+  assert.equal(roundTrip.version, PROJECT_VERSION);
+  assert.deepEqual(roundTrip.tracks, normalized.tracks);
+});
+
+test("splitting before a later base keyframe keeps its depth and moves the split depth to a right-side keyframe", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const danmuStore = useDanmuStore();
+  const timeline = useTimelineStore();
+  const d1 = makeText("res_base");
+  assets.upsertAsset({ id: d1.id, type: "text", binId: null, danmu: d1 });
+  timeline.loadTimeline([makeTrack("tr1", [])]);
+  const clip = timeline.addClip(danmuStore.danmus[0]!, "tr1", 0)!;
+  const located = findClipLocation(timeline.tracks, clip.id)!.clip as TimelineResourceClip;
+  Object.assign(located, {
+    threeD: true,
+    z: 0,
+    baseKeyframeTimeMs: 2000,
+    keyframes: [{ id: "z", timeMs: 500, properties: { z: 80 }, interpolation: "linear" }]
+  });
+  const before = (t: number) => evaluateClipZAtTime(located, t);
+  const expected = [1000, 1500, 2000, 3000].map(before);
+
+  const right = timeline.splitClip(clip.id, 1000) as TimelineResourceClip;
+  assert.equal(right.z, 0);
+  expected.forEach((z, i) => {
+    assert.ok(Math.abs(evaluateClipZAtTime(right, [0, 500, 1000, 2000][i]!) - z) < 0.01);
+  });
+});
+
+test("baking does not drop samples of partially visible layers whose anchor is off screen", () => {
+  const danmu = makeText("big", { x: "155%", anchorX: 1, fontSize: "40%" });
+  const clip = makeResourceClip("c", "tt", "big", {
+    threeD: true,
+    z: -19,
+    keyframes: [{ id: "z", timeMs: 4000, properties: { z: -77 }, interpolation: "linear" }]
+  });
+  const tracks = [makeTrack("tc", [makeCameraClip("cam", "tc")]), makeTrack("tt", [clip])];
+  const bas = compileTimelineToBas(tracks, [danmu], { reference: REF });
+  const scene = buildCameraSceneContext(tracks);
+  for (const t of [1000, 2000, 3000]) {
+    const expected = getEffectiveDanmuAtTime(danmu, clip, t, null, REF, scene).scale ?? 1;
+    assert.ok(Math.abs(basValueAt(bas, "obj_c", "scale", t / 1000) - expected) < 0.02, `scale at ${t}`);
+  }
 });

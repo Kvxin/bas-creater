@@ -188,6 +188,13 @@ const updateAnchorValue = (axis: AnchorAxis, value: string | number) => {
         </div>
       </div>
 
+      <p
+        v-if="props.selectedClip?.kind === 'resource' && props.selectedClip.parentClipId"
+        class="border-t border-border/70 pt-3 text-[11px] text-muted-foreground/80"
+        data-ui="danmu-3d-parented-hint"
+      >
+        {{ t("camera.danmu3d.parentedHint") }}
+      </p>
       <div
         v-if="props.selectedClip?.kind === 'resource' && !props.selectedClip.parentClipId"
         class="space-y-2.5 border-t border-border/70 pt-3"

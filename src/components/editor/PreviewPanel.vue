@@ -110,6 +110,7 @@ const previewTransformItems = computed(() => {
     clipId: string;
     parentClipId?: string;
     danmu: AnyDanmu;
+    cameraRig?: boolean;
   }> = [];
 
   const previewClips = timelineStore.tracks.flatMap(track =>
@@ -142,7 +143,9 @@ const previewTransformItems = computed(() => {
     items.push({
       clipId: clip.id,
       parentClipId: clip.parentClipId,
-      danmu: effectiveDanmu
+      danmu: effectiveDanmu,
+      cameraRig:
+        timelineStore.cameraPreviewEnabled && !!clip.threeD && !clip.parentClipId && resource.type !== "text"
     });
   }
 

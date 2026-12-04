@@ -39,10 +39,12 @@ const zhCN = {
     rotateY: "偏航 Rotate Y (°)",
     rotateZ: "滚转 Rotate Z (°)",
     fov: "视场角 FOV (°)",
-    fovHint: "默认 55° 对齐 BAS 原生透视；越小越长焦，越大越广角"
+    fovHint: "默认 55° 对齐 BAS 原生透视；越小越长焦，越大越广角",
+    fovApproxHint: "BAS 只有固定的 55° 透视。当前视角下位置和大小仍准确，但带倾斜的弹幕导出后的透视形变是近似值；开启自动朝向的弹幕不受影响"
   },
   reset: "重置机位",
   danmu3d: {
+    parentedHint: "已设置父级：此弹幕随父级一起受摄像机影响。如需摄像机效果，请在父级上开启 3D 图层",
     title: "3D 空间与摄像机",
     threeD: "3D 图层（受摄像机影响）",
     threeDHint: "开启后弹幕会随活动摄像机产生透视位移、缩放与旋转（按钮与路径导出时自动套一层隐藏文本父级）",
@@ -103,10 +105,12 @@ const en: typeof zhCN = {
     rotateY: "Yaw Y (°)",
     rotateZ: "Roll Z (°)",
     fov: "Field of View (°)",
-    fovHint: "Default 55° matches native BAS perspective; smaller = telephoto, larger = wide"
+    fovHint: "Default 55° matches native BAS perspective; smaller = telephoto, larger = wide",
+    fovApproxHint: "BAS only has a fixed 55° perspective. Position and size stay exact at this FOV, but the perspective distortion of tilted danmaku is approximated on export; auto-oriented danmaku are unaffected"
   },
   reset: "Reset Pose",
   danmu3d: {
+    parentedHint: "This danmaku has a parent and follows the parent's camera transform. Enable the 3D layer on the parent to apply a camera",
     title: "3D Space & Camera",
     threeD: "3D Layer (Camera-driven)",
     threeDHint: "Allows active cameras to drive perspective position, scale, and 3D rotation (buttons and paths are wrapped in a hidden text parent on export)",
@@ -167,10 +171,12 @@ const ja: typeof zhCN = {
     rotateY: "ヨー Y (°)",
     rotateZ: "ロール Z (°)",
     fov: "視野角 FOV (°)",
-    fovHint: "既定値 55° は BAS 標準パースと一致します。小さいほど望遠、大きいほど広角になります"
+    fovHint: "既定値 55° は BAS 標準パースと一致します。小さいほど望遠、大きいほど広角になります",
+    fovApproxHint: "BAS のパースは 55° 固定です。この画角でも位置とサイズは正確ですが、傾いた弾幕の書き出し時のパース変形は近似になります。自動向き調整の弾幕は影響を受けません"
   },
   reset: "位置をリセット",
   danmu3d: {
+    parentedHint: "親が設定されているため、この弾幕は親と一緒にカメラの影響を受けます。カメラを適用するには親で 3D レイヤーを有効にしてください",
     title: "3D空間とカメラ",
     threeD: "3Dレイヤー（カメラ追従）",
     threeDHint: "有効にするとアクティブカメラによる透視移動・拡大縮小・3D回転が適用されます（ボタンとパスは書き出し時に非表示のテキスト親で包まれます）",

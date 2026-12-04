@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import {
   CAMERA_BASE_KEYFRAME_ID,
   createCameraKeyframeId,
+  DEFAULT_CAMERA_FOV,
   DEFAULT_CAMERA_TRANSFORM,
   getCameraBaseKeyframeTimeMs,
   getCameraKeyframeTimelinePoints,
@@ -469,6 +470,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             class="h-7 text-xs font-mono"
           />
           <p class="text-[11px] text-muted-foreground/80">{{ t("camera.params.fovHint") }}</p>
+          <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-amber-500" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
         </div>
       </div>
 
@@ -730,6 +732,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('fov', v))"
               class="h-7 text-xs font-mono"
             />
+            <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-amber-500" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
           </div>
         </div>
       </div>
