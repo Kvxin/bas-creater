@@ -921,7 +921,12 @@ const parseLengthPx = (value: number | string | undefined, base: number): number
  * 保守估计 scale=1 时图层绘制范围的半径（画面宽度百分比）：取未缩放尺寸对角线的两倍，
  * 覆盖任意锚点位置与倾斜透视。无法从资源推断尺寸时返回 Infinity，不做画面外判定。
  */
-const estimateLayerExtentPct = (resource: AnyDanmu, ref: CoordinateReferenceSize): number => {
+const estimateLayerExtentPct = (
+  resource: AnyDanmu,
+  ref: CoordinateReferenceSize,
+  fontSizes: ReadonlyArray<number | string | undefined>,
+  labels: readonly string[]
+): number => {
   let widthPx: number;
   let heightPx: number;
   if (resource.type === "path") {
@@ -929,14 +934,22 @@ const estimateLayerExtentPct = (resource: AnyDanmu, ref: CoordinateReferenceSize
     widthPx = resource.width !== undefined ? parseLengthPx(resource.width, ref.width) : box[2] ?? Number.NaN;
     heightPx = resource.height !== undefined ? parseLengthPx(resource.height, ref.height) : box[3] ?? Number.NaN;
   } else {
-    const fontPx = parseLengthPx(resource.fontSize, Math.max(ref.width, ref.height));
-    const lines = String((resource.type === "text" ? resource.content : resource.text) ?? "").split("\n");
+    // 绘制半径与字号成正比，取最大字号与最长行/最多行即可得到所有组合的上界。
+    const longest = Math.max(ref.width, ref.height);
+    const fontPx = fontSizes.reduce<number>((max, size) => Math.max(max, parseLengthPx(size, longest)), 0);
+    let maxChars = 1;
+    let maxLines = 1;
+    for (const label of labels) {
+      const lines = label.split("\n");
+      maxLines = Math.max(maxLines, lines.length);
+      for (const line of lines) maxChars = Math.max(maxChars, [...line].length);
+    }
     const padEm = resource.type === "button" ? 2 : 0;
-    widthPx = (Math.max(1, ...lines.map(line => [...line].length)) + padEm) * fontPx;
-    heightPx = (lines.length * 1.5 + padEm) * fontPx;
+    widthPx = (maxChars + padEm) * fontPx;
+    heightPx = (maxLines * 1.5 + padEm) * fontPx;
   }
   const diagonal = Math.hypot(widthPx, heightPx) * Math.max(1, Math.abs(resource.scale ?? 1));
-  return Number.isFinite(diagonal) ? ((2 * diagonal) / ref.width) * 100 : Number.POSITIVE_INFINITY;
+  return Number.isFinite(diagonal) && diagonal > 0 ? ((2 * diagonal) / ref.width) * 100 : Number.POSITIVE_INFINITY;
 };
 
 const isOffscreen = (point: Pick<BakedSamplePoint, "xPct" | "yPct" | "scale">, extentPct: number, aspect: number) => {
@@ -1048,21 +1061,7 @@ export const bakeClipWithCamera = (params: {
       ...(clip.keyframes ?? []).map(kf => (resolvedBase.type === "button" ? kf.properties.text : kf.properties.content))
     ])
   ].filter((value): value is string => !!value);
-  const layerExtentPct =
-    resolvedBase.type === "path"
-      ? estimateLayerExtentPct(resolvedBase, ref)
-      : Math.max(
-          ...(fontSizes.length ? fontSizes : [resolvedBase.fontSize]).flatMap(fontSize =>
-            (labels.length ? labels : [""]).map(label =>
-              estimateLayerExtentPct(
-                resolvedBase.type === "text"
-                  ? { ...resolvedBase, fontSize, content: label }
-                  : { ...resolvedBase, fontSize, text: label },
-                ref
-              )
-            )
-          )
-        );
+  const layerExtentPct = estimateLayerExtentPct(resolvedBase, ref, fontSizes, labels);
   const includeRotation = params.includeRotation ?? resource.type === "text";
   const relevantCameras = collectRelevantCamerasForClip(scene, clip.id);
 

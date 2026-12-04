@@ -675,6 +675,20 @@ test("off-screen sample skipping keeps the last non-empty text that BAS still di
   }
 });
 
+test("camera baking compiles clips with hundreds of distinct text and font size keyframes", () => {
+  const danmu = makeText("counter", { content: "0", fontSize: 15 });
+  const keyframes = Array.from({ length: 400 }, (_, i) => ({
+    id: `k${i}`,
+    timeMs: (i + 1) * 33,
+    properties: { content: String(i + 1), fontSize: 15.02 + i * 0.02 },
+    interpolation: "step" as const
+  }));
+  const clip = makeResourceClip("c", "tt", "counter", { threeD: true, z: 10, duration: 13200, keyframes });
+  const tracks = [makeTrack("tc", [makeCameraClip("cam", "tc", { duration: 13200 })]), makeTrack("tt", [clip])];
+  const bas = compileTimelineToBas(tracks, [danmu], { reference: REF });
+  assert.doesNotThrow(() => parseBas(bas));
+});
+
 test("baking does not drop samples of partially visible layers whose anchor is off screen", () => {
   const danmu = makeText("big", { x: "155%", anchorX: 1, fontSize: "40%" });
   const clip = makeResourceClip("c", "tt", "big", {
