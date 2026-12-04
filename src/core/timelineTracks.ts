@@ -27,8 +27,11 @@ export const applyTrackType = (track: TimelineTrack, type: TimelineTrackType) =>
   }
 };
 
+/** 拥有子轨道的普通轨道仍是弹幕轨道，不能当作空轨道改成音频轨道。 */
+export const isTrackEmpty = (track: TimelineTrack) => track.clips.length === 0 && !track.subTracks?.length;
+
 export const clearTrackTypeIfEmpty = (track: TimelineTrack) => {
-  if (track.clips.length === 0) {
+  if (isTrackEmpty(track)) {
     track.type = undefined;
     track.visible = true;
     track.muted = false;

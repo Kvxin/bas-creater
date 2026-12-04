@@ -842,3 +842,188 @@ test("early v7 projects move root camera tracks under the nearest regular track 
   invalid.tracks[0].subTracks[0].clips.push(makeResourceClip("c_bad", "cam_track", danmu.id));
   assert.throws(() => normalizeProjectData(invalid));
 });
+
+test("grouping and ungrouping keep camera sub-tracks unique, on their host track and at the same priority", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const timeline = useTimelineStore();
+  const text = makeText("res_group_cam");
+  assets.upsertAsset({ id: text.id, type: "text", binId: null, danmu: text });
+  const first = makeResourceClip("first", "host", text.id, { threeD: true });
+  const second = makeResourceClip("second", "host", text.id, { threeD: true, startTime: 5000 });
+  const other = makeResourceClip("c_other", "other", text.id, { threeD: true });
+  const trackCam = makeCameraClip("track_cam", "host_cam", { scope: "track", duration: 9000 });
+  const globalCam = makeCameraClip("global_cam", "other_cam", { scope: "composition", duration: 9000 });
+  timeline.loadTimeline([
+    { ...makeTrack("host", [first, second]), subTracks: [{ ...makeTrack("host_cam", []), kind: "camera", clips: [trackCam] }] },
+    { ...makeTrack("other", [other]), subTracks: [{ ...makeTrack("other_cam", []), kind: "camera", clips: [globalCam] }] }
+  ]);
+  const save = () =>
+    normalizeProjectData(
+      serializeProjectData({
+        version: PROJECT_VERSION,
+        id: "proj_group_cam",
+        name: "Group camera",
+        createdAt: 1,
+        updatedAt: 1,
+        canvas: REF,
+        timeline: { duration: timeline.rootDuration, ...timeline.getTimelineSettings() },
+        tracks: timeline.rootTracks,
+        assets: assets.assets,
+        bins: assets.bins
+      })
+    );
+
+  // 部分片段成组：子轨道留在原轨道，不会重复
+  timeline.setSelectedClips(["second"]);
+  const partial = timeline.createGroup()!;
+  assert.equal(timeline.trackLanes.filter((track) => track.id === "host_cam").length, 1);
+  assert.doesNotThrow(save);
+  timeline.setSelectedClips([partial.id]);
+  assert.equal(timeline.ungroupClip(partial.id), true);
+
+  // 全部片段成组：带摄像机的轨道直接承载分组，父轨道摄像机仍作用于组内片段
+  const host = timeline.tracks.find((track) => track.id === "host")!;
+  timeline.setSelectedClips(host.clips.map((clip) => clip.id));
+  const full = timeline.createGroup()!;
+  assert.equal(full.trackId, "host");
+  assert.equal(findClipLocation(timeline.tracks, trackCam.id)?.parentTrack?.id, "host");
+  assert.doesNotThrow(save);
+  let scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "first", 1000).cameraClipId, trackCam.id);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "c_other", 1000).cameraClipId, globalCam.id);
+
+  // 解组：承载轨道保留摄像机，作用对象和优先级不变
+  timeline.setSelectedClips([full.id]);
+  assert.equal(timeline.ungroupClip(full.id), true);
+  assert.equal(findClipLocation(timeline.tracks, trackCam.id)?.parentTrack?.id, "host");
+  const converted = findClipLocation(timeline.tracks, trackCam.id)!.clip as TimelineCameraClip;
+  assert.equal(converted.scope, "targets");
+  assert.equal(converted.scopePriority, "track");
+  assert.deepEqual(converted.targetClipIds, ["first"]);
+  scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "first", 1000).cameraClipId, trackCam.id);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "c_other", 1000).cameraClipId, globalCam.id);
+  assert.doesNotThrow(save);
+});
+
+test("ungrouping keeps a parent-track camera ahead of a group-wide camera", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const title = makeResourceClip("title", "g_title", "r", { threeD: true });
+  const rest = makeResourceClip("rest", "g_rest", "r", { threeD: true });
+  const group: TimelineGroupClip = {
+    kind: "group",
+    id: "grp_priority",
+    trackId: "root",
+    name: "group",
+    startTime: 0,
+    duration: 4000,
+    tracks: [
+      {
+        ...makeTrack("g_title", [title]),
+        subTracks: [{ ...makeTrack("g_title_cam", []), kind: "camera", clips: [makeCameraClip("pan", "g_title_cam", { scope: "track" })] }]
+      },
+      {
+        ...makeTrack("g_rest", [rest]),
+        subTracks: [{ ...makeTrack("g_rest_cam", []), kind: "camera", clips: [makeCameraClip("wide", "g_rest_cam")] }]
+      }
+    ]
+  };
+  timeline.loadTimeline([makeTrack("root", [group])]);
+  let scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "title", 1000).cameraClipId, "pan");
+  timeline.setSelectedClips([group.id]);
+  assert.equal(timeline.ungroupClip(group.id), true);
+  scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "title", 1000).cameraClipId, "pan");
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "rest", 1000).cameraClipId, "wide");
+});
+
+test("cameras dropped into a group land in a camera sub-track and keep absolute times when the group start moves", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const timeline = useTimelineStore();
+  const text = makeText("res_drop_cam");
+  assets.upsertAsset({ id: text.id, type: "text", binId: null, danmu: text });
+  const inside = makeResourceClip("inside", "g_in", text.id, { threeD: true });
+  const groupCam = makeCameraClip("group_cam", "g_in_cam", { startTime: 0, duration: 2000 });
+  const group: TimelineGroupClip = {
+    kind: "group",
+    id: "grp_drop",
+    trackId: "root",
+    name: "group",
+    startTime: 5000,
+    duration: 4000,
+    tracks: [{ ...makeTrack("g_in", [inside]), subTracks: [{ ...makeTrack("g_in_cam", []), kind: "camera", clips: [groupCam] }] }]
+  };
+  const early = makeResourceClip("early", "src", text.id, { startTime: 2000 });
+  const looseCam = makeCameraClip("loose_cam", "src_cam", { startTime: 3000, duration: 1000, scope: "track" });
+  timeline.loadTimeline([
+    makeTrack("root", [group]),
+    { ...makeTrack("src", [early]), subTracks: [{ ...makeTrack("src_cam", []), kind: "camera", clips: [looseCam] }] }
+  ]);
+
+  assert.equal(timeline.moveClipIntoGroup("early", group.id), true);
+  const grp = findClipLocation(timeline.tracks, group.id)!.clip as TimelineGroupClip;
+  assert.equal(grp.startTime, 2000);
+  assert.equal(grp.startTime + groupCam.startTime, 5000);
+
+  assert.equal(timeline.moveClipIntoGroup("loose_cam", group.id), true);
+  assert.equal(timeline.tracks.find((track) => track.id === "src")!.subTracks, undefined);
+  const lane = grp.tracks.at(-1)!;
+  assert.equal(lane.clips.length, 0);
+  assert.equal(lane.subTracks![0]!.clips[0]!.id, "loose_cam");
+  assert.equal(looseCam.trackId, lane.subTracks![0]!.id);
+  assert.equal(looseCam.scope, "composition");
+  assert.equal(grp.startTime + looseCam.startTime, 3000);
+  const scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "inside", 3500).cameraClipId, "loose_cam");
+});
+
+test("audio cannot land on a camera host track and the toolbar camera skips a selected audio track", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  timeline.loadTimeline([makeTrack("music", []), makeTrack("host", [])]);
+  const audio = { id: "aud", type: "audio-file", name: "aud", url: "", file: {} as File, duration: 1000 } as const;
+  timeline.addClip(audio, "music", 0);
+  assert.equal(timeline.tracks[0]!.type, "audio");
+
+  assert.ok(timeline.addCameraClip({ trackId: "host", startTime: 0, duration: 1000 }));
+  assert.equal(timeline.tracks[1]!.type, "danmu");
+  timeline.addClip(audio, "host", 2000);
+  assert.equal(timeline.tracks[1]!.clips.length, 0);
+  assert.equal(timeline.tracks[1]!.type, "danmu");
+
+  timeline.setSelectedClip(timeline.tracks[0]!.clips[0]!.id);
+  const cam = timeline.addCameraClip({ startTime: 0, duration: 1000 });
+  assert.ok(cam);
+  assert.equal(findClipLocation(timeline.tracks, cam.id)?.parentTrack?.id, "host");
+});
+
+test("early v7 camera tracks are not moved under a hidden track", () => {
+  const danmu = makeText("res_hidden_host");
+  const project = normalizeProjectData({
+    version: PROJECT_VERSION,
+    id: "proj_hidden_host",
+    name: "Hidden host",
+    createdAt: 1,
+    updatedAt: 1,
+    canvas: REF,
+    timeline: { duration: 4000 },
+    tracks: [
+      { id: "cam_track", name: "Camera", type: "danmu", visible: true, locked: false, clips: [makeCameraClip("cam", "cam_track")] },
+      makeTrack("subs", [makeResourceClip("c_subs", "subs", danmu.id)], false),
+      makeTrack("title", [makeResourceClip("c_title", "title", danmu.id, { threeD: true })])
+    ],
+    assets: [{ id: danmu.id, type: "text", binId: null, danmu }],
+    bins: []
+  });
+  assert.deepEqual(
+    project.tracks.map((track) => track.id),
+    ["subs", "title"]
+  );
+  assert.equal(project.tracks[1]!.subTracks![0]!.id, "cam_track");
+  const scene = buildCameraSceneContext(project.tracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "c_title", 1000).cameraClipId, "cam");
+});

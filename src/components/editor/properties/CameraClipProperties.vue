@@ -181,7 +181,7 @@ const updateCameraModel = (model: CameraModel) => {
 
 const updateCameraScope = (scope: CameraScopeMode) => {
   if (props.locked) return;
-  timelineStore.updateClip(props.clip.id, { scope });
+  timelineStore.updateClip(props.clip.id, { scope, scopePriority: undefined });
 };
 
 const toggleTargetClip = (targetId: string) => {

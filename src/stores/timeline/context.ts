@@ -19,4 +19,6 @@ export interface TimelineStoreContext {
   addTrack: (name?: string, type?: TimelineTrackType) => string | null;
   /** 解析片段投放的实际轨道：摄像机片段投到普通轨道时改投其摄像机子轨道。 */
   resolveClipTargetTrack: (clip: TimelineClip, trackId: string, startTime: number) => TimelineTrack | null;
+  /** 删除普通轨道下已经没有片段的子轨道。 */
+  removeEmptySubTracks: (parent: TimelineTrack | undefined) => void;
 }

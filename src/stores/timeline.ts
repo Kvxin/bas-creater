@@ -57,7 +57,8 @@ import {
   canTrackHoldClip,
   findClipLocation as findClipLocationIn,
   findTrackLocation,
-  getResourceTrackType
+  getResourceTrackType,
+  isTrackEmpty
 } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "@/stores/timeline/context";
 import { createTimelineClipboard } from "@/stores/timeline/clipboard";
@@ -164,7 +165,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     setSelectedClip: (id) => setSelectedClip(id),
     setSelectedClips: (ids, primaryId) => setSelectedClips(ids, primaryId),
     addTrack: (name, type) => addTrack(name, type) ?? null,
-    resolveClipTargetTrack: (clip, trackId, startTime) => resolveClipTargetTrack(clip, trackId, startTime)
+    resolveClipTargetTrack: (clip, trackId, startTime) => resolveClipTargetTrack(clip, trackId, startTime),
+    removeEmptySubTracks: (parent) => removeEmptySubTracks(parent)
   };
 
   /** 当前层级按显示顺序展开的普通轨道与子轨道。 */
@@ -354,11 +356,11 @@ export const useTimelineStore = defineStore("timeline", () => {
 
     const resourceType = getResourceTrackType(resource);
     if (activeGroupPath.value.length && resourceType === "audio") return;
-    if (track.clips.length > 0 && track.type && track.type !== resourceType) {
+    if (!isTrackEmpty(track) && track.type && track.type !== resourceType) {
       console.warn(`[TimelineStore] Cannot add ${resourceType} clip to ${track.type} track: ${trackId}`);
       return;
     }
-    if (!track.type || track.clips.length === 0) {
+    if (!track.type || isTrackEmpty(track)) {
       applyTrackType(track, resourceType);
     }
 
@@ -411,6 +413,7 @@ export const useTimelineStore = defineStore("timeline", () => {
         sub.clips.every((clip) => clip.startTime >= endTime || clip.startTime + clip.duration <= startTime)
     );
     if (free) return free;
+    if (!parent.type) applyTrackType(parent, "danmu");
     const count = (parent.subTracks?.length ?? 0) + 1;
     const subTrack: TimelineSubTrack = {
       id: `track_${Math.random().toString(36).slice(2, 9)}`,
@@ -463,11 +466,19 @@ export const useTimelineStore = defineStore("timeline", () => {
       duration.value > startTime ? Math.max(2000, roundTimelineMs(duration.value - startTime)) : 5000;
     const clipDuration = Math.max(100, roundTimelineMs(options.duration ?? fallbackDuration));
 
+    // 未指定轨道时跳过音频和锁定的轨道，依次尝试选中片段、选中轨道和第一条可用轨道。
+    const canHostCamera = (trackId: string | null | undefined) => {
+      const location = trackId ? findTrackLocation(tracks.value, trackId) : null;
+      const parent = location?.parentTrack ?? location?.track;
+      return Boolean(parent && !parent.locked && parent.type !== "audio");
+    };
     const hostId =
       options.trackId ??
-      (selectedClipId.value ? findClipLocation(selectedClipId.value)?.track.id : undefined) ??
-      selectedTrackId.value ??
-      tracks.value.find((track) => track.type !== "audio" && !track.locked)?.id ??
+      [
+        selectedClipId.value ? findClipLocation(selectedClipId.value)?.track.id : undefined,
+        selectedTrackId.value,
+        ...tracks.value.map((track) => track.id)
+      ].find(canHostCamera) ??
       addTrack();
     if (!hostId) return null;
     const location = findTrackLocation(tracks.value, hostId);
@@ -724,7 +735,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
 
     const targetType = targetTrack.type ?? options.targetTrackType ?? null;
-    const targetHasClips = targetTrack.clips.length > 0;
+    const targetHasClips = !isTrackEmpty(targetTrack);
 
     if (targetType && targetType !== clipType) {
       console.warn(`[TimelineStore] Cannot move ${clipType} clip to ${targetType} track: ${targetTrack.id}`);
@@ -788,7 +799,7 @@ export const useTimelineStore = defineStore("timeline", () => {
         console.warn(`[TimelineStore] Cannot copy ${clipType} clip to ${targetType} track: ${targetTrackId}`);
         return null;
       }
-      if (targetTrack.clips.length > 0 && !targetType) {
+      if (!isTrackEmpty(targetTrack) && !targetType) {
         console.warn(`[TimelineStore] Cannot copy clip to ambiguous track: ${targetTrackId}`);
         return null;
       }

@@ -41,7 +41,7 @@ const isSignedTime = (value: unknown): value is number =>
  */
 /**
  * 早期 v7 工程把摄像机片段放在普通轨道里，加载时移入摄像机子轨道：
- * 混合轨道挂在自身下；纯摄像机轨道挂到下方最近的普通轨道（没有则上方），
+ * 混合轨道挂在自身下；纯摄像机轨道挂到下方最近的可见普通轨道（没有则上方，仍没有则留在原轨道），
  * 已删除的“下方轨道”作用范围和未设置的作用范围按原默认值转为全局。
  */
 const moveCameraClipsToSubTracks = (tracks: TimelineTrack[]) => {
@@ -58,11 +58,12 @@ const moveCameraClipsToSubTracks = (tracks: TimelineTrack[]) => {
   const legacy = tracks.filter((track) => track.kind === undefined && track.clips.some((clip) => isRecord(clip) && clip.kind === "camera"));
   for (const track of legacy) {
     const index = tracks.indexOf(track);
+    // 隐藏的父轨道会连带屏蔽摄像机，只能挂到显示状态不会让原摄像机失效的轨道下。
+    const canHost = (item: TimelineTrack) =>
+      !cameraOnly(item) && item.type !== "audio" && (item.visible || !track.visible);
     const host = !cameraOnly(track)
       ? track
-      : (tracks.slice(index + 1).find((item) => !cameraOnly(item) && item.type !== "audio") ??
-        [...tracks.slice(0, index)].reverse().find((item) => !cameraOnly(item) && item.type !== "audio") ??
-        track);
+      : (tracks.slice(index + 1).find(canHost) ?? [...tracks.slice(0, index)].reverse().find(canHost) ?? track);
     const cameras = track.clips.filter((clip): clip is TimelineCameraClip => isRecord(clip) && clip.kind === "camera");
     track.clips = track.clips.filter((clip) => !cameras.includes(clip as TimelineCameraClip));
     const subTrackId = host === track ? `${track.id}_camera` : track.id;
@@ -74,6 +75,7 @@ const moveCameraClipsToSubTracks = (tracks: TimelineTrack[]) => {
       ...(host.subTracks ?? []),
       { id: subTrackId, kind: "camera", name: track.name, clips: cameras, visible: track.visible, locked: track.locked }
     ];
+    if (!host.clips.length) host.type ??= "danmu";
     if (host !== track) tracks.splice(tracks.indexOf(track), 1);
   }
 };
@@ -308,6 +310,7 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
             clip.cameraModel !== undefined ||
             clip.scope !== undefined ||
             clip.targetClipIds !== undefined ||
+            clip.scopePriority !== undefined ||
             (clip.cameraPassthrough !== undefined && typeof clip.cameraPassthrough !== "boolean")
           )
             throw new Error("Invalid group clip");
@@ -339,8 +342,10 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
           if (clip.cameraModel !== undefined && !["one-node", "two-node"].includes(String(clip.cameraModel))) {
             throw new Error("Invalid camera model");
           }
-          if (clip.scope !== undefined && !["track", "composition", "targets"].includes(String(clip.scope))) {
-            throw new Error("Invalid camera scope");
+          for (const scope of [clip.scope, clip.scopePriority]) {
+            if (scope !== undefined && !["track", "composition", "targets"].includes(String(scope))) {
+              throw new Error("Invalid camera scope");
+            }
           }
           if (clip.targetClipIds !== undefined) {
             if (
@@ -382,6 +387,7 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
             clip.cameraModel !== undefined ||
             clip.scope !== undefined ||
             clip.targetClipIds !== undefined ||
+            clip.scopePriority !== undefined ||
             clip.cameraPassthrough !== undefined
           ) {
             throw new Error("Invalid clip camera metadata");

@@ -1,5 +1,6 @@
 import { computed, getCurrentScope, onScopeDispose, reactive, ref, type Ref } from "vue";
 import { roundKeyframeTime } from "@/core/keyframes";
+import { isTrackEmpty } from "@/core/timelineTracks";
 import {
   collectTimelineSnapCandidates,
   getMinClipDurationMs,
@@ -149,7 +150,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     const targetType = getTrackType(track);
     if (targetType && targetType !== draggedClipType.value) return false;
 
-    return track.clips.length === 0 || targetType === draggedClipType.value;
+    return isTrackEmpty(track) || targetType === draggedClipType.value;
   };
 
   const isDragTargetTrack = (track: TimelineTrack) => {

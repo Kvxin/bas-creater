@@ -281,6 +281,8 @@ export interface CameraEntry {
   absEndMs: number;
   model: CameraModel;
   scope: CameraScopeMode;
+  /** 排序用优先级，越小越优先。 */
+  priority: number;
   targetClipIds: ReadonlySet<string> | null;
 }
 
@@ -342,6 +344,7 @@ export const buildCameraSceneContext = (
             absEndMs: absStartMs + clip.duration,
             model: clip.cameraModel ?? "one-node",
             scope: clip.scope ?? "track",
+            priority: CAMERA_SCOPE_PRIORITY[clip.scopePriority ?? clip.scope ?? "track"],
             targetClipIds: clip.scope === "targets" ? new Set(clip.targetClipIds ?? []) : null
           });
         }
@@ -362,7 +365,7 @@ export const buildCameraSceneContext = (
       // 作用范围越具体越优先（指定片段 > 父轨道 > 全局），同级再按自顶向下轨道顺序与起始时间排序。
       scopeCameras.sort(
         (a, b) =>
-          CAMERA_SCOPE_PRIORITY[a.scope] - CAMERA_SCOPE_PRIORITY[b.scope] ||
+          a.priority - b.priority ||
           a.trackIndex - b.trackIndex ||
           a.absStartMs - b.absStartMs
       );

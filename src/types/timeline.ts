@@ -87,6 +87,7 @@ export interface TimelineResourceClip extends TimelineClipBase {
   cameraModel?: never;
   scope?: never;
   targetClipIds?: never;
+  scopePriority?: never;
   cameraPassthrough?: never;
 }
 
@@ -110,6 +111,7 @@ export interface TimelineGroupClip extends TimelineClipBase {
   cameraModel?: never;
   scope?: never;
   targetClipIds?: never;
+  scopePriority?: never;
 }
 
 export interface TimelineCameraClip extends TimelineClipBase {
@@ -117,6 +119,8 @@ export interface TimelineCameraClip extends TimelineClipBase {
   cameraModel?: CameraModel;
   scope?: CameraScopeMode;
   targetClipIds?: string[];
+  /** 解组时转为指定片段的摄像机沿用原作用范围的优先级，避免与其他摄像机的优先顺序改变。 */
+  scopePriority?: CameraScopeMode;
   camera: CameraTransformProperties;
   baseKeyframeTimeMs?: number;
   keyframes?: TimelineCameraKeyframe[];

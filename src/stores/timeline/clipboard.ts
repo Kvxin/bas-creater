@@ -1,7 +1,7 @@
 import { ref } from "vue";
 import type { TimelineClip, TimelineTrackType } from "@/types/timeline";
 import { BASE_KEYFRAME_ID } from "@/core/keyframes";
-import { applyTrackType, cloneClip } from "@/core/timelineTracks";
+import { applyTrackType, cloneClip, isTrackEmpty } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "./context";
 
 export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
@@ -59,7 +59,7 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     if (activeGroupPath.value.length && sourceTrackType === "audio") return null;
 
     // 检查轨道类型兼容性
-    if (track.clips.length > 0 && track.type && sourceTrackType && track.type !== sourceTrackType) {
+    if (!isTrackEmpty(track) && track.type && sourceTrackType && track.type !== sourceTrackType) {
       console.warn(
         `[TimelineStore] 无法将 ${sourceTrackType} 片段粘贴到 ${track.type} 轨道`
       );
