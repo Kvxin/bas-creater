@@ -936,7 +936,8 @@ const estimateLayerExtentPct = (
   } else {
     // 绘制半径与字号成正比，取最大字号与最长行/最多行即可得到所有组合的上界。
     const longest = Math.max(ref.width, ref.height);
-    const fontPx = fontSizes.reduce<number>((max, size) => Math.max(max, parseLengthPx(size, longest)), 0);
+    // BAS 把负字号渲染为反向 scale，尺寸与绝对值成正比。
+    const fontPx = fontSizes.reduce<number>((max, size) => Math.max(max, Math.abs(parseLengthPx(size, longest))), 0);
     let maxChars = 1;
     let maxLines = 1;
     for (const label of labels) {

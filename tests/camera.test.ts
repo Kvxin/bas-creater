@@ -689,6 +689,30 @@ test("camera baking compiles clips with hundreds of distinct text and font size 
   assert.doesNotThrow(() => parseBas(bas));
 });
 
+test("off-screen sample skipping sizes mirrored text by the absolute font size", () => {
+  const ref = { width: 1000, height: 562 };
+  const danmu = makeText("mirror", { content: "ABCDEFG", x: "-20%", fontSize: -100 });
+  const clip = makeResourceClip("c", "tt", "mirror", {
+    threeD: true,
+    z: 0,
+    keyframes: [{ id: "k1", timeMs: 4000, properties: { fontSize: 5, z: -36 }, interpolation: "linear" }]
+  });
+  const tracks = [makeTrack("tc", [makeCameraClip("cam", "tc")]), makeTrack("tt", [clip])];
+  const bas = compileTimelineToBas(tracks, [danmu], { reference: ref });
+  const scene = buildCameraSceneContext(tracks);
+  for (const t of [1000, 2000, 3000]) {
+    const expected = getEffectiveDanmuAtTime(danmu, clip, t, null, ref, scene);
+    assert.ok(
+      Math.abs(basValueAt(bas, "obj_c", "scale", t / 1000) - (expected.scale ?? 1)) < 0.02,
+      `scale at ${t}`
+    );
+    assert.ok(
+      Math.abs(basValueAt(bas, "obj_c", "x", t / 1000) - Number.parseFloat(String(expected.x))) < 0.5,
+      `x at ${t}`
+    );
+  }
+});
+
 test("baking does not drop samples of partially visible layers whose anchor is off screen", () => {
   const danmu = makeText("big", { x: "155%", anchorX: 1, fontSize: "40%" });
   const clip = makeResourceClip("c", "tt", "big", {
