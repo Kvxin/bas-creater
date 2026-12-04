@@ -77,15 +77,14 @@ const makeCameraClip = (
   ...extra
 });
 
-const makeTrack = (id: string, clips: TimelineClip[], visible = true): TimelineTrack => ({
-  id,
-  name: id,
-  type: "danmu",
-  visible,
-  muted: false,
-  locked: false,
-  clips
-});
+const makeTrack = (id: string, clips: TimelineClip[], visible = true): TimelineTrack => {
+  const base = { name: id, type: "danmu" as const, visible, muted: false, locked: false };
+  const cameras = clips.filter((clip) => clip.kind === "camera");
+  if (!cameras.length) return { id, ...base, clips };
+  // 摄像机片段只能放在子轨道：用同 ID 的子轨道承载，挂在一条空的父轨道下。
+  assert.equal(cameras.length, clips.length, "camera clips need a camera-only test track");
+  return { id: `${id}_host`, ...base, clips: [], subTracks: [{ id, kind: "camera", ...base, clips: cameras }] };
+};
 
 test("camera zero-pose identity: 3D clip at z=0 with default camera produces exact 2D result", () => {
   const danmu = makeText("t1", { x: "35%", y: "62%", scale: 1.4, rotateX: 15, rotateY: -20, rotateZ: 30 });
@@ -242,9 +241,12 @@ test("camera scopes, track stacking priority, group passthrough, and unprojectio
     targetClipIds: ["c_target"],
     camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 30 }
   });
-  const camBelow = makeCameraClip("cam_below", "t2", {
-    scope: "below",
+  const camTrack = makeCameraClip("cam_track", "t4_cam", {
+    scope: "track",
     camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 15 }
+  });
+  const camGlobal = makeCameraClip("cam_global", "t_cam_global", {
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 5 }
   });
   const groupClip: TimelineGroupClip = {
     kind: "group",
@@ -257,23 +259,31 @@ test("camera scopes, track stacking priority, group passthrough, and unprojectio
     tracks: [makeTrack("gt1", [groupChild])]
   };
 
+  const groupTrack = makeTrack("t4", [groupClip]);
+  groupTrack.subTracks = [{ ...makeTrack("t4_cam", []), kind: "camera", clips: [camTrack] }];
   const tracks = [
     makeTrack("t_cam_top", [camTop]),
     makeTrack("t1", [above]),
-    makeTrack("t2", [camBelow]),
     makeTrack("t3", [target]),
-    makeTrack("t4", [groupClip])
+    groupTrack,
+    makeTrack("t_cam_global", [camGlobal])
   ];
   const scene = buildCameraSceneContext(tracks);
 
-  assert.equal(resolveActiveCameraForClipAtTime(scene, "c_above", 1000).cameraClipId, null);
+  // 指定片段 > 父轨道 > 全局；父轨道摄像机不影响其他轨道
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "c_above", 1000).cameraClipId, "cam_global");
   assert.equal(resolveActiveCameraForClipAtTime(scene, "c_target", 1000).cameraClipId, "cam_top");
   assert.equal(resolveActiveCameraForClipAtTime(scene, "c_child", 1000).cameraClipId, null);
 
-  // 开启透传后，组内片段受 t4 下方作用域命中的 cam_below 驱动
+  // 开启透传后，组内片段受分组所在 t4 轨道的父轨道摄像机驱动
   groupClip.cameraPassthrough = true;
   const passthroughScene = buildCameraSceneContext(tracks);
-  assert.equal(resolveActiveCameraForClipAtTime(passthroughScene, "c_child", 1000).cameraClipId, "cam_below");
+  assert.equal(resolveActiveCameraForClipAtTime(passthroughScene, "c_child", 1000).cameraClipId, "cam_track");
+
+  // 隐藏摄像机子轨道或其父轨道后，摄像机不再生效
+  groupTrack.subTracks[0]!.visible = false;
+  assert.equal(resolveActiveCameraForClipAtTime(buildCameraSceneContext(tracks), "c_child", 1000).cameraClipId, "cam_global");
+  groupTrack.subTracks[0]!.visible = true;
 
   // 逆投影校验：将屏幕坐标改动反推回世界平面 Z=0
   const unprojected = unprojectScreenDanmuChanges({
@@ -306,6 +316,10 @@ test("timeline store camera workflows, group ungroup scope preservation, and v7 
   assert.equal(dedicatedCam.kind, "camera");
   assert.equal(dedicatedCam.scope, "targets");
   assert.deepEqual(dedicatedCam.targetClipIds, [clip.id]);
+  // 摄像机挂在片段所在轨道的子轨道里，不再新增平级轨道
+  assert.equal(timeline.tracks.length, 1);
+  assert.equal(findClipLocation(timeline.tracks, dedicatedCam.id)?.parentTrack?.id, "tr1");
+  assert.equal(timeline.tracks[0]!.subTracks?.[0]?.kind, "camera");
   assert.equal((findClipLocation(timeline.tracks, clip.id)?.clip as TimelineResourceClip).threeD, true);
 
   // 在摄像机片段上打关键帧并分割
@@ -324,7 +338,7 @@ test("timeline store camera workflows, group ungroup scope preservation, and v7 
   const groupCam = timeline.addCameraClip({ scope: "composition", duration: 3000 })!;
   timeline.leaveGroup();
   assert.equal(timeline.ungroupClip(grp.id), true);
-  const ungroupedCam = timeline.tracks.flatMap(t => t.clips).find(c => c.id === groupCam.id) as TimelineCameraClip;
+  const ungroupedCam = timeline.trackLanes.flatMap(t => t.clips).find(c => c.id === groupCam.id) as TimelineCameraClip;
   assert.equal(ungroupedCam.scope, "targets");
   assert.deepEqual(ungroupedCam.targetClipIds, [clip.id]);
 
@@ -515,7 +529,7 @@ test("splitting keeps depth and dedicated camera targets on the right half", () 
   assert.deepEqual(camera.targetClipIds, [clip.id, right.id]);
 });
 
-test("ungrouping keeps a below-scoped camera off the tracks above it and expands nested groups", () => {
+test("ungrouping narrows a group-wide camera to its clips and keeps parent-track cameras on their track", () => {
   setActivePinia(createPinia());
   const timeline = useTimelineStore();
   const above = makeResourceClip("above", "g_t0", "r");
@@ -530,7 +544,8 @@ test("ungrouping keeps a below-scoped camera off the tracks above it and expands
     duration: 4000,
     tracks: [makeTrack("n_t0", [nested])]
   };
-  const cam = makeCameraClip("cam", "g_t1", { scope: "below" });
+  const cam = makeCameraClip("cam", "g_t1");
+  const trackCam = makeCameraClip("track_cam", "g_t0_cam", { scope: "track" });
   const group: TimelineGroupClip = {
     kind: "group",
     id: "group",
@@ -538,14 +553,22 @@ test("ungrouping keeps a below-scoped camera off the tracks above it and expands
     name: "group",
     startTime: 0,
     duration: 4000,
-    tracks: [makeTrack("g_t0", [above]), makeTrack("g_t1", [cam]), makeTrack("g_t2", [below]), makeTrack("g_t3", [nestedGroup])]
+    tracks: [
+      { ...makeTrack("g_t0", [above]), subTracks: [{ ...makeTrack("g_t0_cam", []), kind: "camera", clips: [trackCam] }] },
+      makeTrack("g_t1", [cam]),
+      makeTrack("g_t2", [below]),
+      makeTrack("g_t3", [nestedGroup])
+    ]
   };
   timeline.loadTimeline([makeTrack("root", [group])]);
   timeline.setSelectedClips([group.id]);
   assert.equal(timeline.ungroupClip(group.id), true);
   const ungrouped = findClipLocation(timeline.tracks, cam.id)!.clip as TimelineCameraClip;
   assert.equal(ungrouped.scope, "targets");
-  assert.deepEqual(ungrouped.targetClipIds, ["below", "nested"]);
+  assert.deepEqual(ungrouped.targetClipIds, ["above", "below", "nested"]);
+  const ungroupedTrackCam = findClipLocation(timeline.tracks, trackCam.id)!;
+  assert.equal((ungroupedTrackCam.clip as TimelineCameraClip).scope, "track");
+  assert.equal(ungroupedTrackCam.parentTrack?.id, "g_t0");
 });
 
 test("parented clips follow their 3D parent's camera instead of baking their own", () => {
@@ -727,4 +750,95 @@ test("baking does not drop samples of partially visible layers whose anchor is o
     const expected = getEffectiveDanmuAtTime(danmu, clip, t, null, REF, scene).scale ?? 1;
     assert.ok(Math.abs(basValueAt(bas, "obj_c", "scale", t / 1000) - expected) < 0.02, `scale at ${t}`);
   }
+});
+
+test("camera sub-tracks: track menu creates a parent-scoped camera, moves/pastes stay in sub-tracks, deletion cascades", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const danmuStore = useDanmuStore();
+  const timeline = useTimelineStore();
+  const text = makeText("res_sub");
+  assets.upsertAsset({ id: text.id, type: "text", binId: null, danmu: text });
+  timeline.loadTimeline([makeTrack("a", []), makeTrack("b", [])]);
+  const clipA = timeline.addClip(danmuStore.danmus[0]!, "a", 0)!;
+
+  assert.equal(timeline.canAddCameraToTrack("a"), true);
+  const cam = timeline.addCameraClip({ trackId: "a", startTime: 0, duration: 1000 })!;
+  assert.equal(cam.scope, "track");
+  const subTrack = timeline.tracks[0]!.subTracks![0]!;
+  assert.equal(cam.trackId, subTrack.id);
+  assert.equal(timeline.canAddCameraToTrack(subTrack.id), false);
+  assert.deepEqual(
+    timeline.trackLanes.map((track) => track.id),
+    ["a", subTrack.id, "b"]
+  );
+
+  // 资源片段不能放进摄像机子轨道；摄像机片段移到普通轨道时改投该轨道的摄像机子轨道
+  assert.equal(timeline.moveClipToTrack(clipA.id, subTrack.id, { startTime: 0 }), false);
+  assert.equal(timeline.moveClipToTrack(cam.id, "b", { startTime: 0 }), true);
+  assert.equal(timeline.tracks[0]!.subTracks, undefined);
+  assert.equal(findClipLocation(timeline.tracks, cam.id)?.parentTrack?.id, "b");
+
+  timeline.copyClipToClipboard(findClipLocation(timeline.tracks, cam.id)!.clip);
+  const pasted = timeline.pasteClipFromClipboard("a", 2000)!;
+  assert.equal(pasted.kind, "camera");
+  assert.equal(findClipLocation(timeline.tracks, pasted.id)?.parentTrack?.id, "a");
+
+  timeline.toggleSubTracksCollapsed("a");
+  assert.equal(timeline.tracks[0]!.subTracksCollapsed, true);
+
+  timeline.removeTrack(timeline.tracks[0]!.subTracks![0]!.id);
+  assert.equal(timeline.tracks[0]!.subTracks, undefined);
+  assert.equal(findClipLocation(timeline.tracks, clipA.id)?.track.id, "a");
+
+  timeline.removeTrack("b");
+  assert.equal(findClipLocation(timeline.tracks, cam.id), null);
+  assert.equal(timeline.trackLanes.some((track) => track.kind === "camera"), false);
+});
+
+test("early v7 projects move root camera tracks under the nearest regular track and drop the below scope", () => {
+  const danmu = makeText("res_legacy_cam");
+  const camTrack = {
+    id: "cam_track",
+    name: "Camera",
+    type: "danmu",
+    visible: true,
+    locked: false,
+    clips: [{ ...makeCameraClip("cam_old", "cam_track"), scope: "below" }]
+  };
+  const mixed = {
+    ...makeTrack("mixed", [makeResourceClip("c_mixed", "mixed", danmu.id)]),
+    clips: [makeResourceClip("c_mixed", "mixed", danmu.id), makeCameraClip("cam_mixed", "mixed", { startTime: 5000 })]
+  };
+  const project = normalizeProjectData({
+    version: PROJECT_VERSION,
+    id: "proj_legacy_cam",
+    name: "Legacy camera",
+    createdAt: 1,
+    updatedAt: 1,
+    canvas: REF,
+    timeline: { duration: 9000 },
+    tracks: [camTrack, makeTrack("text", [makeResourceClip("c_text", "text", danmu.id)]), mixed],
+    assets: [{ id: danmu.id, type: "text", binId: null, danmu }],
+    bins: []
+  });
+  assert.deepEqual(
+    project.tracks.map((track) => track.id),
+    ["text", "mixed"]
+  );
+  const moved = project.tracks[0]!.subTracks![0]!;
+  assert.equal(moved.id, "cam_track");
+  assert.equal(moved.kind, "camera");
+  assert.equal((moved.clips[0] as TimelineCameraClip).scope, "composition");
+  const own = project.tracks[1]!.subTracks![0]!;
+  assert.deepEqual(own.clips.map((clip) => clip.id), ["cam_mixed"]);
+  assert.equal(own.clips[0]!.trackId, own.id);
+  assert.deepEqual(project.tracks[1]!.clips.map((clip) => clip.id), ["c_mixed"]);
+
+  // 新格式往返保持不变；摄像机片段不能放在普通轨道、子轨道不能放资源片段
+  const reloaded = normalizeProjectData(serializeProjectData(project));
+  assert.deepEqual(reloaded.tracks, project.tracks);
+  const invalid = JSON.parse(JSON.stringify(project));
+  invalid.tracks[0].subTracks[0].clips.push(makeResourceClip("c_bad", "cam_track", danmu.id));
+  assert.throws(() => normalizeProjectData(invalid));
 });

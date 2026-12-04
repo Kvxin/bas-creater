@@ -5,7 +5,8 @@ import { applyTrackType, cloneClip } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "./context";
 
 export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
-  const { tracks, activeGroupPath, selectedKeyframeId, findClipLocation, recalculateDuration, setSelectedClip } = ctx;
+  const { activeGroupPath, selectedKeyframeId, findClipLocation, recalculateDuration, setSelectedClip, resolveClipTargetTrack } =
+    ctx;
 
   // ============================================================
   // 剪贴板系统（Clipboard System）
@@ -48,13 +49,13 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
       return null;
     }
 
-    const track = tracks.value.find((t) => t.id === trackId);
+    const { clipData: source, trackType: sourceTrackType } = clipboardClip.value;
+    const track = resolveClipTargetTrack(source, trackId, Math.max(0, startTime));
     if (!track || track.locked) {
       console.warn(`[TimelineStore] 目标轨道不存在: ${trackId}`);
       return null;
     }
 
-    const { clipData: source, trackType: sourceTrackType } = clipboardClip.value;
     if (activeGroupPath.value.length && sourceTrackType === "audio") return null;
 
     // 检查轨道类型兼容性
@@ -66,7 +67,7 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     }
 
     // 深拷贝剪贴板数据
-    const newClip = cloneClip(source, trackId);
+    const newClip = cloneClip(source, track.id);
     newClip.startTime = Math.max(0, startTime);
 
     // 确保轨道类型匹配

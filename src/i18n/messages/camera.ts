@@ -20,12 +20,12 @@ const zhCN = {
   scope: {
     label: "作用范围",
     composition: "当前层级全局",
-    below: "下方轨道",
+    track: "仅父轨道",
     targets: "指定弹幕元素",
     targetsLabel: "目标弹幕片段",
     noTargets: "当前层级暂无可绑定的文本弹幕片段",
     badgeComposition: "全局",
-    badgeBelow: "下方",
+    badgeTrack: "父轨道",
     badgeTargets: "{n} 个目标"
   },
   params: {
@@ -86,12 +86,12 @@ const en: typeof zhCN = {
   scope: {
     label: "Scope",
     composition: "Current Composition",
-    below: "Tracks Below",
+    track: "Parent Track Only",
     targets: "Target Clips",
     targetsLabel: "Target Text Clips",
     noTargets: "No text clips available in this scope",
     badgeComposition: "Global",
-    badgeBelow: "Below",
+    badgeTrack: "Track",
     badgeTargets: "{n} targets"
   },
   params: {
@@ -152,12 +152,12 @@ const ja: typeof zhCN = {
   scope: {
     label: "適用範囲",
     composition: "現在のコンポジション全体",
-    below: "下位トラックのみ",
+    track: "親トラックのみ",
     targets: "指定クリップ",
     targetsLabel: "対象テキストクリップ",
     noTargets: "この階層にバインド可能なテキストクリップがありません",
     badgeComposition: "全体",
-    badgeBelow: "下位",
+    badgeTrack: "親",
     badgeTargets: "{n} 件"
   },
   params: {

@@ -113,7 +113,7 @@ const previewTransformItems = computed(() => {
     cameraRig?: boolean;
   }> = [];
 
-  const previewClips = timelineStore.tracks.flatMap(track =>
+  const previewClips = timelineStore.trackLanes.flatMap(track =>
     track.visible
       ? track.clips.filter((clip): clip is Extract<TimelineClip, { kind: "resource" }> => clip.kind === "resource")
       : []
@@ -178,7 +178,7 @@ const handleTransformSelection = (payload: {
 
 const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial<AnyDanmu> }>) => {
   for (const update of updates) {
-    const clip = timelineStore.tracks.flatMap(track => track.clips).find(item => item.id === update.clipId);
+    const clip = timelineStore.trackLanes.flatMap(track => track.clips).find(item => item.id === update.clipId);
     if (!clip || clip.kind !== "resource") continue;
     const resource = danmuStore.danmus.find(item => item.id === clip.resourceId);
     if (!resource) continue;

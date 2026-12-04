@@ -27,7 +27,8 @@ export interface TimelineKeyframe {
 }
 
 export type CameraModel = "one-node" | "two-node";
-export type CameraScopeMode = "composition" | "below" | "targets";
+/** track：仅父轨道；composition：当前层级全部轨道；targets：指定片段。 */
+export type CameraScopeMode = "track" | "composition" | "targets";
 
 export interface CameraTransformProperties {
   camX?: number;
@@ -136,6 +137,9 @@ export type TimelineClip = TimelineResourceClip | TimelineGroupClip | TimelineCa
 
 export type TimelineTrackType = "danmu" | "audio";
 
+/** 挂在普通轨道下的子轨道类型；目前只有摄像机。 */
+export type TimelineSubTrackKind = "camera";
+
 export interface TimelineTrack {
   id: string;
   name: string;
@@ -145,7 +149,18 @@ export interface TimelineTrack {
   muted?: boolean;
   locked: boolean;
   expanded?: boolean; // 是否展开显示动画详情
+  /** 仅子轨道设置，普通轨道为空。 */
+  kind?: TimelineSubTrackKind;
+  subTracks?: TimelineSubTrack[];
+  /** 子轨道是否折叠，默认展开。 */
+  subTracksCollapsed?: boolean;
 }
+
+export type TimelineSubTrack = TimelineTrack & {
+  kind: TimelineSubTrackKind;
+  subTracks?: undefined;
+  subTracksCollapsed?: undefined;
+};
 
 export type TimelineDisplayMode = "frames" | "milliseconds";
 

@@ -57,7 +57,7 @@ const referencedResourceIds = computed(() => {
 
 const allClipsById = computed(() => {
   const map = new Map<string, TimelineResourceClip>();
-  for (const track of timelineStore.tracks) {
+  for (const track of timelineStore.trackLanes) {
     for (const item of track.clips) {
       if (item.kind === "resource") map.set(item.id, item);
     }

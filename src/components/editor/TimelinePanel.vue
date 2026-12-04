@@ -55,6 +55,16 @@ const trackHeights = reactive(new Map<string, number>());
 
 const getTrackHeight = (trackId: string) => trackHeights.get(trackId) ?? DEFAULT_TRACK_HEIGHT;
 
+/** 子轨道 ID → 所属普通轨道。 */
+const laneParents = computed(
+  () => new Map(timelineStore.tracks.flatMap(track => (track.subTracks ?? []).map(sub => [sub.id, track] as const)))
+);
+/** 右侧行与左侧轨道头保持相同顺序：普通轨道后紧跟其未折叠的子轨道。 */
+const visibleLanes = computed(() =>
+  timelineStore.tracks.flatMap(track => [track, ...(track.subTracksCollapsed ? [] : (track.subTracks ?? []))])
+);
+const isLaneVisible = (track: TimelineTrack) => track.visible && laneParents.value.get(track.id)?.visible !== false;
+
 const resizeTrack = (trackId: string, height: number) => {
   if (height === DEFAULT_TRACK_HEIGHT) trackHeights.delete(trackId);
   else trackHeights.set(trackId, height);
@@ -104,7 +114,7 @@ const getTrackType = (track: TimelineTrack): TimelineTrackType | null => {
 };
 
 const getClipTimelineType = (clip: TimelineClip): TimelineTrackType => {
-  const sourceTrack = timelineStore.tracks.find(track => track.clips.some(trackClip => trackClip.id === clip.id));
+  const sourceTrack = timelineStore.trackLanes.find(track => track.clips.some(trackClip => trackClip.id === clip.id));
   if (sourceTrack?.type) return sourceTrack.type;
 
   return audioStore.audioResources.some(resource => resource.id === clip.resourceId) ? "audio" : "danmu";
@@ -176,7 +186,7 @@ const {
 });
 
 const beginGroupRename = (clip: TimelineClip) => {
-  if (clip.kind !== "group" || timelineStore.tracks.find(track => track.id === clip.trackId)?.locked) return;
+  if (clip.kind !== "group" || timelineStore.isTrackLocked(clip.trackId)) return;
   editingGroupName.value = clip.name ?? "";
   editingGroupId.value = clip.id;
   nextTick(() => {
@@ -216,7 +226,7 @@ const handleContextMenu = (e: MouseEvent, type: "track" | "clip" | "background",
   e.stopPropagation();
 
   if (type === "track") {
-    contextMenu.show(e, "track-header", { id: data });
+    contextMenu.show(e, laneParents.value.has(data) ? "subtrack-header" : "track-header", { id: data });
   } else if (type === "clip") {
     if (!timelineStore.selectedClipIds.includes(data.id)) timelineStore.setSelectedClip(data.id);
     // 音频片段使用独立的右键菜单（不包含"查看详情"等弹幕专属功能）
@@ -362,7 +372,7 @@ const getTrackEffectCount = (track: TimelineTrack) =>
   getTrackEffectClips(track).reduce((count, clip) => count + (clip.effects?.length ?? 0), 0);
 
 const trackEffectMenuTrack = computed(
-  () => timelineStore.tracks.find(track => track.id === effectTrackMenu.value?.trackId) ?? null
+  () => timelineStore.trackLanes.find(track => track.id === effectTrackMenu.value?.trackId) ?? null
 );
 
 const toggleTrackEffectMenu = (event: MouseEvent, track: TimelineTrack) => {
@@ -383,7 +393,7 @@ const startDragEffect = (e: MouseEvent, clip: TimelineClip, effect: EffectInstan
   if (
     clip.kind !== "resource" ||
     !isDynamicEffect(effect) ||
-    timelineStore.tracks.find(track => track.clips.some(item => item.id === clip.id))?.locked
+    timelineStore.trackLanes.find(track => track.clips.some(item => item.id === clip.id))?.locked
   ) {
     return;
   }
@@ -403,7 +413,7 @@ const startDragEffect = (e: MouseEvent, clip: TimelineClip, effect: EffectInstan
 
 const onDragEffect = (e: MouseEvent) => {
   if (!effectDragMode.value || !effectDragClipId.value || !effectDragId.value) return;
-  const clip = timelineStore.tracks.flatMap(track => track.clips).find(item => item.id === effectDragClipId.value);
+  const clip = timelineStore.trackLanes.flatMap(track => track.clips).find(item => item.id === effectDragClipId.value);
   if (!clip || clip.kind !== "resource") return;
   const deltaMs = ((e.clientX - effectDragStartX.value) / pixelsPerSecond.value) * 1000;
   const [initialStart, initialEnd] = effectDragInitialSpan.value;
@@ -520,8 +530,8 @@ const getClipName = (clip: TimelineClip) => {
 
 const getCameraScopeBadge = (clip: TimelineClip) => {
   if (clip.kind !== "camera") return "";
-  const scope = clip.scope ?? "composition";
-  if (scope === "below") return t("camera.scope.badgeBelow");
+  const scope = clip.scope ?? "track";
+  if (scope === "track") return t("camera.scope.badgeTrack");
   if (scope === "targets") return t("camera.scope.badgeTargets", { n: clip.targetClipIds?.length ?? 0 });
   return t("camera.scope.badgeComposition");
 };
@@ -694,7 +704,7 @@ function buildGainSamples(clip: TimelineClip): number[] {
   const volumeDb = getClipVolume(clip);
   const muted = isClipMuted(clip);
 
-  const track = timelineStore.tracks.find(t => t.clips.some(c => c.id === clip.id));
+  const track = timelineStore.trackLanes.find(t => t.clips.some(c => c.id === clip.id));
   const trackMuted = track?.muted === true;
 
   if (muted || trackMuted) {
@@ -720,7 +730,7 @@ function handleVolumeDiscard() {
 
 function handleVolumeSelect(clipId: string) {
   timelineStore.setSelectedClip(clipId);
-  const clip = timelineStore.tracks.flatMap(t => t.clips).find(c => c.id === clipId);
+  const clip = timelineStore.trackLanes.flatMap(t => t.clips).find(c => c.id === clipId);
   if (clip) {
     danmuStore.select(clip.kind === "resource" ? clip.resourceId : null);
   }
@@ -781,6 +791,7 @@ function handleVolumeSelect(clipId: string) {
         @toggle-visibility="timelineStore.toggleTrackVisibility"
         @toggle-mute="timelineStore.toggleTrackMute"
         @remove-track="timelineStore.removeTrack"
+        @toggle-sub-tracks="timelineStore.toggleSubTracksCollapsed"
         @add-track="timelineStore.addTrack"
         @track-contextmenu="(event, trackId) => handleContextMenu(event, 'track', trackId)"
         @resize-track="resizeTrack"
@@ -807,12 +818,13 @@ function handleVolumeSelect(clipId: string) {
           ></div>
 
           <!-- 轨道列表 -->
-          <template v-for="track in timelineStore.tracks" :key="track.id">
+          <template v-for="track in visibleLanes" :key="track.id">
             <!-- Main Track Row -->
             <div
               class="relative transition-colors border-b border-divider"
               :class="{
-                'opacity-45 saturate-50': !track.visible,
+                'opacity-45 saturate-50': !isLaneVisible(track),
+                'bg-muted/15': laneParents.has(track.id),
                 'bg-primary/10 ring-1 ring-inset ring-primary/35':
                   isDragTargetTrack(track) && canDropDraggedClipOnTrack(track),
                 'bg-destructive/10 ring-1 ring-inset ring-destructive/30': isInvalidDragTargetTrack(track)

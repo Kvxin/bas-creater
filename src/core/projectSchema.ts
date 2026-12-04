@@ -2,7 +2,7 @@ import type { BasProjectData } from "@/types/storage";
 import { CAMERA_TRANSFORM_KEYS } from "@/core/camera";
 import { MAX_CLIP_EFFECTS, validateInstance } from "@/core/effects";
 import { AppError } from "@/core/errors";
-import type { TimelineClip, TimelineDisplayMode, TimelineMarker, TimelineTrack } from "@/types/timeline";
+import type { TimelineCameraClip, TimelineClip, TimelineDisplayMode, TimelineMarker, TimelineTrack } from "@/types/timeline";
 import { updateGroupDurations } from "@/core/timelineGroups";
 import { convertLegacyAnimations } from "@/core/legacyAnimations";
 import { normalizeCoordinates } from "@/core/coordinates";
@@ -39,6 +39,45 @@ const isSignedTime = (value: unknown): value is number =>
  * @returns 已校验并迁移到当前版本的工程数据
  * @throws 当工程结构、资源引用或 ID 不合法时抛出错误
  */
+/**
+ * 早期 v7 工程把摄像机片段放在普通轨道里，加载时移入摄像机子轨道：
+ * 混合轨道挂在自身下；纯摄像机轨道挂到下方最近的普通轨道（没有则上方），
+ * 已删除的“下方轨道”作用范围和未设置的作用范围按原默认值转为全局。
+ */
+const moveCameraClipsToSubTracks = (tracks: TimelineTrack[]) => {
+  if (!Array.isArray(tracks)) return;
+  const isRecordTrack = (track: unknown): track is TimelineTrack => isRecord(track) && Array.isArray(track.clips);
+  for (const track of tracks) {
+    if (!isRecordTrack(track)) return;
+    for (const clip of track.clips) {
+      if (isRecord(clip) && clip.kind === "group") moveCameraClipsToSubTracks(clip.tracks);
+    }
+  }
+  const cameraOnly = (track: TimelineTrack) =>
+    track.kind === undefined && track.clips.length > 0 && track.clips.every((clip) => isRecord(clip) && clip.kind === "camera");
+  const legacy = tracks.filter((track) => track.kind === undefined && track.clips.some((clip) => isRecord(clip) && clip.kind === "camera"));
+  for (const track of legacy) {
+    const index = tracks.indexOf(track);
+    const host = !cameraOnly(track)
+      ? track
+      : (tracks.slice(index + 1).find((item) => !cameraOnly(item) && item.type !== "audio") ??
+        [...tracks.slice(0, index)].reverse().find((item) => !cameraOnly(item) && item.type !== "audio") ??
+        track);
+    const cameras = track.clips.filter((clip): clip is TimelineCameraClip => isRecord(clip) && clip.kind === "camera");
+    track.clips = track.clips.filter((clip) => !cameras.includes(clip as TimelineCameraClip));
+    const subTrackId = host === track ? `${track.id}_camera` : track.id;
+    for (const clip of cameras) {
+      clip.trackId = subTrackId;
+      if (clip.scope === undefined || (clip.scope as string) === "below") clip.scope = "composition";
+    }
+    host.subTracks = [
+      ...(host.subTracks ?? []),
+      { id: subTrackId, kind: "camera", name: track.name, clips: cameras, visible: track.visible, locked: track.locked }
+    ];
+    if (host !== track) tracks.splice(tracks.indexOf(track), 1);
+  }
+};
+
 const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasProjectData => {
   if (!isRecord(input) || !Array.isArray(input.tracks)) throw new Error("Invalid project structure");
   const version = input.version == null ? 1 : typeof input.version === "number" ? input.version : NaN;
@@ -214,7 +253,7 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
    * @returns 无返回值；发现非法结构时直接抛出错误
    * @throws 当轨道、片段、资源引用或分组层级不合法时抛出错误
    */
-  const validateTracks = (tracks: TimelineTrack[], insideGroup: boolean) => {
+  const validateTracks = (tracks: TimelineTrack[], insideGroup: boolean, subTrackOf?: TimelineTrack) => {
     if (!Array.isArray(tracks)) throw new Error("Invalid group tracks");
     for (const track of tracks) {
       if (
@@ -223,12 +262,21 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
         typeof track.name !== "string" ||
         typeof track.visible !== "boolean" ||
         typeof track.locked !== "boolean" ||
-        (track.type !== undefined && track.type !== "audio" && track.type !== "danmu")
+        (track.type !== undefined && track.type !== "audio" && track.type !== "danmu") ||
+        (subTrackOf ? track.kind !== "camera" || track.subTracks !== undefined : track.kind !== undefined) ||
+        (track.subTracksCollapsed !== undefined && (subTrackOf || typeof track.subTracksCollapsed !== "boolean"))
       ) {
         throw new Error("Invalid timeline track");
       }
       registerId(track.id, nodeIds);
+      if (track.subTracks !== undefined) {
+        if (!Array.isArray(track.subTracks) || track.type === "audio") throw new Error("Invalid timeline sub-tracks");
+        validateTracks(track.subTracks, insideGroup, track);
+      }
       for (const clip of track.clips) {
+        if ((clip.kind === "camera") !== (subTrackOf !== undefined)) {
+          throw new Error("Camera clips must be placed in camera sub-tracks");
+        }
         if (
           !isRecord(clip) ||
           clip.trackId !== track.id ||
@@ -291,7 +339,7 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
           if (clip.cameraModel !== undefined && !["one-node", "two-node"].includes(String(clip.cameraModel))) {
             throw new Error("Invalid camera model");
           }
-          if (clip.scope !== undefined && !["composition", "below", "targets"].includes(String(clip.scope))) {
+          if (clip.scope !== undefined && !["track", "composition", "targets"].includes(String(clip.scope))) {
             throw new Error("Invalid camera scope");
           }
           if (clip.targetClipIds !== undefined) {
@@ -412,6 +460,7 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
       if (insideGroup && track.type === "audio") throw new Error("Audio tracks are not supported in groups");
     }
   };
+  if (version === PROJECT_VERSION) moveCameraClipsToSubTracks(data.tracks);
   validateTracks(data.tracks, false);
   for (const clip of clipsById.values()) {
     if (hasLegacyLists && clip.overrides?.parentId) {

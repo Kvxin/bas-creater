@@ -117,12 +117,14 @@ var t = (100 * this.xProportion) / 2 / Math.tan((Math.PI / 180) * 27.5);
 
 ```mermaid
 flowchart LR
-    Create["创建入口（无左侧栏）<br/>1. 时间轴工具栏「新建摄像机」<br/>2. 轨道右键「新建全局摄像机」<br/>3. 弹幕片段右键「新建专属摄像机」"] --> Clip["时间轴摄像机片段<br/>TimelineCameraClip"]
+    Create["创建入口（无左侧栏）<br/>1. 时间轴工具栏「新建摄像机」<br/>2. 轨道头右键「添加摄像机子轨道」<br/>3. 弹幕片段右键「添加专属摄像机」"] --> Clip["普通轨道的摄像机子轨道<br/>TimelineCameraClip"]
     Clip --> Scope{"作用范围 (Scope)"}
     Scope -->|"1. 当前合成/全局 (composition)"| Global["作用于当前层级（根时间轴或当前 Group 内）<br/>所有开启 3D 开关的 Text 弹幕"]
     Scope -->|"2. 指定元素 (targets)"| Single["仅直接作用于绑定的 1 个或多个弹幕片段<br/>（满足单元素独立镜头需求）"]
-    Scope -->|"3. 下方轨道 (below)"| Below["仅作用于摄像机所在轨道下方的弹幕轨道<br/>（类 AE 调整图层直觉）"]
+    Scope -->|"3. 父轨道 (track，默认)"| Parent["仅作用于摄像机子轨道所属的普通轨道"]
 ```
+
+> **实现说明（PR #20）**：摄像机片段不再占用与普通轨道平级的轨道，而是放在普通轨道的通用子轨道模块 `subTracks`（`kind: "camera"`）中，时间轴左侧以可折叠的横向树形展示。父轨道的显示、锁定和删除同时作用于子轨道。作用范围为 `track`（默认，仅父轨道）、`composition`（当前层级全部轨道）和 `targets`（指定片段），优先级为指定片段 > 父轨道 > 全局；原设计中的 `below` 已移除。早期 v7 工程中的根层级摄像机轨道在加载时移入下方最近普通轨道的子轨道，`below` 转为 `composition`。
 
 #### 1. 零左侧栏侵入的创建入口
 - **全局创建**：在时间轴顶部工具栏（[TimelineToolbar.vue](file:///workspace/bas-creater/src/components/editor/timeline/TimelineToolbar.vue)）编组按钮旁增加一个 **摄像机图标按钮（New Camera）**，并在轨道空白右键菜单（[menus.ts](file:///workspace/bas-creater/src/config/menus.ts) 的 `timeline-bg`）增加「新建摄像机」。点击后在当前编辑层级（根时间轴或当前打开的编组 `Group`）最上方轨道插入一个 `TimelineCameraClip`（默认作用域为 `composition` 全局）。
@@ -139,7 +141,7 @@ flowchart LR
 #### 3. 摄像机片段自身属性设计
 选中时间轴上的 `TimelineCameraClip` 时，右侧属性面板（[PropertiesPanel.vue](file:///workspace/bas-creater/src/components/editor/PropertiesPanel.vue)）自动切换为 **摄像机专属面板**，支持基础值与关键帧动画（复用现有的时间轴关键帧拖拽、吸附与插值交互！）：
 - **相机类型（`cameraModel`）**：`one-node`（单节点自由相机，默认） | `two-node`（双节点目标锁定相机）。
-- **作用范围（`scope`）**：`composition`（当前全局/编组内全部 3D 弹幕） | `below`（仅下方轨道 3D 弹幕） | `targets`（通过下拉/多选框指定一个或多个目标 `clipId`，交互与现有的父级选择器 `parentCandidates` 保持一致）。
+- **作用范围（`scope`）**：`track`（仅父轨道 3D 弹幕，默认） | `composition`（当前全局/编组内全部 3D 弹幕） | `targets`（通过下拉/多选框指定一个或多个目标 `clipId`，交互与现有的父级选择器 `parentCandidates` 保持一致）。
 - **空间变换（可打关键帧）**：
   - 相机位置偏移 `camX`、`camY`、`camZ`（以零偏移 `(0%, 0%, 0)` 为默认静止态，直观易调；或提供「重置机位」按钮）；
   - 目标点 `poiX`、`poiY`、`poiZ`（仅 `two-node` 模式显示，默认指向画布中心 `(50%, 50%, 0)`）；
@@ -229,11 +231,11 @@ flowchart TD
 
 1. **类型定义层（`src/types/`）**
    - [timeline.ts](file:///workspace/bas-creater/src/types/timeline.ts)：
-     - 新增 `CameraScopeMode = "composition" | "below" | "targets"` 与 `CameraModel = "one-node" | "two-node"`；
+     - 新增 `CameraScopeMode = "track" | "composition" | "targets"` 与 `CameraModel = "one-node" | "two-node"`；
      - 新增 `TimelineCameraKeyframe` / `TimelineCameraClip`（`kind: "camera"`），并加入联合类型 `TimelineClip = TimelineResourceClip | TimelineGroupClip | TimelineCameraClip`；
      - 在 `TimelineResourceClip` 中新增可选字段 `threeD?: boolean`、`z?: number`，在 `TimelineKeyframeProperties` 中新增可选字段 `z?: number`。
 2. **领域核心层（`src/core/`，纯函数无副作用）**
-   - **新增 `src/core/camera.ts`**：实现活动摄像机查找（支持 `composition` / `below` / `targets` 过滤与编组嵌套隔离）、相机关键帧插值、3D 视图与透视投影矩阵、`bas.js` `XYZ` 欧拉角反解与连续展开、近裁剪面消隐、以及 RDP 自适应曲线采样器。
+   - **新增 `src/core/camera.ts`**：实现活动摄像机查找（支持 `track` / `composition` / `targets` 过滤与编组嵌套隔离）、相机关键帧插值、3D 视图与透视投影矩阵、`bas.js` `XYZ` 欧拉角反解与连续展开、近裁剪面消隐、以及 RDP 自适应曲线采样器。
    - **[keyframes.ts](file:///workspace/bas-creater/src/core/keyframes.ts)**：在预览求值入口支持传入当前时间点的活动相机状态，供预览区变换控件与胶片缩略图（Filmstrip）读取投影后姿态。
    - **[compiler.ts](file:///workspace/bas-creater/src/core/compiler.ts)**：在 `compileTimelineToBas` 中跳过 `TimelineCameraClip` 自身的 `def` 输出，改为提取当前作用域摄像机上下文，在编译受控的 `threeD` 文本弹幕时调用 `camera.ts` 生成合成后的唯一 `transform` + `alpha` 关键帧链。
    - **[projectSchema.ts](file:///workspace/bas-creater/src/core/projectSchema.ts)**：升级 `PROJECT_VERSION`（如 `6 → 7`），旧版本工程（`v1~v6`）无缝兼容升级（无相机片段、`threeD` 缺省关闭），同时增加对 `TimelineCameraClip` 及其 `targetClipIds` 引用的合法性校验。

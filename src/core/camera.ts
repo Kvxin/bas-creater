@@ -275,6 +275,8 @@ export interface CameraEntry {
   clip: TimelineCameraClip;
   scopeKey: string;
   trackIndex: number;
+  /** 摄像机子轨道所属的普通轨道。 */
+  parentTrackId: string;
   absStartMs: number;
   absEndMs: number;
   model: CameraModel;
@@ -285,6 +287,7 @@ export interface CameraEntry {
 export interface ClipScopeAnchor {
   scopeKey: string;
   trackIndex: number;
+  trackId: string;
 }
 
 export interface CameraSceneContext {
@@ -294,6 +297,8 @@ export interface CameraSceneContext {
 }
 
 const ROOT_SCOPE_KEY = "__root__";
+
+const CAMERA_SCOPE_PRIORITY: Record<CameraScopeMode, number> = { targets: 0, track: 1, composition: 2 };
 
 export const buildCameraSceneContext = (
   tracks: TimelineTrack[],
@@ -321,23 +326,30 @@ export const buildCameraSceneContext = (
     for (let trackIndex = 0; trackIndex < scopeTracks.length; trackIndex += 1) {
       const track = scopeTracks[trackIndex]!;
       if (!track.visible) continue;
-      const currentChain: ClipScopeAnchor[] = [{ scopeKey, trackIndex }, ...ancestorAnchors];
+      const currentChain: ClipScopeAnchor[] = [{ scopeKey, trackIndex, trackId: track.id }, ...ancestorAnchors];
 
-      for (const clip of track.clips) {
-        const absStartMs = offsetMs + clip.startTime;
-        const absEndMs = absStartMs + clip.duration;
-        if (clip.kind === "camera") {
+      for (const subTrack of track.subTracks ?? []) {
+        if (subTrack.kind !== "camera" || !subTrack.visible) continue;
+        for (const clip of subTrack.clips) {
+          if (clip.kind !== "camera") continue;
+          const absStartMs = offsetMs + clip.startTime;
           scopeCameras.push({
             clip,
             scopeKey,
             trackIndex,
+            parentTrackId: track.id,
             absStartMs,
-            absEndMs,
+            absEndMs: absStartMs + clip.duration,
             model: clip.cameraModel ?? "one-node",
-            scope: clip.scope ?? "composition",
+            scope: clip.scope ?? "track",
             targetClipIds: clip.scope === "targets" ? new Set(clip.targetClipIds ?? []) : null
           });
-        } else if (clip.kind === "group") {
+        }
+      }
+
+      for (const clip of track.clips) {
+        const absStartMs = offsetMs + clip.startTime;
+        if (clip.kind === "group") {
           const passthroughChain = clip.cameraPassthrough === false ? [] : currentChain;
           visitScope(clip.tracks, clip.id, absStartMs, passthroughChain);
         } else {
@@ -347,8 +359,13 @@ export const buildCameraSceneContext = (
     }
 
     if (scopeCameras.length > 0) {
-      // 按自顶向下轨道顺序、同轨按起始时间排序，确保“最上方可见摄像机优先”。
-      scopeCameras.sort((a, b) => a.trackIndex - b.trackIndex || a.absStartMs - b.absStartMs);
+      // 作用范围越具体越优先（指定片段 > 父轨道 > 全局），同级再按自顶向下轨道顺序与起始时间排序。
+      scopeCameras.sort(
+        (a, b) =>
+          CAMERA_SCOPE_PRIORITY[a.scope] - CAMERA_SCOPE_PRIORITY[b.scope] ||
+          a.trackIndex - b.trackIndex ||
+          a.absStartMs - b.absStartMs
+      );
       camerasByScope.set(scopeKey, scopeCameras);
     }
   };
@@ -374,7 +391,7 @@ const isCameraActiveAtTime = (entry: CameraEntry, timeMs: number, inclusiveEnd: 
 
 const cameraMatchesClip = (entry: CameraEntry, targetClipId: string, anchor: ClipScopeAnchor): boolean => {
   if (entry.scope === "composition") return true;
-  if (entry.scope === "below") return anchor.trackIndex > entry.trackIndex;
+  if (entry.scope === "track") return anchor.trackId === entry.parentTrackId;
   return Boolean(entry.targetClipIds?.has(targetClipId));
 };
 

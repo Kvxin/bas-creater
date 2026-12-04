@@ -6,7 +6,13 @@ import { sliceEffects } from "@/core/effects";
 import { normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
 import { createTimelineId } from "@/core/timelineGroups";
 
-export type TimelineClipLocation = { track: TimelineTrack; clip: TimelineClip; clipIndex: number };
+export type TimelineClipLocation = {
+  track: TimelineTrack;
+  clip: TimelineClip;
+  clipIndex: number;
+  /** 片段位于子轨道时为其所属的普通轨道。 */
+  parentTrack?: TimelineTrack;
+};
 
 export const getResourceTrackType = (resource: AnyDanmu | AudioResource): TimelineTrackType => {
   return resource.type === "audio-file" ? "audio" : "danmu";
@@ -30,22 +36,33 @@ export const clearTrackTypeIfEmpty = (track: TimelineTrack) => {
 };
 
 export const findClipLocation = (tracks: TimelineTrack[], clipId: string): TimelineClipLocation | null => {
-  for (const track of tracks) {
-    const clipIndex = track.clips.findIndex((clip) => clip.id === clipId);
-    if (clipIndex !== -1) {
+  for (const parent of tracks) {
+    for (const track of [parent, ...(parent.subTracks ?? [])]) {
+      const clipIndex = track.clips.findIndex((clip) => clip.id === clipId);
       const clip = track.clips[clipIndex];
-      if (!clip) continue;
-
-      return {
-        track,
-        clip,
-        clipIndex,
-      };
+      if (clip) return { track, clip, clipIndex, ...(track === parent ? {} : { parentTrack: parent }) };
     }
   }
 
   return null;
 };
+
+/** 在当前层级查找普通轨道或子轨道，子轨道同时返回其父轨道。 */
+export const findTrackLocation = (
+  tracks: TimelineTrack[],
+  trackId: string
+): { track: TimelineTrack; parentTrack?: TimelineTrack } | null => {
+  for (const parent of tracks) {
+    if (parent.id === trackId) return { track: parent };
+    const sub = parent.subTracks?.find((track) => track.id === trackId);
+    if (sub) return { track: sub, parentTrack: parent };
+  }
+  return null;
+};
+
+/** 摄像机片段只能放在摄像机子轨道，其他片段只能放在普通轨道。 */
+export const canTrackHoldClip = (track: TimelineTrack, clip: TimelineClip) =>
+  track.kind === "camera" ? clip.kind === "camera" : clip.kind !== "camera";
 
 export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineClip>) => {
   if (clip.kind === "group") {
@@ -132,7 +149,7 @@ export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =
     clipIdMap.set(originalId, clip.id);
     clip.trackId = ownerTrackId;
     if (clip.kind === "group") {
-      for (const track of clip.tracks) {
+      for (const track of clip.tracks.flatMap((item) => [item, ...(item.subTracks ?? [])])) {
         track.id = createTimelineId("track");
         for (const child of track.clips) regenerate(child, track.id);
       }
@@ -146,7 +163,9 @@ export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =
   regenerate(cloned, trackId);
   const remapReferences = (clip: TimelineClip) => {
     if (clip.kind === "group") {
-      for (const track of clip.tracks) for (const child of track.clips) remapReferences(child);
+      for (const track of clip.tracks.flatMap((item) => [item, ...(item.subTracks ?? [])])) {
+        for (const child of track.clips) remapReferences(child);
+      }
     } else if (clip.kind === "camera") {
       if (clip.targetClipIds?.length) {
         clip.targetClipIds = clip.targetClipIds.map((id) => clipIdMap.get(id) ?? id);

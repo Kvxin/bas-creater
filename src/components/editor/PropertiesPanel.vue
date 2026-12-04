@@ -45,7 +45,7 @@ const audioStore = useAudioStore();
 
 const selectedClip = computed(() => {
   if (!timelineStore.selectedClipId) return null;
-  for (const track of timelineStore.tracks) {
+  for (const track of timelineStore.trackLanes) {
     const clip = track.clips.find(c => c.id === timelineStore.selectedClipId);
     if (clip) return clip;
   }
@@ -98,7 +98,7 @@ const resolvedSelected = computed(() => effectiveSelection.value.value);
 const selectedAudioClip = computed(() => {
   if (timelineStore.selectedClipIds.length > 1) return null;
   if (!timelineStore.selectedClipId) return null;
-  for (const track of timelineStore.tracks) {
+  for (const track of timelineStore.trackLanes) {
     const clip = track.clips.find(c => c.id === timelineStore.selectedClipId);
     if (clip && audioStore.audioResources.some(r => r.id === clip.resourceId)) {
       return clip;
@@ -137,7 +137,7 @@ const selectedCameraClip = computed(() =>
   timelineStore.selectedClipIds.length <= 1 && selectedClip.value?.kind === "camera" ? selectedClip.value : null
 );
 const cameraTargetCandidates = computed(() =>
-  timelineStore.tracks
+  timelineStore.trackLanes
     .flatMap(track => track.clips)
     .filter((clip): clip is Extract<typeof clip, { kind: "resource" }> => {
       if (clip.kind !== "resource" || clip.parentClipId) return false;
@@ -205,7 +205,7 @@ const updateParentClip = (parentClipId: string | undefined) => {
 };
 
 const isSelectedTrackLocked = computed(() =>
-  timelineStore.tracks.some(track => track.id === selectedClip.value?.trackId && track.locked)
+  timelineStore.isTrackLocked(selectedClip.value?.trackId)
 );
 
 const updateGroupStart = (value: string | number) => {

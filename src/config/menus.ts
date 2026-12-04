@@ -82,10 +82,27 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
     // 该区域当前不显示分组标签 (如需启用请添加 labelKey 并在 src/i18n/messages/menus.ts 中补键)
     items: [
       { id: "importBas", labelKey: "menus.trackImportBas", action: "track.importBas" },
+      {
+        id: "addCameraSubTrack",
+        labelKey: "menus.addCameraSubTrack",
+        action: "camera.addToTrack",
+        disabled: (data) => !useTimelineStore().canAddCameraToTrack(data?.id)
+      },
       { id: "sep0", separator: true, labelKey: "" },
       {
         id: "del",
         labelKey: "menus.trackDelete",
+        action: "track.delete",
+        class: "text-destructive",
+      },
+    ],
+  },
+  // 普通轨道下的子轨道（如摄像机子轨道）
+  "subtrack-header": {
+    items: [
+      {
+        id: "del",
+        labelKey: "menus.subTrackDelete",
         action: "track.delete",
         class: "text-destructive",
       },
@@ -124,7 +141,6 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "timeline-camera-clip": {
     labelKey: "menus.cameraClipActions",
     items: [
-      { id: "group", labelKey: "groups.create", action: "group.create", disabled: () => !useTimelineStore().canCreateGroup() },
       {
         id: "split",
         labelKey: "menus.splitElement",
@@ -201,7 +217,12 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   "group.create": () => useTimelineStore().createGroup(),
   "group.enter": (clip) => useTimelineStore().enterGroup(clip.id),
   "group.ungroup": (clip) => useTimelineStore().ungroupClip(clip.id),
-  "camera.add": () => useTimelineStore().addCameraClip(),
+  "camera.add": (data) =>
+    useTimelineStore().addCameraClip({
+      ...(typeof data?.trackId === "string" ? { trackId: data.trackId } : {}),
+      ...(typeof data?.time === "number" ? { startTime: data.time } : {})
+    }),
+  "camera.addToTrack": (data) => useTimelineStore().addCameraClip({ trackId: data.id }),
   "camera.addForClip": (clip) => useTimelineStore().addCameraForClip(clip?.id ?? null),
   // 轨道命令
   "track.delete": (data) => {

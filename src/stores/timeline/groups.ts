@@ -131,7 +131,6 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
     const location = findClipLocation(id);
     return location && !location.track.locked && location.track.type !== "audio" &&
       (location.clip.kind === "group" ||
-        location.clip.kind === "camera" ||
         useDanmuStore().danmus.some((resource) => resource.id === location.clip.resourceId));
   });
 
@@ -202,18 +201,19 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
               ? [child.id]
               : []
         );
-    group.tracks.forEach((childTrack, trackIndex) => {
-      for (const child of childTrack.clips) {
-        // 解除编组时，将组内全局/下方作用域相机收敛为其原本作用的片段，保证解组前后画面不变。
-        if (child.kind !== "camera" || (child.scope ?? "composition") === "targets") continue;
-        const scopeTracks = child.scope === "below" ? group.tracks.slice(trackIndex + 1) : group.tracks;
+    for (const subTrack of group.tracks.flatMap((childTrack) => childTrack.subTracks ?? [])) {
+      for (const child of subTrack.clips) {
+        // 父轨道会原样移出分组，“父轨道”作用范围仍然成立；全局摄像机收敛为组内片段，保证解组前后画面不变。
+        if (child.kind !== "camera" || child.scope !== "composition") continue;
         child.scope = "targets";
-        child.targetClipIds = collectResourceIds(scopeTracks);
+        child.targetClipIds = collectResourceIds(group.tracks);
       }
-    });
+    }
     for (const childTrack of group.tracks) {
       childTrack.visible = track.visible && childTrack.visible;
-      for (const child of childTrack.clips) child.startTime += group.startTime;
+      for (const lane of [childTrack, ...(childTrack.subTracks ?? [])]) {
+        for (const child of lane.clips) child.startTime += group.startTime;
+      }
     }
     const childIds = group.tracks.flatMap((childTrack) => childTrack.clips.map((clip) => clip.id));
     tracks.value.splice(insertIndex, track.clips.length ? 0 : 1, ...group.tracks);

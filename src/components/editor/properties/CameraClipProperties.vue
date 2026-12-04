@@ -62,7 +62,7 @@ watch(
 
 const activeKeyframeId = computed(() => props.selectedKeyframeId ?? CAMERA_BASE_KEYFRAME_ID);
 const cameraModel = computed<CameraModel>(() => props.clip.cameraModel ?? "one-node");
-const cameraScope = computed<CameraScopeMode>(() => props.clip.scope ?? "composition");
+const cameraScope = computed<CameraScopeMode>(() => props.clip.scope ?? "track");
 const normalizedKeyframes = computed(() => normalizeCameraKeyframes(props.clip.keyframes));
 
 const currentClipLocalTime = computed(() =>
@@ -294,8 +294,8 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             data-ui="camera-scope-select"
             @change="updateCameraScope(($event.target as HTMLSelectElement).value as CameraScopeMode)"
           >
+            <option value="track">{{ t("camera.scope.track") }}</option>
             <option value="composition">{{ t("camera.scope.composition") }}</option>
-            <option value="below">{{ t("camera.scope.below") }}</option>
             <option value="targets">{{ t("camera.scope.targets") }}</option>
           </select>
 
