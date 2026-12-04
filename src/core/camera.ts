@@ -899,7 +899,7 @@ interface BakedSamplePoint {
   rotateY: number;
   rotateZ: number;
   visibility: number;
-  /** 该时刻有效字号/内容下的保守绘制半径，见 estimateLayerExtentPct。 */
+  /** 保守绘制半径（画面宽度百分比），见 estimateLayerExtentPct。 */
   extentPct: number;
   instantProps?: Pick<TimelineKeyframeProperties, "content" | "text" | "fontSize">;
   color?: number | string;
@@ -1038,6 +1038,31 @@ export const bakeClipWithCamera = (params: {
     ? params.reference
     : DEFAULT_COORDINATE_REFERENCE;
   const resolvedBase = resolveDanmuDefaults(resource);
+  // BAS 运行时会忽略空文案等关键帧值、沿用之前的显示，因此按整个片段出现过的字号与非空文案取最大绘制范围。
+  const fontSizes = [
+    ...new Set([resolvedBase.type === "path" ? undefined : resolvedBase.fontSize, ...(clip.keyframes ?? []).map(kf => kf.properties.fontSize)])
+  ].filter(value => value !== undefined);
+  const labels = [
+    ...new Set([
+      resolvedBase.type === "text" ? resolvedBase.content : resolvedBase.type === "button" ? resolvedBase.text : undefined,
+      ...(clip.keyframes ?? []).map(kf => (resolvedBase.type === "button" ? kf.properties.text : kf.properties.content))
+    ])
+  ].filter((value): value is string => !!value);
+  const layerExtentPct =
+    resolvedBase.type === "path"
+      ? estimateLayerExtentPct(resolvedBase, ref)
+      : Math.max(
+          ...(fontSizes.length ? fontSizes : [resolvedBase.fontSize]).flatMap(fontSize =>
+            (labels.length ? labels : [""]).map(label =>
+              estimateLayerExtentPct(
+                resolvedBase.type === "text"
+                  ? { ...resolvedBase, fontSize, content: label }
+                  : { ...resolvedBase, fontSize, text: label },
+                ref
+              )
+            )
+          )
+        );
   const includeRotation = params.includeRotation ?? resource.type === "text";
   const relevantCameras = collectRelevantCamerasForClip(scene, clip.id);
 
@@ -1120,15 +1145,7 @@ export const bakeClipWithCamera = (params: {
       rotateY: projected.rotateY,
       rotateZ: projected.rotateZ,
       visibility: projected.visibility,
-      extentPct: estimateLayerExtentPct(
-        {
-          ...resolvedBase,
-          ...(localProps.fontSize !== undefined ? { fontSize: localProps.fontSize } : {}),
-          ...(resolvedBase.type === "text" && localProps.content !== undefined ? { content: localProps.content } : {}),
-          ...(resolvedBase.type === "button" && localProps.text !== undefined ? { text: localProps.text } : {})
-        } as AnyDanmu,
-        ref
-      ),
+      extentPct: layerExtentPct,
       ...(Object.keys(instantProps).length ? { instantProps } : {}),
       // 采样点逐个携带原始透明度/颜色，保证宿主渐变在 BAS 单条链里仍按原时刻开始。
       ...(localProps.color !== undefined ? { color: localProps.color } : {}),
