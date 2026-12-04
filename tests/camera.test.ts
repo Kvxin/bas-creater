@@ -625,6 +625,33 @@ test("splitting before a later base keyframe keeps its depth and moves the split
   });
 });
 
+test("off-screen sample skipping uses the font size animated at each sample time", () => {
+  const ref = { width: 1000, height: 562 };
+  const danmu = makeText("han", { content: "漢", x: "110%", anchorX: 1, fontSize: 20 });
+  const clip = makeResourceClip("c", "tt", "han", {
+    threeD: true,
+    z: 0,
+    keyframes: [
+      { id: "k1", timeMs: 1000, properties: { fontSize: 300, z: -12 }, interpolation: "linear" },
+      { id: "k2", timeMs: 4000, properties: { z: -48 }, interpolation: "linear" }
+    ]
+  });
+  const tracks = [makeTrack("tc", [makeCameraClip("cam", "tc")]), makeTrack("tt", [clip])];
+  const bas = compileTimelineToBas(tracks, [danmu], { reference: ref });
+  const scene = buildCameraSceneContext(tracks);
+  for (const t of [1500, 2500, 3500]) {
+    const expected = getEffectiveDanmuAtTime(danmu, clip, t, null, ref, scene);
+    assert.ok(
+      Math.abs(basValueAt(bas, "obj_c", "scale", t / 1000) - (expected.scale ?? 1)) < 0.02,
+      `scale at ${t}`
+    );
+    assert.ok(
+      Math.abs(basValueAt(bas, "obj_c", "x", t / 1000) - Number.parseFloat(String(expected.x))) < 0.5,
+      `x at ${t}`
+    );
+  }
+});
+
 test("baking does not drop samples of partially visible layers whose anchor is off screen", () => {
   const danmu = makeText("big", { x: "155%", anchorX: 1, fontSize: "40%" });
   const clip = makeResourceClip("c", "tt", "big", {

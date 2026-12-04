@@ -899,6 +899,8 @@ interface BakedSamplePoint {
   rotateY: number;
   rotateZ: number;
   visibility: number;
+  /** 该时刻有效字号/内容下的保守绘制半径，见 estimateLayerExtentPct。 */
+  extentPct: number;
   instantProps?: Pick<TimelineKeyframeProperties, "content" | "text" | "fontSize">;
   color?: number | string;
   opacity?: number;
@@ -942,13 +944,7 @@ const isOffscreen = (point: Pick<BakedSamplePoint, "xPct" | "yPct" | "scale">, e
   return Math.abs(point.xPct - 50) > 50 + margin || Math.abs(point.yPct - 50) > 50 + margin / aspect;
 };
 
-const segmentPerpError = (
-  a: BakedSamplePoint,
-  b: BakedSamplePoint,
-  p: BakedSamplePoint,
-  extentPct: number,
-  aspect: number
-): number => {
+const segmentPerpError = (a: BakedSamplePoint, b: BakedSamplePoint, p: BakedSamplePoint, aspect: number): number => {
   if (a.visibility <= 1e-6 && b.visibility <= 1e-6 && p.visibility <= 1e-6) {
     return 0;
   }
@@ -956,8 +952,8 @@ const segmentPerpError = (
   const t = span > 1e-6 ? clamp((p.timeMs - a.timeMs) / span, 0, 1) : 0;
   const lerp = (v0: number, v1: number) => v0 + (v1 - v0) * t;
   const interpolated = { xPct: lerp(a.xPct, b.xPct), yPct: lerp(a.yPct, b.yPct), scale: lerp(a.scale, b.scale) };
-  // 采样值与 BAS 线性插值值的整个绘制范围都在画面外时，误差不可见。
-  if (isOffscreen(p, extentPct, aspect) && isOffscreen(interpolated, extentPct, aspect)) {
+  // 采样值与 BAS 线性插值值在同一时刻、按该时刻绘制范围都完全位于画面外时，误差不可见。
+  if (isOffscreen(p, p.extentPct, aspect) && isOffscreen(interpolated, p.extentPct, aspect)) {
     return 0;
   }
   // 可视区误差约 0.15% 画面宽度（1000px 画布约 1.5px）。
@@ -977,7 +973,7 @@ const segmentPerpError = (
   );
 };
 
-const rdpSimplifyRange = (points: BakedSamplePoint[], extentPct: number, aspect: number): BakedSamplePoint[] => {
+const rdpSimplifyRange = (points: BakedSamplePoint[], aspect: number): BakedSamplePoint[] => {
   if (points.length <= 2) return points;
   const first = points[0]!;
   const last = points[points.length - 1]!;
@@ -985,7 +981,7 @@ const rdpSimplifyRange = (points: BakedSamplePoint[], extentPct: number, aspect:
   let maxIndex = -1;
 
   for (let i = 1; i < points.length - 1; i += 1) {
-    const err = segmentPerpError(first, last, points[i]!, extentPct, aspect);
+    const err = segmentPerpError(first, last, points[i]!, aspect);
     if (err > maxErr) {
       maxErr = err;
       maxIndex = i;
@@ -993,8 +989,8 @@ const rdpSimplifyRange = (points: BakedSamplePoint[], extentPct: number, aspect:
   }
 
   if (maxErr > 1 && maxIndex > 0) {
-    const left = rdpSimplifyRange(points.slice(0, maxIndex + 1), extentPct, aspect);
-    const right = rdpSimplifyRange(points.slice(maxIndex), extentPct, aspect);
+    const left = rdpSimplifyRange(points.slice(0, maxIndex + 1), aspect);
+    const right = rdpSimplifyRange(points.slice(maxIndex), aspect);
     return [...left.slice(0, -1), ...right];
   }
   return [first, last];
@@ -1042,7 +1038,6 @@ export const bakeClipWithCamera = (params: {
     ? params.reference
     : DEFAULT_COORDINATE_REFERENCE;
   const resolvedBase = resolveDanmuDefaults(resource);
-  const layerExtentPct = estimateLayerExtentPct(resolvedBase, ref);
   const includeRotation = params.includeRotation ?? resource.type === "text";
   const relevantCameras = collectRelevantCamerasForClip(scene, clip.id);
 
@@ -1125,6 +1120,15 @@ export const bakeClipWithCamera = (params: {
       rotateY: projected.rotateY,
       rotateZ: projected.rotateZ,
       visibility: projected.visibility,
+      extentPct: estimateLayerExtentPct(
+        {
+          ...resolvedBase,
+          ...(localProps.fontSize !== undefined ? { fontSize: localProps.fontSize } : {}),
+          ...(resolvedBase.type === "text" && localProps.content !== undefined ? { content: localProps.content } : {}),
+          ...(resolvedBase.type === "button" && localProps.text !== undefined ? { text: localProps.text } : {})
+        } as AnyDanmu,
+        ref
+      ),
       ...(Object.keys(instantProps).length ? { instantProps } : {}),
       // 采样点逐个携带原始透明度/颜色，保证宿主渐变在 BAS 单条链里仍按原时刻开始。
       ...(localProps.color !== undefined ? { color: localProps.color } : {}),
@@ -1201,7 +1205,7 @@ export const bakeClipWithCamera = (params: {
         rollingEuler = { rotateX: preSample.rotateX, rotateY: preSample.rotateY, rotateZ: preSample.rotateZ };
         segmentSamples.push(preSample);
       }
-      const kept = rdpSimplifyRange(segmentSamples, layerExtentPct, ref.height / ref.width);
+      const kept = rdpSimplifyRange(segmentSamples, ref.height / ref.width);
       for (let k = 1; k < kept.length; k += 1) {
         simplifiedPoints.push(kept[k]!);
       }
