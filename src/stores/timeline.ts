@@ -801,6 +801,12 @@ export const useTimelineStore = defineStore("timeline", () => {
     };
     if (split?.rightBaseKeyframeTimeMs) rightClip.baseKeyframeTimeMs = split.rightBaseKeyframeTimeMs;
     else delete rightClip.baseKeyframeTimeMs;
+    if (split?.rightZ !== undefined && rightClip.kind === "resource") rightClip.z = split.rightZ;
+    visitTimelineClips(rootTracks.value, (camera) => {
+      if (camera.kind === "camera" && camera.targetClipIds?.includes(clip.id)) {
+        camera.targetClipIds = [...camera.targetClipIds, rightClip.id];
+      }
+    });
     if (source.effects?.length) {
       const left = sliceEffects(source.effects, 0, offsetMs);
       const right = sliceEffects(source.effects, offsetMs, remainingMs, true);

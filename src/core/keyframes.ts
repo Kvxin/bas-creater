@@ -100,7 +100,7 @@ export const pickKeyframePropertiesForResource = (
   const result = Object.fromEntries(
     Object.entries(picked).filter(([key]) => allowedKeys.has(key as AnimatableKey))
   ) as TimelineKeyframeProperties;
-  if (resource.type === "text" && typeof picked.z === "number" && Number.isFinite(picked.z)) {
+  if (typeof picked.z === "number" && Number.isFinite(picked.z)) {
     result.z = picked.z;
   }
   return result;

@@ -3,6 +3,7 @@ import type { TimelineCameraClip, TimelineResourceClip } from "@/types/timeline"
 import { splitCameraClipAnimation } from "@/core/camera";
 import {
   createKeyframeId,
+  evaluateClipZAtTime,
   getBaseKeyframeProperties,
   getBaseKeyframeTimeMs,
   getEffectiveKeyframePropertiesAtTime,
@@ -25,8 +26,10 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
   if (keyframes.some(keyframe => keyframe.easing && keyframe.easing !== "linear")) {
     throw new Error("Cannot split a clip with unsupported keyframe easing");
   }
+  const hasDepth = typeof clip.z === "number" || keyframes.some(keyframe => typeof keyframe.properties.z === "number");
+  const rightZ = hasDepth ? evaluateClipZAtTime(clip, offsetMs) : undefined;
   if (keyframes.length > 0) {
-    const rightProperties = getEffectiveKeyframePropertiesAtTime(resource, clip, offsetMs, reference);
+    const { z: _z, ...rightProperties } = getEffectiveKeyframePropertiesAtTime(resource, clip, offsetMs, reference);
     const leftKeyframes = keyframes.filter((keyframe) => keyframe.timeMs <= offsetMs);
     const next = keyframes.find((keyframe) => keyframe.timeMs > offsetMs);
 
@@ -34,7 +37,7 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
       leftKeyframes.push({
         id: createKeyframeId(),
         timeMs: offsetMs,
-        properties: rightProperties,
+        properties: rightZ === undefined ? rightProperties : { ...rightProperties, z: rightZ },
         interpolation: next.interpolation,
         easing: next.easing
       });
@@ -50,7 +53,8 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
         properties: resolveKeyframeProperties(resource, clip, keyframe.id)
       })),
       rightProperties,
-      rightBaseKeyframeTimeMs
+      rightBaseKeyframeTimeMs,
+      rightZ
     };
   }
 
@@ -58,6 +62,7 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
     leftKeyframes: [],
     rightKeyframes: [],
     rightProperties: getBaseKeyframeProperties({ ...resource, ...clip.overrides } as AnyDanmu),
-    rightBaseKeyframeTimeMs
+    rightBaseKeyframeTimeMs,
+    rightZ
   };
 }

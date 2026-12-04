@@ -408,3 +408,142 @@ test("button/path 3D layers are wrapped in a hidden text camera rig carrying the
   assert.notEqual(preview.x, "70%");
   assert.ok(Math.abs((preview.scale ?? 1) - 2) > 0.01);
 });
+
+/** 按 BAS 的 set 链语义（每段从上一段的终值线性插值到本段目标）求某属性在绝对时刻的值。 */
+const basValueAt = (bas: string, name: string, key: "x" | "alpha", timeSec: number) => {
+  const def = bas.match(new RegExp(`def \\w+ ${name} \\{([^}]*)\\}`))?.[1] ?? "";
+  let value = Number.parseFloat(def.match(new RegExp(`\\n\\s+${key} = (-?[\\d.]+)`))?.[1] ?? (key === "alpha" ? "1" : "0"));
+  let time = 0;
+  for (const line of bas.split("\n")) {
+    const match = line.match(new RegExp(`^(?:then )?set ${name} \\{(.*)\\} ([\\d.]+)s$`));
+    if (!match) continue;
+    const duration = Number.parseFloat(match[2]!);
+    const target = match[1]!.match(new RegExp(`(?:^|\\s)${key} = (-?[\\d.]+)`));
+    const next = target ? Number.parseFloat(target[1]!) : value;
+    if (timeSec < time + duration) return value + (next - value) * ((timeSec - time) / duration);
+    value = next;
+    time += duration;
+  }
+  return value;
+};
+
+test("camera baking keeps holds, step cuts, camera end cuts and source fades on their original times", () => {
+  const danmu = makeText("t", { x: "50%", y: "50%" });
+  const compile = (camera: TimelineCameraClip, clipExtra: Partial<TimelineResourceClip> = {}) =>
+    compileTimelineToBas(
+      [makeTrack("tc", [camera]), makeTrack("tt", [makeResourceClip("c", "tt", "t", { threeD: true, ...clipExtra })])],
+      [danmu],
+      { reference: REF }
+    );
+
+  // 静止 1 秒后再平移：前 1 秒不能被并入后续移动
+  const hold = compile(
+    makeCameraClip("cam", "tc", {
+      keyframes: [
+        { id: "k1", timeMs: 1000, properties: { camX: 0 }, interpolation: "linear" },
+        { id: "k2", timeMs: 3000, properties: { camX: 30 }, interpolation: "linear" }
+      ]
+    })
+  );
+  assert.ok(Math.abs(basValueAt(hold, "obj_c", "x", 0.9) - 50) < 0.01);
+  assert.ok(Math.abs(basValueAt(hold, "obj_c", "x", 2) - 35) < 0.1);
+
+  // 2 秒处的 step 切换：切点前保持原位，切点后立即到位
+  const step = compile(
+    makeCameraClip("cam", "tc", {
+      keyframes: [{ id: "k1", timeMs: 2000, properties: { camX: 20 }, interpolation: "step" }]
+    })
+  );
+  assert.ok(Math.abs(basValueAt(step, "obj_c", "x", 1.95) - 50) < 0.01);
+  assert.ok(Math.abs(basValueAt(step, "obj_c", "x", 2.01) - 30) < 0.01);
+
+  // 摄像机只覆盖前 1.5 秒：结束后立即回到默认视角
+  const ended = compile(makeCameraClip("cam", "tc", { duration: 1500, camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 20 } }));
+  assert.ok(Math.abs(basValueAt(ended, "obj_c", "x", 1.4) - 30) < 0.01);
+  assert.ok(Math.abs(basValueAt(ended, "obj_c", "x", 1.6) - 50) < 0.01);
+
+  // 宿主 0→3 秒从 1 淡到 0.1，摄像机在 1 秒和 3 秒有关键帧：淡出仍从 0 秒开始
+  const fade = compile(
+    makeCameraClip("cam", "tc", {
+      keyframes: [
+        { id: "k1", timeMs: 1000, properties: { camX: 10 }, interpolation: "linear" },
+        { id: "k2", timeMs: 3000, properties: { camX: 30 }, interpolation: "linear" }
+      ]
+    }),
+    { keyframes: [{ id: "f", timeMs: 3000, properties: { opacity: 0.1 }, interpolation: "linear" }] }
+  );
+  assert.ok(Math.abs(basValueAt(fade, "obj_c", "alpha", 1) - 0.7) < 0.02);
+  assert.ok(Math.abs(basValueAt(fade, "obj_c", "alpha", 2) - 0.4) < 0.02);
+});
+
+test("near-clip visibility multiplies the host opacity in both preview and export", () => {
+  const f0 = getFocalLengthFromFov(DEFAULT_CAMERA_FOV, 100);
+  const danmu = makeText("t", { opacity: 0.4 });
+  const cam = makeCameraClip("cam", "tc");
+  let partial: { z: number; opacity: number } | null = null;
+  for (let z = 0; z > -2 * f0 && !partial; z -= 0.5) {
+    const clip = makeResourceClip("c", "tt", "t", { threeD: true, z });
+    const tracks = [makeTrack("tc", [cam]), makeTrack("tt", [clip])];
+    const opacity = getEffectiveDanmuAtTime(danmu, clip, 0, null, REF, buildCameraSceneContext(tracks)).opacity ?? 1;
+    if (opacity > 0.02 && opacity < 0.38) partial = { z, opacity };
+  }
+  assert.ok(partial, "found a partially clipped depth");
+  const clip = makeResourceClip("c", "tt", "t", { threeD: true, z: partial.z });
+  const bas = compileTimelineToBas([makeTrack("tc", [cam]), makeTrack("tt", [clip])], [danmu], { reference: REF });
+  assert.ok(Math.abs(basValueAt(bas, "obj_c", "alpha", 0.5) - partial.opacity) < 0.01);
+});
+
+test("splitting keeps depth and dedicated camera targets on the right half", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const danmuStore = useDanmuStore();
+  const timeline = useTimelineStore();
+  const d1 = makeText("res_split");
+  assets.upsertAsset({ id: d1.id, type: "text", binId: null, danmu: d1 });
+  timeline.loadTimeline([makeTrack("tr1", [])]);
+  const clip = timeline.addClip(danmuStore.danmus[0]!, "tr1", 0)!;
+  const cam = timeline.addCameraForClip(clip.id)!;
+  const located = findClipLocation(timeline.tracks, clip.id)!.clip as TimelineResourceClip;
+  located.z = 0;
+  located.keyframes = [{ id: "z", timeMs: 2000, properties: { z: 100 }, interpolation: "linear" }];
+
+  const right = timeline.splitClip(clip.id, 1000) as TimelineResourceClip;
+  const left = findClipLocation(timeline.tracks, clip.id)!.clip as TimelineResourceClip;
+  assert.equal(right.z, 50);
+  assert.equal(left.keyframes.find(keyframe => keyframe.timeMs === 1000)?.properties.z, 50);
+  const camera = findClipLocation(timeline.tracks, cam.id)!.clip as TimelineCameraClip;
+  assert.deepEqual(camera.targetClipIds, [clip.id, right.id]);
+});
+
+test("ungrouping keeps a below-scoped camera off the tracks above it and expands nested groups", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const above = makeResourceClip("above", "g_t0", "r");
+  const below = makeResourceClip("below", "g_t2", "r");
+  const nested = makeResourceClip("nested", "n_t0", "r");
+  const nestedGroup: TimelineGroupClip = {
+    kind: "group",
+    id: "nested_group",
+    trackId: "g_t3",
+    name: "nested",
+    startTime: 0,
+    duration: 4000,
+    tracks: [makeTrack("n_t0", [nested])]
+  };
+  const cam = makeCameraClip("cam", "g_t1", { scope: "below" });
+  const group: TimelineGroupClip = {
+    kind: "group",
+    id: "group",
+    trackId: "root",
+    name: "group",
+    startTime: 0,
+    duration: 4000,
+    tracks: [makeTrack("g_t0", [above]), makeTrack("g_t1", [cam]), makeTrack("g_t2", [below]), makeTrack("g_t3", [nestedGroup])]
+  };
+  timeline.loadTimeline([makeTrack("root", [group])]);
+  timeline.setSelectedClips([group.id]);
+  assert.equal(timeline.ungroupClip(group.id), true);
+  const ungrouped = findClipLocation(timeline.tracks, cam.id)!.clip as TimelineCameraClip;
+  assert.equal(ungrouped.scope, "targets");
+  assert.deepEqual(ungrouped.targetClipIds, ["below", "nested"]);
+});

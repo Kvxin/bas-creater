@@ -1,7 +1,6 @@
 import {
   applyOpacityLimits,
   effectColorSegments,
-  limitCurve,
   opacityAt,
   resolveEffectDefStyle
 } from "@/core/effects";
@@ -411,8 +410,8 @@ function composeOpacity(
   if (extraOpacityLimits?.length) {
     limited =
       clip.duration === 0
-        ? [{ at: 0, value: Math.min(opacityAt(limited, 0), opacityAt(extraOpacityLimits, 0)) }]
-        : limitCurve(limited, extraOpacityLimits);
+        ? [{ at: 0, value: opacityAt(limited, 0) * opacityAt(extraOpacityLimits, 0) }]
+        : multiplyCurve(limited, extraOpacityLimits);
   }
   const initial = opacityAt(limited, 0);
   let command: BasUnit["command"] = "set";
@@ -488,13 +487,27 @@ export const findEffectTimingConflict = (
 
 const CAMERA_RIG_KEYS = ["x", "y", "scale", "rotateX", "rotateY", "rotateZ"] as const;
 
-const omitKeyframeKeys = (keyframes: TimelineKeyframe[] | undefined, keys: readonly string[]) =>
-  (keyframes ?? []).flatMap(keyframe => {
-    const properties = Object.fromEntries(
-      Object.entries(keyframe.properties).filter(([key]) => !keys.includes(key))
-    ) as TimelineKeyframeProperties;
-    return Object.keys(properties).length ? [{ ...keyframe, properties }] : [];
-  });
+// 拆分属性时保留空关键帧作为保持点，只裁掉末尾无变化的部分。
+const filterKeyframeKeys = (keyframes: TimelineKeyframe[] | undefined, keep: (key: string) => boolean) => {
+  const result = (keyframes ?? []).map(keyframe => ({
+    ...keyframe,
+    properties: Object.fromEntries(
+      Object.entries(keyframe.properties).filter(([key]) => keep(key))
+    ) as TimelineKeyframeProperties
+  }));
+  while (result.length && !Object.keys(result[result.length - 1]!.properties).length) result.pop();
+  return result;
+};
+
+// 近裁剪可见率与宿主透明度相乘，与预览的逐帧求值保持一致。
+const multiplyCurve = (host: EffectPoint[], factor: EffectPoint[]) =>
+  [...new Set([...host, ...factor].map(point => point.at))]
+    .sort((a, b) => a - b)
+    .flatMap(at => {
+      const before = opacityAt(host, at, true) * opacityAt(factor, at, true);
+      const after = opacityAt(host, at) * opacityAt(factor, at);
+      return before === after ? [{ at, value: after }] : [{ at, value: before }, { at, value: after }];
+    });
 
 /**
  * button/path 在 BAS 中只有位移动画，且自身的 rotateX/Y/Z 不进入变换链；
@@ -518,12 +531,7 @@ const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: 
     ...(baked.zIndex !== undefined ? { zIndex: baked.zIndex } : {})
   };
   const transformKeys: readonly string[] = CAMERA_RIG_KEYS;
-  const keyframes = (clip.keyframes ?? []).flatMap(keyframe => {
-    const properties = Object.fromEntries(
-      Object.entries(keyframe.properties).filter(([key]) => transformKeys.includes(key))
-    ) as TimelineKeyframeProperties;
-    return Object.keys(properties).length ? [{ ...keyframe, properties }] : [];
-  });
+  const keyframes = filterKeyframeKeys(clip.keyframes, key => transformKeys.includes(key));
   const units = hostSets({ ...clip, startTime: 0, keyframes, effects: undefined }, rig);
   const lead: BasUnit[] = clip.startTime > 0 ? [{ command: "set", properties: {}, duration: clip.startTime }] : [];
   const chain = [...lead, ...units].map((unit, index) => ({ ...unit, command: index ? "then set" : "set" }) as BasUnit);
@@ -574,7 +582,8 @@ const compileResolvedClip = (
     } else {
       const rigName = `${varName}_cam`;
       cameraRig = compileCameraRig(baked.clip, baked.resource, rigName);
-      clip = { ...baked.clip, keyframes: omitKeyframeKeys(baked.clip.keyframes, CAMERA_RIG_KEYS) };
+      const rigKeys: readonly string[] = CAMERA_RIG_KEYS;
+      clip = { ...baked.clip, keyframes: filterKeyframeKeys(baked.clip.keyframes, key => !rigKeys.includes(key)) };
       const { zIndex: _zIndex, rotateX: _rx, rotateY: _ry, rotateZ: _rz, ...child } = baked.resource;
       resource = { ...child, x: "0%", y: "0%", scale: 1, parentId: rigName } as AnyDanmu;
     }

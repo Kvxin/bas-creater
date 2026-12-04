@@ -387,7 +387,9 @@ export interface ActiveCameraSample {
 export const resolveActiveCameraForClipAtTime = (
   scene: CameraSceneContext | undefined,
   clipId: string,
-  absoluteTimeMs: number
+  absoluteTimeMs: number,
+  /** false 时只取 [start, end) 区间：用于导出烘焙切点右侧，避免已结束的摄像机继续生效。 */
+  inclusiveEnd = true
 ): ActiveCameraSample => {
   if (!scene || scene.disabled) {
     return { cameraClipId: null, model: "one-node", transform: DEFAULT_CAMERA_TRANSFORM };
@@ -406,7 +408,7 @@ export const resolveActiveCameraForClipAtTime = (
     let matched = entries.find(
       (entry) => cameraMatchesClip(entry, clipId, anchor) && isCameraActiveAtTime(entry, absoluteTimeMs, false)
     );
-    if (!matched) {
+    if (!matched && inclusiveEnd) {
       matched = entries.find(
         (entry) => cameraMatchesClip(entry, clipId, anchor) && isCameraActiveAtTime(entry, absoluteTimeMs, true)
       );
@@ -1059,7 +1061,7 @@ export const bakeClipWithCamera = (params: {
     const localProps = getEffectivePropsAtTime(evalTimeMs);
     const zWorld = evaluateZAtTime(evalTimeMs);
     const absTimeMs = clip.startTime + evalTimeMs;
-    const activeCam = resolveActiveCameraForClipAtTime(scene, clip.id, absTimeMs);
+    const activeCam = resolveActiveCameraForClipAtTime(scene, clip.id, absTimeMs, evalTimeMs >= clip.duration);
     const projected = projectDanmuSampleWithCamera({
       danmu: {
         x: localProps.x ?? resolvedBase.x,
@@ -1098,8 +1100,9 @@ export const bakeClipWithCamera = (params: {
       rotateZ: projected.rotateZ,
       visibility: projected.visibility,
       ...(Object.keys(instantProps).length ? { instantProps } : {}),
-      ...(evalTimeOverrideMs === undefined && sourceKf?.properties.color !== undefined ? { color: sourceKf.properties.color } : {}),
-      ...(evalTimeOverrideMs === undefined && sourceKf?.properties.opacity !== undefined ? { opacity: sourceKf.properties.opacity } : {})
+      // 采样点逐个携带原始透明度/颜色，保证宿主渐变在 BAS 单条链里仍按原时刻开始。
+      ...(localProps.color !== undefined ? { color: localProps.color } : {}),
+      ...(localProps.opacity !== undefined ? { opacity: localProps.opacity } : {})
     };
   };
 
@@ -1122,8 +1125,9 @@ export const bakeClipWithCamera = (params: {
 
     if (span <= 0) continue;
 
-    // 检测当前子区间内是否有透视/旋转非线性变化（在硬切点前 0.05ms 处采样旧区间终态）
-    const eps = Math.min(0.05, span * 0.25);
+    // 检测当前子区间内是否有透视/旋转非线性变化（在硬切点前 0.1ms 处采样旧区间终态）。
+    // 求值器按 0.1ms 取整，更小的偏移会被取整回切点而读到新状态。
+    const eps = Math.min(0.1, span);
     const evalEnd = isHardBreak ? tA - eps : tA;
     const midTime = tPrev + span / 2;
     const camStart = resolveActiveCameraForClipAtTime(scene, clip.id, clip.startTime + tPrev + eps);
@@ -1227,17 +1231,18 @@ export const bakeClipWithCamera = (params: {
       if (Math.abs(pt.rotateZ - prevPoint.rotateZ) > 1e-4) props.rotateZ = roundScalar(pt.rotateZ);
     }
     if (pt.instantProps) Object.assign(props, pt.instantProps);
-    if (pt.color !== undefined) props.color = pt.color;
-    if (pt.opacity !== undefined) props.opacity = pt.opacity;
-
-    if (Object.keys(props).length > 0 || i === simplifiedPoints.length - 1) {
-      bakedKeyframes.push({
-        id: `__cam_bake_${i}`,
-        timeMs: pt.timeMs,
-        properties: props,
-        interpolation: pt.forceBreak ? "step" : "linear"
-      });
+    if (pt.color !== undefined && pt.color !== prevPoint.color) props.color = pt.color;
+    if (pt.opacity !== undefined && Math.abs(pt.opacity - (prevPoint.opacity ?? pt.opacity)) > 1e-4) {
+      props.opacity = pt.opacity;
     }
+
+    // 空关键帧也保留：BAS 用相邻 set 的时间差插值，省略保持点会让后续变化提前开始。
+    bakedKeyframes.push({
+      id: `__cam_bake_${i}`,
+      timeMs: pt.timeMs,
+      properties: props,
+      interpolation: pt.forceBreak ? "step" : "linear"
+    });
     prevPoint = pt;
   }
 

@@ -188,24 +188,32 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
     const { clip: group, track, clipIndex } = location;
     const insertIndex = tracks.value.indexOf(track);
     track.clips.splice(clipIndex, 1);
-    const nonCameraChildIds = group.tracks
-      .flatMap((childTrack) => childTrack.clips)
-      .filter((child) => child.kind !== "camera")
-      .map((child) => child.id);
+    // 与摄像机作用域解析一致：跳过隐藏轨道，嵌套分组只有允许外部摄像机穿透时才收集其中的片段。
+    const collectResourceIds = (scopeTracks: TimelineTrack[]): string[] =>
+      scopeTracks
+        .filter((childTrack) => childTrack.visible)
+        .flatMap((childTrack) => childTrack.clips)
+        .flatMap((child) =>
+          child.kind === "group"
+            ? child.cameraPassthrough === false
+              ? []
+              : collectResourceIds(child.tracks)
+            : child.kind === "resource"
+              ? [child.id]
+              : []
+        );
+    group.tracks.forEach((childTrack, trackIndex) => {
+      for (const child of childTrack.clips) {
+        // 解除编组时，将组内全局/下方作用域相机收敛为其原本作用的片段，保证解组前后画面不变。
+        if (child.kind !== "camera" || (child.scope ?? "composition") === "targets") continue;
+        const scopeTracks = child.scope === "below" ? group.tracks.slice(trackIndex + 1) : group.tracks;
+        child.scope = "targets";
+        child.targetClipIds = collectResourceIds(scopeTracks);
+      }
+    });
     for (const childTrack of group.tracks) {
       childTrack.visible = track.visible && childTrack.visible;
-      for (const child of childTrack.clips) {
-        child.startTime += group.startTime;
-        // 解除编组时，将组内全局/下方作用域相机自动收敛到原组内片段，保证解组前后画面零跳变。
-        if (
-          child.kind === "camera" &&
-          (child.scope ?? "composition") !== "targets" &&
-          nonCameraChildIds.length > 0
-        ) {
-          child.scope = "targets";
-          child.targetClipIds = [...nonCameraChildIds];
-        }
-      }
+      for (const child of childTrack.clips) child.startTime += group.startTime;
     }
     const childIds = group.tracks.flatMap((childTrack) => childTrack.clips.map((clip) => clip.id));
     tracks.value.splice(insertIndex, track.clips.length ? 0 : 1, ...group.tracks);
