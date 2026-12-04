@@ -2,8 +2,12 @@ import type { TimelineClip, TimelineResourceClip, TimelineTrack } from "@/types/
 
 export const createTimelineId = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
 
+/** 按显示顺序展开普通轨道与其子轨道。 */
+export const getTrackLanes = (tracks: TimelineTrack[]): TimelineTrack[] =>
+  tracks.flatMap((track) => [track, ...(track.subTracks ?? [])]);
+
 export const getTimelineDuration = (tracks: TimelineTrack[]): number =>
-  tracks.reduce(
+  getTrackLanes(tracks).reduce(
     (maximum, track) => track.clips.reduce((end, clip) => Math.max(end, clip.startTime + clip.duration), maximum),
     0
   );
@@ -21,7 +25,7 @@ export const updateGroupDurations = (tracks: TimelineTrack[]): number => {
 };
 
 export const visitTimelineClips = (tracks: TimelineTrack[], visit: (clip: TimelineClip) => void) => {
-  for (const track of tracks) {
+  for (const track of getTrackLanes(tracks)) {
     for (const clip of track.clips) {
       visit(clip);
       if (clip.kind === "group") visitTimelineClips(clip.tracks, visit);
@@ -37,7 +41,7 @@ export const flattenTimelineClips = (tracks: TimelineTrack[], offsetMs = 0): Tim
       const startTime = offsetMs + clip.startTime;
       if (clip.kind === "group") {
         clips.push(...flattenTimelineClips(clip.tracks, startTime));
-      } else {
+      } else if (clip.kind === "resource") {
         clips.push({ ...clip, startTime });
       }
     }

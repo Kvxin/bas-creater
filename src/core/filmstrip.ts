@@ -1,6 +1,7 @@
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip, TimelineResourceClip } from "@/types/timeline";
 import type { CoordinateReferenceSize } from "@/core/coordinates";
+import type { CameraSceneContext } from "@/core/camera";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { getEffectiveDanmuAtTime } from "@/core/keyframes";
 import { flattenTimelineClips } from "@/core/timelineGroups";
@@ -146,14 +147,15 @@ const evaluateResourceClipAtTime = (
   clip: TimelineResourceClip,
   timelineTimeMs: number,
   resource: AnyDanmu,
-  reference: CoordinateReferenceSize
+  reference: CoordinateReferenceSize,
+  cameraScene?: CameraSceneContext
 ): AnyDanmu => {
   try {
     // 实时向右拉长片段时允许采样大于当前 clip.duration 的窗口外关键帧，向左拉长允许采样负局部时刻。
     const localTimeMs = timelineTimeMs - clip.startTime;
     const effectiveClip =
       localTimeMs > clip.duration ? { ...clip, duration: localTimeMs } : clip;
-    return getEffectiveDanmuAtTime(resource, effectiveClip, timelineTimeMs, null, reference);
+    return getEffectiveDanmuAtTime(resource, effectiveClip, timelineTimeMs, null, reference, cameraScene);
   } catch {
     return resolveDanmuDefaults({ ...resource, ...clip.overrides } as AnyDanmu);
   }
@@ -164,7 +166,8 @@ const resolveParentChain = (
   timelineTimeMs: number,
   resourcesById: ReadonlyMap<string, AnyDanmu>,
   allClipsById: ReadonlyMap<string, TimelineResourceClip> | undefined,
-  reference: CoordinateReferenceSize
+  reference: CoordinateReferenceSize,
+  cameraScene?: CameraSceneContext
 ): AnyDanmu[] => {
   if (!clip.parentClipId || !allClipsById) return [];
   const chain: AnyDanmu[] = [];
@@ -177,7 +180,7 @@ const resolveParentChain = (
     if (!parentClip) break;
     const parentResource = resourcesById.get(parentClip.resourceId);
     if (!parentResource) break;
-    chain.push(evaluateResourceClipAtTime(parentClip, timelineTimeMs, parentResource, reference));
+    chain.push(evaluateResourceClipAtTime(parentClip, timelineTimeMs, parentResource, reference, cameraScene));
     parentId = parentClip.parentClipId;
   }
 
@@ -195,16 +198,19 @@ export const sampleClipDanmusAtTime = (params: {
   allClipsById?: ReadonlyMap<string, TimelineResourceClip>;
   reference: CoordinateReferenceSize;
   audioResourceIds?: ReadonlySet<string>;
+  cameraScene?: CameraSceneContext;
 }): FilmstripDanmuItem[] => {
-  const { clip, localTimeMs, resourcesById, allClipsById, reference, audioResourceIds } = params;
+  const { clip, localTimeMs, resourcesById, allClipsById, reference, audioResourceIds, cameraScene } = params;
+
+  if (clip.kind === "camera") return [];
 
   if (clip.kind === "resource") {
     if (audioResourceIds?.has(clip.resourceId)) return [];
     const resource = resourcesById.get(clip.resourceId);
     if (!resource) return [];
     const timelineTimeMs = clip.startTime + localTimeMs;
-    const danmu = evaluateResourceClipAtTime(clip, timelineTimeMs, resource, reference);
-    const parentChain = resolveParentChain(clip, timelineTimeMs, resourcesById, allClipsById, reference);
+    const danmu = evaluateResourceClipAtTime(clip, timelineTimeMs, resource, reference, cameraScene);
+    const parentChain = resolveParentChain(clip, timelineTimeMs, resourcesById, allClipsById, reference, cameraScene);
     return [{ danmu, parentChain }];
   }
 
@@ -228,8 +234,8 @@ export const sampleClipDanmusAtTime = (params: {
     const resource = resourcesById.get(child.resourceId);
     if (!resource) continue;
 
-    const danmu = evaluateResourceClipAtTime(child, localTimeMs, resource, reference);
-    const parentChain = resolveParentChain(child, localTimeMs, resourcesById, groupClipsById, reference);
+    const danmu = evaluateResourceClipAtTime(child, localTimeMs, resource, reference, cameraScene);
+    const parentChain = resolveParentChain(child, localTimeMs, resourcesById, groupClipsById, reference, cameraScene);
     items.push({
       item: { danmu, parentChain },
       zIndex: typeof danmu.zIndex === "number" && Number.isFinite(danmu.zIndex) ? danmu.zIndex : 0,

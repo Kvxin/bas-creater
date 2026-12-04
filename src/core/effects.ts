@@ -310,7 +310,7 @@ export function opacityAt(points: EffectPoint[], at: number, before = false): nu
   return left.value + (right.value - left.value) * ((at - left.at) / (right.at - left.at));
 }
 
-function limitCurve(host: EffectPoint[], limit: EffectPoint[]) {
+export function limitCurve(host: EffectPoint[], limit: EffectPoint[]) {
   const times = [...new Set([...host, ...limit].map(point => point.at))].sort((a, b) => a - b);
   const result: EffectPoint[] = [];
   for (let i = 0; i < times.length; i++) {

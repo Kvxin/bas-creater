@@ -12,9 +12,12 @@ import {
   VolumeX,
   Captions,
   Music2,
-  Video
+  Video,
+  Camera,
+  ListTree
 } from "lucide-vue-next";
-import type { TimelineTrack, TimelineTrackType } from "@/types/timeline";
+import type { TimelineSubTrack, TimelineTrack, TimelineTrackType } from "@/types/timeline";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import TimelineTrackResizeHandle from "./TimelineTrackResizeHandle.vue";
 
 const props = defineProps<{
@@ -33,6 +36,7 @@ const emit = defineEmits<{
   (e: "toggle-visibility", trackId: string): void;
   (e: "toggle-mute", trackId: string): void;
   (e: "remove-track", trackId: string): void;
+  (e: "toggle-sub-tracks", trackId: string): void;
   (e: "add-track"): void;
   (e: "track-contextmenu", event: MouseEvent, trackId: string): void;
   (e: "resize-track", trackId: string, height: number): void;
@@ -57,6 +61,9 @@ const handleScroll = () => {
 };
 
 defineExpose({ setScrollTop });
+
+const SUB_TRACK_ICONS = { camera: Camera } as const;
+const getSubTrackIcon = (subTrack: TimelineSubTrack) => SUB_TRACK_ICONS[subTrack.kind];
 
 const getTrackTypeLabel = (track: TimelineTrack) => {
   const type = props.getTrackType(track);
@@ -103,106 +110,196 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
     data-ui="track-headers"
     @scroll="handleScroll"
   >
-    <!-- 轨道头列表 -->
-    <template v-for="track in props.tracks" :key="track.id">
-      <div
-        class="relative grid grid-cols-[1rem_minmax(0,1fr)_1.25rem_1.25rem_1.25rem_1.25rem_1.25rem] items-center gap-0.5 px-2 text-xs group border-b border-divider hover:bg-accent/50 transition-colors shrink-0"
-        :class="{
-          'text-muted-foreground/55': !track.visible,
-          'bg-secondary': props.selectedTrackId === track.id
-        }"
-        :id="`timeline-track-header-${track.id}`"
-        :data-track-header-id="track.id"
-        :style="{ height: `${getTrackHeight(track.id)}px` }"
-        @contextmenu="emit('track-contextmenu', $event, track.id)"
-      >
-        <button
-          @click="emit('toggle-expand', track.id)"
-          class="size-5 hover:bg-accent rounded-sm transition-colors inline-flex items-center justify-center"
-          :aria-label="t('timeline.track.expand')"
+    <!-- 轨道头列表：普通轨道 + 横向树形子轨道 -->
+    <Collapsible
+      v-for="track in props.tracks"
+      :key="track.id"
+      :open="!track.subTracksCollapsed"
+      class="contents"
+      @update:open="(open: boolean) => open === Boolean(track.subTracksCollapsed) && emit('toggle-sub-tracks', track.id)"
+    >
+        <div
+          class="relative grid grid-cols-[1rem_minmax(0,1fr)_1.25rem_1.25rem_1.25rem_1.25rem_1.25rem] items-center gap-0.5 px-2 text-xs group border-b border-divider hover:bg-accent/50 transition-colors shrink-0"
+          :class="{
+            'text-muted-foreground/55': !track.visible,
+            'bg-secondary': props.selectedTrackId === track.id
+          }"
+          :id="`timeline-track-header-${track.id}`"
+          :data-track-header-id="track.id"
+          :style="{ height: `${getTrackHeight(track.id)}px` }"
+          @contextmenu="emit('track-contextmenu', $event, track.id)"
         >
-          <component :is="track.expanded ? ChevronDown : ChevronRight" class="size-3 text-muted-foreground" />
-        </button>
+          <button
+            @click="emit('toggle-expand', track.id)"
+            class="size-5 hover:bg-accent rounded-sm transition-colors inline-flex items-center justify-center"
+            :aria-label="t('timeline.track.expand')"
+          >
+            <component :is="track.expanded ? ChevronDown : ChevronRight" class="size-3 text-muted-foreground" />
+          </button>
 
-        <button
-          type="button"
-          class="min-w-0 truncate text-left font-medium text-muted-foreground hover:text-foreground"
-          :aria-label="t('effects.selectTrack', { name: track.name })"
-          :aria-pressed="props.selectedTrackId === track.id"
-          :title="track.name"
-          @click="emit('select-track', track.id)"
-        >
-          {{ track.name }}
-        </button>
-        <button
-          class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
-          :class="{ 'text-primary bg-primary/10': isTrackPrimaryActive(track) }"
-          :aria-label="getTrackPrimaryLabel(track)"
-          :title="getTrackPrimaryLabel(track)"
-          @click.stop="toggleTrackPrimaryAction(track)"
-        >
-          <component :is="getTrackPrimaryIcon(track)" class="size-3" />
-        </button>
-        <button
-          type="button"
-          class="size-5 inline-flex items-center justify-center gap-px rounded-sm border text-[9px] font-semibold tracking-tight transition-colors"
-          :class="
-            props.getTrackEffectCount(track) > 0
-              ? 'border-border/80 bg-background/60 text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground'
-              : 'border-border/40 bg-transparent text-muted-foreground/30'
-          "
-          :disabled="props.getTrackEffectCount(track) === 0"
-          :title="t('effects.trackMenu', { n: props.getTrackEffectCount(track) })"
-          :aria-label="t('effects.trackMenu', { n: props.getTrackEffectCount(track) })"
-          :aria-expanded="props.effectMenuTrackId === track.id"
-          data-effect-menu
-          @mousedown.stop
-          @click.stop="emit('toggle-track-effect-menu', $event, track)"
-        >
-          <span aria-hidden="true">FX</span>
-          <span v-if="props.getTrackEffectCount(track)" class="tabular-nums">{{
-            props.getTrackEffectCount(track)
-          }}</span>
-        </button>
-        <span
-          class="size-5 inline-flex items-center justify-center rounded-sm border border-border/70 bg-background/80 text-muted-foreground"
-          :aria-label="t('timeline.track.typeLockedAria', { type: getTrackTypeLabel(track) })"
-          :title="t('timeline.track.typeLockedTitle', { type: getTrackTypeLabel(track) })"
-        >
-          <component :is="getTrackTypeIcon(track)" class="size-3" />
-        </span>
-        <span
-          class="size-5 inline-flex items-center justify-center rounded-sm border border-border/50 bg-background/50 text-muted-foreground/45"
-          :title="t('timeline.track.videoPlaceholder')"
-          :aria-label="t('timeline.track.videoPlaceholder')"
-        >
-          <Video class="size-3" />
-        </span>
-        <button
-          class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-opacity"
-          :aria-label="t('timeline.track.remove')"
-          :title="t('timeline.track.remove')"
-          @click.stop="emit('remove-track', track.id)"
-        >
-          <Trash2 class="size-3" />
-        </button>
-        <TimelineTrackResizeHandle
-          :height="getTrackHeight(track.id)"
-          :track-name="track.name"
-          :controls="`timeline-track-header-${track.id} timeline-track-row-${track.id}`"
-          @resize="emit('resize-track', track.id, $event)"
-        />
-      </div>
+          <div class="min-w-0 flex items-center gap-1">
+            <button
+              type="button"
+              class="min-w-0 truncate text-left font-medium text-muted-foreground hover:text-foreground"
+              :aria-label="t('effects.selectTrack', { name: track.name })"
+              :aria-pressed="props.selectedTrackId === track.id"
+              :title="track.name"
+              @click="emit('select-track', track.id)"
+            >
+              {{ track.name }}
+            </button>
+            <CollapsibleTrigger
+              v-if="track.subTracks?.length"
+              class="h-4 shrink-0 inline-flex items-center gap-0.5 rounded-sm border border-border/70 px-1 text-[10px] leading-none text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:text-primary"
+              :aria-label="t('timeline.track.subTracks', { n: track.subTracks.length })"
+              :title="t('timeline.track.subTracks', { n: track.subTracks.length })"
+              data-ui="sub-tracks-toggle"
+            >
+              <ListTree class="size-2.5" />
+              <span class="tabular-nums">{{ track.subTracks.length }}</span>
+            </CollapsibleTrigger>
+          </div>
+          <button
+            class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+            :class="{ 'text-primary bg-primary/10': isTrackPrimaryActive(track) }"
+            :aria-label="getTrackPrimaryLabel(track)"
+            :title="getTrackPrimaryLabel(track)"
+            @click.stop="toggleTrackPrimaryAction(track)"
+          >
+            <component :is="getTrackPrimaryIcon(track)" class="size-3" />
+          </button>
+          <button
+            type="button"
+            class="size-5 inline-flex items-center justify-center gap-px rounded-sm border text-[9px] font-semibold tracking-tight transition-colors"
+            :class="
+              props.getTrackEffectCount(track) > 0
+                ? 'border-border/80 bg-background/60 text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground'
+                : 'border-border/40 bg-transparent text-muted-foreground/30'
+            "
+            :disabled="props.getTrackEffectCount(track) === 0"
+            :title="t('effects.trackMenu', { n: props.getTrackEffectCount(track) })"
+            :aria-label="t('effects.trackMenu', { n: props.getTrackEffectCount(track) })"
+            :aria-expanded="props.effectMenuTrackId === track.id"
+            data-effect-menu
+            @mousedown.stop
+            @click.stop="emit('toggle-track-effect-menu', $event, track)"
+          >
+            <span aria-hidden="true">FX</span>
+            <span v-if="props.getTrackEffectCount(track)" class="tabular-nums">{{
+              props.getTrackEffectCount(track)
+            }}</span>
+          </button>
+          <span
+            class="size-5 inline-flex items-center justify-center rounded-sm border border-border/70 bg-background/80 text-muted-foreground"
+            :aria-label="t('timeline.track.typeLockedAria', { type: getTrackTypeLabel(track) })"
+            :title="t('timeline.track.typeLockedTitle', { type: getTrackTypeLabel(track) })"
+          >
+            <component :is="getTrackTypeIcon(track)" class="size-3" />
+          </span>
+          <span
+            class="size-5 inline-flex items-center justify-center rounded-sm border border-border/50 bg-background/50 text-muted-foreground/45"
+            :title="t('timeline.track.videoPlaceholder')"
+            :aria-label="t('timeline.track.videoPlaceholder')"
+          >
+            <Video class="size-3" />
+          </span>
+          <button
+            class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-opacity"
+            :aria-label="t('timeline.track.remove')"
+            :title="t('timeline.track.remove')"
+            @click.stop="emit('remove-track', track.id)"
+          >
+            <Trash2 class="size-3" />
+          </button>
+          <TimelineTrackResizeHandle
+            :height="getTrackHeight(track.id)"
+            :track-name="track.name"
+            :controls="`timeline-track-header-${track.id} timeline-track-row-${track.id}`"
+            @resize="emit('resize-track', track.id, $event)"
+          />
+        </div>
 
-      <!-- Expanded Panel Header -->
-      <div
-        v-if="track.expanded"
-        class="h-16 bg-muted/30 border-b border-divider flex items-center justify-end px-3 text-xs text-muted-foreground shrink-0"
-        :class="{ 'opacity-55': !track.visible }"
-      >
-        <span class="opacity-70">{{ t("timeline.keyframes") }}</span>
-      </div>
-    </template>
+        <!-- Expanded Panel Header -->
+        <div
+          v-if="track.expanded"
+          class="h-16 bg-muted/30 border-b border-divider flex items-center justify-end px-3 text-xs text-muted-foreground shrink-0"
+          :class="{ 'opacity-55': !track.visible }"
+        >
+          <span class="opacity-70">{{ t("timeline.keyframes") }}</span>
+        </div>
+
+      <CollapsibleContent v-if="track.subTracks?.length" class="contents">
+        <template v-for="(subTrack, subIndex) in track.subTracks" :key="subTrack.id">
+          <div
+            class="relative grid grid-cols-[1rem_minmax(0,1fr)_1.25rem_1.25rem] items-center gap-0.5 pl-6 pr-2 text-xs group border-b border-divider bg-muted/15 hover:bg-accent/50 transition-colors shrink-0"
+            :class="{
+              'text-muted-foreground/55': !subTrack.visible || !track.visible,
+              'bg-secondary': props.selectedTrackId === subTrack.id
+            }"
+            :id="`timeline-track-header-${subTrack.id}`"
+            :data-track-header-id="subTrack.id"
+            :data-sub-track-kind="subTrack.kind"
+            :style="{ height: `${getTrackHeight(subTrack.id)}px` }"
+            @contextmenu="emit('track-contextmenu', $event, subTrack.id)"
+          >
+            <span
+              class="pointer-events-none absolute left-3.5 top-0 w-px bg-border"
+              :class="subIndex === track.subTracks.length - 1 ? 'h-1/2' : 'h-full'"
+              aria-hidden="true"
+            ></span>
+            <span class="pointer-events-none absolute left-3.5 top-1/2 h-px w-2 bg-border" aria-hidden="true"></span>
+            <button
+              @click="emit('toggle-expand', subTrack.id)"
+              class="size-5 hover:bg-accent rounded-sm transition-colors inline-flex items-center justify-center"
+              :aria-label="t('timeline.track.expand')"
+            >
+              <component :is="subTrack.expanded ? ChevronDown : ChevronRight" class="size-3 text-muted-foreground" />
+            </button>
+            <button
+              type="button"
+              class="min-w-0 flex items-center gap-1 text-left text-muted-foreground hover:text-foreground"
+              :aria-label="t('effects.selectTrack', { name: subTrack.name })"
+              :aria-pressed="props.selectedTrackId === subTrack.id"
+              :title="subTrack.name"
+              @click="emit('select-track', subTrack.id)"
+            >
+              <component :is="getSubTrackIcon(subTrack)" class="size-3 shrink-0" />
+              <span class="truncate">{{ subTrack.name }}</span>
+            </button>
+            <button
+              class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+              :class="{ 'text-primary bg-primary/10': subTrack.visible }"
+              :aria-label="subTrack.visible ? t('timeline.track.hide') : t('timeline.track.show')"
+              :title="subTrack.visible ? t('timeline.track.hide') : t('timeline.track.show')"
+              @click.stop="emit('toggle-visibility', subTrack.id)"
+            >
+              <component :is="subTrack.visible ? Eye : EyeOff" class="size-3" />
+            </button>
+            <button
+              class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-opacity"
+              :aria-label="t('menus.subTrackDelete')"
+              :title="t('menus.subTrackDelete')"
+              @click.stop="emit('remove-track', subTrack.id)"
+            >
+              <Trash2 class="size-3" />
+            </button>
+            <TimelineTrackResizeHandle
+              :height="getTrackHeight(subTrack.id)"
+              :track-name="subTrack.name"
+              :controls="`timeline-track-header-${subTrack.id} timeline-track-row-${subTrack.id}`"
+              @resize="emit('resize-track', subTrack.id, $event)"
+            />
+          </div>
+          <div
+            v-if="subTrack.expanded"
+            class="h-16 bg-muted/30 border-b border-divider flex items-center justify-end px-3 text-xs text-muted-foreground shrink-0"
+            :class="{ 'opacity-55': !subTrack.visible || !track.visible }"
+          >
+            <span class="opacity-70">{{ t("timeline.keyframes") }}</span>
+          </div>
+        </template>
+      </CollapsibleContent>
+    </Collapsible>
 
     <button
       @click="emit('add-track')"

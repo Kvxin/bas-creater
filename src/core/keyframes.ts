@@ -17,6 +17,7 @@ import {
   NUMERIC_INTERPOLATION_KEYS
 } from "@/core/danmuProperties";
 import type { AnimatableKey } from "@/core/danmuProperties";
+import { projectDanmuWithCamera, type CameraSceneContext } from "@/core/camera";
 
 export { ANIMATABLE_KEYS, ANIMATABLE_KEYS_BY_TYPE };
 export type { AnimatableKey };
@@ -81,6 +82,11 @@ export const pickKeyframeProperties = (
     }
   }
 
+  const zValue = (source as TimelineKeyframeProperties).z;
+  if (typeof zValue === "number" && Number.isFinite(zValue)) {
+    picked.z = zValue;
+  }
+
   return picked;
 };
 
@@ -91,9 +97,13 @@ export const pickKeyframePropertiesForResource = (
   const picked = pickKeyframeProperties(source);
   const allowedKeys = new Set<AnimatableKey>(ANIMATABLE_KEYS_BY_TYPE[resource.type]);
 
-  return Object.fromEntries(
+  const result = Object.fromEntries(
     Object.entries(picked).filter(([key]) => allowedKeys.has(key as AnimatableKey))
   ) as TimelineKeyframeProperties;
+  if (typeof picked.z === "number" && Number.isFinite(picked.z)) {
+    result.z = picked.z;
+  }
+  return result;
 };
 
 export const getBaseKeyframeProperties = (resource: AnyDanmu): TimelineKeyframeProperties => {
@@ -372,23 +382,89 @@ const interpolateProperties = (
     );
   }
 
+  if (typeof from.z === "number" || typeof to.z === "number") {
+    const startZ = typeof from.z === "number" && Number.isFinite(from.z) ? from.z : (to.z ?? 0);
+    const endZ = typeof to.z === "number" && Number.isFinite(to.z) ? to.z : startZ;
+    result.z = startZ + (endZ - startZ) * progress;
+  }
+
   return result;
+};
+
+export const evaluateClipZAtTime = (clip: TimelineClip, localTimeMs: number): number => {
+  if (clip.kind !== "resource") return 0;
+  const baseZ = typeof clip.z === "number" && Number.isFinite(clip.z) ? clip.z : 0;
+  const baseTimeMs = getBaseKeyframeTimeMs(clip);
+  const normalized = normalizeKeyframes(clip.keyframes);
+  const beforeBase = normalized.filter((keyframe) => keyframe.timeMs < baseTimeMs);
+  const fromBase = normalized.filter((keyframe) => keyframe.timeMs >= baseTimeMs);
+
+  let beforeAcc = baseZ;
+  const beforePoints = beforeBase.map((keyframe) => {
+    if (typeof keyframe.properties.z === "number" && Number.isFinite(keyframe.properties.z)) {
+      beforeAcc = keyframe.properties.z;
+    }
+    return {
+      timeMs: keyframe.timeMs,
+      interpolation: keyframe.interpolation ?? ("linear" as const),
+      z: beforeAcc
+    };
+  });
+
+  let afterAcc = baseZ;
+  const afterPoints = fromBase.map((keyframe) => {
+    if (typeof keyframe.properties.z === "number" && Number.isFinite(keyframe.properties.z)) {
+      afterAcc = keyframe.properties.z;
+    }
+    return {
+      timeMs: keyframe.timeMs,
+      interpolation: keyframe.interpolation ?? ("linear" as const),
+      z: afterAcc
+    };
+  });
+
+  const points = [
+    ...beforePoints,
+    { timeMs: baseTimeMs, interpolation: "linear" as const, z: baseZ },
+    ...afterPoints
+  ];
+  const timeMs = roundKeyframeTime(localTimeMs);
+  const first = points[0];
+  if (!first) return baseZ;
+  if (points.length === 1 || timeMs < first.timeMs) return first.z;
+
+  let index = 0;
+  while (index + 1 < points.length && points[index + 1]!.timeMs <= timeMs) {
+    index += 1;
+  }
+  const previous = points[index]!;
+  const next = points[index + 1];
+  if (!next || timeMs <= previous.timeMs) return previous.z;
+  const span = next.timeMs - previous.timeMs;
+  if (span <= 0) return next.z;
+  if (next.interpolation === "step") return timeMs >= next.timeMs ? next.z : previous.z;
+  const progress = clamp((timeMs - previous.timeMs) / span, 0, 1);
+  return previous.z + (next.z - previous.z) * progress;
 };
 
 export const applyKeyframeProperties = (
   resource: AnyDanmu,
   properties: TimelineKeyframeProperties
-): AnyDanmu => ({
-  ...resource,
-  ...properties,
-} as AnyDanmu);
+): AnyDanmu => {
+  const { z: _ignoredZ, ...danmuProps } = properties;
+  return {
+    ...resource,
+    ...danmuProps,
+  } as AnyDanmu;
+};
 
 export const getEffectiveDanmuAtTime = (
   resource: AnyDanmu,
   clip: TimelineClip,
   timelineTimeMs: number,
   _selectedKeyframeId?: string | null,
-  reference?: KeyframeReferenceSize
+  reference?: KeyframeReferenceSize,
+  cameraScene?: CameraSceneContext
 ) => {
   const localTimeMs = clampKeyframeTime(timelineTimeMs - clip.startTime, clip.duration);
   const properties = getEffectiveKeyframePropertiesAtTime(resource, clip, localTimeMs, reference);
@@ -396,7 +472,7 @@ export const getEffectiveDanmuAtTime = (
     clip.kind === "resource"
       ? ({ ...resource, ...clip.overrides, ...resolveEffectDefStyle(clip.effects) } as AnyDanmu)
       : resource;
-  const resolved = applyKeyframeProperties(baseResource, properties);
+  let resolved = applyKeyframeProperties(baseResource, properties);
   if (clip.kind === "resource" && clip.effects?.length) {
     const effectColor = resolveEffectColorAtTime(clip.effects, localTimeMs, clip.duration);
     if (effectColor !== undefined && resolved.type === "text") {
@@ -414,6 +490,24 @@ export const getEffectiveDanmuAtTime = (
       );
       resolved.opacity = opacityAt(limited, localTimeMs);
     }
+  }
+  if (
+    cameraScene &&
+    !cameraScene.disabled &&
+    clip.kind === "resource" &&
+    clip.threeD &&
+    !clip.parentClipId
+  ) {
+    const zWorld = evaluateClipZAtTime(clip, localTimeMs);
+    resolved = projectDanmuWithCamera({
+      danmu: resolved,
+      z: zWorld,
+      clipId: clip.id,
+      timelineTimeMs,
+      billboard: clip.billboard,
+      scene: cameraScene,
+      reference
+    });
   }
   return resolved;
 };

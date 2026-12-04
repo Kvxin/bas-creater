@@ -5,6 +5,7 @@ import { useI18n } from "vue-i18n";
 import {
   ArrowLeft,
   Bookmark,
+  Camera,
   ChevronDown,
   ChevronFirst,
   ChevronLast,
@@ -214,6 +215,16 @@ const commitCustomFps = () => {
       <div class="mx-0.5 h-4 w-px bg-divider shrink-0"></div>
 
       <!-- 编组与分割工具 -->
+      <button
+        type="button"
+        class="ui-icon-button"
+        data-ui="add-camera"
+        :title="t('camera.addHint')"
+        :aria-label="t('camera.add')"
+        @click="timelineStore.addCameraClip()"
+      >
+        <Camera class="size-4" />
+      </button>
       <button
         type="button"
         class="ui-icon-button"

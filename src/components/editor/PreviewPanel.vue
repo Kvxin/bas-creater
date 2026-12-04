@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
+import { Camera, Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
 import basService, { parseBasDSL } from "@/utils/bas";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
 import { useAudioStore } from "@/stores/audio";
 import { usePreviewViewport } from "@/composables/usePreviewViewport";
+import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
 import { basNameForClip, compileTimelineToBas, formatBasParseError } from "@/core/compiler";
 import { getAudioEngine } from "@/utils/audio/audio-engine";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
@@ -19,6 +20,7 @@ import type { TimelineClip } from "@/types/timeline";
 import {
   BASE_KEYFRAME_ID,
   clampKeyframeTime,
+  evaluateClipZAtTime,
   getBaseKeyframeTimeMs,
   getEffectiveDanmuAtTime,
   pickKeyframePropertiesForResource
@@ -99,14 +101,19 @@ const refreshParentReferenceSizes = () => {
   timelineStore.parentReferenceSizes = sizes;
 };
 
+const previewCameraScene = computed(() =>
+  buildCameraSceneContext(timelineStore.tracks, { disabled: !timelineStore.cameraPreviewEnabled })
+);
+
 const previewTransformItems = computed(() => {
   const items: Array<{
     clipId: string;
     parentClipId?: string;
     danmu: AnyDanmu;
+    cameraRig?: boolean;
   }> = [];
 
-  const previewClips = timelineStore.tracks.flatMap(track =>
+  const previewClips = timelineStore.trackLanes.flatMap(track =>
     track.visible
       ? track.clips.filter((clip): clip is Extract<TimelineClip, { kind: "resource" }> => clip.kind === "resource")
       : []
@@ -121,7 +128,14 @@ const previewTransformItems = computed(() => {
     const reference = timelineStore.canvasReferenceSize ?? undefined;
     let effectiveDanmu = danmu;
     try {
-      effectiveDanmu = getEffectiveDanmuAtTime(danmu, clip, timelineStore.currentTime, null, reference);
+      effectiveDanmu = getEffectiveDanmuAtTime(
+        danmu,
+        clip,
+        timelineStore.currentTime,
+        null,
+        reference,
+        previewCameraScene.value
+      );
     } catch {
       continue;
     }
@@ -129,7 +143,9 @@ const previewTransformItems = computed(() => {
     items.push({
       clipId: clip.id,
       parentClipId: clip.parentClipId,
-      danmu: effectiveDanmu
+      danmu: effectiveDanmu,
+      cameraRig:
+        timelineStore.cameraPreviewEnabled && !!clip.threeD && !clip.parentClipId && resource.type !== "text"
     });
   }
 
@@ -162,16 +178,36 @@ const handleTransformSelection = (payload: {
 
 const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial<AnyDanmu> }>) => {
   for (const update of updates) {
-    const clip = timelineStore.tracks.flatMap(track => track.clips).find(item => item.id === update.clipId);
+    const clip = timelineStore.trackLanes.flatMap(track => track.clips).find(item => item.id === update.clipId);
     if (!clip || clip.kind !== "resource") continue;
     const resource = danmuStore.danmus.find(item => item.id === clip.resourceId);
     if (!resource) continue;
-    const keyframeProperties = pickKeyframePropertiesForResource(resource, update.changes);
+    let resolvedChanges = update.changes;
+    if (
+      timelineStore.cameraPreviewEnabled &&
+      clip.threeD &&
+      !clip.parentClipId
+    ) {
+      const screenItem = previewTransformItems.value.find(item => item.clipId === clip.id);
+      if (screenItem) {
+        const localTimeMs = clampKeyframeTime(timelineStore.currentTime - clip.startTime, clip.duration);
+        resolvedChanges = unprojectScreenDanmuChanges({
+          changes: update.changes,
+          currentScreenDanmu: screenItem.danmu,
+          zWorld: evaluateClipZAtTime(clip, localTimeMs),
+          clipId: clip.id,
+          timelineTimeMs: timelineStore.currentTime,
+          scene: previewCameraScene.value,
+          reference: timelineStore.canvasReferenceSize ?? undefined
+        });
+      }
+    }
+    const keyframeProperties = pickKeyframePropertiesForResource(resource, resolvedChanges);
     const hasAnimatableChanges = Object.keys(keyframeProperties).length > 0;
 
     const animatableKeys = new Set(Object.keys(keyframeProperties));
     const resourceChanges = Object.fromEntries(
-      Object.entries(update.changes).filter(([key]) => !animatableKeys.has(key))
+      Object.entries(resolvedChanges).filter(([key]) => !animatableKeys.has(key))
     ) as Partial<AnyDanmu>;
     if (Object.keys(resourceChanges).length > 0) {
       timelineStore.updateClip(clip.id, { overrides: { ...clip.overrides, ...resourceChanges } });
@@ -266,6 +302,7 @@ async function startAudioPlayback(startTimeMs: number) {
           scheduleTracks(clip.tracks, clipStart);
           continue;
         }
+        if (clip.kind !== "resource") continue;
         const resource = resourceById.get(clip.resourceId);
         if (!resource?.url || clipStart + clip.duration <= startTimeMs) continue;
         if (timelineStore.isClipMuted(clip)) continue;
@@ -367,6 +404,7 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
     const code = compileTimelineToBas(timelineStore.tracks, danmuStore.danmus, {
       audioResourceIds: audioStore.audioResources.map(resource => resource.id),
       reference: timelineStore.canvasReferenceSize ?? undefined,
+      disableCamera: !timelineStore.cameraPreviewEnabled,
       onError: message => errors.push(message),
       onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
     });
@@ -446,7 +484,7 @@ watch(
 );
 
 watch(
-  [() => danmuStore.danmus, () => timelineStore.tracks, () => audioStore.audioResources],
+  [() => danmuStore.danmus, () => timelineStore.tracks, () => audioStore.audioResources, () => timelineStore.cameraPreviewEnabled],
   () => {
     ++previewRevision;
     timelineStore.parentReferenceSizes = {};
@@ -670,8 +708,29 @@ const skipForward = () => {
         {{ `Preview may be out of date: ${previewErrors.join("; ")}` }}
       </div>
 
-      <!-- Controls Overlay: Zoom + Fullscreen -->
+      <!-- Controls Overlay: Camera View + Zoom + Fullscreen -->
       <div class="preview-view-tools absolute top-2.5 right-2.5 z-10 flex items-center gap-0.5 rounded-lg border p-0.5">
+        <button
+          type="button"
+          @click="timelineStore.toggleCameraPreview()"
+          class="inline-flex h-7 items-center gap-1 rounded-sm px-1.5 text-[11px] font-medium transition-colors"
+          :class="
+            timelineStore.cameraPreviewEnabled
+              ? 'bg-secondary text-secondary-foreground'
+              : 'bg-surface text-muted-foreground hover:bg-accent hover:text-foreground'
+          "
+          :aria-pressed="timelineStore.cameraPreviewEnabled"
+          :title="t('camera.preview.toggleTitle')"
+          data-ui="toggle-camera-view"
+        >
+          <Camera class="size-3.5" />
+          <span>{{
+            timelineStore.cameraPreviewEnabled ? t("camera.preview.activeCamera") : t("camera.preview.orthographic2d")
+          }}</span>
+        </button>
+
+        <div class="mx-0.5 h-4 border-l border-border"></div>
+
         <button @click="nudgeViewportZoom(1)" class="ui-icon-button" :title="t('preview.zoom.in')">
           <Plus class="size-4" />
         </button>

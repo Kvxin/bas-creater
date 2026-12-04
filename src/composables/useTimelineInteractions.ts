@@ -1,5 +1,6 @@
 import { computed, getCurrentScope, onScopeDispose, reactive, ref, type Ref } from "vue";
 import { roundKeyframeTime } from "@/core/keyframes";
+import { isTrackEmpty } from "@/core/timelineTracks";
 import {
   collectTimelineSnapCandidates,
   getMinClipDurationMs,
@@ -101,7 +102,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const draggedClip = computed(() => {
     if (!draggedClipId.value) return null;
 
-    for (const track of timelineStore.tracks) {
+    for (const track of timelineStore.trackLanes) {
       const clip = track.clips.find(trackClip => trackClip.id === draggedClipId.value);
       if (clip) return clip;
     }
@@ -114,7 +115,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     const trackElement = element?.closest<HTMLElement>("[data-timeline-track-id]");
     const trackId = trackElement?.dataset.timelineTrackId ?? null;
 
-    if (!trackId || !timelineStore.tracks.some(track => track.id === trackId)) {
+    if (!trackId || !timelineStore.trackLanes.some(track => track.id === trackId)) {
       return null;
     }
 
@@ -135,7 +136,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     const groupId = groupElement?.dataset.clipId ?? null;
     if (!groupId) return null;
 
-    const group = timelineStore.tracks.flatMap(track => track.clips).find(clip => clip.id === groupId);
+    const group = timelineStore.trackLanes.flatMap(track => track.clips).find(clip => clip.id === groupId);
     return group?.kind === "group" ? groupId : null;
   };
 
@@ -149,7 +150,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     const targetType = getTrackType(track);
     if (targetType && targetType !== draggedClipType.value) return false;
 
-    return track.clips.length === 0 || targetType === draggedClipType.value;
+    return isTrackEmpty(track) || targetType === draggedClipType.value;
   };
 
   const isDragTargetTrack = (track: TimelineTrack) => {
@@ -257,7 +258,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
         }
       } else {
         const targetTrackId = dragTargetTrackId.value ?? originalClipTrackId.value;
-        const targetTrack = timelineStore.tracks.find(track => track.id === targetTrackId);
+        const targetTrack = timelineStore.trackLanes.find(track => track.id === targetTrackId);
 
         if (isAltDragCopy.value && targetTrackId && targetTrackId !== originalClipTrackId.value && targetTrack) {
           timelineStore.copyClipToTrack(draggedClipId.value, targetTrackId, {
@@ -295,7 +296,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const startDragClip = (e: MouseEvent, clip: TimelineClip) => {
     if (e.button !== 0) return;
     if (e.ctrlKey || e.metaKey || e.shiftKey || editingGroupId.value === clip.id) return;
-    if (timelineStore.tracks.find(track => track.id === clip.trackId)?.locked) return;
+    if (timelineStore.isTrackLocked(clip.trackId)) return;
 
     if ((e.target as HTMLElement | null)?.dataset?.handle) return;
 
@@ -407,7 +408,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   };
 
   const startResizeClip = (e: MouseEvent, clip: TimelineClip, handle: "left" | "right") => {
-    if (clip.kind === "group" || timelineStore.tracks.find(track => track.id === clip.trackId)?.locked) return;
+    if (clip.kind === "group" || timelineStore.isTrackLocked(clip.trackId)) return;
     e.stopPropagation();
     e.preventDefault();
 
@@ -436,11 +437,15 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   };
 
   const selectKeyframeMarker = (clip: TimelineClip, marker: { id: string; isBase: boolean }, event?: MouseEvent) => {
-    if (clip.kind !== "resource") return;
+    if (clip.kind === "group") return;
     event?.stopPropagation();
     timelineStore.setSelectedClip(clip.id);
     timelineStore.setSelectedKeyframe(marker.id);
-    danmuStore.select(clip.resourceId);
+    if (clip.kind === "resource") {
+      danmuStore.select(clip.resourceId);
+    } else {
+      danmuStore.select(null);
+    }
   };
 
   const getKeyframeMarkerStyle = (clip: TimelineClip, marker: { id: string; timeMs: number }) => {
@@ -468,7 +473,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
 
   const onDragKeyframe = (event: MouseEvent) => {
     if (!isDraggingKeyframe.value || !draggedKeyframeClipId.value) return;
-    const clip = timelineStore.tracks.flatMap(track => track.clips).find(item => item.id === draggedKeyframeClipId.value);
+    const clip = timelineStore.trackLanes.flatMap(track => track.clips).find(item => item.id === draggedKeyframeClipId.value);
     if (!clip) return;
 
     const deltaMs = ((event.clientX - dragKeyframeStartX.value) / pixelsPerSecond.value) * 1000;
