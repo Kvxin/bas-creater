@@ -30,21 +30,23 @@ import { useDanmuStore } from "@/stores/danmu";
 import { compileTimelineToBas, formatBasParseError } from "@/core/compiler";
 import { parseBasDSL } from "@/utils/bas";
 import { isDesktopApp, saveTextFile } from "@/utils/desktop";
+import { formatErrorMessage, resolveStructuredErrorMessage } from "@/utils/errorMessage";
 import { useWindowPreferencesStore } from "@/stores/windowPreferences";
 
 const props = defineProps<{ projectId: string }>();
 const emit = defineEmits<{ close: [] }>();
 const { t, locale } = useI18n();
 const autoSave = useProjectAutoSave(props.projectId);
-const saveErrorMessage = computed(() => {
-  const message = autoSave.lastSaveError.value.toLowerCase();
-  if (message.includes("modified_externally")) return t("projects.saveConflict");
-  if (message.includes("permission") || message.includes("denied") || message.includes("notallowed"))
-    return t("projects.savePermission");
-  if (message.includes("space") || message.includes("quota") || message.includes("disk full"))
-    return t("projects.saveSpace");
-  return t("projects.saveFailed");
-});
+const saveErrorMessage = computed(() =>
+  autoSave.lastError.value
+    ? resolveStructuredErrorMessage(autoSave.lastError.value, "projects.saveFailed")
+    : formatErrorMessage(autoSave.lastSaveError.value, { fallbackKey: "projects.saveFailed" })
+);
+const loadErrorMessage = computed(() =>
+  autoSave.lastError.value
+    ? resolveStructuredErrorMessage(autoSave.lastError.value, "projects.loadFailed")
+    : t("projects.loadFailed")
+);
 const isReady = ref(false);
 const loadFailed = ref(false);
 const isLeaving = ref(false);
@@ -357,8 +359,8 @@ useEventListener("mouseleave", stopResize);
     <AssetBundleDialog v-model:open="isBundleDialogOpen" :bundle="collectProject" />
 
     <!-- Main Content -->
-    <div v-if="loadFailed" class="flex-1 flex items-center justify-center text-destructive">
-      {{ t("projects.loadFailed") }}
+    <div v-if="loadFailed" class="flex-1 flex items-center justify-center px-6 text-center text-destructive">
+      {{ loadErrorMessage }}
     </div>
     <SettingsView v-else-if="isSettingsOpen && isReady" v-model:is-dark="isDark" @close="isSettingsOpen = false" />
     <div v-show="!isSettingsOpen && isReady" class="flex-1 flex flex-col min-h-0 relative bg-workspace pb-1.5 pt-1.5">

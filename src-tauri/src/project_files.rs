@@ -225,20 +225,33 @@ pub fn create_disk_project(directory: PathBuf, contents: String) -> Result<(), S
 
 #[tauri::command]
 pub fn read_disk_project(directory: PathBuf) -> Result<String, String> {
-    let path = project_path(&directory)?;
-    let metadata = fs::symlink_metadata(&path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            "PROJECT_FILE_NOT_FOUND".to_string()
-        } else {
-            e.to_string()
+    let result = (|| -> Result<String, String> {
+        let path = project_path(&directory)?;
+        let metadata = fs::symlink_metadata(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "PROJECT_FILE_NOT_FOUND".to_string()
+            } else {
+                e.to_string()
+            }
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err("PROJECT_SYMLINK_NOT_ALLOWED".into());
         }
-    })?;
-    if metadata.file_type().is_symlink() {
-        return Err("PROJECT_SYMLINK_NOT_ALLOWED".into());
+        let contents = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        migrate_legacy_support(&directory, &contents)?;
+        Ok(contents)
+    })();
+    if let Err(ref error) = result {
+        eprintln!(
+            "[read_disk_project] Failed for input={:?} (is_absolute={}, is_dir={}, exists={}): {}",
+            directory,
+            directory.is_absolute(),
+            directory.is_dir(),
+            directory.exists(),
+            error
+        );
     }
-    let contents = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    migrate_legacy_support(&directory, &contents)?;
-    Ok(contents)
+    result
 }
 
 #[tauri::command]

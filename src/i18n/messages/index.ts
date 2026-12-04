@@ -1,5 +1,6 @@
 import app from "./app";
 import projects from "./projects";
+import errors from "./errors";
 import audio from "./audio";
 import common from "./common";
 import danmu from "./danmu";
@@ -35,6 +36,7 @@ export const messages = {
     common: common["zh-CN"],
     app: app["zh-CN"],
     projects: projects["zh-CN"],
+    errors: errors["zh-CN"],
     danmu: danmu["zh-CN"],
     resources: resources["zh-CN"],
     properties: properties["zh-CN"],
@@ -52,6 +54,7 @@ export const messages = {
     common: common.en,
     app: app.en,
     projects: projects.en,
+    errors: errors.en,
     danmu: danmu.en,
     resources: resources.en,
     properties: properties.en,
@@ -69,6 +72,7 @@ export const messages = {
     common: common.ja,
     app: app.ja,
     projects: projects.ja,
+    errors: errors.ja,
     danmu: danmu.ja,
     resources: resources.ja,
     properties: properties.ja,

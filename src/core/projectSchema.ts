@@ -1,6 +1,7 @@
 import type { BasProjectData } from "@/types/storage";
 import { CAMERA_TRANSFORM_KEYS } from "@/core/camera";
 import { MAX_CLIP_EFFECTS, validateInstance } from "@/core/effects";
+import { AppError } from "@/core/errors";
 import type { TimelineClip, TimelineDisplayMode, TimelineMarker, TimelineTrack } from "@/types/timeline";
 import { updateGroupDurations } from "@/core/timelineGroups";
 import { convertLegacyAnimations } from "@/core/legacyAnimations";
@@ -38,10 +39,18 @@ const isSignedTime = (value: unknown): value is number =>
  * @returns 已校验并迁移到当前版本的工程数据
  * @throws 当工程结构、资源引用或 ID 不合法时抛出错误
  */
-export const normalizeProjectData = (input: unknown, fallbackName = "DanmakuProject"): BasProjectData => {
+const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasProjectData => {
   if (!isRecord(input) || !Array.isArray(input.tracks)) throw new Error("Invalid project structure");
   const version = input.version == null ? 1 : typeof input.version === "number" ? input.version : NaN;
-  if (![1, 2, 3, 4, 5, 6, PROJECT_VERSION].includes(version)) throw new Error("Unsupported project version");
+  if (![1, 2, 3, 4, 5, 6, PROJECT_VERSION].includes(version)) {
+    throw new AppError("UNSUPPORTED_PROJECT_VERSION", {
+      message: "Unsupported project version",
+      details: {
+        ...(typeof input.version === "number" && Number.isFinite(input.version) ? { version: input.version } : {}),
+        maxVersion: PROJECT_VERSION
+      }
+    });
+  }
   // v3 起工程只保存 assets；更早的版本以 danmus/audioMeta 为准。
   const hasLegacyLists = version < 3;
   if (hasLegacyLists && !Array.isArray(input.danmus)) throw new Error("Invalid project structure");
@@ -498,6 +507,20 @@ export const normalizeProjectData = (input: unknown, fallbackName = "DanmakuProj
   data.updatedAt = isTime(data.updatedAt) ? data.updatedAt : Date.now();
   data.timeline = normalizedTimeline;
   return data;
+};
+
+export const normalizeProjectData = (input: unknown, fallbackName = "DanmakuProject"): BasProjectData => {
+  try {
+    return normalizeProjectDataInner(input, fallbackName);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new AppError("INVALID_PROJECT_SCHEMA", {
+      message,
+      details: { reason: message },
+      cause: error
+    });
+  }
 };
 
 /** Produce the on-disk representation, with runtime projections removed. */

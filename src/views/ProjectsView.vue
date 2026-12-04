@@ -30,7 +30,9 @@ import {
 import { pickDesktopDirectory, pickDesktopProjectFile } from "@/services/storage/desktopProjectFile";
 import { pickProjectDirectory } from "@/services/storage/browserProjectFile";
 import type { RecentProject } from "@/services/storage/projectStorage";
+import { isAbortError, toStructuredError } from "@/core/errors";
 import { isDesktopApp } from "@/utils/desktop";
+import { formatErrorMessage } from "@/utils/errorMessage";
 import { useWindowPreferencesStore } from "@/stores/windowPreferences";
 
 const emit = defineEmits<{ open: [id: string] }>();
@@ -46,7 +48,10 @@ const selected = ref<string[]>([]);
 const view = ref<"grid" | "list">("grid");
 const descending = ref(true);
 const isLoading = ref(true);
-const error = ref("");
+const listError = ref<unknown>(null);
+const error = computed(() =>
+  listError.value ? formatErrorMessage(listError.value, { fallbackKey: "projects.listFailed" }) : ""
+);
 const isCreating = ref(false);
 const isCreateOpen = ref(false);
 const isSettingsOpen = ref(false);
@@ -72,12 +77,12 @@ const formatDate = (timestamp: number) =>
   new Intl.DateTimeFormat(locale.value, { year: "numeric", month: "short", day: "numeric" }).format(timestamp);
 const refresh = async () => {
   isLoading.value = true;
-  error.value = "";
+  listError.value = null;
   try {
     projects.value = await listProjects();
   } catch (cause) {
-    console.error("[Projects] Failed to load", cause);
-    error.value = t("projects.listFailed");
+    console.error("[Projects] Failed to load", { structured: toStructuredError(cause), cause });
+    listError.value = cause;
   } finally {
     isLoading.value = false;
   }
@@ -94,22 +99,31 @@ const selectDirectory = async () => {
     if (isDesktop) desktopDirectory.value = await pickDesktopDirectory();
     else directory.value = await pickProjectDirectory();
   } catch (cause) {
-    if (!(cause instanceof DOMException && cause.name === "AbortError")) {
-      console.error(cause);
-      window.alert(t("projects.folderFailed"));
+    if (!isAbortError(cause)) {
+      console.error("[Projects] Failed to select directory", { structured: toStructuredError(cause), cause });
+      window.alert(formatErrorMessage(cause, { fallbackKey: "projects.folderFailed" }));
     }
   }
 };
 const openExisting = async () => {
+  let chosen: string | FileSystemDirectoryHandle | null = null;
   try {
-    const chosen = isDesktop ? await pickDesktopProjectFile() : await pickProjectDirectory();
+    chosen = isDesktop ? await pickDesktopProjectFile() : await pickProjectDirectory();
     if (!chosen) return;
     const project = await openSelectedProjectDirectory(chosen);
     emit("open", project.id);
   } catch (cause) {
-    if (!(cause instanceof DOMException && cause.name === "AbortError")) {
-      console.error(cause);
-      window.alert(t("projects.openFailed"));
+    if (!isAbortError(cause)) {
+      const structured = toStructuredError(cause);
+      console.error("[Projects] Failed to open existing project", {
+        isDesktop,
+        selected: typeof chosen === "string" ? chosen : chosen ? { kind: chosen.kind, name: chosen.name } : null,
+        structured,
+        errorName: cause instanceof Error ? cause.name : typeof cause,
+        errorMessage: cause instanceof Error ? cause.message : String(cause),
+        cause
+      });
+      window.alert(formatErrorMessage(structured, { fallbackKey: "projects.openFailed" }));
     }
   }
 };
@@ -118,9 +132,19 @@ const open = async (id: string) => {
     await prepareProjectOpen(id);
     emit("open", id);
   } catch (cause) {
-    if (!(cause instanceof DOMException && cause.name === "AbortError")) {
-      console.error("[Projects] Failed to open", cause);
-      window.alert(t("projects.openFailed"));
+    if (!isAbortError(cause)) {
+      const recent = projects.value.find(item => item.id === id) ?? null;
+      const structured = toStructuredError(cause);
+      console.error("[Projects] Failed to open recent project", {
+        id,
+        isDesktop,
+        recent,
+        structured,
+        errorName: cause instanceof Error ? cause.name : typeof cause,
+        errorMessage: cause instanceof Error ? cause.message : String(cause),
+        cause
+      });
+      window.alert(formatErrorMessage(structured, { fallbackKey: "projects.openFailed" }));
     }
   }
 };
@@ -137,8 +161,9 @@ const create = async () => {
     isCreateOpen.value = false;
     emit("open", project.id);
   } catch (cause) {
-    console.error("[Projects] Failed to create", cause);
-    window.alert(t("projects.createFailed"));
+    const structured = toStructuredError(cause);
+    console.error("[Projects] Failed to create", { structured, cause });
+    window.alert(formatErrorMessage(structured, { fallbackKey: "projects.createFailed" }));
   } finally {
     isCreating.value = false;
   }
@@ -149,8 +174,9 @@ const showBackups = async (id: string) => {
     backupProjectId.value = id;
     isBackupOpen.value = true;
   } catch (cause) {
-    console.error(cause);
-    window.alert(t("projects.backupFailed"));
+    const structured = toStructuredError(cause);
+    console.error("[Projects] Failed to list backups", { id, structured, cause });
+    window.alert(formatErrorMessage(structured, { fallbackKey: "projects.backupFailed" }));
   }
 };
 const restoreBackup = async (name: string) => {
@@ -160,8 +186,9 @@ const restoreBackup = async (name: string) => {
     isBackupOpen.value = false;
     await refresh();
   } catch (cause) {
-    console.error(cause);
-    window.alert(t("projects.backupFailed"));
+    const structured = toStructuredError(cause);
+    console.error("[Projects] Failed to restore backup", { id: backupProjectId.value, name, structured, cause });
+    window.alert(formatErrorMessage(structured, { fallbackKey: "projects.backupFailed" }));
   }
 };
 const toggleAll = () => {
@@ -189,8 +216,9 @@ const confirmRemove = async () => {
     if (!selected.value.length) isRemoveOpen.value = false;
     await refresh();
   } catch (cause) {
-    console.error("[Projects] Failed to delete", cause);
-    window.alert(t("projects.deleteFailed"));
+    const structured = toStructuredError(cause);
+    console.error("[Projects] Failed to delete", { structured, cause });
+    window.alert(formatErrorMessage(structured, { fallbackKey: "projects.deleteFailed" }));
     await refresh();
   }
 };

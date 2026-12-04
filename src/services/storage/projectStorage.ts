@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listBrowserBackups, readBrowserBackup } from "./browserBackups";
 import type { AudioResource } from "@/types/resource";
 import type { BasProjectData, ProjectAsset } from "@/types/storage";
+import { AppError, toAppError, toStructuredError } from "@/core/errors";
 import { createDesktopProject, openDesktopProject, saveDesktopProject, readDesktopAudio, deleteDesktopProjectFile, projectFileName, type DesktopProjectSession } from "./desktopProjectFile";
 import { normalizeProjectData, serializeProjectData, PROJECT_VERSION } from "@/core/projectSchema";
 import { isDesktopApp, saveTextFile } from "@/utils/desktop";
@@ -25,22 +26,46 @@ async function rememberBrowserDirectory(id: string, directory: FileSystemDirecto
 }
 
 async function accessBrowserDirectory(id: string): Promise<FileSystemDirectoryHandle> {
-  const saved = browserSessions.get(id)?.directory ?? browserDirectories.get(id);
+  const sessionDirectory = browserSessions.get(id)?.directory;
+  const cachedDirectory = browserDirectories.get(id);
+  const saved = sessionDirectory ?? cachedDirectory;
+  const source = sessionDirectory ? "session" : cachedDirectory ? "indexeddb" : "picker";
   const permission = saved
     ? (saved as FileSystemDirectoryHandle & { requestPermission?: (options: { mode: "readwrite" }) => Promise<PermissionState> })
       .requestPermission?.({ mode: "readwrite" })
     : undefined;
   const directory = saved ?? await pickProjectDirectory();
-  if (permission ? await permission !== "granted" : !(await ensureDirectoryPermission(directory, true))) {
-    throw new Error("DIRECTORY_PERMISSION_REQUIRED");
+  const permissionState = permission ? await permission : undefined;
+  const granted = permission ? permissionState === "granted" : await ensureDirectoryPermission(directory, true);
+  if (!granted) {
+    const appError = new AppError("DIRECTORY_PERMISSION_REQUIRED", {
+      details: { projectId: id, directoryName: directory.name }
+    });
+    console.error("[ProjectStorage] Browser directory permission denied", {
+      projectId: id,
+      handleSource: source,
+      directoryName: directory.name,
+      hasRequestPermission: Boolean(permission),
+      permissionState: permissionState ?? "checked-via-ensureDirectoryPermission",
+      structured: appError.toJSON()
+    });
+    throw appError;
   }
   return directory;
 }
 
 function parseRecentProjects(raw: string | null): RecentProject[] {
   if (!raw) return [];
-  const value: unknown = JSON.parse(raw);
-  if (!Array.isArray(value)) throw new Error("INVALID_RECENT_PROJECTS");
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    throw new AppError("INVALID_RECENT_PROJECTS", {
+      details: { reason: error instanceof Error ? error.message : String(error) },
+      cause: error
+    });
+  }
+  if (!Array.isArray(value)) throw new AppError("INVALID_RECENT_PROJECTS");
   return value.filter((item): item is RecentProject =>
     item && typeof item.id === "string" && typeof item.name === "string" &&
     typeof item.createdAt === "number" && typeof item.updatedAt === "number" &&
@@ -130,8 +155,8 @@ export async function projectHasExternalChanges(id: string): Promise<boolean> {
     const contents = await invoke<string>("read_disk_project", { directory: desktop.directory });
     return desktopSessions.get(id) === desktop && contents !== desktop.contents;
   } catch (error) {
-    if (String(error).includes("PROJECT_FILE_NOT_FOUND")) return desktopSessions.get(id) === desktop;
-    throw error;
+    if (toStructuredError(error).code === "PROJECT_FILE_NOT_FOUND") return desktopSessions.get(id) === desktop;
+    throw toAppError(error, { path: desktop.directory, projectId: id });
   }
 }
 
@@ -178,43 +203,147 @@ export async function createDesktopFolderProject(name: string, trackName: string
 export async function openSelectedProjectDirectory(directory: string | FileSystemDirectoryHandle): Promise<BasProjectData> {
   if (typeof directory === "string") {
     const session = await openDesktopProject(directory);
-    if (!session.project.id) throw new Error("INVALID_PROJECT_ID");
+    if (!session.project.id) {
+      const appError = new AppError("INVALID_PROJECT_ID", { details: { path: session.directory } });
+      console.error("[ProjectStorage] Opened desktop project has empty ID", {
+        directory,
+        resolvedPath: session.directory,
+        projectName: session.project.name,
+        structured: appError.toJSON()
+      });
+      throw appError;
+    }
     desktopSessions.set(session.project.id, session);
     browserRecoveryDirectories.delete(session.project.id);
     browserSessions.delete(session.project.id);
-    await rememberProject(session.project, session.directory);
+    try {
+      await rememberProject(session.project, session.directory);
+    } catch (error) {
+      const appError = toAppError(error, { projectId: session.project.id, path: session.directory });
+      console.error("[ProjectStorage] Failed to persist recent project entry for desktop project", {
+        projectId: session.project.id,
+        directory: session.directory,
+        structured: appError.toJSON(),
+        error
+      });
+      throw appError;
+    }
     return session.project;
   }
-  if (!(await ensureDirectoryPermission(directory, true))) throw new Error("DIRECTORY_PERMISSION_REQUIRED");
-  const session = await openBrowserProject(directory, await findBrowserProjectFile(directory));
-  if (!session.project.id) throw new Error("INVALID_PROJECT_ID");
+  if (!(await ensureDirectoryPermission(directory, true))) {
+    const appError = new AppError("DIRECTORY_PERMISSION_REQUIRED", { details: { directoryName: directory.name } });
+    console.error("[ProjectStorage] Selected directory readwrite permission was not granted", {
+      directoryName: directory.name,
+      structured: appError.toJSON()
+    });
+    throw appError;
+  }
+  const fileName = await findBrowserProjectFile(directory);
+  const session = await openBrowserProject(directory, fileName);
+  if (!session.project.id) {
+    const appError = new AppError("INVALID_PROJECT_ID", { details: { directoryName: directory.name, fileName } });
+    console.error("[ProjectStorage] Opened browser project has empty ID", {
+      directoryName: directory.name,
+      fileName,
+      projectName: session.project.name,
+      structured: appError.toJSON()
+    });
+    throw appError;
+  }
   browserSessions.set(session.project.id, session);
   await rememberBrowserDirectory(session.project.id, directory);
   browserRecoveryDirectories.delete(session.project.id);
   desktopSessions.delete(session.project.id);
-  await rememberProject(session.project);
+  try {
+    await rememberProject(session.project);
+  } catch (error) {
+    const appError = toAppError(error, { projectId: session.project.id, directoryName: directory.name, fileName });
+    console.error("[ProjectStorage] Failed to persist recent project entry for browser project", {
+      projectId: session.project.id,
+      directoryName: directory.name,
+      fileName,
+      structured: appError.toJSON(),
+      error
+    });
+    throw appError;
+  }
   return session.project;
 }
 
 /** Picker invocation must precede the first await to preserve user activation. */
 export async function prepareProjectOpen(id: string): Promise<void> {
-  const recent = isDesktopApp() ? await recentProject(id) : browserRecentProjects().find((item) => item.id === id);
-  if (!recent) throw new Error("PROJECT_NOT_FOUND");
+  const isDesktop = isDesktopApp();
+  const recent = isDesktop ? await recentProject(id) : browserRecentProjects().find((item) => item.id === id);
+  if (!recent) {
+    const appError = new AppError("PROJECT_NOT_FOUND", { details: { projectId: id } });
+    console.error("[ProjectStorage] Project ID not found in recent projects list", {
+      id,
+      isDesktop,
+      structured: appError.toJSON()
+    });
+    throw appError;
+  }
   if (recent.directory) {
     const session = await openDesktopProject(recent.directory, id);
     desktopSessions.set(id, session);
-    await rememberProject(session.project, session.directory);
+    try {
+      await rememberProject(session.project, session.directory);
+    } catch (error) {
+      const appError = toAppError(error, { projectId: id, path: session.directory });
+      console.error("[ProjectStorage] Failed to persist recent project entry after reopening desktop project", {
+        projectId: id,
+        directory: session.directory,
+        structured: appError.toJSON(),
+        error
+      });
+      throw appError;
+    }
     return;
+  }
+  if (isDesktop) {
+    console.warn(
+      "[ProjectStorage] Desktop recent project has no directory path; falling back to browser directory access",
+      { id, recent }
+    );
   }
   const existing = browserSessions.get(id);
   const directory = await accessBrowserDirectory(id);
   const fileName = existing?.fileName ?? await findBrowserProjectFile(directory, id);
   const opened = await openBrowserProject(directory, fileName);
-  if (opened.project.id !== id) throw new Error("PROJECT_ID_MISMATCH");
+  if (opened.project.id !== id) {
+    const appError = new AppError("PROJECT_ID_MISMATCH", {
+      details: {
+        expectedId: id,
+        actualId: opened.project.id,
+        directoryName: directory.name,
+        fileName
+      }
+    });
+    console.error("[ProjectStorage] Opened browser project ID mismatch", {
+      expectedId: id,
+      actualId: opened.project.id,
+      directoryName: directory.name,
+      fileName,
+      structured: appError.toJSON()
+    });
+    throw appError;
+  }
   browserSessions.set(id, opened);
   await rememberBrowserDirectory(id, directory);
   browserRecoveryDirectories.delete(id);
-  await rememberProject(opened.project);
+  try {
+    await rememberProject(opened.project);
+  } catch (error) {
+    const appError = toAppError(error, { projectId: id, directoryName: directory.name, fileName });
+    console.error("[ProjectStorage] Failed to persist recent project entry after reopening browser project", {
+      projectId: id,
+      directoryName: directory.name,
+      fileName,
+      structured: appError.toJSON(),
+      error
+    });
+    throw appError;
+  }
 }
 
 export async function getProjectLocationLabel(id: string): Promise<string | null> {
@@ -230,7 +359,7 @@ export async function deleteProject(id: string, deleteFile = false): Promise<voi
     const browser = browserSessions.get(id);
     if (desktop) await deleteDesktopProjectFile(desktop, id);
     else if (browser) await deleteBrowserProjectFile({ projectId: id, directory: browser.directory, fileName: browser.fileName });
-    else throw new Error("PROJECT_NOT_OPEN");
+    else throw new AppError("PROJECT_NOT_OPEN", { details: { projectId: id } });
   }
   await updateRecentProjects((projects) => projects.filter((item) => item.id !== id));
   desktopSessions.delete(id);
@@ -253,7 +382,7 @@ export async function saveProjectDraft(projectData: Omit<BasProjectData, "versio
   } else if (browser) {
     browserSessions.set(project.id, await saveBrowserProject(browser, project));
     await rememberProject(project);
-  } else throw new Error("PROJECT_NOT_OPEN");
+  } else throw new AppError("PROJECT_NOT_OPEN", { details: { projectId: project.id } });
 }
 
 export async function restoreProjectAudio(id: string, asset: Extract<ProjectAsset, { type: "audio-file" }>): Promise<AudioResource | null> {
@@ -290,7 +419,7 @@ export async function loadProjectDraft(id: string): Promise<{
   const browser = browserSessions.get(id);
   const project = desktop?.project ?? browser?.project;
   if (!project) {
-    if (await recentProject(id)) throw new Error("PROJECT_NOT_OPEN");
+    if (await recentProject(id)) throw new AppError("PROJECT_NOT_OPEN", { details: { projectId: id } });
     return null;
   }
   const audioResources: AudioResource[] = [];
@@ -324,15 +453,31 @@ export async function exportProjectFile(projectData: BasProjectData): Promise<bo
  */
 export async function parseProjectFile(file: File): Promise<BasProjectData> {
   const text = await file.text();
-  return normalizeProjectData(JSON.parse(text), file.name.replace(/\.[^/.]+$/, ""));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new AppError("PROJECT_JSON_PARSE_FAILED", {
+      message: reason,
+      details: { fileName: file.name, reason },
+      cause: error
+    });
+  }
+  return normalizeProjectData(parsed, file.name.replace(/\.[^/.]+$/, ""));
 }
 
 /** List backups without changing the current project. */
 export async function listProjectBackups(id: string): Promise<string[]> {
   const recent = isDesktopApp() ? await recentProject(id) : browserRecentProjects().find((item) => item.id === id);
-  if (!recent) throw new Error("PROJECT_NOT_FOUND");
+  if (!recent) throw new AppError("PROJECT_NOT_FOUND", { details: { projectId: id } });
   if (recent.directory) {
-    const names = await invoke<string[]>("list_disk_backups", { directory: recent.directory, projectId: id });
+    let names: string[];
+    try {
+      names = await invoke<string[]>("list_disk_backups", { directory: recent.directory, projectId: id });
+    } catch (error) {
+      throw toAppError(error, { path: recent.directory, projectId: id });
+    }
     if (!/\.basproj$/i.test(recent.directory)) {
       const matching: string[] = [];
       for (const name of names) {
@@ -359,7 +504,7 @@ export async function listProjectBackups(id: string): Promise<string[]> {
   if (!fileName) {
     try { fileName = await findBrowserProjectFile(directory, id); }
     catch (error) {
-      if (!(error instanceof Error) || error.message !== "PROJECT_FILE_NOT_FOUND_OR_AMBIGUOUS") throw error;
+      if (toStructuredError(error).code !== "PROJECT_FILE_NOT_FOUND_OR_AMBIGUOUS") throw error;
       fileName = "project.basproj";
     }
   }
@@ -385,36 +530,59 @@ export async function restoreProjectBackup(id: string, name: string): Promise<vo
     let backupContents: string;
     try { backupContents = await invoke<string>("read_disk_backup", { directory: desktop, name }); }
     catch (error) {
-      if (!/[\\/]project\.basproj$/i.test(desktop)) throw error;
-      backupContents = await invoke<string>("read_disk_backup", { directory: desktop.replace(/[\\/][^\\/]+$/, ""), name });
+      if (!/[\\/]project\.basproj$/i.test(desktop)) throw toAppError(error, { path: desktop, projectId: id });
+      try {
+        backupContents = await invoke<string>("read_disk_backup", { directory: desktop.replace(/[\\/][^\\/]+$/, ""), name });
+      } catch (fallbackError) {
+        throw toAppError(fallbackError, { path: desktop, projectId: id });
+      }
     }
     const backup = normalizeProjectData(JSON.parse(backupContents));
-    if (backup.id !== id) throw new Error("PROJECT_ID_MISMATCH");
+    if (backup.id !== id) {
+      throw new AppError("PROJECT_ID_MISMATCH", { details: { path: desktop, expectedId: id, actualId: backup.id } });
+    }
     let current: string | null;
     try { current = await invoke<string>("read_disk_project", { directory: desktop }); }
-    catch (error) { if (String(error).includes("PROJECT_FILE_NOT_FOUND")) current = null; else throw error; }
+    catch (error) {
+      if (toStructuredError(error).code === "PROJECT_FILE_NOT_FOUND") current = null;
+      else throw toAppError(error, { path: desktop, projectId: id });
+    }
     const contents = JSON.stringify(serializeProjectData(backup), null, 2);
     if (current === null) {
-      await invoke("restore_missing_disk_project", { directory: desktop, contents });
+      try {
+        await invoke("restore_missing_disk_project", { directory: desktop, contents });
+      } catch (error) {
+        throw toAppError(error, { path: desktop, projectId: id });
+      }
     } else {
       try {
         const raw: unknown = JSON.parse(current);
-        if (raw && typeof raw === "object" && "id" in raw && typeof raw.id === "string" && raw.id !== id) throw new Error("PROJECT_ID_MISMATCH");
-        if (raw && typeof raw === "object" && "version" in raw && typeof raw.version === "number" && raw.version > PROJECT_VERSION) throw new Error("UNSUPPORTED_PROJECT_VERSION");
+        if (raw && typeof raw === "object" && "id" in raw && typeof raw.id === "string" && raw.id !== id) {
+          throw new AppError("PROJECT_ID_MISMATCH", { details: { path: desktop, expectedId: id, actualId: raw.id } });
+        }
+        if (raw && typeof raw === "object" && "version" in raw && typeof raw.version === "number" && raw.version > PROJECT_VERSION) {
+          throw new AppError("UNSUPPORTED_PROJECT_VERSION", { details: { path: desktop, version: raw.version, maxVersion: PROJECT_VERSION } });
+        }
       } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
-      await invoke("save_disk_project", { directory: desktop, expected: current, contents, forceBackup: true });
+      try {
+        await invoke("save_disk_project", { directory: desktop, expected: current, contents, forceBackup: true });
+      } catch (error) {
+        throw toAppError(error, { path: desktop, projectId: id });
+      }
     }
     const saved: DesktopProjectSession = { directory: desktop, contents, project: backup };
     desktopSessions.set(id, saved);
     await rememberProject(saved.project, desktop);
   } else if (browser || recoveryDirectory) {
     const directory = browser?.directory ?? recoveryDirectory!;
-    if (!(await ensureDirectoryPermission(directory, true))) throw new Error("DIRECTORY_PERMISSION_REQUIRED");
+    if (!(await ensureDirectoryPermission(directory, true))) {
+      throw new AppError("DIRECTORY_PERMISSION_REQUIRED", { details: { projectId: id, directoryName: directory.name } });
+    }
     let fileName = browser?.fileName ?? (await recentProject(id))?.fileName;
     if (!fileName) {
       try { fileName = await findBrowserProjectFile(directory, id); }
       catch (error) {
-        if (!(error instanceof Error) || error.message !== "PROJECT_FILE_NOT_FOUND_OR_AMBIGUOUS") throw error;
+        if (toStructuredError(error).code !== "PROJECT_FILE_NOT_FOUND_OR_AMBIGUOUS") throw error;
         fileName = "project.basproj";
       }
     }
@@ -426,10 +594,12 @@ export async function restoreProjectBackup(id: string, name: string): Promise<vo
       backupContents = await readBrowserBackup(directory, name);
     }
     const backup = normalizeProjectData(JSON.parse(backupContents));
-    if (backup.id !== id) throw new Error("PROJECT_ID_MISMATCH");
+    if (backup.id !== id) {
+      throw new AppError("PROJECT_ID_MISMATCH", { details: { directoryName: directory.name, fileName, expectedId: id, actualId: backup.id } });
+    }
     const saved = await restoreBrowserProjectFile({ projectId: id, directory, fileName }, backup);
     browserSessions.set(id, saved);
     browserRecoveryDirectories.delete(id);
     await rememberProject(saved.project);
-  } else throw new Error("BACKUPS_UNAVAILABLE");
+  } else throw new AppError("BACKUPS_UNAVAILABLE", { details: { projectId: id } });
 }
