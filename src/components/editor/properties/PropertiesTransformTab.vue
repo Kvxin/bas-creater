@@ -189,7 +189,7 @@ const updateAnchorValue = (axis: AnchorAxis, value: string | number) => {
       </div>
 
       <div
-        v-if="props.selected.type === 'text' && props.selectedClip?.kind === 'resource'"
+        v-if="props.selectedClip?.kind === 'resource' && !props.selectedClip.parentClipId"
         class="space-y-2.5 border-t border-border/70 pt-3"
         data-ui="danmu-3d-section"
       >

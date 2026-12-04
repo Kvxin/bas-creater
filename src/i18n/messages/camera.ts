@@ -45,7 +45,7 @@ const zhCN = {
   danmu3d: {
     title: "3D 空间与摄像机",
     threeD: "3D 图层（受摄像机影响）",
-    threeDHint: "开启后文本弹幕会随活动摄像机产生透视位移、缩放与旋转",
+    threeDHint: "开启后弹幕会随活动摄像机产生透视位移、缩放与旋转（按钮与路径导出时自动套一层隐藏文本父级）",
     z: "Z 深度 (%)",
     zHint: "0 为画布平面；正值向屏幕深处推远，负值向镜头拉近",
     billboard: "始终朝向摄像机",
@@ -109,7 +109,7 @@ const en: typeof zhCN = {
   danmu3d: {
     title: "3D Space & Camera",
     threeD: "3D Layer (Camera-driven)",
-    threeDHint: "Allows active cameras to drive perspective position, scale, and 3D rotation",
+    threeDHint: "Allows active cameras to drive perspective position, scale, and 3D rotation (buttons and paths are wrapped in a hidden text parent on export)",
     z: "Z Depth (%)",
     zHint: "0 is the canvas plane; positive pushes deeper, negative brings closer",
     billboard: "Auto-Orient (Billboard)",
@@ -173,7 +173,7 @@ const ja: typeof zhCN = {
   danmu3d: {
     title: "3D空間とカメラ",
     threeD: "3Dレイヤー（カメラ追従）",
-    threeDHint: "有効にするとアクティブカメラによる透視移動・拡大縮小・3D回転が適用されます",
+    threeDHint: "有効にするとアクティブカメラによる透視移動・拡大縮小・3D回転が適用されます（ボタンとパスは書き出し時に非表示のテキスト親で包まれます）",
     z: "Z 深度 (%)",
     zHint: "0 がキャンバス平面、正の値で奥へ、負の値で手前へ配置します",
     billboard: "常にカメラを向く (Billboard)",

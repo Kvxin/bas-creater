@@ -432,8 +432,12 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
           </div>
         </div>
 
-        <div v-if="props.selected.type === 'text'" class="grid gap-3" :class="props.selectedClip?.kind === 'resource' && props.selectedClip.threeD ? 'grid-cols-2' : 'grid-cols-1'">
-          <div class="space-y-1">
+        <div
+          v-if="props.selected.type === 'text' || (props.selectedClip?.kind === 'resource' && props.selectedClip.threeD)"
+          class="grid gap-3"
+          :class="props.selected.type === 'text' && props.selectedClip?.kind === 'resource' && props.selectedClip.threeD ? 'grid-cols-2' : 'grid-cols-1'"
+        >
+          <div v-if="props.selected.type === 'text'" class="space-y-1">
             <Label class="text-xs text-muted-foreground">{{ t("properties.animation.scale") }}</Label>
             <Input
               type="number"

@@ -183,7 +183,6 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
     if (
       timelineStore.cameraPreviewEnabled &&
       clip.threeD &&
-      resource.type === "text" &&
       !clip.parentClipId
     ) {
       const screenItem = previewTransformItems.value.find(item => item.clipId === clip.id);

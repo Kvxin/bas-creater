@@ -354,3 +354,57 @@ test("timeline store camera workflows, group ungroup scope preservation, and v7 
   );
   assert.doesNotThrow(() => parseBas(singleBas));
 });
+
+test("button/path 3D layers are wrapped in a hidden text camera rig carrying the projected transform", () => {
+  const button: AnyDanmu = { id: "btn", type: "button", text: "GO", x: "50%", y: "50%", anchorX: 0.5, anchorY: 0.5, zIndex: 3 };
+  const path: AnyDanmu = {
+    id: "pth",
+    type: "path",
+    d: "M0 0 L100 0 L100 50 Z",
+    viewBox: "0 0 100 50",
+    x: "70%",
+    y: "40%",
+    anchorX: 0.5,
+    anchorY: 0.5,
+    scale: 2
+  };
+  const cBtn = makeResourceClip("c_btn", "t_btn", "btn", { threeD: true, z: 0, startTime: 1000, duration: 4000 });
+  const cPath = makeResourceClip("c_pth", "t_pth", "pth", { threeD: true, z: 30, startTime: 1000, duration: 4000 });
+  const cam = makeCameraClip("cam", "t_cam", {
+    duration: 6000,
+    keyframes: [{ id: "k", timeMs: 6000, properties: { rotateY: 40, rotateX: 15 }, interpolation: "linear" }]
+  });
+  const tracks = [makeTrack("t_cam", [cam]), makeTrack("t_btn", [cBtn]), makeTrack("t_pth", [cPath])];
+  const bas = compileTimelineToBas(tracks, [button, path], { reference: REF });
+
+  for (const [name, type] of [["obj_c_btn", "button"], ["obj_c_pth", "path"]] as const) {
+    const rigName = `${name}_cam`;
+    const rigDef = bas.match(new RegExp(`def text ${rigName} \\{[^}]*\\}`))?.[0] ?? "";
+    const childDef = bas.match(new RegExp(`def ${type} ${name} \\{[^}]*\\}`))?.[0] ?? "";
+    assert.ok(rigDef, `${type} rig def`);
+    assert.match(childDef, new RegExp(`parent = "${rigName}"`));
+    // 支架从 0 秒存在到片段结束，覆盖子元素生命周期
+    assert.match(rigDef, /duration = 5s/);
+    assert.doesNotMatch(rigDef, /alpha = 0/);
+    assert.doesNotMatch(childDef, /\n\s+(x|y|scale|zIndex|rotate[XYZ]) = /);
+    const rigSets = bas.split("\n").filter(line => line.includes(` ${rigName} `) && line.includes("set"));
+    assert.ok(rigSets.some(line => /rotateY = /.test(line) && /scale = /.test(line)), `${type} rig animates rotation and scale`);
+    const total = rigSets.reduce((sum, line) => sum + Number.parseFloat(line.match(/ ([\d.]+)s$/)?.[1] ?? "0"), 0);
+    assert.ok(Math.abs(total - 5) < 0.01, `${type} rig chain spans the full lifetime (${total})`);
+    assert.ok(
+      bas.split("\n").every(line => !line.includes(` ${name} {`) || !/ (x|y|scale|rotate[XYZ]) = /.test(line)),
+      `${type} child keeps no transform sets`
+    );
+  }
+  assert.match(bas.match(/def text obj_c_btn_cam \{[^}]*\}/)?.[0] ?? "", /zIndex = 3/);
+  assert.match(bas.match(/def text obj_c_pth_cam \{[^}]*\}/)?.[0] ?? "", /scale = 1\.5/);
+
+  const parsed = parseBas(bas);
+  assert.equal(parsed.defs.length, 4);
+
+  // 预览路径同样作用于 button，位置与缩放随镜头变化
+  const scene = buildCameraSceneContext(tracks);
+  const preview = getEffectiveDanmuAtTime(path, cPath, 2000, null, REF, scene);
+  assert.notEqual(preview.x, "70%");
+  assert.ok(Math.abs((preview.scale ?? 1) - 2) > 0.01);
+});

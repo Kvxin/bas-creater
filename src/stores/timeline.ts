@@ -460,8 +460,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (!location || location.clip.kind !== "resource" || location.track.locked || location.track.type === "audio") {
       return false;
     }
-    const resource = useDanmuStore().danmus.find((item) => item.id === location.clip.resourceId);
-    return resource?.type === "text";
+    if (location.clip.parentClipId) return false;
+    return useDanmuStore().danmus.some((item) => item.id === location.clip.resourceId);
   };
 
   const addCameraForClip = (clipId: string | null): TimelineCameraClip | null => {

@@ -14,6 +14,7 @@ import type { EffectPoint } from "@/types/effects";
 import type {
   TimelineClip,
   TimelineResourceClip,
+  TimelineKeyframe,
   TimelineKeyframeProperties,
   TimelineTrack
 } from "@/types/timeline";
@@ -485,6 +486,56 @@ export const findEffectTimingConflict = (
   return hasHostAnimatedColor(hostSets(compiled.clip, initialResource)) ? "color" : null;
 };
 
+const CAMERA_RIG_KEYS = ["x", "y", "scale", "rotateX", "rotateY", "rotateZ"] as const;
+
+const omitKeyframeKeys = (keyframes: TimelineKeyframe[] | undefined, keys: readonly string[]) =>
+  (keyframes ?? []).flatMap(keyframe => {
+    const properties = Object.fromEntries(
+      Object.entries(keyframe.properties).filter(([key]) => !keys.includes(key))
+    ) as TimelineKeyframeProperties;
+    return Object.keys(properties).length ? [{ ...keyframe, properties }] : [];
+  });
+
+/**
+ * button/path 在 BAS 中只有位移动画，且自身的 rotateX/Y/Z 不进入变换链；
+ * 但作为 text 子元素时会继承父级的 CSS 变换与透视。因此为它们生成一个不可见的 text 支架，
+ * 把摄像机投影出的位置、缩放与三轴旋转写在支架上，原元素以 (0, 0) 挂在支架内。
+ * 支架从 0 秒存在到片段结束：父级动画结束时 BAS 会连同子元素一起移除。
+ */
+const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: string): string => {
+  const rig: AnyDanmu = {
+    id: `${baked.id}__camera_rig`,
+    type: "text",
+    content: "\u200b",
+    x: baked.x,
+    y: baked.y,
+    scale: baked.scale,
+    rotateX: baked.rotateX,
+    rotateY: baked.rotateY,
+    rotateZ: baked.rotateZ,
+    anchorX: 0,
+    anchorY: 0,
+    ...(baked.zIndex !== undefined ? { zIndex: baked.zIndex } : {})
+  };
+  const transformKeys: readonly string[] = CAMERA_RIG_KEYS;
+  const keyframes = (clip.keyframes ?? []).flatMap(keyframe => {
+    const properties = Object.fromEntries(
+      Object.entries(keyframe.properties).filter(([key]) => transformKeys.includes(key))
+    ) as TimelineKeyframeProperties;
+    return Object.keys(properties).length ? [{ ...keyframe, properties }] : [];
+  });
+  const units = hostSets({ ...clip, startTime: 0, keyframes, effects: undefined }, rig);
+  const lead: BasUnit[] = clip.startTime > 0 ? [{ command: "set", properties: {}, duration: clip.startTime }] : [];
+  const chain = [...lead, ...units].map((unit, index) => ({ ...unit, command: index ? "then set" : "set" }) as BasUnit);
+  const lifetime = clip.startTime + clip.duration;
+  const used = chain.reduce((sum, unit) => sum + unit.duration, 0);
+  if (lifetime - used > 0.5) chain.push({ command: chain.length ? "then set" : "set", properties: {}, duration: lifetime - used });
+  return (
+    compileDanmuDefinition(rig, rigName, lifetime, 0) +
+    chain.map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration)).join("")
+  );
+};
+
 const compileResolvedClip = (
   clip: TimelineResourceClip,
   resource: AnyDanmu,
@@ -499,13 +550,8 @@ const compileResolvedClip = (
   resource = compiled.resource;
 
   let cameraVisibilityPoints: EffectPoint[] = [];
-  if (
-    cameraScene &&
-    !cameraScene.disabled &&
-    originalClip.threeD &&
-    resource.type === "text" &&
-    !originalClip.parentClipId
-  ) {
+  let cameraRig = "";
+  if (cameraScene && !cameraScene.disabled && originalClip.threeD && !originalClip.parentClipId) {
     const stepTimes = new Set(
       (clip.keyframes ?? []).filter(keyframe => keyframe.interpolation === "step").map(keyframe => keyframe.timeMs)
     );
@@ -518,11 +564,20 @@ const compileResolvedClip = (
         getEffectiveKeyframePropertiesAtTime(originalResource, originalClip, localTimeMs, reference),
       evaluateZAtTime: localTimeMs => evaluateClipZAtTime(originalClip, localTimeMs),
       localKeyframeTimes: (clip.keyframes ?? []).map(keyframe => keyframe.timeMs),
-      stepKeyframeTimes: stepTimes
+      stepKeyframeTimes: stepTimes,
+      includeRotation: true
     });
-    clip = baked.clip;
-    resource = baked.resource;
     cameraVisibilityPoints = baked.cameraVisibilityPoints;
+    if (resource.type === "text") {
+      clip = baked.clip;
+      resource = baked.resource;
+    } else {
+      const rigName = `${varName}_cam`;
+      cameraRig = compileCameraRig(baked.clip, baked.resource, rigName);
+      clip = { ...baked.clip, keyframes: omitKeyframeKeys(baked.clip.keyframes, CAMERA_RIG_KEYS) };
+      const { zIndex: _zIndex, rotateX: _rx, rotateY: _ry, rotateZ: _rz, ...child } = baked.resource;
+      resource = { ...child, x: "0%", y: "0%", scale: 1, parentId: rigName } as AnyDanmu;
+    }
   }
 
   // 1. BAS 仅在 def 中读取的静态样式（如 strokeWidth / strokeColor / fillColor / borderColor / textColor）直接并入定义。
@@ -551,6 +606,7 @@ const compileResolvedClip = (
   }
   const definition = compileDanmuDefinition(resource, varName, clip.duration, clip.startTime);
   return (
+    cameraRig +
     definition +
     [...units, ...colorChain.units]
       .map(unit => formatSetStatement(unit.command, varName, unit.properties, unit.duration))

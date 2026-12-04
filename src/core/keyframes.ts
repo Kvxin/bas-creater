@@ -496,8 +496,7 @@ export const getEffectiveDanmuAtTime = (
     !cameraScene.disabled &&
     clip.kind === "resource" &&
     clip.threeD &&
-    !clip.parentClipId &&
-    resolved.type === "text"
+    !clip.parentClipId
   ) {
     const zWorld = evaluateClipZAtTime(clip, localTimeMs);
     resolved = projectDanmuWithCamera({
