@@ -22,7 +22,7 @@ import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { convertParsedBas } from "../src/core/basImport";
 import { evaluateClipZAtTime, getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
-import { findClipLocation } from "../src/core/timelineTracks";
+import { cloneClip, findClipLocation } from "../src/core/timelineTracks";
 import { useAssetsStore } from "../src/stores/assets";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
@@ -1018,6 +1018,56 @@ test("parent-track cameras ignore manual targets and targets inherited from anot
   scene = buildCameraSceneContext(timeline.rootTracks);
   assert.equal(resolveActiveCameraForClipAtTime(scene, "kept", 1000).cameraClipId, "moved");
   assert.equal(resolveActiveCameraForClipAtTime(scene, "own", 1000).cameraClipId, null);
+});
+
+test("copying a group remaps inherited parent-track camera targets to the copied tracks", () => {
+  const inner: TimelineGroupClip = {
+    kind: "group",
+    id: "grp_b",
+    trackId: "g_host",
+    name: "b",
+    startTime: 0,
+    duration: 4000,
+    tracks: [makeTrack("b_track", [makeResourceClip("moved_text", "b_track", "r", { threeD: true })])]
+  };
+  const outer: TimelineGroupClip = {
+    kind: "group",
+    id: "grp_a",
+    trackId: "root",
+    name: "a",
+    startTime: 0,
+    duration: 4000,
+    tracks: [
+      {
+        ...makeTrack("g_host", [inner]),
+        subTracks: [
+          {
+            ...makeTrack("g_host_cam", []),
+            kind: "camera",
+            clips: [
+              makeCameraClip("inherit_cam", "g_host_cam", {
+                scope: "track",
+                inheritedTargets: { trackId: "g_host", clipIds: ["moved_text"] }
+              })
+            ]
+          }
+        ]
+      }
+    ]
+  };
+  const copy = cloneClip(outer, "root") as TimelineGroupClip;
+  const copiedHost = copy.tracks[0]!;
+  const copiedCam = copiedHost.subTracks![0]!.clips[0]!;
+  const copiedText = (copiedHost.clips[0] as TimelineGroupClip).tracks[0]!.clips[0]!;
+  assert.ok(copiedCam.kind === "camera");
+  assert.deepEqual(copiedCam.inheritedTargets, { trackId: copiedHost.id, clipIds: [copiedText.id] });
+  const scene = buildCameraSceneContext([makeTrack("root", [outer, copy])]);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, copiedText.id, 1000).cameraClipId, copiedCam.id);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "moved_text", 1000).cameraClipId, "inherit_cam");
+
+  const lone = cloneClip(copiedCam, "elsewhere_cam");
+  assert.ok(lone.kind === "camera");
+  assert.equal(lone.inheritedTargets?.trackId, copiedHost.id);
 });
 
 test("cameras dropped into a group land in a camera sub-track and keep absolute times when the group start moves", () => {

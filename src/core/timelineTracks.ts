@@ -146,6 +146,7 @@ export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineCl
 export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip => {
   const cloned: TimelineClip = JSON.parse(JSON.stringify(source));
   const clipIdMap = new Map<string, string>();
+  const trackIdMap = new Map<string, string>();
   const regenerate = (clip: TimelineClip, ownerTrackId: string) => {
     const originalId = clip.id;
     clip.id = createTimelineId("clip");
@@ -153,7 +154,9 @@ export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =
     clip.trackId = ownerTrackId;
     if (clip.kind === "group") {
       for (const track of clip.tracks.flatMap((item) => [item, ...(item.subTracks ?? [])])) {
+        const originalTrackId = track.id;
         track.id = createTimelineId("track");
+        trackIdMap.set(originalTrackId, track.id);
         for (const child of track.clips) regenerate(child, track.id);
       }
     } else if (clip.kind === "camera") {
@@ -175,7 +178,8 @@ export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =
       }
       if (clip.inheritedTargets) {
         clip.inheritedTargets = {
-          trackId: clip.inheritedTargets.trackId,
+          // 只有父轨道随分组一起复制时才指向新轨道；单独复制的摄像机保留原父轨道 ID，不会误启用。
+          trackId: trackIdMap.get(clip.inheritedTargets.trackId) ?? clip.inheritedTargets.trackId,
           clipIds: clip.inheritedTargets.clipIds.map((id) => clipIdMap.get(id) ?? id)
         };
       }
