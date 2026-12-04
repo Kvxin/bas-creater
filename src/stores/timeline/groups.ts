@@ -27,7 +27,8 @@ const keepTrackCamerasOn = (track: TimelineTrack, clipIds: string[]) => {
   for (const subTrack of track.subTracks ?? []) {
     for (const camera of subTrack.clips) {
       if (camera.kind !== "camera" || (camera.scope ?? "track") !== "track") continue;
-      camera.targetClipIds = [...new Set([...(camera.targetClipIds ?? []), ...clipIds])];
+      const kept = camera.inheritedTargets?.trackId === track.id ? camera.inheritedTargets.clipIds : [];
+      camera.inheritedTargets = { trackId: track.id, clipIds: [...new Set([...kept, ...clipIds])] };
     }
   }
 };
@@ -255,10 +256,20 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
     track.clips.splice(clipIndex, 1);
     // 解组前后画面不变：组内父轨道随轨道移出，作用范围仍然成立；组内全局摄像机收敛为组内片段。
     // 转换后的摄像机保留原作用范围的优先级；分组所在轨道的“父轨道”摄像机额外作用于移出的组内片段。
+    // 组内摄像机展开后排在同层摄像机之前，保持原先“先找组内、再找组外”的顺序。
     const groupResourceIds = collectResourceIds(group.tracks);
-    for (const subTrack of group.tracks.flatMap((childTrack) => childTrack.subTracks ?? [])) {
+    const cameraLanes = (scopeTracks: TimelineTrack[]) => scopeTracks.flatMap((childTrack) => childTrack.subTracks ?? []);
+    const outerDepth = Math.max(
+      0,
+      ...cameraLanes(tracks.value).flatMap((lane) =>
+        lane.clips.map((child) => (child.kind === "camera" ? (child.scopeDepth ?? 0) : 0))
+      )
+    );
+    for (const subTrack of cameraLanes(group.tracks)) {
       for (const child of subTrack.clips) {
-        if (child.kind !== "camera" || child.scope !== "composition") continue;
+        if (child.kind !== "camera") continue;
+        child.scopeDepth = outerDepth + 1 + (child.scopeDepth ?? 0);
+        if (child.scope !== "composition") continue;
         child.scope = "targets";
         child.scopePriority = "composition";
         child.targetClipIds = groupResourceIds;

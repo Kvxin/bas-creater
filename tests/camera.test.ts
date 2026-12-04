@@ -878,21 +878,21 @@ test("grouping and ungrouping keep camera sub-tracks unique, on their host track
   timeline.setSelectedClips(["second"]);
   const partial = timeline.createGroup()!;
   assert.equal(timeline.trackLanes.filter((track) => track.id === "host_cam").length, 1);
-  assert.deepEqual(trackCam.targetClipIds, ["second"]);
+  assert.deepEqual(trackCam.inheritedTargets, { trackId: "host", clipIds: ["second"] });
   assert.equal(trackCam.scope, "track");
   assert.doesNotThrow(save);
   let scene = buildCameraSceneContext(timeline.rootTracks);
   assert.equal(resolveActiveCameraForClipAtTime(scene, "second", 6000).cameraClipId, trackCam.id);
   timeline.setSelectedClips([partial.id]);
   assert.equal(timeline.ungroupClip(partial.id), true);
-  assert.deepEqual(trackCam.targetClipIds, ["second"]);
+  assert.deepEqual(trackCam.inheritedTargets, { trackId: "host", clipIds: ["second"] });
 
   // 全部片段成组：带摄像机的轨道保留，分组放在新轨道
   timeline.setSelectedClips(["first", "c_other"]);
   const full = timeline.createGroup()!;
   assert.notEqual(full.trackId, "host");
   assert.equal(findClipLocation(timeline.tracks, trackCam.id)?.parentTrack?.id, "host");
-  assert.deepEqual(trackCam.targetClipIds, ["second", "first"]);
+  assert.deepEqual(trackCam.inheritedTargets, { trackId: "host", clipIds: ["second", "first"] });
   assert.doesNotThrow(save);
   scene = buildCameraSceneContext(timeline.rootTracks);
   assert.equal(resolveActiveCameraForClipAtTime(scene, "first", 1000).cameraClipId, trackCam.id);
@@ -958,6 +958,66 @@ test("ungrouping keeps a parent-track camera ahead of a group-wide camera", () =
   scene = buildCameraSceneContext(timeline.rootTracks);
   assert.equal(resolveActiveCameraForClipAtTime(scene, "title", 1000).cameraClipId, "pan");
   assert.equal(resolveActiveCameraForClipAtTime(scene, "rest", 1000).cameraClipId, "wide");
+});
+
+test("cameras from an ungrouped group stay ahead of the outer parent-track camera", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const a = makeResourceClip("a", "host", "r", { threeD: true });
+  const b = makeResourceClip("b", "g_b", "r", { threeD: true });
+  const group: TimelineGroupClip = {
+    kind: "group",
+    id: "grp_inner",
+    trackId: "host",
+    name: "group",
+    startTime: 0,
+    duration: 4000,
+    tracks: [
+      {
+        ...makeTrack("g_b", [b]),
+        subTracks: [
+          { ...makeTrack("g_b_cam", []), kind: "camera", clips: [makeCameraClip("inner", "g_b_cam", { scope: "composition" })] }
+        ]
+      }
+    ]
+  };
+  timeline.loadTimeline([
+    {
+      ...makeTrack("host", [a, group]),
+      subTracks: [{ ...makeTrack("host_cam", []), kind: "camera", clips: [makeCameraClip("outer", "host_cam", { scope: "track" })] }]
+    }
+  ]);
+  let scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "b", 1000).cameraClipId, "inner");
+  timeline.setSelectedClips([group.id]);
+  assert.equal(timeline.ungroupClip(group.id), true);
+  scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "b", 1000).cameraClipId, "inner");
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "a", 1000).cameraClipId, "outer");
+});
+
+test("parent-track cameras ignore manual targets and targets inherited from another parent track", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const moved = makeCameraClip("moved", "other_cam", {
+    scope: "track",
+    targetClipIds: ["kept"],
+    inheritedTargets: { trackId: "host", clipIds: ["kept"] }
+  });
+  timeline.loadTimeline([
+    makeTrack("host", [makeResourceClip("kept", "host", "r", { threeD: true })]),
+    {
+      ...makeTrack("other", [makeResourceClip("own", "other", "r", { threeD: true })]),
+      subTracks: [{ ...makeTrack("other_cam", []), kind: "camera", clips: [moved] }]
+    }
+  ]);
+  let scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "own", 1000).cameraClipId, "moved");
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "kept", 1000).cameraClipId, null);
+  timeline.updateClip("moved", { scope: "targets" });
+  scene = buildCameraSceneContext(timeline.rootTracks);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "kept", 1000).cameraClipId, "moved");
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "own", 1000).cameraClipId, null);
 });
 
 test("cameras dropped into a group land in a camera sub-track and keep absolute times when the group start moves", () => {

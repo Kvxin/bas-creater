@@ -88,6 +88,8 @@ export interface TimelineResourceClip extends TimelineClipBase {
   scope?: never;
   targetClipIds?: never;
   scopePriority?: never;
+  scopeDepth?: never;
+  inheritedTargets?: never;
   cameraPassthrough?: never;
 }
 
@@ -112,16 +114,22 @@ export interface TimelineGroupClip extends TimelineClipBase {
   scope?: never;
   targetClipIds?: never;
   scopePriority?: never;
+  scopeDepth?: never;
+  inheritedTargets?: never;
 }
 
 export interface TimelineCameraClip extends TimelineClipBase {
   kind: "camera";
   cameraModel?: CameraModel;
   scope?: CameraScopeMode;
-  /** targets 的作用片段；track 作用范围下为父轨道之外额外作用的片段（成组/解组时移走的片段）。 */
+  /** “指定片段”作用范围的片段，其他作用范围下保留但不参与匹配。 */
   targetClipIds?: string[];
   /** 解组时转为指定片段的摄像机沿用原作用范围的优先级，避免与其他摄像机的优先顺序改变。 */
   scopePriority?: CameraScopeMode;
+  /** 解组展开的层数：同一层级中数值越大越优先，使原组内摄像机仍先于组外摄像机生效。 */
+  scopeDepth?: number;
+  /** “父轨道”摄像机额外作用的片段（成组/解组时离开父轨道的片段），只在父轨道仍为 trackId 时生效。 */
+  inheritedTargets?: { trackId: string; clipIds: string[] };
   camera: CameraTransformProperties;
   baseKeyframeTimeMs?: number;
   keyframes?: TimelineCameraKeyframe[];

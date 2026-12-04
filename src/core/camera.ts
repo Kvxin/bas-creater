@@ -281,9 +281,12 @@ export interface CameraEntry {
   absEndMs: number;
   model: CameraModel;
   scope: CameraScopeMode;
+  /** 解组展开的层数，越大越优先。 */
+  depth: number;
   /** 排序用优先级，越小越优先。 */
   priority: number;
   targetClipIds: ReadonlySet<string> | null;
+  inheritedClipIds: ReadonlySet<string> | null;
 }
 
 export interface ClipScopeAnchor {
@@ -344,8 +347,13 @@ export const buildCameraSceneContext = (
             absEndMs: absStartMs + clip.duration,
             model: clip.cameraModel ?? "one-node",
             scope: clip.scope ?? "track",
+            depth: clip.scopeDepth ?? 0,
             priority: CAMERA_SCOPE_PRIORITY[clip.scopePriority ?? clip.scope ?? "track"],
-            targetClipIds: clip.scope === "composition" ? null : new Set(clip.targetClipIds ?? [])
+            targetClipIds: clip.scope === "targets" ? new Set(clip.targetClipIds ?? []) : null,
+            inheritedClipIds:
+              (clip.scope ?? "track") === "track" && clip.inheritedTargets?.trackId === track.id
+                ? new Set(clip.inheritedTargets.clipIds)
+                : null
           });
         }
       }
@@ -362,9 +370,10 @@ export const buildCameraSceneContext = (
     }
 
     if (scopeCameras.length > 0) {
-      // 作用范围越具体越优先（指定片段 > 父轨道 > 全局），同级再按自顶向下轨道顺序与起始时间排序。
+      // 原组内摄像机先于组外摄像机；作用范围越具体越优先（指定片段 > 父轨道 > 全局），同级再按自顶向下轨道顺序与起始时间排序。
       scopeCameras.sort(
         (a, b) =>
+          b.depth - a.depth ||
           a.priority - b.priority ||
           a.trackIndex - b.trackIndex ||
           a.absStartMs - b.absStartMs
@@ -395,7 +404,9 @@ const isCameraActiveAtTime = (entry: CameraEntry, timeMs: number, inclusiveEnd: 
 const cameraMatchesClip = (entry: CameraEntry, targetClipId: string, anchor: ClipScopeAnchor): boolean => {
   if (entry.scope === "composition") return true;
   // “父轨道”摄像机动态匹配父轨道上的片段，另外包含成组/解组时从父轨道移走的片段。
-  if (entry.scope === "track") return anchor.trackId === entry.parentTrackId || Boolean(entry.targetClipIds?.has(targetClipId));
+  if (entry.scope === "track") {
+    return anchor.trackId === entry.parentTrackId || Boolean(entry.inheritedClipIds?.has(targetClipId));
+  }
   return Boolean(entry.targetClipIds?.has(targetClipId));
 };
 

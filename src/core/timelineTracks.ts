@@ -173,6 +173,12 @@ export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =
       if (clip.targetClipIds?.length) {
         clip.targetClipIds = clip.targetClipIds.map((id) => clipIdMap.get(id) ?? id);
       }
+      if (clip.inheritedTargets) {
+        clip.inheritedTargets = {
+          trackId: clip.inheritedTargets.trackId,
+          clipIds: clip.inheritedTargets.clipIds.map((id) => clipIdMap.get(id) ?? id)
+        };
+      }
     } else if (clip.parentClipId && clipIdMap.has(clip.parentClipId)) {
       clip.parentClipId = clipIdMap.get(clip.parentClipId);
     }

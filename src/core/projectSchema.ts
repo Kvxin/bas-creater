@@ -311,6 +311,8 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
             clip.scope !== undefined ||
             clip.targetClipIds !== undefined ||
             clip.scopePriority !== undefined ||
+            clip.scopeDepth !== undefined ||
+            clip.inheritedTargets !== undefined ||
             (clip.cameraPassthrough !== undefined && typeof clip.cameraPassthrough !== "boolean")
           )
             throw new Error("Invalid group clip");
@@ -355,6 +357,21 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
               throw new Error("Invalid camera target clip IDs");
             }
           }
+          if (clip.scopeDepth !== undefined && (!Number.isInteger(clip.scopeDepth) || clip.scopeDepth < 0)) {
+            throw new Error("Invalid camera scope depth");
+          }
+          if (clip.inheritedTargets !== undefined) {
+            const inherited: unknown = clip.inheritedTargets;
+            if (
+              !isRecord(inherited) ||
+              typeof inherited.trackId !== "string" ||
+              !inherited.trackId ||
+              !Array.isArray(inherited.clipIds) ||
+              inherited.clipIds.some((id) => typeof id !== "string" || !id)
+            ) {
+              throw new Error("Invalid camera inherited targets");
+            }
+          }
           const validateCameraProps = (props: Record<string, unknown>) => {
             const allowedKeys = new Set<string>(CAMERA_TRANSFORM_KEYS);
             for (const [key, value] of Object.entries(props)) {
@@ -388,6 +405,8 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
             clip.scope !== undefined ||
             clip.targetClipIds !== undefined ||
             clip.scopePriority !== undefined ||
+            clip.scopeDepth !== undefined ||
+            clip.inheritedTargets !== undefined ||
             clip.cameraPassthrough !== undefined
           ) {
             throw new Error("Invalid clip camera metadata");

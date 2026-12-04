@@ -397,8 +397,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     const removed = new Set(removedClipIds);
     if (!removed.size) return;
     visitTimelineClips(rootTracks.value, (clip) => {
-      if (clip.kind === "camera" && clip.targetClipIds?.length) {
-        clip.targetClipIds = clip.targetClipIds.filter((id) => !removed.has(id));
+      if (clip.kind !== "camera") return;
+      if (clip.targetClipIds?.length) clip.targetClipIds = clip.targetClipIds.filter((id) => !removed.has(id));
+      if (clip.inheritedTargets) {
+        clip.inheritedTargets.clipIds = clip.inheritedTargets.clipIds.filter((id) => !removed.has(id));
       }
     });
   };
@@ -897,9 +899,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     else delete rightClip.baseKeyframeTimeMs;
     if (split?.rightZ !== undefined && rightClip.kind === "resource") rightClip.z = split.rightZ;
     visitTimelineClips(rootTracks.value, (camera) => {
-      if (camera.kind === "camera" && camera.targetClipIds?.includes(clip.id)) {
-        camera.targetClipIds = [...camera.targetClipIds, rightClip.id];
-      }
+      if (camera.kind !== "camera") return;
+      if (camera.targetClipIds?.includes(clip.id)) camera.targetClipIds = [...camera.targetClipIds, rightClip.id];
+      if (camera.inheritedTargets?.clipIds.includes(clip.id)) camera.inheritedTargets.clipIds.push(rightClip.id);
     });
     if (source.effects?.length) {
       const left = sliceEffects(source.effects, 0, offsetMs);
