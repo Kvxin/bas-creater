@@ -1,0 +1,774 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
+import { Camera, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-vue-next";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import {
+  CAMERA_BASE_KEYFRAME_ID,
+  createCameraKeyframeId,
+  DEFAULT_CAMERA_TRANSFORM,
+  getCameraBaseKeyframeTimeMs,
+  getCameraKeyframeTimelinePoints,
+  MAX_CAMERA_FOV,
+  MIN_CAMERA_FOV,
+  normalizeCameraKeyframes,
+  resolveCameraKeyframeProperties,
+  resolveCameraTransformDefaults,
+  type CameraTransformKey
+} from "@/core/camera";
+import { clampKeyframeTime } from "@/core/keyframes";
+import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
+import { useTimelineStore } from "@/stores/timeline";
+import type {
+  CameraModel,
+  CameraScopeMode,
+  CameraTransformProperties,
+  KeyframeInterpolation,
+  TimelineCameraClip
+} from "@/types/timeline";
+import {
+  formatAnimationSeconds,
+  handleNumericInputChange,
+  handleNumericInputFocus,
+  handleNumericInputKeydown
+} from "./propertyInputHelpers";
+
+const props = defineProps<{
+  clip: TimelineCameraClip;
+  selectedKeyframeId: string | null;
+  currentTimeMs: number;
+  autoKeyframe: boolean;
+  locked?: boolean;
+  targetCandidates: Array<{ id: string; label: string }>;
+}>();
+
+const { t } = useI18n();
+const timelineStore = useTimelineStore();
+
+type CameraTabId = "transform" | "animation";
+const activeTab = ref<CameraTabId>("transform");
+
+watch(
+  () => props.clip.id,
+  () => {
+    if (!timelineStore.selectedKeyframeId) {
+      timelineStore.setSelectedKeyframe(CAMERA_BASE_KEYFRAME_ID);
+    }
+  }
+);
+
+const activeKeyframeId = computed(() => props.selectedKeyframeId ?? CAMERA_BASE_KEYFRAME_ID);
+const cameraModel = computed<CameraModel>(() => props.clip.cameraModel ?? "one-node");
+const cameraScope = computed<CameraScopeMode>(() => props.clip.scope ?? "composition");
+const normalizedKeyframes = computed(() => normalizeCameraKeyframes(props.clip.keyframes));
+
+const currentClipLocalTime = computed(() =>
+  clampKeyframeTime(props.currentTimeMs - props.clip.startTime, props.clip.duration)
+);
+
+const effectiveCamera = computed(() => {
+  const points = getCameraKeyframeTimelinePoints(props.clip);
+  if (!points.length) return resolveCameraTransformDefaults(props.clip.camera);
+  // 镜头参数面板默认在当前播放头采样，除非处于动画页并选中了特定关键帧
+  const target = resolveCameraKeyframeProperties(props.clip, activeKeyframeId.value);
+  if (activeTab.value === "animation") return target;
+  const localTime = currentClipLocalTime.value;
+  let index = 0;
+  while (index + 1 < points.length && points[index + 1]!.timeMs <= localTime) index += 1;
+  const prev = points[index]!;
+  const next = points[index + 1];
+  if (!next || localTime <= prev.timeMs) return prev.properties;
+  const span = next.timeMs - prev.timeMs;
+  if (span <= 0) return next.properties;
+  const progress = next.interpolation === "step" ? (localTime >= next.timeMs ? 1 : 0) : (localTime - prev.timeMs) / span;
+  const merged = { ...prev.properties };
+  for (const key of Object.keys(merged) as CameraTransformKey[]) {
+    merged[key] = Number((prev.properties[key] + (next.properties[key] - prev.properties[key]) * progress).toFixed(4));
+  }
+  return merged;
+});
+
+const activeKeyframeProperties = computed(() =>
+  resolveCameraKeyframeProperties(props.clip, activeKeyframeId.value)
+);
+
+const activeKeyframeInterpolation = computed<KeyframeInterpolation>(() => {
+  if (activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return "linear";
+  return normalizedKeyframes.value.find(kf => kf.id === activeKeyframeId.value)?.interpolation ?? "linear";
+});
+
+const keyframeTimeStep = computed(() =>
+  timelineStore.timeDisplayMode === "frames" ? roundTimelineMs(getFrameDurationMs(timelineStore.fps)) : 10
+);
+
+const formatLocalTimeDisplay = (localTimeMs: number) => {
+  const sign = localTimeMs < 0 ? "-" : "";
+  const absMs = Math.abs(localTimeMs);
+  if (timelineStore.timeDisplayMode === "milliseconds") return `${sign}${formatAnimationSeconds(absMs)}`;
+  const code = formatTimelineTime(absMs, {
+    mode: timelineStore.timeDisplayMode,
+    fps: timelineStore.fps
+  });
+  return `${sign}${code} (${sign}${formatAnimationSeconds(absMs)})`;
+};
+
+const keyframeRows = computed(() => {
+  const baseTimeMs = getCameraBaseKeyframeTimeMs(props.clip);
+  return [
+    {
+      id: CAMERA_BASE_KEYFRAME_ID,
+      label: t("common.keyframeBase"),
+      timeMs: baseTimeMs,
+      isBase: true,
+      isOutOfBounds: baseTimeMs < 0 || baseTimeMs > props.clip.duration,
+      properties: resolveCameraTransformDefaults(props.clip.camera)
+    },
+    ...normalizedKeyframes.value.map((kf, index) => ({
+      id: kf.id,
+      label: t("common.keyframeLabel", { n: index + 2 }),
+      timeMs: kf.timeMs,
+      isBase: false,
+      isOutOfBounds: kf.timeMs < 0 || kf.timeMs > props.clip.duration,
+      properties: kf.properties
+    }))
+  ];
+});
+
+const updateCameraParam = (key: CameraTransformKey, raw: string | number) => {
+  if (props.locked) return;
+  const parsed = Number.parseFloat(String(raw));
+  if (!Number.isFinite(parsed)) return;
+  const value = key === "fov" ? Math.min(MAX_CAMERA_FOV, Math.max(MIN_CAMERA_FOV, parsed)) : parsed;
+
+  if (activeTab.value === "animation") {
+    if (activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) {
+      timelineStore.updateClip(props.clip.id, { camera: { ...props.clip.camera, [key]: value } });
+      return;
+    }
+    const stored = normalizedKeyframes.value.find(kf => kf.id === activeKeyframeId.value)?.properties ?? {};
+    timelineStore.updateClipKeyframe(props.clip.id, activeKeyframeId.value, {
+      properties: { ...stored, [key]: value }
+    });
+    return;
+  }
+
+  const rawLocalTime = props.currentTimeMs - props.clip.startTime;
+  const localTime = clampKeyframeTime(rawLocalTime, props.clip.duration);
+  const baseTime = getCameraBaseKeyframeTimeMs(props.clip);
+  if (props.autoKeyframe && rawLocalTime >= 0 && rawLocalTime <= props.clip.duration && localTime !== baseTime) {
+    timelineStore.upsertClipKeyframeAtTime(props.clip.id, localTime, { [key]: value });
+    return;
+  }
+  timelineStore.updateClip(props.clip.id, { camera: { ...props.clip.camera, [key]: value } });
+};
+
+const resetCameraPose = () => {
+  if (props.locked) return;
+  timelineStore.updateClip(props.clip.id, {
+    camera: { ...DEFAULT_CAMERA_TRANSFORM },
+    keyframes: []
+  });
+  timelineStore.setSelectedKeyframe(CAMERA_BASE_KEYFRAME_ID);
+};
+
+const updateCameraModel = (model: CameraModel) => {
+  if (props.locked) return;
+  timelineStore.updateClip(props.clip.id, { cameraModel: model });
+};
+
+const updateCameraScope = (scope: CameraScopeMode) => {
+  if (props.locked) return;
+  timelineStore.updateClip(props.clip.id, { scope });
+};
+
+const toggleTargetClip = (targetId: string) => {
+  if (props.locked) return;
+  const current = new Set(props.clip.targetClipIds ?? []);
+  if (current.has(targetId)) current.delete(targetId);
+  else current.add(targetId);
+  timelineStore.updateClip(props.clip.id, { targetClipIds: [...current] });
+};
+
+const selectKeyframe = (keyframeId: string) => {
+  const row = keyframeRows.value.find(item => item.id === keyframeId);
+  timelineStore.setSelectedClip(props.clip.id);
+  if (row) timelineStore.setCurrentTime(Math.max(0, props.clip.startTime + row.timeMs));
+  timelineStore.setSelectedKeyframe(keyframeId);
+  activeTab.value = "animation";
+};
+
+const addKeyframe = () => {
+  if (props.locked) return;
+  const lastTime = normalizedKeyframes.value[normalizedKeyframes.value.length - 1]?.timeMs ?? 0;
+  const nextTime = clampKeyframeTime(
+    currentClipLocalTime.value > 0 ? currentClipLocalTime.value : lastTime + 1000,
+    props.clip.duration
+  );
+  const created = timelineStore.addClipKeyframe(props.clip.id, {
+    id: createCameraKeyframeId(),
+    timeMs: nextTime,
+    interpolation: "linear",
+    properties: {}
+  });
+  if (created) activeTab.value = "animation";
+};
+
+const removeSelectedKeyframe = () => {
+  if (props.locked || activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return;
+  timelineStore.removeClipKeyframe(props.clip.id, activeKeyframeId.value);
+};
+
+const updateKeyframeTime = (value: string | number) => {
+  if (props.locked || activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return;
+  timelineStore.updateClipKeyframe(props.clip.id, activeKeyframeId.value, { timeMs: parsed });
+};
+
+const updateKeyframeInterpolation = (interpolation: KeyframeInterpolation) => {
+  if (props.locked || activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return;
+  timelineStore.updateClipKeyframe(props.clip.id, activeKeyframeId.value, { interpolation });
+};
+
+const displayValues = computed<Required<CameraTransformProperties>>(() =>
+  activeTab.value === "animation" ? activeKeyframeProperties.value : effectiveCamera.value
+);
+</script>
+
+<template>
+  <div class="flex-1 min-h-0 flex overflow-hidden" data-ui="camera-properties">
+    <div class="min-w-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-hidden p-3 space-y-4">
+      <div v-if="activeTab === 'transform'" class="space-y-4 pb-4">
+        <div class="flex items-center justify-between select-none">
+          <Label class="text-xs font-semibold text-primary flex items-center gap-2">
+            <span class="w-1 h-3 bg-primary rounded-full"></span>
+            {{ t("camera.title") }}
+          </Label>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-sm border border-border bg-surface px-2 py-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+            :disabled="props.locked"
+            data-ui="camera-reset-pose"
+            @click="resetCameraPose"
+          >
+            <RotateCcw class="size-3" />
+            {{ t("camera.reset") }}
+          </button>
+        </div>
+
+        <div class="space-y-1">
+          <span class="text-xs text-muted-foreground">{{ t("camera.name") }}</span>
+          <Input
+            :model-value="props.clip.name ?? ''"
+            :disabled="props.locked"
+            class="h-8 text-xs"
+            @update:model-value="v => timelineStore.updateClip(props.clip.id, { name: String(v) })"
+          />
+        </div>
+
+        <div class="space-y-1">
+          <label class="text-xs text-muted-foreground" for="camera-model-select">{{ t("camera.model.label") }}</label>
+          <select
+            id="camera-model-select"
+            class="w-full h-8 rounded border border-input bg-background px-2 text-xs"
+            :disabled="props.locked"
+            :value="cameraModel"
+            data-ui="camera-model-select"
+            @change="updateCameraModel(($event.target as HTMLSelectElement).value as CameraModel)"
+          >
+            <option value="one-node">{{ t("camera.model.oneNode") }}</option>
+            <option value="two-node">{{ t("camera.model.twoNode") }}</option>
+          </select>
+        </div>
+
+        <div class="space-y-1.5">
+          <label class="text-xs text-muted-foreground" for="camera-scope-select">{{ t("camera.scope.label") }}</label>
+          <select
+            id="camera-scope-select"
+            class="w-full h-8 rounded border border-input bg-background px-2 text-xs"
+            :disabled="props.locked"
+            :value="cameraScope"
+            data-ui="camera-scope-select"
+            @change="updateCameraScope(($event.target as HTMLSelectElement).value as CameraScopeMode)"
+          >
+            <option value="composition">{{ t("camera.scope.composition") }}</option>
+            <option value="below">{{ t("camera.scope.below") }}</option>
+            <option value="targets">{{ t("camera.scope.targets") }}</option>
+          </select>
+
+          <div
+            v-if="cameraScope === 'targets'"
+            class="rounded-sm border border-border bg-surface/60 p-2 space-y-1.5 max-h-36 overflow-y-auto"
+            data-ui="camera-target-list"
+          >
+            <span class="block text-[11px] font-medium text-muted-foreground">
+              {{ t("camera.scope.targetsLabel") }}
+            </span>
+            <p v-if="!props.targetCandidates.length" class="text-[11px] text-muted-foreground/80">
+              {{ t("camera.scope.noTargets") }}
+            </p>
+            <label
+              v-for="candidate in props.targetCandidates"
+              :key="candidate.id"
+              class="flex items-center gap-2 text-xs cursor-pointer hover:text-foreground"
+            >
+              <input
+                type="checkbox"
+                :disabled="props.locked"
+                :checked="Boolean(props.clip.targetClipIds?.includes(candidate.id))"
+                @change="toggleTargetClip(candidate.id)"
+              />
+              <span class="truncate">{{ candidate.label }}</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-2">
+          <div class="space-y-1">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camX") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :disabled="props.locked"
+              :model-value="displayValues.camX"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camX', v))"
+              class="h-7 text-xs font-mono"
+            />
+          </div>
+          <div class="space-y-1">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camY") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :disabled="props.locked"
+              :model-value="displayValues.camY"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camY', v))"
+              class="h-7 text-xs font-mono"
+            />
+          </div>
+          <div class="space-y-1">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camZ") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :disabled="props.locked"
+              :model-value="displayValues.camZ"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camZ', v))"
+              class="h-7 text-xs font-mono"
+            />
+          </div>
+        </div>
+
+        <div v-if="cameraModel === 'two-node'" class="grid grid-cols-3 gap-2">
+          <div class="space-y-1">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiX") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :disabled="props.locked"
+              :model-value="displayValues.poiX"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiX', v))"
+              class="h-7 text-xs font-mono"
+            />
+          </div>
+          <div class="space-y-1">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiY") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :disabled="props.locked"
+              :model-value="displayValues.poiY"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiY', v))"
+              class="h-7 text-xs font-mono"
+            />
+          </div>
+          <div class="space-y-1">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiZ") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :disabled="props.locked"
+              :model-value="displayValues.poiZ"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiZ', v))"
+              class="h-7 text-xs font-mono"
+            />
+          </div>
+        </div>
+
+        <div class="grid gap-2" :class="cameraModel === 'one-node' ? 'grid-cols-3' : 'grid-cols-1'">
+          <div v-if="cameraModel === 'one-node'" class="space-y-1">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateX") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :disabled="props.locked"
+              :model-value="displayValues.rotateX"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateX', v))"
+              class="h-7 text-xs font-mono"
+            />
+          </div>
+          <div v-if="cameraModel === 'one-node'" class="space-y-1">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateY") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :disabled="props.locked"
+              :model-value="displayValues.rotateY"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateY', v))"
+              class="h-7 text-xs font-mono"
+            />
+          </div>
+          <div class="space-y-1">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateZ") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :disabled="props.locked"
+              :model-value="displayValues.rotateZ"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateZ', v))"
+              class="h-7 text-xs font-mono"
+            />
+          </div>
+        </div>
+
+        <div class="space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.fov") }}</span>
+            <span class="text-[10px] text-muted-foreground/75">{{ MIN_CAMERA_FOV }}° ~ {{ MAX_CAMERA_FOV }}°</span>
+          </div>
+          <Input
+            type="number"
+            step="1"
+            :min="MIN_CAMERA_FOV"
+            :max="MAX_CAMERA_FOV"
+            :disabled="props.locked"
+            :model-value="displayValues.fov"
+            @focus="handleNumericInputFocus"
+            @keydown="handleNumericInputKeydown"
+            @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('fov', v))"
+            class="h-7 text-xs font-mono"
+          />
+          <p class="text-[11px] text-muted-foreground/80">{{ t("camera.params.fovHint") }}</p>
+        </div>
+      </div>
+
+      <div v-else class="space-y-4 pb-4">
+        <div class="flex items-center justify-between select-none">
+          <Label class="text-xs font-semibold text-primary flex items-center gap-2">
+            <span class="w-1 h-3 bg-primary rounded-full"></span>
+            {{ t("properties.tabs.animation.title") }}
+          </Label>
+          <label class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Switch :model-value="props.autoKeyframe" @update:model-value="timelineStore.setAutoKeyframe" />
+            {{ t("properties.animation.autoKeyframe") }}
+          </label>
+        </div>
+
+        <div class="grid grid-cols-[1fr_auto] gap-2">
+          <div class="rounded-sm border border-border bg-accent/40 px-2.5 py-2">
+            <div class="text-xs text-muted-foreground">{{ t("properties.animation.localTime") }}</div>
+            <div class="mt-1 font-mono text-xs tabular-nums text-foreground">
+              {{ formatLocalTimeDisplay(currentClipLocalTime) }}
+            </div>
+          </div>
+          <button
+            type="button"
+            :disabled="props.locked"
+            class="h-full min-w-9 rounded-sm border border-border bg-accent hover:bg-primary/10 hover:text-primary transition-colors inline-flex items-center justify-center"
+            :title="t('properties.animation.addKeyframe')"
+            data-ui="camera-add-keyframe"
+            @click="addKeyframe"
+          >
+            <Plus class="size-4" />
+          </button>
+        </div>
+
+        <div class="space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="text-xs text-muted-foreground font-medium">{{ t("properties.animation.keyframes") }}</span>
+            <span class="text-xs text-muted-foreground font-mono">{{ keyframeRows.length }}</span>
+          </div>
+          <button
+            v-for="row in keyframeRows"
+            :key="row.id"
+            type="button"
+            class="w-full rounded-sm border px-2.5 py-2 text-left transition-colors"
+            :class="[
+              activeKeyframeId === row.id
+                ? 'border-primary/50 bg-primary/10 text-foreground'
+                : 'border-border bg-accent/40 hover:border-border/80 hover:bg-accent text-muted-foreground',
+              row.isOutOfBounds ? 'opacity-60' : ''
+            ]"
+            @click="selectKeyframe(row.id)"
+          >
+            <div class="flex min-w-0 items-center justify-between gap-2">
+              <div class="flex min-w-0 items-center gap-2">
+                <span
+                  class="size-2 rotate-45 rounded-[1px] shrink-0"
+                  :class="row.isBase ? 'bg-muted-foreground' : 'bg-primary'"
+                ></span>
+                <span class="truncate text-xs font-medium text-foreground">{{ row.label }}</span>
+              </div>
+              <span class="shrink-0 text-xs font-mono tabular-nums text-muted-foreground">
+                {{ formatLocalTimeDisplay(row.timeMs) }}
+              </span>
+            </div>
+            <div class="mt-1 truncate text-xs text-muted-foreground">
+              {{ Object.keys(row.properties).join(", ") || t("properties.animation.baseState") }}
+            </div>
+          </button>
+        </div>
+
+        <div class="space-y-3 border-t border-border/70 pt-3">
+          <div class="flex items-center justify-between">
+            <Label class="text-xs font-semibold text-primary">
+              {{
+                activeKeyframeId === CAMERA_BASE_KEYFRAME_ID
+                  ? t("properties.animation.baseProperties")
+                  : t("properties.animation.keyframeProperties")
+              }}
+            </Label>
+            <button
+              v-if="activeKeyframeId !== CAMERA_BASE_KEYFRAME_ID"
+              type="button"
+              :disabled="props.locked"
+              class="text-destructive hover:bg-destructive/10 size-7 rounded-sm inline-flex items-center justify-center transition-colors"
+              :title="t('properties.animation.removeKeyframe')"
+              @click="removeSelectedKeyframe"
+            >
+              <Trash2 class="size-4" />
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            <div class="space-y-1">
+              <Label class="text-xs text-muted-foreground">{{ t("properties.animation.timeMs") }}</Label>
+              <Input
+                type="number"
+                :step="keyframeTimeStep"
+                :disabled="props.locked || activeKeyframeId === CAMERA_BASE_KEYFRAME_ID"
+                :model-value="
+                  activeKeyframeId === CAMERA_BASE_KEYFRAME_ID
+                    ? getCameraBaseKeyframeTimeMs(props.clip)
+                    : keyframeRows.find(item => item.id === activeKeyframeId)?.timeMs
+                "
+                class="h-7 text-xs font-mono"
+                @update:model-value="updateKeyframeTime"
+              />
+            </div>
+            <div class="space-y-1">
+              <Label class="text-xs text-muted-foreground">Interpolation</Label>
+              <select
+                class="w-full h-7 rounded border border-input bg-background px-2 text-xs"
+                :disabled="props.locked || activeKeyframeId === CAMERA_BASE_KEYFRAME_ID"
+                :value="activeKeyframeInterpolation"
+                @change="updateKeyframeInterpolation(($event.target as HTMLSelectElement).value as KeyframeInterpolation)"
+              >
+                <option value="linear">linear</option>
+                <option value="step">step</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2">
+            <div class="space-y-1">
+              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camX") }}</span>
+              <Input
+                type="number"
+                step="1"
+                :disabled="props.locked"
+                :model-value="displayValues.camX"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camX', v))"
+                class="h-7 text-xs font-mono"
+              />
+            </div>
+            <div class="space-y-1">
+              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camY") }}</span>
+              <Input
+                type="number"
+                step="1"
+                :disabled="props.locked"
+                :model-value="displayValues.camY"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camY', v))"
+                class="h-7 text-xs font-mono"
+              />
+            </div>
+            <div class="space-y-1">
+              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camZ") }}</span>
+              <Input
+                type="number"
+                step="1"
+                :disabled="props.locked"
+                :model-value="displayValues.camZ"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camZ', v))"
+                class="h-7 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div v-if="cameraModel === 'one-node'" class="grid grid-cols-3 gap-2">
+            <div class="space-y-1">
+              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateX") }}</span>
+              <Input
+                type="number"
+                step="1"
+                :disabled="props.locked"
+                :model-value="displayValues.rotateX"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateX', v))"
+                class="h-7 text-xs font-mono"
+              />
+            </div>
+            <div class="space-y-1">
+              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateY") }}</span>
+              <Input
+                type="number"
+                step="1"
+                :disabled="props.locked"
+                :model-value="displayValues.rotateY"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateY', v))"
+                class="h-7 text-xs font-mono"
+              />
+            </div>
+            <div class="space-y-1">
+              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateZ") }}</span>
+              <Input
+                type="number"
+                step="1"
+                :disabled="props.locked"
+                :model-value="displayValues.rotateZ"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateZ', v))"
+                class="h-7 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div v-else class="grid grid-cols-3 gap-2">
+            <div class="space-y-1">
+              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiX") }}</span>
+              <Input
+                type="number"
+                step="1"
+                :disabled="props.locked"
+                :model-value="displayValues.poiX"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiX', v))"
+                class="h-7 text-xs font-mono"
+              />
+            </div>
+            <div class="space-y-1">
+              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiY") }}</span>
+              <Input
+                type="number"
+                step="1"
+                :disabled="props.locked"
+                :model-value="displayValues.poiY"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiY', v))"
+                class="h-7 text-xs font-mono"
+              />
+            </div>
+            <div class="space-y-1">
+              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateZ") }}</span>
+              <Input
+                type="number"
+                step="1"
+                :disabled="props.locked"
+                :model-value="displayValues.rotateZ"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateZ', v))"
+                class="h-7 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div class="space-y-1">
+            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.fov") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :min="MIN_CAMERA_FOV"
+              :max="MAX_CAMERA_FOV"
+              :disabled="props.locked"
+              :model-value="displayValues.fov"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('fov', v))"
+              class="h-7 text-xs font-mono"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      class="w-12 shrink-0 border-l border-divider bg-workspace p-1 flex flex-col items-center gap-1"
+      role="tablist"
+    >
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === 'transform'"
+        class="group flex h-11 w-full flex-col items-center justify-center gap-1 rounded-sm border text-[11px] leading-none transition-colors"
+        :class="
+          activeTab === 'transform'
+            ? 'border-primary/50 bg-primary/10 text-primary'
+            : 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground'
+        "
+        @click="activeTab = 'transform'"
+      >
+        <Camera class="size-4 shrink-0" />
+        <span class="max-w-full truncate">{{ t("camera.tabs.transform") }}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === 'animation'"
+        class="group flex h-11 w-full flex-col items-center justify-center gap-1 rounded-sm border text-[11px] leading-none transition-colors"
+        :class="
+          activeTab === 'animation'
+            ? 'border-primary/50 bg-primary/10 text-primary'
+            : 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground'
+        "
+        @click="activeTab = 'animation'"
+      >
+        <Sparkles class="size-4 shrink-0" />
+        <span class="max-w-full truncate">{{ t("camera.tabs.animation") }}</span>
+      </button>
+    </div>
+  </div>
+</template>

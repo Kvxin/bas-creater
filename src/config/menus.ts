@@ -96,6 +96,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
     labelKey: "menus.clipActions",
     items: [
       { id: "detail", labelKey: "common.details", action: "clip.viewDetails" },
+      {
+        id: "addCameraForClip",
+        labelKey: "menus.addCameraForClip",
+        action: "camera.addForClip",
+        disabled: (clip) => !useTimelineStore().canAddCameraForClip(clip?.id)
+      },
       { id: "group", labelKey: "groups.create", action: "group.create", disabled: () => !useTimelineStore().canCreateGroup() },
       {
         id: "split",
@@ -114,6 +120,27 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         class: "text-destructive",
       },
     ],
+  },
+  "timeline-camera-clip": {
+    labelKey: "menus.cameraClipActions",
+    items: [
+      { id: "group", labelKey: "groups.create", action: "group.create", disabled: () => !useTimelineStore().canCreateGroup() },
+      {
+        id: "split",
+        labelKey: "menus.splitElement",
+        action: "clip.split",
+        disabled: (clip) => !useTimelineStore().canSplitClip(clip?.id)
+      },
+      { id: "sep0", separator: true, labelKey: "" },
+      { id: "copy", labelKey: "common.copy", action: "clip.copy" },
+      { id: "sep1", separator: true, labelKey: "" },
+      {
+        id: "del",
+        labelKey: "common.delete",
+        action: "clip.delete",
+        class: "text-destructive"
+      }
+    ]
   },
   // 音频片段右键菜单（不包含"查看详情"——仅弹幕适用）
   "timeline-group-clip": {
@@ -146,6 +173,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
     labelKey: "menus.timelineActions",
     items: [
       { id: "add", labelKey: "menus.addTrack", action: "track.add" },
+      { id: "addCamera", labelKey: "menus.addCamera", action: "camera.add" },
       { id: "paste", labelKey: "common.paste", action: "track.paste" },
     ],
   },
@@ -173,6 +201,8 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   "group.create": () => useTimelineStore().createGroup(),
   "group.enter": (clip) => useTimelineStore().enterGroup(clip.id),
   "group.ungroup": (clip) => useTimelineStore().ungroupClip(clip.id),
+  "camera.add": () => useTimelineStore().addCameraClip(),
+  "camera.addForClip": (clip) => useTimelineStore().addCameraForClip(clip?.id ?? null),
   // 轨道命令
   "track.delete": (data) => {
     const store = useTimelineStore();

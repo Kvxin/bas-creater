@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip, TimelineResourceClip } from "@/types/timeline";
 import { computeFilmstripLayout, sampleClipDanmusAtTime } from "@/core/filmstrip";
+import { buildCameraSceneContext } from "@/core/camera";
 import { flattenTimelineClips } from "@/core/timelineGroups";
 import { useAudioStore } from "@/stores/audio";
 import { useDanmuStore } from "@/stores/danmu";
@@ -46,7 +47,7 @@ const referencedResourceIds = computed(() => {
       ids.add(parentClip.resourceId);
       parentId = parentClip.parentClipId;
     }
-  } else {
+  } else if (props.clip.kind === "group") {
     for (const child of flattenTimelineClips(props.clip.tracks, 0)) {
       ids.add(child.resourceId);
     }
@@ -105,6 +106,9 @@ const drawNow = () => {
   const resourcesById = new Map<string, AnyDanmu>(referencedResources.value.map(item => [item.id, item]));
   const audioResourceIds = new Set(audioStore.audioResources.map(item => item.id));
   const reference = { width: props.canvasWidth, height: props.canvasHeight };
+  const cameraScene = buildCameraSceneContext(timelineStore.tracks, {
+    disabled: !timelineStore.cameraPreviewEnabled
+  });
 
   renderFilmstripCanvas({
     canvas,
@@ -119,7 +123,8 @@ const drawNow = () => {
         resourcesById,
         allClipsById: allClipsById.value,
         reference,
-        audioResourceIds
+        audioResourceIds,
+        cameraScene
       })
   });
 };
@@ -172,7 +177,11 @@ watch(
   () => scheduleDraw()
 );
 
-watch([() => props.clip, referencedResources, parentClips], () => scheduleDraw(), { deep: true });
+watch(
+  [() => props.clip, referencedResources, parentClips, () => timelineStore.cameraPreviewEnabled, () => timelineStore.tracks],
+  () => scheduleDraw(),
+  { deep: true }
+);
 </script>
 
 <template>

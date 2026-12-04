@@ -1,6 +1,7 @@
 import type { AnyDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import type { TimelineClip, TimelineTrack, TimelineTrackType } from "@/types/timeline";
+import { normalizeCameraKeyframes, pickCameraTransformProperties } from "@/core/camera";
 import { sliceEffects } from "@/core/effects";
 import { normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
 import { createTimelineId } from "@/core/timelineGroups";
@@ -52,6 +53,40 @@ export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineCl
     if (updates.startTime !== undefined && Number.isFinite(updates.startTime)) {
       clip.startTime = Math.max(0, updates.startTime);
     }
+    if ("cameraPassthrough" in updates && updates.cameraPassthrough !== undefined) {
+      clip.cameraPassthrough = updates.cameraPassthrough;
+    }
+    return;
+  }
+  if (clip.kind === "camera") {
+    const {
+      trackId: _ignoredTrackId,
+      startTime,
+      duration: clipDuration,
+      camera,
+      keyframes,
+      baseKeyframeTimeMs,
+      ...rest
+    } = updates;
+    Object.assign(clip, rest);
+    if (startTime !== undefined) {
+      clip.startTime = Math.max(0, startTime);
+    }
+    if (camera !== undefined) {
+      clip.camera = pickCameraTransformProperties(camera);
+    }
+    if (baseKeyframeTimeMs !== undefined) {
+      const normalizedBase = roundKeyframeTime(baseKeyframeTimeMs);
+      if (normalizedBase === 0) delete clip.baseKeyframeTimeMs;
+      else clip.baseKeyframeTimeMs = normalizedBase;
+    }
+    if (clipDuration !== undefined) {
+      clip.duration = Math.max(0, clipDuration);
+      if (clip.keyframes) clip.keyframes = normalizeCameraKeyframes(clip.keyframes);
+    }
+    if (keyframes !== undefined) {
+      clip.keyframes = normalizeCameraKeyframes(keyframes);
+    }
     return;
   }
   if (updates.sourceInMs !== undefined && (!Number.isFinite(updates.sourceInMs) || updates.sourceInMs < 0)) {
@@ -101,19 +136,25 @@ export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =
         track.id = createTimelineId("track");
         for (const child of track.clips) regenerate(child, track.id);
       }
+    } else if (clip.kind === "camera") {
+      for (const keyframe of clip.keyframes ?? []) keyframe.id = createTimelineId("ckf");
     } else {
       for (const effect of clip.effects ?? []) effect.id = createTimelineId("fx");
       for (const keyframe of clip.keyframes ?? []) keyframe.id = createTimelineId("kf");
     }
   };
   regenerate(cloned, trackId);
-  const remapParents = (clip: TimelineClip) => {
+  const remapReferences = (clip: TimelineClip) => {
     if (clip.kind === "group") {
-      for (const track of clip.tracks) for (const child of track.clips) remapParents(child);
+      for (const track of clip.tracks) for (const child of track.clips) remapReferences(child);
+    } else if (clip.kind === "camera") {
+      if (clip.targetClipIds?.length) {
+        clip.targetClipIds = clip.targetClipIds.map((id) => clipIdMap.get(id) ?? id);
+      }
     } else if (clip.parentClipId && clipIdMap.has(clip.parentClipId)) {
       clip.parentClipId = clipIdMap.get(clip.parentClipId);
     }
   };
-  remapParents(cloned);
+  remapReferences(cloned);
   return cloned;
 };

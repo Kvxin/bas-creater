@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { AnyDanmu } from "@/types/danmu";
+import type { TimelineClip } from "@/types/timeline";
 import type { ResolvedDanmu } from "@/core/danmuDefaults";
 import {
   handleNumericInputChange,
@@ -16,6 +17,8 @@ import {
 const props = defineProps<{
   selected: AnyDanmu;
   resolvedSelected: ResolvedDanmu<AnyDanmu> | null;
+  selectedClip: TimelineClip | null;
+  effectiveZ?: number;
   anchorPercentageMode: Record<AnchorAxis, boolean>;
   getPercentageInputValue: (field: PercentageField) => string | number | undefined;
   inert?: boolean;
@@ -24,6 +27,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "update-field", key: string, value: unknown, asNumber?: boolean): void;
   (e: "update-resource-field", key: string, value: unknown): void;
+  (e: "update-clip-3d", patch: { threeD?: boolean; billboard?: boolean; z?: number }): void;
   (e: "update-percentage-value", field: PercentageField, value: string | number): void;
   (e: "update-anchor-percentage-mode", axis: AnchorAxis, enabled: boolean): void;
 }>();
@@ -182,6 +186,53 @@ const updateAnchorValue = (axis: AnchorAxis, value: string | number) => {
             class="h-7 text-xs font-mono"
           />
         </div>
+      </div>
+
+      <div
+        v-if="props.selected.type === 'text' && props.selectedClip?.kind === 'resource'"
+        class="space-y-2.5 border-t border-border/70 pt-3"
+        data-ui="danmu-3d-section"
+      >
+        <div class="flex items-center justify-between">
+          <div class="space-y-0.5">
+            <span class="text-xs font-medium text-foreground">{{ t("camera.danmu3d.threeD") }}</span>
+            <p class="text-[11px] text-muted-foreground/80">{{ t("camera.danmu3d.threeDHint") }}</p>
+          </div>
+          <Switch
+            :model-value="Boolean(props.selectedClip.threeD)"
+            data-ui="danmu-3d-toggle"
+            @update:model-value="v => emit('update-clip-3d', { threeD: Boolean(v) })"
+          />
+        </div>
+
+        <template v-if="props.selectedClip.threeD">
+          <div class="space-y-1">
+            <span class="text-xs text-muted-foreground">{{ t("camera.danmu3d.z") }}</span>
+            <Input
+              type="number"
+              step="1"
+              :model-value="props.effectiveZ ?? props.selectedClip.z ?? 0"
+              data-ui="danmu-3d-z"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, v => emit('update-clip-3d', { z: Number(v) }))"
+              class="h-7 text-xs font-mono"
+            />
+            <p class="text-[11px] text-muted-foreground/80">{{ t("camera.danmu3d.zHint") }}</p>
+          </div>
+
+          <div class="flex items-center justify-between">
+            <div class="space-y-0.5">
+              <span class="text-xs text-foreground">{{ t("camera.danmu3d.billboard") }}</span>
+              <p class="text-[11px] text-muted-foreground/80">{{ t("camera.danmu3d.billboardHint") }}</p>
+            </div>
+            <Switch
+              :model-value="Boolean(props.selectedClip.billboard)"
+              data-ui="danmu-billboard-toggle"
+              @update:model-value="v => emit('update-clip-3d', { billboard: Boolean(v) })"
+            />
+          </div>
+        </template>
       </div>
     </div>
   </div>

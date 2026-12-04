@@ -74,6 +74,7 @@ const exportTimelineAsTxt = async () => {
     const ranges: Array<{ clipId: string; startLine: number; endLine: number }> = [];
     const content = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus, {
       audioResourceIds: autoSave.getProjectSnapshot().audioMeta.map(audio => audio.id),
+      reference: timelineStore.canvasReferenceSize ?? undefined,
       onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
     });
     if (content.trim()) {

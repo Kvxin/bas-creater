@@ -130,7 +130,9 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
   const canCreateGroup = () => selectedClipIds.value.length > 0 && selectedClipIds.value.every((id) => {
     const location = findClipLocation(id);
     return location && !location.track.locked && location.track.type !== "audio" &&
-      (location.clip.kind === "group" || useDanmuStore().danmus.some((resource) => resource.id === location.clip.resourceId));
+      (location.clip.kind === "group" ||
+        location.clip.kind === "camera" ||
+        useDanmuStore().danmus.some((resource) => resource.id === location.clip.resourceId));
   });
 
   const createGroup = (): TimelineGroupClip | null => {
@@ -186,9 +188,24 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
     const { clip: group, track, clipIndex } = location;
     const insertIndex = tracks.value.indexOf(track);
     track.clips.splice(clipIndex, 1);
+    const nonCameraChildIds = group.tracks
+      .flatMap((childTrack) => childTrack.clips)
+      .filter((child) => child.kind !== "camera")
+      .map((child) => child.id);
     for (const childTrack of group.tracks) {
       childTrack.visible = track.visible && childTrack.visible;
-      for (const child of childTrack.clips) child.startTime += group.startTime;
+      for (const child of childTrack.clips) {
+        child.startTime += group.startTime;
+        // 解除编组时，将组内全局/下方作用域相机自动收敛到原组内片段，保证解组前后画面零跳变。
+        if (
+          child.kind === "camera" &&
+          (child.scope ?? "composition") !== "targets" &&
+          nonCameraChildIds.length > 0
+        ) {
+          child.scope = "targets";
+          child.targetClipIds = [...nonCameraChildIds];
+        }
+      }
     }
     const childIds = group.tracks.flatMap((childTrack) => childTrack.clips.map((clip) => clip.id));
     tracks.value.splice(insertIndex, track.clips.length ? 0 : 1, ...group.tracks);

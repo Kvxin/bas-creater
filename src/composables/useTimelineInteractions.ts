@@ -436,11 +436,15 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   };
 
   const selectKeyframeMarker = (clip: TimelineClip, marker: { id: string; isBase: boolean }, event?: MouseEvent) => {
-    if (clip.kind !== "resource") return;
+    if (clip.kind === "group") return;
     event?.stopPropagation();
     timelineStore.setSelectedClip(clip.id);
     timelineStore.setSelectedKeyframe(marker.id);
-    danmuStore.select(clip.resourceId);
+    if (clip.kind === "resource") {
+      danmuStore.select(clip.resourceId);
+    } else {
+      danmuStore.select(null);
+    }
   };
 
   const getKeyframeMarkerStyle = (clip: TimelineClip, marker: { id: string; timeMs: number }) => {

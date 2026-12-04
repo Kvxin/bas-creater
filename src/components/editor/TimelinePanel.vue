@@ -2,7 +2,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { useElementSize } from "@vueuse/core";
-import { FolderOpen } from "lucide-vue-next";
+import { Camera, FolderOpen } from "lucide-vue-next";
 import TimeRuler from "./TimeRuler.vue";
 import TimelineToolbar from "./timeline/TimelineToolbar.vue";
 import TimelineTrackHeaders from "./timeline/TimelineTrackHeaders.vue";
@@ -27,6 +27,7 @@ import { useAudioStore } from "@/stores/audio";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useTimelinePlayhead } from "@/composables/useTimelinePlayhead";
 import { useTimelineInteractions } from "@/composables/useTimelineInteractions";
+import { getCameraBaseKeyframeTimeMs, normalizeCameraKeyframes } from "@/core/camera";
 import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, normalizeKeyframes } from "@/core/keyframes";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
@@ -62,7 +63,7 @@ const resizeTrack = (trackId: string, height: number) => {
 const filmstripCanvasSize = computed(() => timelineStore.canvasReferenceSize ?? DEFAULT_COORDINATE_REFERENCE);
 
 const isClipFilmstripMode = (track: TimelineTrack, clip: TimelineClip) =>
-  isClipFilmstripExpanded(getTrackHeight(track.id)) && !isAudioClip(clip);
+  isClipFilmstripExpanded(getTrackHeight(track.id)) && clip.kind !== "camera" && !isAudioClip(clip);
 
 const getDisplayClipStartMs = (clip: TimelineClip) =>
   isDraggingClip.value && draggedClipId.value === clip.id
@@ -197,11 +198,13 @@ const TIMELINE_CLIP_THEME: Record<string, { backgroundColor: string; borderColor
   button: { backgroundColor: "var(--clip-button)", borderColor: "var(--clip-button-border)" },
   path: { backgroundColor: "var(--clip-path)", borderColor: "var(--clip-path-border)" },
   audio: { backgroundColor: "var(--clip-audio)", borderColor: "var(--clip-audio-border)" },
+  camera: { backgroundColor: "var(--clip-camera)", borderColor: "var(--clip-camera-border)" },
   default: { backgroundColor: "var(--clip-path)", borderColor: "var(--clip-path-border)" }
 };
 
 const getClipThemeStyle = (clip: TimelineClip) => {
   if (clip.kind === "group") return { backgroundColor: "var(--clip-group)", borderColor: "var(--clip-group-border)" };
+  if (clip.kind === "camera") return TIMELINE_CLIP_THEME.camera!;
   const danmu = danmuStore.danmus.find(d => d.id === clip.resourceId);
   const isAudio = audioStore.audioResources.some(resource => resource.id === clip.resourceId);
   const type = isAudio ? "audio" : (danmu?.type ?? "default");
@@ -218,7 +221,13 @@ const handleContextMenu = (e: MouseEvent, type: "track" | "clip" | "background",
     if (!timelineStore.selectedClipIds.includes(data.id)) timelineStore.setSelectedClip(data.id);
     // 音频片段使用独立的右键菜单（不包含"查看详情"等弹幕专属功能）
     const menuId =
-      data.kind === "group" ? "timeline-group-clip" : isAudioClip(data) ? "timeline-audio-clip" : "timeline-clip";
+      data.kind === "group"
+        ? "timeline-group-clip"
+        : data.kind === "camera"
+          ? "timeline-camera-clip"
+          : isAudioClip(data)
+            ? "timeline-audio-clip"
+            : "timeline-clip";
     contextMenu.show(e, menuId, data, { "group.rename": () => beginGroupRename(data) });
   } else {
     // 背景右键：检测光标所在轨道和对应时间点
@@ -501,16 +510,27 @@ const handleDrop = (event: DragEvent, trackId: string) => {
 };
 
 const getClipName = (clip: TimelineClip) => {
-  const danmu = danmuStore.danmus.find(d => d.id === clip.resourceId);
+  if (clip.kind === "camera") return clip.name || t("camera.badge");
+  const danmu = clip.kind === "resource" ? danmuStore.danmus.find(d => d.id === clip.resourceId) : undefined;
   if (danmu) {
     return getItemName(danmu);
   }
   return clip.name || t("common.unknown");
 };
 
+const getCameraScopeBadge = (clip: TimelineClip) => {
+  if (clip.kind !== "camera") return "";
+  const scope = clip.scope ?? "composition";
+  if (scope === "below") return t("camera.scope.badgeBelow");
+  if (scope === "targets") return t("camera.scope.badgeTargets", { n: clip.targetClipIds?.length ?? 0 });
+  return t("camera.scope.badgeComposition");
+};
+
 const getClipKeyframeMarkers = (clip: TimelineClip) => {
   if (clip.kind === "group") return [];
-  const baseTimeMs = getBaseKeyframeTimeMs(clip);
+  const baseTimeMs = clip.kind === "camera" ? getCameraBaseKeyframeTimeMs(clip) : getBaseKeyframeTimeMs(clip);
+  const rawKeyframes =
+    clip.kind === "camera" ? normalizeCameraKeyframes(clip.keyframes) : normalizeKeyframes(clip.keyframes);
   const rawMarkers = [
     {
       id: BASE_KEYFRAME_ID,
@@ -519,7 +539,7 @@ const getClipKeyframeMarkers = (clip: TimelineClip) => {
       isOutOfBounds: baseTimeMs < 0 || baseTimeMs > clip.duration,
       label: t("common.keyframeBase")
     },
-    ...normalizeKeyframes(clip.keyframes).map((keyframe, index) => ({
+    ...rawKeyframes.map((keyframe, index) => ({
       id: keyframe.id,
       timeMs: keyframe.timeMs,
       isBase: false,
@@ -653,12 +673,13 @@ watch(
 // ============================================================
 
 function getAudioUrl(clip: TimelineClip): string {
+  if (clip.kind !== "resource") return "";
   const resource = audioStore.audioResources.find(r => r.id === clip.resourceId);
   return resource?.url ?? "";
 }
 
 function isAudioClip(clip: TimelineClip): boolean {
-  return audioStore.audioResources.some(r => r.id === clip.resourceId);
+  return clip.kind === "resource" && audioStore.audioResources.some(r => r.id === clip.resourceId);
 }
 
 function getClipVolume(clip: TimelineClip): number {
@@ -866,6 +887,7 @@ function handleVolumeSelect(clipId: string) {
                   data-clip-header
                 >
                   <FolderOpen v-if="clip.kind === 'group'" class="size-3 shrink-0 mr-1" />
+                  <Camera v-else-if="clip.kind === 'camera'" class="size-3 shrink-0 mr-1" />
                   <Input
                     v-if="editingGroupId === clip.id"
                     v-model="editingGroupName"
@@ -886,6 +908,18 @@ function handleVolumeSelect(clipId: string) {
                     :class="isClipFilmstripMode(track, clip) ? 'text-[11px] leading-none text-white/95' : ''"
                     >{{ getClipName(clip) }}</span
                   >
+                  <span
+                    v-if="clip.kind === 'camera'"
+                    class="ml-1.5 shrink-0 rounded-sm bg-black/25 px-1 py-0.5 text-[10px] leading-none text-white/85 pointer-events-none"
+                  >
+                    {{ getCameraScopeBadge(clip) }}
+                  </span>
+                  <span
+                    v-if="clip.kind === 'resource' && clip.threeD"
+                    class="ml-1.5 shrink-0 rounded-sm bg-black/25 px-1 py-0.5 text-[10px] leading-none text-white/85 pointer-events-none"
+                  >
+                    3D
+                  </span>
                   <span
                     v-if="clip.kind === 'group' && editingGroupId !== clip.id"
                     class="ml-2 shrink-0 text-white/75 pointer-events-none"
@@ -992,7 +1026,7 @@ function handleVolumeSelect(clipId: string) {
                 <!-- Resize Handles -->
                 <template
                   v-if="
-                    clip.kind === 'resource' &&
+                    clip.kind !== 'group' &&
                     timelineStore.selectedClipIds.length === 1 &&
                     timelineStore.selectedClipId === clip.id &&
                     !track.locked
@@ -1052,7 +1086,7 @@ function handleVolumeSelect(clipId: string) {
             >
               <!-- Keyframe Containers (aligned with clips) -->
               <div
-                v-for="clip in track.clips.filter(item => item.kind === 'resource')"
+                v-for="clip in track.clips.filter(item => item.kind !== 'group')"
                 :key="clip.id"
                 class="absolute top-0 bottom-0 pointer-events-none"
                 :style="{ ...getClipStyle(clip), border: 'none', background: 'transparent' }"

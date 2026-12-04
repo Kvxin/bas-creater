@@ -1,0 +1,193 @@
+const zhCN = {
+  add: "新建摄像机",
+  addHint: "在当前时间轴顶部新建摄像机轨道",
+  addForClip: "添加专属摄像机",
+  defaultTrackName: "摄像机 {n}",
+  defaultClipName: "摄像机 {n}",
+  clipCameraName: "{name} 镜头",
+  badge: "镜头",
+  title: "摄像机设置",
+  name: "摄像机名称",
+  tabs: {
+    transform: "镜头",
+    animation: "关键帧"
+  },
+  model: {
+    label: "节点模式",
+    oneNode: "单节点（自由旋转）",
+    twoNode: "双节点（锁定目标点）"
+  },
+  scope: {
+    label: "作用范围",
+    composition: "当前层级全局",
+    below: "下方轨道",
+    targets: "指定弹幕元素",
+    targetsLabel: "目标弹幕片段",
+    noTargets: "当前层级暂无可绑定的文本弹幕片段",
+    badgeComposition: "全局",
+    badgeBelow: "下方",
+    badgeTargets: "{n} 个目标"
+  },
+  params: {
+    camX: "位置 X (%)",
+    camY: "位置 Y (%)",
+    camZ: "推进深度 Z (%)",
+    poiX: "目标点 X (%)",
+    poiY: "目标点 Y (%)",
+    poiZ: "目标点 Z (%)",
+    rotateX: "俯仰 Rotate X (°)",
+    rotateY: "偏航 Rotate Y (°)",
+    rotateZ: "滚转 Rotate Z (°)",
+    fov: "视场角 FOV (°)",
+    fovHint: "默认 55° 对齐 BAS 原生透视；越小越长焦，越大越广角"
+  },
+  reset: "重置机位",
+  danmu3d: {
+    title: "3D 空间与摄像机",
+    threeD: "3D 图层（受摄像机影响）",
+    threeDHint: "开启后文本弹幕会随活动摄像机产生透视位移、缩放与旋转",
+    z: "Z 深度 (%)",
+    zHint: "0 为画布平面；正值向屏幕深处推远，负值向镜头拉近",
+    billboard: "始终朝向摄像机",
+    billboardHint: "类似 AE 自动朝向：保持正面朝向镜头，适合星空、粒子等不希望侧翻压扁的元素"
+  },
+  group: {
+    passthrough: "受外部摄像机影响",
+    passthroughHint: "开启后外层全局摄像机可穿透驱动组内 3D 弹幕"
+  },
+  preview: {
+    activeCamera: "活动摄像机",
+    orthographic2d: "2D 正交视图",
+    toggleTitle: "切换预览视角：活动摄像机 / 2D 正交原位视图"
+  }
+};
+
+const en: typeof zhCN = {
+  add: "New Camera",
+  addHint: "Create a camera track at the top of the current timeline",
+  addForClip: "Add Dedicated Camera",
+  defaultTrackName: "Camera {n}",
+  defaultClipName: "Camera {n}",
+  clipCameraName: "{name} Camera",
+  badge: "CAM",
+  title: "Camera Settings",
+  name: "Camera Name",
+  tabs: {
+    transform: "Lens",
+    animation: "Keyframes"
+  },
+  model: {
+    label: "Node Mode",
+    oneNode: "One-Node (Free Rotate)",
+    twoNode: "Two-Node (Point of Interest)"
+  },
+  scope: {
+    label: "Scope",
+    composition: "Current Composition",
+    below: "Tracks Below",
+    targets: "Target Clips",
+    targetsLabel: "Target Text Clips",
+    noTargets: "No text clips available in this scope",
+    badgeComposition: "Global",
+    badgeBelow: "Below",
+    badgeTargets: "{n} targets"
+  },
+  params: {
+    camX: "Position X (%)",
+    camY: "Position Y (%)",
+    camZ: "Dolly Z (%)",
+    poiX: "Point of Interest X (%)",
+    poiY: "Point of Interest Y (%)",
+    poiZ: "Point of Interest Z (%)",
+    rotateX: "Pitch X (°)",
+    rotateY: "Yaw Y (°)",
+    rotateZ: "Roll Z (°)",
+    fov: "Field of View (°)",
+    fovHint: "Default 55° matches native BAS perspective; smaller = telephoto, larger = wide"
+  },
+  reset: "Reset Pose",
+  danmu3d: {
+    title: "3D Space & Camera",
+    threeD: "3D Layer (Camera-driven)",
+    threeDHint: "Allows active cameras to drive perspective position, scale, and 3D rotation",
+    z: "Z Depth (%)",
+    zHint: "0 is the canvas plane; positive pushes deeper, negative brings closer",
+    billboard: "Auto-Orient (Billboard)",
+    billboardHint: "Keeps the element facing the camera so star particles stay flat instead of edge-on"
+  },
+  group: {
+    passthrough: "Accept Outer Camera",
+    passthroughHint: "Allows outer composition cameras to affect 3D danmaku inside this group"
+  },
+  preview: {
+    activeCamera: "Active Camera",
+    orthographic2d: "2D Front",
+    toggleTitle: "Toggle preview view: Active Camera / 2D Front"
+  }
+};
+
+const ja: typeof zhCN = {
+  add: "新規カメラ",
+  addHint: "現在のタイムライン上部にカメラトラックを作成",
+  addForClip: "専用カメラを追加",
+  defaultTrackName: "カメラ {n}",
+  defaultClipName: "カメラ {n}",
+  clipCameraName: "{name} カメラ",
+  badge: "CAM",
+  title: "カメラ設定",
+  name: "カメラ名",
+  tabs: {
+    transform: "レンズ",
+    animation: "キーフレーム"
+  },
+  model: {
+    label: "ノードモード",
+    oneNode: "1ノード（自由回転）",
+    twoNode: "2ノード（目標点ロック）"
+  },
+  scope: {
+    label: "適用範囲",
+    composition: "現在のコンポジション全体",
+    below: "下位トラックのみ",
+    targets: "指定クリップ",
+    targetsLabel: "対象テキストクリップ",
+    noTargets: "この階層にバインド可能なテキストクリップがありません",
+    badgeComposition: "全体",
+    badgeBelow: "下位",
+    badgeTargets: "{n} 件"
+  },
+  params: {
+    camX: "位置 X (%)",
+    camY: "位置 Y (%)",
+    camZ: "前後深度 Z (%)",
+    poiX: "目標点 X (%)",
+    poiY: "目標点 Y (%)",
+    poiZ: "目標点 Z (%)",
+    rotateX: "ピッチ X (°)",
+    rotateY: "ヨー Y (°)",
+    rotateZ: "ロール Z (°)",
+    fov: "視野角 FOV (°)",
+    fovHint: "既定値 55° は BAS 標準パースと一致します。小さいほど望遠、大きいほど広角になります"
+  },
+  reset: "位置をリセット",
+  danmu3d: {
+    title: "3D空間とカメラ",
+    threeD: "3Dレイヤー（カメラ追従）",
+    threeDHint: "有効にするとアクティブカメラによる透視移動・拡大縮小・3D回転が適用されます",
+    z: "Z 深度 (%)",
+    zHint: "0 がキャンバス平面、正の値で奥へ、負の値で手前へ配置します",
+    billboard: "常にカメラを向く (Billboard)",
+    billboardHint: "星やパーティクルが横向きで潰れないよう常に正面をカメラへ向けます"
+  },
+  group: {
+    passthrough: "外部カメラの影響を受ける",
+    passthroughHint: "上位タイムラインのカメラをグループ内の 3D 弾幕へ透過適用します"
+  },
+  preview: {
+    activeCamera: "アクティブカメラ",
+    orthographic2d: "2D フロント",
+    toggleTitle: "プレビュー視点切替: アクティブカメラ / 2D フロント"
+  }
+};
+
+export default { "zh-CN": zhCN, en, ja };

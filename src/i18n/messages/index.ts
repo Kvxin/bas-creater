@@ -11,6 +11,7 @@ import resources from "./resources";
 import timeline from "./timeline";
 import groups from "./groups";
 import effects from "./effects";
+import camera from "./camera";
 import updates from "./updates";
 
 /**
@@ -30,6 +31,7 @@ export const messages = {
     updates: updates["zh-CN"],
     effects: effects["zh-CN"],
     groups: groups["zh-CN"],
+    camera: camera["zh-CN"],
     common: common["zh-CN"],
     app: app["zh-CN"],
     projects: projects["zh-CN"],
@@ -46,6 +48,7 @@ export const messages = {
     updates: updates.en,
     effects: effects.en,
     groups: groups.en,
+    camera: camera.en,
     common: common.en,
     app: app.en,
     projects: projects.en,
@@ -62,6 +65,7 @@ export const messages = {
     updates: updates.ja,
     effects: effects.ja,
     groups: groups.ja,
+    camera: camera.ja,
     common: common.ja,
     app: app.ja,
     projects: projects.ja,

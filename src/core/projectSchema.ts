@@ -1,4 +1,5 @@
 import type { BasProjectData } from "@/types/storage";
+import { CAMERA_TRANSFORM_KEYS } from "@/core/camera";
 import { MAX_CLIP_EFFECTS, validateInstance } from "@/core/effects";
 import type { TimelineClip, TimelineDisplayMode, TimelineMarker, TimelineTrack } from "@/types/timeline";
 import { updateGroupDurations } from "@/core/timelineGroups";
@@ -13,7 +14,7 @@ import {
 } from "@/core/timeline";
 import type { LegacyAnimationSegment } from "@/core/legacyAnimations";
 
-export const PROJECT_VERSION = 6;
+export const PROJECT_VERSION = 7;
 
 type LegacyAnimatedClip = { animations?: LegacyAnimationSegment[] };
 
@@ -40,7 +41,7 @@ const isSignedTime = (value: unknown): value is number =>
 export const normalizeProjectData = (input: unknown, fallbackName = "DanmakuProject"): BasProjectData => {
   if (!isRecord(input) || !Array.isArray(input.tracks)) throw new Error("Invalid project structure");
   const version = input.version == null ? 1 : typeof input.version === "number" ? input.version : NaN;
-  if (![1, 2, 3, 4, 5, PROJECT_VERSION].includes(version)) throw new Error("Unsupported project version");
+  if (![1, 2, 3, 4, 5, 6, PROJECT_VERSION].includes(version)) throw new Error("Unsupported project version");
   // v3 起工程只保存 assets；更早的版本以 danmus/audioMeta 为准。
   const hasLegacyLists = version < 3;
   if (hasLegacyLists && !Array.isArray(input.danmus)) throw new Error("Invalid project structure");
@@ -162,7 +163,12 @@ export const normalizeProjectData = (input: unknown, fallbackName = "DanmakuProj
     if (clip.keyframes !== undefined) {
       if (!Array.isArray(clip.keyframes)) throw new Error("Invalid keyframes");
       for (const keyframe of clip.keyframes) {
-        if (!isRecord(keyframe) || !isSignedTime(keyframe.timeMs) || !isRecord(keyframe.properties)) {
+        if (
+          !isRecord(keyframe) ||
+          !isSignedTime(keyframe.timeMs) ||
+          !isRecord(keyframe.properties) ||
+          (keyframe.properties.z !== undefined && !isSignedTime(keyframe.properties.z))
+        ) {
           throw new Error("Invalid keyframe");
         }
         registerId(keyframe.id, nodeIds);
@@ -237,7 +243,15 @@ export const normalizeProjectData = (input: unknown, fallbackName = "DanmakuProj
             clip.overrides !== undefined ||
             clip.parentClipId !== undefined ||
             clip.sourceInMs !== undefined ||
-            clip.baseKeyframeTimeMs !== undefined
+            clip.baseKeyframeTimeMs !== undefined ||
+            clip.threeD !== undefined ||
+            clip.billboard !== undefined ||
+            clip.z !== undefined ||
+            clip.camera !== undefined ||
+            clip.cameraModel !== undefined ||
+            clip.scope !== undefined ||
+            clip.targetClipIds !== undefined ||
+            (clip.cameraPassthrough !== undefined && typeof clip.cameraPassthrough !== "boolean")
           )
             throw new Error("Invalid group clip");
           validateTracks(clip.tracks, true);
@@ -247,15 +261,88 @@ export const normalizeProjectData = (input: unknown, fallbackName = "DanmakuProj
             if (version !== 4) throw new Error("Invalid legacy effect group");
             delete clip.effect;
           }
+        } else if (clip.kind === "camera") {
+          if (
+            track.type === "audio" ||
+            clip.resourceId !== undefined ||
+            clip.tracks !== undefined ||
+            clip.params !== undefined ||
+            clip.overrides !== undefined ||
+            clip.parentClipId !== undefined ||
+            clip.sourceInMs !== undefined ||
+            clip.effects !== undefined ||
+            clip.threeD !== undefined ||
+            clip.billboard !== undefined ||
+            clip.z !== undefined ||
+            clip.cameraPassthrough !== undefined ||
+            !isRecord(clip.camera)
+          ) {
+            throw new Error("Invalid camera clip");
+          }
+          if (clip.cameraModel !== undefined && !["one-node", "two-node"].includes(String(clip.cameraModel))) {
+            throw new Error("Invalid camera model");
+          }
+          if (clip.scope !== undefined && !["composition", "below", "targets"].includes(String(clip.scope))) {
+            throw new Error("Invalid camera scope");
+          }
+          if (clip.targetClipIds !== undefined) {
+            if (
+              !Array.isArray(clip.targetClipIds) ||
+              clip.targetClipIds.some((id) => typeof id !== "string" || !id)
+            ) {
+              throw new Error("Invalid camera target clip IDs");
+            }
+          }
+          const validateCameraProps = (props: Record<string, unknown>) => {
+            const allowedKeys = new Set<string>(CAMERA_TRANSFORM_KEYS);
+            for (const [key, value] of Object.entries(props)) {
+              if (!allowedKeys.has(key) || (value !== undefined && !isSignedTime(value))) {
+                throw new Error("Invalid camera transform property");
+              }
+            }
+          };
+          validateCameraProps(clip.camera);
+          if (clip.baseKeyframeTimeMs !== undefined) {
+            if (!isSignedTime(clip.baseKeyframeTimeMs)) throw new Error("Invalid camera base keyframe offset");
+            if (clip.baseKeyframeTimeMs === 0) delete clip.baseKeyframeTimeMs;
+          }
+          if (clip.keyframes !== undefined) {
+            if (!Array.isArray(clip.keyframes)) throw new Error("Invalid camera keyframes");
+            for (const keyframe of clip.keyframes) {
+              if (!isRecord(keyframe) || !isSignedTime(keyframe.timeMs) || !isRecord(keyframe.properties)) {
+                throw new Error("Invalid camera keyframe");
+              }
+              validateCameraProps(keyframe.properties);
+              registerId(keyframe.id, nodeIds);
+            }
+          }
         } else if (clip.kind === "resource") {
           if (!resourceIds.has(clip.resourceId) || clip.tracks !== undefined) throw new Error("Missing clip resource");
           if ("effect" in clip) throw new Error("Invalid legacy effect metadata");
           const isAudio = audioIds.has(clip.resourceId);
+          if (
+            clip.camera !== undefined ||
+            clip.cameraModel !== undefined ||
+            clip.scope !== undefined ||
+            clip.targetClipIds !== undefined ||
+            clip.cameraPassthrough !== undefined
+          ) {
+            throw new Error("Invalid clip camera metadata");
+          }
+          if (clip.threeD !== undefined && (isAudio || typeof clip.threeD !== "boolean")) {
+            throw new Error("Invalid clip 3D flag");
+          }
+          if (clip.billboard !== undefined && (isAudio || typeof clip.billboard !== "boolean")) {
+            throw new Error("Invalid clip billboard flag");
+          }
+          if (clip.z !== undefined && (isAudio || !isSignedTime(clip.z))) {
+            throw new Error("Invalid clip Z depth");
+          }
           if (clip.effects !== undefined) {
             const type = danmuTypes.get(clip.resourceId);
             if (
               !type ||
-              (version !== 5 && version !== PROJECT_VERSION) ||
+              version < 5 ||
               !Array.isArray(clip.effects) ||
               clip.effects.length > MAX_CLIP_EFFECTS
             )

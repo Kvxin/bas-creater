@@ -1,5 +1,6 @@
 import type { AnyDanmu } from "@/types/danmu";
-import type { TimelineResourceClip } from "@/types/timeline";
+import type { TimelineCameraClip, TimelineResourceClip } from "@/types/timeline";
+import { splitCameraClipAnimation } from "@/core/camera";
 import {
   createKeyframeId,
   getBaseKeyframeProperties,
@@ -10,6 +11,10 @@ import {
   roundKeyframeTime
 } from "@/core/keyframes";
 import type { KeyframeReferenceSize } from "@/core/keyframes";
+
+export function splitCameraClip(clip: TimelineCameraClip, offsetMs: number) {
+  return splitCameraClipAnimation(clip, offsetMs);
+}
 
 /** Slice keyframe data without changing the resource shared by other clips. */
 export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanmu, offsetMs: number, reference?: KeyframeReferenceSize) {

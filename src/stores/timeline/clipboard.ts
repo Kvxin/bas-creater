@@ -33,7 +33,7 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     const trackType = location?.track.type;
     clipboardClip.value = {
       clipData: JSON.parse(JSON.stringify(clip)),
-      trackType: clip.kind === "group" ? "danmu" : trackType
+      trackType: clip.kind === "group" || clip.kind === "camera" ? "danmu" : trackType
     };
     console.log(`[TimelineStore] 已复制片段到剪贴板: ${clip.name || clip.id}`);
   };

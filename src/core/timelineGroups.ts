@@ -37,7 +37,7 @@ export const flattenTimelineClips = (tracks: TimelineTrack[], offsetMs = 0): Tim
       const startTime = offsetMs + clip.startTime;
       if (clip.kind === "group") {
         clips.push(...flattenTimelineClips(clip.tracks, startTime));
-      } else {
+      } else if (clip.kind === "resource") {
         clips.push({ ...clip, startTime });
       }
     }

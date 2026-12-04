@@ -1,0 +1,356 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createPinia, setActivePinia } from "pinia";
+import type { AnyDanmu } from "../src/types/danmu";
+import type {
+  TimelineCameraClip,
+  TimelineClip,
+  TimelineGroupClip,
+  TimelineResourceClip,
+  TimelineTrack
+} from "../src/types/timeline";
+import {
+  buildCameraSceneContext,
+  DEFAULT_CAMERA_FOV,
+  DEFAULT_CAMERA_TRANSFORM,
+  getFocalLengthFromFov,
+  projectDanmuSampleWithCamera,
+  resolveActiveCameraForClipAtTime,
+  unprojectScreenDanmuChanges
+} from "../src/core/camera";
+import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
+import { convertParsedBas } from "../src/core/basImport";
+import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
+import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
+import { findClipLocation } from "../src/core/timelineTracks";
+import { useAssetsStore } from "../src/stores/assets";
+import { useDanmuStore } from "../src/stores/danmu";
+import { useTimelineStore } from "../src/stores/timeline";
+import { parseBas } from "./helpers/basParser";
+
+const REF = { width: 800, height: 450 };
+
+const makeText = (id: string, extra: Partial<Extract<AnyDanmu, { type: "text" }>> = {}): AnyDanmu => ({
+  id,
+  type: "text",
+  content: id,
+  x: "50%",
+  y: "50%",
+  anchorX: 0.5,
+  anchorY: 0.5,
+  fontSize: "5%",
+  color: 0xffffff,
+  ...extra
+});
+
+const makeResourceClip = (
+  id: string,
+  trackId: string,
+  resourceId: string,
+  extra: Partial<TimelineResourceClip> = {}
+): TimelineResourceClip => ({
+  kind: "resource",
+  id,
+  trackId,
+  resourceId,
+  startTime: 0,
+  duration: 4000,
+  keyframes: [],
+  ...extra
+});
+
+const makeCameraClip = (
+  id: string,
+  trackId: string,
+  extra: Partial<TimelineCameraClip> = {}
+): TimelineCameraClip => ({
+  kind: "camera",
+  id,
+  trackId,
+  name: id,
+  startTime: 0,
+  duration: 4000,
+  cameraModel: "one-node",
+  scope: "composition",
+  camera: { ...DEFAULT_CAMERA_TRANSFORM },
+  keyframes: [],
+  ...extra
+});
+
+const makeTrack = (id: string, clips: TimelineClip[], visible = true): TimelineTrack => ({
+  id,
+  name: id,
+  type: "danmu",
+  visible,
+  muted: false,
+  locked: false,
+  clips
+});
+
+test("camera zero-pose identity: 3D clip at z=0 with default camera produces exact 2D result", () => {
+  const danmu = makeText("t1", { x: "35%", y: "62%", scale: 1.4, rotateX: 15, rotateY: -20, rotateZ: 30 });
+  const clip = makeResourceClip("c1", "tr_danmu", "t1", { threeD: true, z: 0 });
+  const cam = makeCameraClip("cam1", "tr_cam");
+  const tracks = [makeTrack("tr_cam", [cam]), makeTrack("tr_danmu", [clip])];
+
+  const basWithCamera = compileTimelineToBas(tracks, [danmu], { reference: REF });
+  const basWithoutCamera = compileTimelineToBas(tracks, [danmu], { reference: REF, disableCamera: true });
+
+  assert.equal(basWithCamera, basWithoutCamera);
+  assert.doesNotMatch(basWithCamera, /def \w+ obj_cam1/);
+  const parsed = parseBas(basWithCamera);
+  assert.equal(parsed.defs.length, 1);
+});
+
+test("camera parallax & perspective: camX pan and camZ dolly scale near/far layers proportionally", () => {
+  const f0 = getFocalLengthFromFov(DEFAULT_CAMERA_FOV, 100);
+  const cam = {
+    cameraClipId: "cam",
+    model: "one-node" as const,
+    transform: { ...DEFAULT_CAMERA_TRANSFORM, camX: 20, camZ: 0 }
+  };
+
+  const near = projectDanmuSampleWithCamera({
+    danmu: { x: "50%", y: "50%", z: -f0 * 0.5 },
+    camera: cam,
+    reference: REF
+  });
+  const mid = projectDanmuSampleWithCamera({
+    danmu: { x: "50%", y: "50%", z: 0 },
+    camera: cam,
+    reference: REF
+  });
+  const far = projectDanmuSampleWithCamera({
+    danmu: { x: "50%", y: "50%", z: f0 },
+    camera: cam,
+    reference: REF
+  });
+
+  // 相机右移 +20，前景偏移最大(-40%)、中景(-20%)、远景最小(-10%)，且近大远小。
+  assert.ok(Math.abs(Number.parseFloat(near.x) - 10) < 1e-3);
+  assert.ok(Math.abs(Number.parseFloat(mid.x) - 30) < 1e-3);
+  assert.ok(Math.abs(Number.parseFloat(far.x) - 40) < 1e-3);
+  assert.ok(Math.abs(near.scale - 2) < 1e-3);
+  assert.ok(Math.abs(mid.scale - 1) < 1e-3);
+  assert.ok(Math.abs(far.scale - 0.5) < 1e-3);
+});
+
+test("360-degree starfield panorama: cardinal texts, behind-camera near clipping, billboard, and valid BAS compilation", () => {
+  const f0 = getFocalLengthFromFov(DEFAULT_CAMERA_FOV, 100);
+  const radius = 100;
+
+  // 相机位于世界原点 (camZ = f0)，四周半径 100 摆放四面文案 + 始终朝向相机的星星粒子
+  const front = makeText("front", { content: "FRONT", x: "50%", y: "50%", rotateY: 0 });
+  const right = makeText("right", { content: "RIGHT", x: `${50 + radius}%`, y: "50%", rotateY: -90 });
+  const back = makeText("back", { content: "BACK", x: "50%", y: "50%", rotateY: 180 });
+  const left = makeText("left", { content: "LEFT", x: `${50 - radius}%`, y: "50%", rotateY: 90 });
+  const star = makeText("star", { content: "✦", x: `${50 + radius * 0.7}%`, y: "35%" });
+
+  const cFront = makeResourceClip("c_front", "t_front", "front", { threeD: true, z: radius, duration: 8000 });
+  const cRight = makeResourceClip("c_right", "t_right", "right", { threeD: true, z: 0, duration: 8000 });
+  const cBack = makeResourceClip("c_back", "t_back", "back", { threeD: true, z: -radius, duration: 8000 });
+  const cLeft = makeResourceClip("c_left", "t_left", "left", { threeD: true, z: 0, duration: 8000 });
+  const cStar = makeResourceClip("c_star", "t_star", "star", {
+    threeD: true,
+    billboard: true,
+    z: 40,
+    duration: 8000
+  });
+
+  const cam = makeCameraClip("cam_orbit", "t_cam", {
+    duration: 8000,
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camZ: f0, rotateY: 0 },
+    keyframes: [
+      { id: "ck1", timeMs: 8000, properties: { rotateY: 360 }, interpolation: "linear" }
+    ]
+  });
+
+  const tracks = [
+    makeTrack("t_cam", [cam]),
+    makeTrack("t_front", [cFront]),
+    makeTrack("t_right", [cRight]),
+    makeTrack("t_back", [cBack]),
+    makeTrack("t_left", [cLeft]),
+    makeTrack("t_star", [cStar])
+  ];
+  const danmus = [front, right, back, left, star];
+  const scene = buildCameraSceneContext(tracks);
+
+  // t=0ms (0°): 正前文案居中、正后文案在镜头背后被近裁剪消隐
+  const front0 = getEffectiveDanmuAtTime(front, cFront, 0, null, REF, scene);
+  const back0 = getEffectiveDanmuAtTime(back, cBack, 0, null, REF, scene);
+  assert.ok(Math.abs(Number.parseFloat(String(front0.x)) - 50) < 0.05);
+  assert.ok(Math.abs((front0.rotateY ?? 0)) < 0.05);
+  assert.equal(front0.opacity, 1);
+  assert.equal(back0.opacity, 0);
+
+  // t=2000ms (90°): 右侧文案居中并正面朝向观众，星点保持 billboard rotateX=0, rotateY=0
+  const right90 = getEffectiveDanmuAtTime(right, cRight, 2000, null, REF, scene);
+  const star90 = getEffectiveDanmuAtTime(star, cStar, 2000, null, REF, scene);
+  assert.ok(Math.abs(Number.parseFloat(String(right90.x)) - 50) < 0.1);
+  assert.ok(Math.abs((right90.rotateY ?? 0)) < 0.1);
+  assert.equal(right90.opacity, 1);
+  assert.equal(star90.rotateX, 0);
+  assert.equal(star90.rotateY, 0);
+
+  // t=4000ms (180°): 正后文案转到视野正中且正放（rotateY 绝对值模 360 为 0）
+  const back180 = getEffectiveDanmuAtTime(back, cBack, 4000, null, REF, scene);
+  assert.ok(Math.abs(Number.parseFloat(String(back180.x)) - 50) < 0.1);
+  assert.ok(Math.abs(((back180.rotateY ?? 0) % 360 + 360) % 360) < 0.1);
+  assert.equal(back180.opacity, 1);
+
+  // t=6000ms (270°): 左侧文案转到视野正中
+  const left270 = getEffectiveDanmuAtTime(left, cLeft, 6000, null, REF, scene);
+  assert.ok(Math.abs(Number.parseFloat(String(left270.x)) - 50) < 0.1);
+  assert.equal(left270.opacity, 1);
+
+  // 完整编译并通过真实 public/bas.js 解析器校验
+  const basCode = compileTimelineToBas(tracks, danmus, { reference: REF });
+  const parsed = parseBas(basCode);
+  assert.equal(parsed.defs.length, 5);
+  const imported = convertParsedBas(parsed);
+  assert.equal(imported.objects.length, 5);
+});
+
+test("two-node camera always aims at Point of Interest during orbit", () => {
+  const f0 = getFocalLengthFromFov(DEFAULT_CAMERA_FOV, 100);
+  const cam = {
+    cameraClipId: "cam2",
+    model: "two-node" as const,
+    transform: { ...DEFAULT_CAMERA_TRANSFORM, camX: f0, camZ: f0, poiX: 50, poiY: 50, poiZ: 0 }
+  };
+
+  // 相机位于目标点右侧距离 f0 处且锁向 (50%, 50%, 0)，正对相机右侧来向的文字（rotateY = +90）应投影在画布中心 (50%, 50%) 且 scale ≈ 1、rotateY ≈ 0
+  const projected = projectDanmuSampleWithCamera({
+    danmu: { x: "50%", y: "50%", z: 0, rotateY: 90 },
+    camera: cam,
+    reference: REF
+  });
+  assert.ok(Math.abs(Number.parseFloat(projected.x) - 50) < 1e-3);
+  assert.ok(Math.abs(Number.parseFloat(projected.y) - 50) < 1e-3);
+  assert.ok(Math.abs(projected.scale - 1) < 1e-3);
+  assert.ok(Math.abs(projected.rotateY) < 1e-3);
+});
+
+test("camera scopes, track stacking priority, group passthrough, and unprojection", () => {
+  const above = makeResourceClip("c_above", "t1", "d1", { threeD: true, z: 0 });
+  const target = makeResourceClip("c_target", "t3", "d2", { threeD: true, z: 0 });
+  const groupChild = makeResourceClip("c_child", "gt1", "d3", { threeD: true, z: 0 });
+
+  const camTop = makeCameraClip("cam_top", "t_cam_top", {
+    scope: "targets",
+    targetClipIds: ["c_target"],
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 30 }
+  });
+  const camBelow = makeCameraClip("cam_below", "t2", {
+    scope: "below",
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 15 }
+  });
+  const groupClip: TimelineGroupClip = {
+    kind: "group",
+    id: "g1",
+    trackId: "t4",
+    name: "G1",
+    startTime: 0,
+    duration: 4000,
+    cameraPassthrough: false,
+    tracks: [makeTrack("gt1", [groupChild])]
+  };
+
+  const tracks = [
+    makeTrack("t_cam_top", [camTop]),
+    makeTrack("t1", [above]),
+    makeTrack("t2", [camBelow]),
+    makeTrack("t3", [target]),
+    makeTrack("t4", [groupClip])
+  ];
+  const scene = buildCameraSceneContext(tracks);
+
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "c_above", 1000).cameraClipId, null);
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "c_target", 1000).cameraClipId, "cam_top");
+  assert.equal(resolveActiveCameraForClipAtTime(scene, "c_child", 1000).cameraClipId, null);
+
+  // 开启透传后，组内片段受 t4 下方作用域命中的 cam_below 驱动
+  groupClip.cameraPassthrough = true;
+  const passthroughScene = buildCameraSceneContext(tracks);
+  assert.equal(resolveActiveCameraForClipAtTime(passthroughScene, "c_child", 1000).cameraClipId, "cam_below");
+
+  // 逆投影校验：将屏幕坐标改动反推回世界平面 Z=0
+  const unprojected = unprojectScreenDanmuChanges({
+    changes: { x: "30%", y: "50%" },
+    currentScreenDanmu: makeText("d2", { x: "20%", y: "50%" }),
+    zWorld: 0,
+    clipId: "c_target",
+    timelineTimeMs: 1000,
+    scene: passthroughScene,
+    reference: REF
+  });
+  assert.ok(Math.abs(Number.parseFloat(String(unprojected.x)) - 60) < 0.05);
+});
+
+test("timeline store camera workflows, group ungroup scope preservation, and v7 schema persistence", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const danmuStore = useDanmuStore();
+  const timeline = useTimelineStore();
+
+  const d1 = makeText("res_1", { content: "Star Title" });
+  assets.upsertAsset({ id: d1.id, type: "text", binId: null, danmu: d1 });
+  timeline.loadTimeline([makeTrack("tr1", [])]);
+
+  const clip = timeline.addClip(danmuStore.danmus[0]!, "tr1", 500)!;
+  assert.equal(timeline.canAddCameraForClip(clip.id), true);
+
+  // 为单个元素添加专属摄像机
+  const dedicatedCam = timeline.addCameraForClip(clip.id)!;
+  assert.equal(dedicatedCam.kind, "camera");
+  assert.equal(dedicatedCam.scope, "targets");
+  assert.deepEqual(dedicatedCam.targetClipIds, [clip.id]);
+  assert.equal((findClipLocation(timeline.tracks, clip.id)?.clip as TimelineResourceClip).threeD, true);
+
+  // 在摄像机片段上打关键帧并分割
+  timeline.addClipKeyframe(dedicatedCam.id, {
+    timeMs: 2500,
+    properties: { rotateY: 90 }
+  });
+  const rightHalf = timeline.splitClip(dedicatedCam.id, 1750) as TimelineCameraClip;
+  assert.equal(rightHalf.kind, "camera");
+  assert.ok(Math.abs((rightHalf.camera.rotateY ?? 0) - 45) < 0.1);
+
+  // 编组后在组内加入全局相机，再解除编组时相机作用域自动收敛为原组内片段
+  timeline.setSelectedClips([clip.id]);
+  const grp = timeline.createGroup()!;
+  timeline.enterGroup(grp.id);
+  const groupCam = timeline.addCameraClip({ scope: "composition", duration: 3000 })!;
+  timeline.leaveGroup();
+  assert.equal(timeline.ungroupClip(grp.id), true);
+  const ungroupedCam = timeline.tracks.flatMap(t => t.clips).find(c => c.id === groupCam.id) as TimelineCameraClip;
+  assert.equal(ungroupedCam.scope, "targets");
+  assert.deepEqual(ungroupedCam.targetClipIds, [clip.id]);
+
+  // 工程持久化与校验往返（v7）
+  const serialized = serializeProjectData({
+    version: PROJECT_VERSION,
+    id: "proj_cam",
+    name: "Camera Demo",
+    createdAt: 1,
+    updatedAt: 1,
+    canvas: REF,
+    timeline: { duration: timeline.rootDuration, ...timeline.getTimelineSettings() },
+    tracks: timeline.rootTracks,
+    assets: assets.assets,
+    bins: assets.bins
+  });
+  assert.equal(serialized.version, 7);
+  const reloaded = normalizeProjectData(serialized);
+  assert.equal(reloaded.version, PROJECT_VERSION);
+
+  // compileClipToBas 应能为受控 3D 单片段输出烘焙后 BAS
+  const singleBas = compileClipToBas(
+    findClipLocation(timeline.tracks, clip.id)!.clip,
+    d1,
+    REF,
+    buildCameraSceneContext(timeline.rootTracks)
+  );
+  assert.doesNotThrow(() => parseBas(singleBas));
+});
