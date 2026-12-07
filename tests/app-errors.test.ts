@@ -22,24 +22,24 @@ const minimalProject = () => ({
 test("unsupported project version produces structured AppError and localized version prompts", () => {
   let caught: unknown;
   try {
-    normalizeProjectData({ ...minimalProject(), version: 7 });
+    normalizeProjectData({ ...minimalProject(), version: PROJECT_VERSION + 1 });
   } catch (error) {
     caught = error;
   }
   assert.ok(caught instanceof AppError);
   assert.deepEqual(caught.toJSON(), {
     code: "UNSUPPORTED_PROJECT_VERSION",
-    details: { version: 7, maxVersion: PROJECT_VERSION }
+    details: { version: PROJECT_VERSION + 1, maxVersion: PROJECT_VERSION }
   });
 
   setLocale("zh-CN");
-  assert.match(formatErrorMessage(caught, { fallbackKey: "projects.openFailed" }), /v7.*v6/);
+  assert.match(formatErrorMessage(caught, { fallbackKey: "projects.openFailed" }), new RegExp(`v${PROJECT_VERSION + 1}.*v${PROJECT_VERSION}`));
 
   setLocale("en");
-  assert.match(formatErrorMessage(caught, { fallbackKey: "projects.openFailed" }), /v7.*v6/);
+  assert.match(formatErrorMessage(caught, { fallbackKey: "projects.openFailed" }), new RegExp(`v${PROJECT_VERSION + 1}.*v${PROJECT_VERSION}`));
 
   setLocale("ja");
-  assert.match(formatErrorMessage(caught, { fallbackKey: "projects.openFailed" }), /v7.*v6/);
+  assert.match(formatErrorMessage(caught, { fallbackKey: "projects.openFailed" }), new RegExp(`v${PROJECT_VERSION + 1}.*v${PROJECT_VERSION}`));
 
   setLocale("zh-CN");
 });

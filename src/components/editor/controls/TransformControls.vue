@@ -25,6 +25,8 @@ interface TransformOverlayItem {
   clipId: string
   danmu: AnyDanmu
   parentClipId?: string
+  /** 导出时由隐藏 text 支架承载摄像机旋转的 button/path，选框只能按实际渲染矩形测量。 */
+  cameraRig?: boolean
 }
 
 interface ElementRect {
@@ -718,7 +720,7 @@ const syncStageState = async () => {
     const rect = resolveElementRect(item, measurementTarget, currentDraft)
 
     const childGeometry = item.parentClipId ? childDragGeometry(item, actualElement) : null
-    const unsupported = (item.parentClipId ? !childGeometry : false) ||
+    const unsupported = (item.parentClipId ? !childGeometry : false) || !!item.cameraRig ||
       !!item.danmu.rotateX || !!item.danmu.rotateY ||
       !Number.isFinite(item.danmu.scale ?? 1) || (item.danmu.scale ?? 1) < MIN_SCALE
     if (unsupported || item.parentClipId) {

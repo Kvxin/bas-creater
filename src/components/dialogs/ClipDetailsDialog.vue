@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label'
 import { useClipDetailsStore } from '@/stores/clipDetails'
 import { useTimelineStore } from '@/stores/timeline'
 import { useDanmuStore } from '@/stores/danmu'
+import { buildCameraSceneContext } from '@/core/camera'
 import { compileClipToBas } from '@/core/compiler'
 import { resolveDanmuDefaults } from '@/core/danmuDefaults'
 
@@ -24,7 +25,7 @@ const danmuStore = useDanmuStore()
 
 const currentClip = computed(() => store.clip)
 const currentResource = computed(() => {
-  if (!currentClip.value) return null
+  if (!currentClip.value || currentClip.value.kind !== 'resource') return null
   return danmuStore.danmus.find(r => r.id === currentClip.value?.resourceId)
 })
 const resolvedCurrentResource = computed(() => {
@@ -45,7 +46,18 @@ const resolvedResourceColor = computed(() => {
 const generatedResult = computed(() => {
   if (!currentClip.value || !currentResource.value) return { code: '', error: '' }
   try {
-    return { code: compileClipToBas(currentClip.value, currentResource.value), error: '' }
+    const cameraScene = buildCameraSceneContext(timelineStore.rootTracks, {
+      disabled: !timelineStore.cameraPreviewEnabled
+    })
+    return {
+      code: compileClipToBas(
+        currentClip.value,
+        currentResource.value,
+        timelineStore.canvasReferenceSize ?? undefined,
+        cameraScene
+      ),
+      error: ''
+    }
   } catch (error) {
     return { code: '', error: error instanceof Error ? error.message : String(error) }
   }
@@ -99,7 +111,7 @@ const updateResourceColor = (val: string | number) => {
       
       <div class="grid grid-cols-2 gap-6 py-4">
         <!-- Left: Code Preview -->
-        <div class="flex flex-col gap-2">
+        <div class="flex min-w-0 flex-col gap-2">
             <div class="flex items-center justify-between">
                 <Label>{{ t('dialogs.codePreview') }}</Label>
                 <button 
@@ -111,7 +123,7 @@ const updateResourceColor = (val: string | number) => {
                     <Copy v-else class="w-4 h-4 text-muted-foreground" />
                 </button>
             </div>
-            <div class="flex-1 bg-muted p-4 rounded-md font-mono text-xs whitespace-pre overflow-auto h-[400px] border border-border">
+            <div class="h-[400px] max-h-[400px] bg-muted p-4 rounded-md font-mono text-xs whitespace-pre overflow-auto border border-border">
                 {{ generatedResult.error || generatedCode }}
             </div>
         </div>

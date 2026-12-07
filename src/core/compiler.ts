@@ -4,16 +4,23 @@ import {
   opacityAt,
   resolveEffectDefStyle
 } from "@/core/effects";
+import {
+  bakeClipWithCamera,
+  buildCameraSceneContext,
+  type CameraSceneContext
+} from "@/core/camera";
 import type { EffectPoint } from "@/types/effects";
 import type {
   TimelineClip,
   TimelineResourceClip,
+  TimelineKeyframe,
   TimelineKeyframeProperties,
   TimelineTrack
 } from "@/types/timeline";
 import type { AnyDanmu } from "@/types/danmu";
 import {
   applyKeyframeProperties,
+  evaluateClipZAtTime,
   getBaseKeyframeTimeMs,
   getEffectiveKeyframePropertiesAtTime,
   getKeyframeTimelinePoints,
@@ -319,15 +326,16 @@ const appendKeyframeSets = (clip: TimelineClip, resource: AnyDanmu, write: Write
     const properties = pickKeyframePropertiesForResource(resource, keyframe.properties);
     const unsupported = Object.keys(keyframe.properties).filter(key => !(key in properties));
     if (unsupported.length) throw new Error(`Unsupported keyframe properties: ${unsupported.join(", ")}`);
-    if (durationMs === 0 && Object.keys(properties).length === 0) return;
+    const { z: _ignoredZ, ...basProperties } = properties;
+    if (durationMs === 0 && Object.keys(basProperties).length === 0) return;
     // BAS 的文字和字号在 set 开始时切换，不能与前一段渐变共用时间。
-    const { content, text, fontSize, ...continuous } = properties;
+    const { content, text, fontSize, ...continuous } = basProperties;
     if (keyframe.interpolation === "step") {
       if (durationMs > 0) {
         write(command, {}, durationMs);
         command = "then set";
       }
-      write(command, properties, 0);
+      write(command, basProperties, 0);
     } else {
       if (durationMs > 0 || Object.keys(continuous).length > 0) {
         write(command, continuous, durationMs);
@@ -360,7 +368,12 @@ function hostSets(clip: TimelineResourceClip, resource: AnyDanmu): BasUnit[] {
 }
 
 // 将宿主已有的透明度与其他属性分开输出，让播放器只收到一条 alpha 链。
-function composeOpacity(clip: TimelineResourceClip, resource: AnyDanmu, units: BasUnit[]) {
+function composeOpacity(
+  clip: TimelineResourceClip,
+  resource: AnyDanmu,
+  units: BasUnit[],
+  extraOpacityLimits?: EffectPoint[]
+) {
   const base = resource.opacity ?? 1;
   const output: BasUnit[] = [];
   let alpha: EffectPoint[] = [{ at: 0, value: base }];
@@ -393,7 +406,13 @@ function composeOpacity(clip: TimelineResourceClip, resource: AnyDanmu, units: B
   }
   const end = opacityAt(alpha, clip.duration);
   alpha = [...alpha.filter(point => point.at <= clip.duration), { at: clip.duration, value: end }];
-  const limited = applyOpacityLimits(alpha, clip.effects ?? [], clip.duration);
+  let limited = applyOpacityLimits(alpha, clip.effects ?? [], clip.duration);
+  if (extraOpacityLimits?.length) {
+    limited =
+      clip.duration === 0
+        ? [{ at: 0, value: opacityAt(limited, 0) * opacityAt(extraOpacityLimits, 0) }]
+        : multiplyCurve(limited, extraOpacityLimits);
+  }
   const initial = opacityAt(limited, 0);
   let command: BasUnit["command"] = "set";
   const writeAlpha = (properties: SetProperties, duration: number) => {
@@ -466,15 +485,110 @@ export const findEffectTimingConflict = (
   return hasHostAnimatedColor(hostSets(compiled.clip, initialResource)) ? "color" : null;
 };
 
+const CAMERA_RIG_KEYS = ["x", "y", "scale", "rotateX", "rotateY", "rotateZ"] as const;
+
+// 拆分属性时保留空关键帧作为保持点，只裁掉末尾无变化的部分。
+const filterKeyframeKeys = (keyframes: TimelineKeyframe[] | undefined, keep: (key: string) => boolean) => {
+  const result = (keyframes ?? []).map(keyframe => ({
+    ...keyframe,
+    properties: Object.fromEntries(
+      Object.entries(keyframe.properties).filter(([key]) => keep(key))
+    ) as TimelineKeyframeProperties
+  }));
+  while (result.length && !Object.keys(result[result.length - 1]!.properties).length) result.pop();
+  return result;
+};
+
+// 近裁剪可见率与宿主透明度相乘，与预览的逐帧求值保持一致。
+const multiplyCurve = (host: EffectPoint[], factor: EffectPoint[]) =>
+  [...new Set([...host, ...factor].map(point => point.at))]
+    .sort((a, b) => a - b)
+    .flatMap(at => {
+      const before = opacityAt(host, at, true) * opacityAt(factor, at, true);
+      const after = opacityAt(host, at) * opacityAt(factor, at);
+      return before === after ? [{ at, value: after }] : [{ at, value: before }, { at, value: after }];
+    });
+
+/**
+ * button/path 在 BAS 中只有位移动画，且自身的 rotateX/Y/Z 不进入变换链；
+ * 但作为 text 子元素时会继承父级的 CSS 变换与透视。因此为它们生成一个不可见的 text 支架，
+ * 把摄像机投影出的位置、缩放与三轴旋转写在支架上，原元素以 (0, 0) 挂在支架内。
+ * 支架从 0 秒存在到片段结束：父级动画结束时 BAS 会连同子元素一起移除。
+ */
+const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: string): string => {
+  const rig: AnyDanmu = {
+    id: `${baked.id}__camera_rig`,
+    type: "text",
+    content: "\u200b",
+    x: baked.x,
+    y: baked.y,
+    scale: baked.scale,
+    rotateX: baked.rotateX,
+    rotateY: baked.rotateY,
+    rotateZ: baked.rotateZ,
+    anchorX: 0,
+    anchorY: 0,
+    ...(baked.zIndex !== undefined ? { zIndex: baked.zIndex } : {})
+  };
+  const transformKeys: readonly string[] = CAMERA_RIG_KEYS;
+  const keyframes = filterKeyframeKeys(clip.keyframes, key => transformKeys.includes(key));
+  const units = hostSets({ ...clip, startTime: 0, keyframes, effects: undefined }, rig);
+  const lead: BasUnit[] = clip.startTime > 0 ? [{ command: "set", properties: {}, duration: clip.startTime }] : [];
+  const chain = [...lead, ...units].map((unit, index) => ({ ...unit, command: index ? "then set" : "set" }) as BasUnit);
+  const lifetime = clip.startTime + clip.duration;
+  const used = chain.reduce((sum, unit) => sum + unit.duration, 0);
+  if (lifetime - used > 0.5) chain.push({ command: chain.length ? "then set" : "set", properties: {}, duration: lifetime - used });
+  return (
+    compileDanmuDefinition(rig, rigName, lifetime, 0) +
+    chain.map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration)).join("")
+  );
+};
+
 const compileResolvedClip = (
   clip: TimelineResourceClip,
   resource: AnyDanmu,
   varName: string,
-  reference?: KeyframeReferenceSize
+  reference?: KeyframeReferenceSize,
+  cameraScene?: CameraSceneContext
 ): string => {
+  const originalClip = clip;
+  const originalResource = resource;
   const compiled = resolveCompiledAnimation(clip, resource, reference);
   clip = compiled.clip;
   resource = compiled.resource;
+
+  let cameraVisibilityPoints: EffectPoint[] = [];
+  let cameraRig = "";
+  if (cameraScene && !cameraScene.disabled && originalClip.threeD && !originalClip.parentClipId) {
+    const stepTimes = new Set(
+      (clip.keyframes ?? []).filter(keyframe => keyframe.interpolation === "step").map(keyframe => keyframe.timeMs)
+    );
+    const baked = bakeClipWithCamera({
+      clip,
+      resource,
+      scene: cameraScene,
+      reference,
+      getEffectivePropsAtTime: localTimeMs =>
+        getEffectiveKeyframePropertiesAtTime(originalResource, originalClip, localTimeMs, reference),
+      evaluateZAtTime: localTimeMs => evaluateClipZAtTime(originalClip, localTimeMs),
+      localKeyframeTimes: (clip.keyframes ?? []).map(keyframe => keyframe.timeMs),
+      stepKeyframeTimes: stepTimes,
+      includeRotation: true
+    });
+    cameraVisibilityPoints = baked.cameraVisibilityPoints;
+    if (resource.type === "text") {
+      clip = baked.clip;
+      resource = baked.resource;
+    } else {
+      const rigName = `${varName}_cam`;
+      cameraRig = compileCameraRig(baked.clip, baked.resource, rigName);
+      const rigKeys: readonly string[] = CAMERA_RIG_KEYS;
+      clip = { ...baked.clip, keyframes: filterKeyframeKeys(baked.clip.keyframes, key => !rigKeys.includes(key)) };
+      const { zIndex: _zIndex, rotateX: _rx, rotateY: _ry, rotateZ: _rz, ...child } = baked.resource;
+      resource = { ...child, x: "0%", y: "0%", scale: 1, parentId: rigName } as AnyDanmu;
+    }
+  }
+
   // 1. BAS 仅在 def 中读取的静态样式（如 strokeWidth / strokeColor / fillColor / borderColor / textColor）直接并入定义。
   const defStyle = resolveEffectDefStyle(clip.effects);
   const colorChain = effectColorChain(clip, resource);
@@ -483,18 +597,25 @@ const compileResolvedClip = (
     ...defStyle,
     ...(colorChain.initialColor !== undefined && resource.type === "text" ? { color: colorChain.initialColor } : {})
   } as AnyDanmu;
-  const usesOpacity = clip.effects?.some(effect => effect.patch.opacityLimit);
+  const hasCameraVisibility = cameraVisibilityPoints.some(point => point.value < 1);
+  const usesOpacity = Boolean(clip.effects?.some(effect => effect.patch.opacityLimit) || hasCameraVisibility);
   let units = hostSets(usesOpacity ? { ...clip, startTime: 0 } : clip, resource);
   if (colorChain.hasAnimatedColor && hasHostAnimatedColor(units)) {
     throw new Error(`Effect timing conflicts with animated color on clip ${clip.id}`);
   }
   if (usesOpacity) {
-    const composed = composeOpacity(clip, resource, units);
+    const composed = composeOpacity(
+      clip,
+      resource,
+      units,
+      hasCameraVisibility ? cameraVisibilityPoints : undefined
+    );
     units = composed.units;
     resource = { ...resource, opacity: composed.initial };
   }
   const definition = compileDanmuDefinition(resource, varName, clip.duration, clip.startTime);
   return (
+    cameraRig +
     definition +
     [...units, ...colorChain.units]
       .map(unit => formatSetStatement(unit.command, varName, unit.properties, unit.duration))
@@ -505,9 +626,11 @@ const compileResolvedClip = (
 export const compileClipToBas = (
   clip: TimelineClip,
   resource: AnyDanmu,
-  reference?: KeyframeReferenceSize
+  reference?: KeyframeReferenceSize,
+  cameraScene?: CameraSceneContext
 ): string => {
   if (clip.kind === "group") throw new Error("Cannot compile a group as a single clip");
+  if (clip.kind === "camera") throw new Error("Cannot compile a camera as a single clip");
   if (clip.parentClipId || resource.parentId || clip.overrides?.parentId) {
     throw new Error("A parented clip must be compiled in its timeline");
   }
@@ -515,7 +638,8 @@ export const compileClipToBas = (
     clip,
     { ...resource, ...clip.overrides, id: resource.id, type: resource.type } as AnyDanmu,
     basNameForClip(clip.id),
-    reference
+    reference,
+    cameraScene
   );
 };
 
@@ -533,6 +657,7 @@ export const compileTimelineToBas = (
   options: {
     audioResourceIds?: Iterable<string>;
     reference?: KeyframeReferenceSize;
+    disableCamera?: boolean;
     onError?: (message: string) => void;
     onRange?: (clipId: string, startLine: number, endLine: number) => void;
   } = {}
@@ -543,10 +668,11 @@ export const compileTimelineToBas = (
     for (const track of scope)
       for (const clip of track.clips) {
         if (clip.kind === "group") collectAudio(clip.tracks);
-        else if (track.type === "audio") audioIds.add(clip.id);
+        else if (clip.kind === "resource" && track.type === "audio") audioIds.add(clip.id);
       }
   };
   collectAudio(tracks);
+  const cameraScene = buildCameraSceneContext(tracks, { disabled: options.disableCamera });
   const clips = flattenTimelineClips(tracks).filter(
     clip => !audioIds.has(clip.id) && !audioResourceIds.has(clip.resourceId)
   );
@@ -583,7 +709,7 @@ export const compileTimelineToBas = (
           parentId = parent.parentClipId;
         }
         resolved.parentId = clip.parentClipId ? names.get(clip.parentClipId) : undefined;
-        const code = compileResolvedClip(clip, resolved, names.get(clip.id)!, options.reference);
+        const code = compileResolvedClip(clip, resolved, names.get(clip.id)!, options.reference, cameraScene);
         const lineCount = code.split("\n").length;
         options.onRange?.(clip.id, line, line + lineCount - 1);
         line += lineCount;

@@ -1,4 +1,5 @@
 import { getBaseKeyframeTimeMs, normalizeKeyframes } from "@/core/keyframes";
+import { getTrackLanes } from "@/core/timelineGroups";
 import type {
   TimelineDisplayMode,
   TimelineMarker,
@@ -331,7 +332,7 @@ export function collectTimelineSnapCandidates(options: {
   if (options.playheadTimeMs !== undefined && Number.isFinite(options.playheadTimeMs)) {
     addCandidate(options.playheadTimeMs, "playhead");
   }
-  for (const track of options.tracks) {
+  for (const track of getTrackLanes(options.tracks)) {
     for (const clip of track.clips) {
       if (clip.id !== options.excludeClipId) {
         addCandidate(clip.startTime, "clipStart");

@@ -98,6 +98,36 @@ const activeKeyframeStoredProperties = computed<TimelineKeyframeProperties>(() =
   return clipKeyframes.value.find(keyframe => keyframe.id === activeKeyframeId.value)?.properties ?? {};
 });
 
+const activeKeyframeZ = computed(() => {
+  if (props.selectedClip?.kind !== "resource") return 0;
+  const baseZ = props.selectedClip.z ?? 0;
+  if (activeKeyframeId.value === BASE_KEYFRAME_ID) return baseZ;
+  let currentZ = baseZ;
+  for (const keyframe of clipKeyframes.value) {
+    if (typeof keyframe.properties.z === "number" && Number.isFinite(keyframe.properties.z)) {
+      currentZ = keyframe.properties.z;
+    }
+    if (keyframe.id === activeKeyframeId.value) break;
+  }
+  return currentZ;
+});
+
+const updateKeyframeZ = (raw: string | number) => {
+  if (props.selectedClip?.kind !== "resource") return;
+  const parsed = Number.parseFloat(String(raw));
+  if (!Number.isFinite(parsed)) return;
+  if (activeKeyframeId.value === BASE_KEYFRAME_ID) {
+    timelineStore.updateClip(props.selectedClip.id, { z: parsed });
+    return;
+  }
+  emit("update-keyframe", props.selectedClip.id, activeKeyframeId.value, {
+    properties: {
+      ...activeKeyframeStoredProperties.value,
+      z: parsed
+    }
+  });
+};
+
 const currentClipLocalTime = computed(() => {
   if (!props.selectedClip) return 0;
   return clampKeyframeTime(props.currentTimeMs - props.selectedClip.startTime, props.selectedClip.duration);
@@ -402,8 +432,12 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
           </div>
         </div>
 
-        <div v-if="props.selected.type === 'text'" class="grid grid-cols-1 gap-3">
-          <div class="space-y-1">
+        <div
+          v-if="props.selected.type === 'text' || (props.selectedClip?.kind === 'resource' && props.selectedClip.threeD)"
+          class="grid gap-3"
+          :class="props.selected.type === 'text' && props.selectedClip?.kind === 'resource' && props.selectedClip.threeD ? 'grid-cols-2' : 'grid-cols-1'"
+        >
+          <div v-if="props.selected.type === 'text'" class="space-y-1">
             <Label class="text-xs text-muted-foreground">{{ t("properties.animation.scale") }}</Label>
             <Input
               type="number"
@@ -412,6 +446,18 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
               @focus="handleNumericInputFocus"
               @keydown="handleNumericInputKeydown"
               @change="(e: Event) => handleNumericInputChange(e, v => updateKeyframeProperty('scale', v))"
+              class="h-8 text-xs font-mono"
+            />
+          </div>
+          <div v-if="props.selectedClip?.kind === 'resource' && props.selectedClip.threeD" class="space-y-1">
+            <Label class="text-xs text-muted-foreground">{{ t("camera.danmu3d.z") }}</Label>
+            <Input
+              type="number"
+              step="1"
+              :model-value="activeKeyframeZ"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleNumericInputChange(e, updateKeyframeZ)"
               class="h-8 text-xs font-mono"
             />
           </div>
