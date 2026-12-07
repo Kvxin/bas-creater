@@ -18,6 +18,9 @@ export default defineEffect({
       step: 1
     }
   },
+  preview: {
+    sampleAt: 0.14
+  },
   build({ params }) {
     const end = params.percent / 100;
     const opacityLimit = [

@@ -33,7 +33,9 @@ const zhCN = {
   duration: "时长 (ms)",
   invalidSpan: "特效区间必须位于片段内，且时长大于 0。",
   staticFullClip: "该样式在 BAS 中只支持全片段生效，不支持局部时间区间。",
-  timingConflict: "片段的关键帧也在修改 {key}，该特效只能覆盖整个片段。"
+  timingConflict: "片段的关键帧也在修改 {key}，该特效只能覆盖整个片段。",
+  previewSampleText: "弹幕预览",
+  previewHoverHint: "悬停预览动画"
 };
 
 const en: typeof zhCN = {
@@ -71,7 +73,9 @@ const en: typeof zhCN = {
   duration: "Duration (ms)",
   invalidSpan: "The effect span must stay inside the clip and last longer than 0 ms.",
   staticFullClip: "This style applies to the whole clip in BAS and cannot be limited to a time span.",
-  timingConflict: "Keyframes on this clip also change {key}, so this effect must cover the whole clip."
+  timingConflict: "Keyframes on this clip also change {key}, so this effect must cover the whole clip.",
+  previewSampleText: "Danmaku",
+  previewHoverHint: "Hover to preview"
 };
 
 const ja: typeof zhCN = {
@@ -109,7 +113,9 @@ const ja: typeof zhCN = {
   duration: "長さ (ms)",
   invalidSpan: "エフェクトの区間はクリップ内に収め、長さを 0 ms より大きくしてください。",
   staticFullClip: "このスタイルは BAS の仕様上クリップ全体に適用され、時間区間は指定できません。",
-  timingConflict: "このクリップのキーフレームも {key} を変更するため、このエフェクトはクリップ全体に適用する必要があります。"
+  timingConflict: "このクリップのキーフレームも {key} を変更するため、このエフェクトはクリップ全体に適用する必要があります。",
+  previewSampleText: "弾幕プレビュー",
+  previewHoverHint: "ホバーで再生"
 };
 
 export default { "zh-CN": zhCN, en, ja };

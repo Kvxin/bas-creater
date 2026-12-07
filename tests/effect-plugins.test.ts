@@ -6,6 +6,7 @@ import { createPinia, setActivePinia } from "pinia";
 import fade from "../src/effects/plugins/fade-in";
 import outline from "../src/effects/plugins/text-outline";
 import { discoverEffects } from "../src/effects/registry";
+import { assertPlugin, resolveEffectPreviewPatch, sampleEffectPreview } from "../src/core/effects";
 import { matchesEffect, type EffectInstance } from "../src/effects/types";
 import { basNameForClip, compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
@@ -619,4 +620,23 @@ test("getEffectiveDanmuAtTime reflects attached clip effects (defStyle, color, a
     assert.equal(at1750.color, 0x00ff00);
     assert.equal(at1750.strokeWidth, 2);
   }
+});
+
+test("declarative effect preview resolves real patches, samples animation progress, and rejects invalid preview configs", () => {
+  const fadePreview = resolveEffectPreviewPatch(fade);
+  assert.equal(fadePreview.animated, true);
+  assert.equal(fadePreview.sampleAt, 0.14);
+  close(sampleEffectPreview(fadePreview.patch, 0).opacity, 0);
+  close(sampleEffectPreview(fadePreview.patch, fadePreview.sampleAt).opacity, 0.14 / 0.25);
+  close(sampleEffectPreview(fadePreview.patch, 1).opacity, 1);
+
+  const outlinePreview = resolveEffectPreviewPatch(outline);
+  assert.equal(outlinePreview.animated, false);
+  const outlineSample = sampleEffectPreview(outlinePreview.patch, 1);
+  assert.equal(outlineSample.opacity, 1);
+  assert.equal(outlineSample.strokeWidth, 3);
+  assert.equal(outlineSample.strokeColor, "#38bdf8");
+
+  assert.throws(() => assertPlugin({ ...fade, preview: { sampleAt: 1.5 } }), /preview sampleAt/);
+  assert.throws(() => assertPlugin({ ...outline, preview: { params: { width: 999 } } }), /invalid parameter/);
 });

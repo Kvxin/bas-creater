@@ -25,6 +25,25 @@ export interface EffectPatch {
   opacityLimit?: EffectPoint[];
 }
 
+export interface EffectPreviewConfig<S extends EffectSchema = EffectSchema> {
+  /** 预览卡片覆盖的参数；缺省字段沿用插件默认值。 */
+  params?: Partial<{ [K in keyof S]: S[K]["default"] }>;
+  /** 静态缩略图的归一化采样时刻（0..1），用于动态特效的静帧展示。 */
+  sampleAt?: number;
+  /** 预览展示的示例文本。 */
+  sampleText?: EffectText;
+}
+
+export interface EffectPreviewSample {
+  opacity: number;
+  color?: string;
+  strokeWidth?: number;
+  strokeColor?: string;
+  fillColor?: string;
+  textColor?: string;
+  borderColor?: string;
+}
+
 export interface EffectPlugin<S extends EffectSchema = EffectSchema> {
   id: string;
   apiVersion: 2;
@@ -34,6 +53,7 @@ export interface EffectPlugin<S extends EffectSchema = EffectSchema> {
   description?: EffectText;
   targets: DanmuType[];
   params: S;
+  preview?: EffectPreviewConfig<S>;
   build(context: { targetType: DanmuType; params: { readonly [K in keyof S]: S[K]["default"] } }): EffectPatch;
 }
 

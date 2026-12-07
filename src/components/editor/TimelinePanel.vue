@@ -2,7 +2,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { useElementSize } from "@vueuse/core";
-import { Camera, FolderOpen } from "lucide-vue-next";
+import { Camera, FolderOpen, Sparkles } from "lucide-vue-next";
 import TimeRuler from "./TimeRuler.vue";
 import TimelineToolbar from "./timeline/TimelineToolbar.vue";
 import TimelineTrackHeaders from "./timeline/TimelineTrackHeaders.vue";
@@ -343,7 +343,7 @@ const getEffectSpanStyle = (clip: TimelineClip, effect: EffectInstance) => {
   return {
     left: `${(start / Math.max(1, clip.duration)) * 100}%`,
     width: `${((end - start) / Math.max(1, clip.duration)) * 100}%`,
-    minWidth: "10px"
+    minWidth: "18px"
   };
 };
 
@@ -351,7 +351,7 @@ const getEffectSpanStyle = (clip: TimelineClip, effect: EffectInstance) => {
 const getEffectSpanLabel = (clip: TimelineClip, effect: EffectInstance) => {
   const [start, end] = getEffectSpan(effect);
   const widthPx = ((end - start) / Math.max(1, clip.duration)) * (clip.duration / 1000) * pixelsPerSecond.value;
-  return widthPx >= 44 ? getEffectTitle(effect) : "";
+  return widthPx >= 48 ? getEffectTitle(effect) : "";
 };
 
 const isEditingEffect = (clip: TimelineClip, effect: EffectInstance) =>
@@ -840,7 +840,11 @@ function handleVolumeSelect(clipId: string) {
                 :key="clip.id"
                 class="absolute top-1 bottom-1 rounded-sm border text-xs text-white overflow-visible cursor-move select-none transition-[filter,outline-color] hover:brightness-110 group/audio"
                 :class="[
-                  isClipFilmstripMode(track, clip) ? 'flex flex-col' : 'flex items-center px-2',
+                  isClipFilmstripMode(track, clip)
+                    ? 'flex flex-col'
+                    : clip.kind === 'resource' && clip.effects?.length
+                      ? 'flex items-start px-2 pt-0.5'
+                      : 'flex items-center px-2',
                   {
                     'outline outline-1 outline-primary outline-offset-0 z-10': timelineStore.selectedClipIds.includes(
                       clip.id
@@ -972,18 +976,25 @@ function handleVolumeSelect(clipId: string) {
 
                 <div
                   v-if="clip.kind === 'resource' && clip.effects?.length"
-                  class="pointer-events-none absolute inset-x-0 bottom-[3px] z-30 h-2.5"
+                  class="pointer-events-none absolute z-30"
+                  :class="
+                    isClipFilmstripMode(track, clip)
+                      ? 'inset-x-1 bottom-1 h-6 rounded-sm bg-black/50 ring-1 ring-white/10 backdrop-blur-[2px]'
+                      : 'inset-x-0.5 bottom-0.5 h-[16px]'
+                  "
                   data-effect-rail
                 >
-                  <div class="absolute inset-x-0 bottom-0 h-px rounded-full bg-white/15"></div>
                   <div
                     v-for="effect in clip.effects"
                     :key="`span-${effect.id}`"
-                    class="pointer-events-auto absolute rounded-[2px] border transition-colors duration-150"
+                    class="pointer-events-auto absolute flex items-center gap-1 rounded-[4px] border px-2 transition-all duration-150 select-none"
                     :class="
                       isEditingEffect(clip, effect)
-                        ? 'inset-y-0 z-10 flex items-center border-primary/80 bg-primary/70'
-                        : 'bottom-[3px] top-[3px] z-0 border-transparent bg-white/30 hover:bg-white/55'
+                        ? [
+                            'inset-y-[1px] z-20 border-primary bg-primary/90 text-primary-foreground shadow-sm ring-1 ring-primary/40',
+                            isDynamicEffect(effect) ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+                          ]
+                        : 'inset-y-[2px] z-10 cursor-pointer border-white/25 bg-slate-900/80 text-white/85 hover:z-15 hover:border-primary/70 hover:bg-primary/25 hover:text-white'
                     "
                     :style="getEffectSpanStyle(clip, effect)"
                     :data-effect-span="effect.id"
@@ -998,26 +1009,27 @@ function handleVolumeSelect(clipId: string) {
                         : selectEffect(clip, effect)
                     "
                   >
-                    <template v-if="isEditingEffect(clip, effect)">
+                    <Sparkles class="pointer-events-none size-2.5 shrink-0 opacity-85" aria-hidden="true" />
+                    <span
+                      v-if="getEffectSpanLabel(clip, effect)"
+                      class="pointer-events-none min-w-0 truncate text-[11px] font-medium leading-none"
+                    >
+                      {{ getEffectSpanLabel(clip, effect) }}
+                    </span>
+                    <template v-if="isEditingEffect(clip, effect) && isDynamicEffect(effect)">
                       <span
-                        v-if="getEffectSpanLabel(clip, effect)"
-                        class="pointer-events-none min-w-0 truncate px-1 text-[9px] font-medium leading-none text-white/90"
-                      >
-                        {{ getEffectSpanLabel(clip, effect) }}
-                      </span>
-                      <span
-                        class="absolute -inset-y-1 left-0 w-2 cursor-w-resize"
+                        class="group/fx-handle absolute inset-y-0 left-0 flex w-2.5 cursor-w-resize items-center justify-center rounded-l-[3px] hover:bg-white/20"
                         :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
                         @mousedown.stop.prevent="startDragEffect($event, clip, effect, 'left')"
                       >
-                        <span class="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-white/85"></span>
+                        <span class="h-3 w-0.5 rounded-full bg-white/85 transition-colors group-hover/fx-handle:bg-white"></span>
                       </span>
                       <span
-                        class="absolute -inset-y-1 right-0 w-2 cursor-e-resize"
+                        class="group/fx-handle absolute inset-y-0 right-0 flex w-2.5 cursor-e-resize items-center justify-center rounded-r-[3px] hover:bg-white/20"
                         :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
                         @mousedown.stop.prevent="startDragEffect($event, clip, effect, 'right')"
                       >
-                        <span class="absolute inset-y-1.5 right-0 w-0.5 rounded-full bg-white/85"></span>
+                        <span class="h-3 w-0.5 rounded-full bg-white/85 transition-colors group-hover/fx-handle:bg-white"></span>
                       </span>
                     </template>
                   </div>

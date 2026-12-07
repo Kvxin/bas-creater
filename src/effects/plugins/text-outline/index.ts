@@ -23,6 +23,9 @@ export default defineEffect({
     },
     color: { type: "color", label: { "zh-CN": "描边颜色", en: "Stroke color", ja: "縁の色" }, default: "#334155" }
   },
+  preview: {
+    params: { width: 3, color: "#38bdf8" }
+  },
   build({ params }) {
     return { defStyle: { strokeWidth: params.width, strokeColor: Number.parseInt(params.color.slice(1), 16) } };
   }

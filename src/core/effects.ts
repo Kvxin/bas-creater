@@ -7,6 +7,8 @@ import type {
   EffectPatch,
   EffectPlugin,
   EffectPoint,
+  EffectPreviewConfig,
+  EffectPreviewSample,
   EffectSchema,
   EffectText
 } from "@/types/effects";
@@ -20,6 +22,8 @@ export type {
   EffectPatch,
   EffectPlugin,
   EffectPoint,
+  EffectPreviewConfig,
+  EffectPreviewSample,
   EffectSchema,
   EffectText
 };
@@ -121,6 +125,25 @@ export function assertPlugin(value: unknown): asserts value is EffectPlugin {
     throw new Error(`${value.id}: invalid definition`);
   for (const [key, field] of Object.entries(value.params)) {
     if (!isEffectKey(key) || !isParam(field)) throw new Error(`${value.id} · ${key}: invalid parameter definition`);
+  }
+  if (value.preview !== undefined) {
+    if (
+      !isRecord(value.preview) ||
+      Object.keys(value.preview).some(key => key !== "params" && key !== "sampleAt" && key !== "sampleText")
+    ) {
+      throw new Error(`${value.id}: invalid preview definition`);
+    }
+    if (value.preview.sampleAt !== undefined && !isUnit(value.preview.sampleAt)) {
+      throw new Error(`${value.id}: invalid preview sampleAt`);
+    }
+    if (value.preview.sampleText !== undefined && !isLabel(value.preview.sampleText)) {
+      throw new Error(`${value.id}: invalid preview sampleText`);
+    }
+    if (value.preview.params !== undefined) {
+      if (!isRecord(value.preview.params)) throw new Error(`${value.id}: invalid preview params`);
+      const plugin = value as unknown as EffectPlugin;
+      validateEffectParams(plugin, { ...defaultEffectParams(plugin), ...(value.preview.params as EffectParams) });
+    }
   }
 }
 
@@ -411,4 +434,44 @@ export function resolveEffectColorAtTime(
     }
   }
   return result;
+}
+
+const hexIntToCss = (value: number) => `#${(value & 0xffffff).toString(16).padStart(6, "0")}`;
+
+/** 使用插件真实 `build()` 生成预览中间表示，保证特效卡片与实际渲染同源。 */
+export function resolveEffectPreviewPatch(plugin: EffectPlugin): {
+  targetType: DanmuType;
+  patch: EffectPatch;
+  animated: boolean;
+  sampleAt: number;
+} {
+  const targetType: DanmuType = plugin.targets.includes("text") ? "text" : plugin.targets[0]!;
+  const params: EffectParams = {
+    ...defaultEffectParams(plugin),
+    ...((plugin.preview?.params ?? {}) as EffectParams)
+  };
+  validateEffectParams(plugin, params);
+  const rawPatch = normalizeEffectPatch(plugin.build({ targetType, params: Object.freeze(params) }));
+  validatePatch(rawPatch, targetType);
+  return {
+    targetType,
+    patch: rawPatch,
+    animated: Boolean(rawPatch.opacityLimit),
+    sampleAt: plugin.preview?.sampleAt ?? 0.4
+  };
+}
+
+/** 在给定归一化进度（0..1）下采样特效预览的视觉属性。 */
+export function sampleEffectPreview(patch: EffectPatch, progress: number): EffectPreviewSample {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  const defStyle = patch.defStyle;
+  return {
+    opacity: patch.opacityLimit ? opacityAt(patch.opacityLimit, clamped) : 1,
+    ...(patch.color !== undefined ? { color: hexIntToCss(patch.color) } : {}),
+    ...(defStyle?.strokeWidth !== undefined ? { strokeWidth: defStyle.strokeWidth } : {}),
+    ...(defStyle?.strokeColor !== undefined ? { strokeColor: hexIntToCss(defStyle.strokeColor) } : {}),
+    ...(defStyle?.fillColor !== undefined ? { fillColor: hexIntToCss(defStyle.fillColor) } : {}),
+    ...(defStyle?.textColor !== undefined ? { textColor: hexIntToCss(defStyle.textColor) } : {}),
+    ...(defStyle?.borderColor !== undefined ? { borderColor: hexIntToCss(defStyle.borderColor) } : {})
+  };
 }
