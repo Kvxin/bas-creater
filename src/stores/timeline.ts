@@ -1203,6 +1203,15 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   };
 
+  const renameTrack = (trackId: string, name: string): boolean => {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    const track = findTrackLocation(tracks.value, trackId)?.track;
+    if (!track) return false;
+    track.name = trimmed;
+    return true;
+  };
+
   return {
     ...clipboard,
     ...preview,
@@ -1293,6 +1302,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     setAutoKeyframe,
     toggleTrackExpand,
     toggleTrackVisibility,
-    toggleTrackMute
+    toggleTrackMute,
+    renameTrack
   };
 });

@@ -38,6 +38,16 @@ import AudioWaveform from "./audio/AudioWaveform.vue";
 import AudioVolumeLine from "./audio/AudioVolumeLine.vue";
 import { dBToLinear } from "@/utils/audio/audio-math";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from "@/components/ui/dialog";
 import { WAVEFORM_GAIN_SAMPLE_COUNT } from "@/utils/audio/constants";
 
 const { t, locale } = useI18n();
@@ -49,6 +59,42 @@ const contextMenu = useContextMenuStore();
 
 const editingGroupId = ref<string | null>(null);
 const editingGroupName = ref("");
+const renameTrackId = ref<string | null>(null);
+const renameTrackName = ref("");
+const renameTrackError = ref("");
+const renameTrackInputRef = ref<InstanceType<typeof Input> | null>(null);
+const isRenameTrackDialogOpen = computed({
+  get: () => renameTrackId.value !== null,
+  set: (open: boolean) => {
+    if (!open) {
+      renameTrackId.value = null;
+      renameTrackError.value = "";
+    }
+  }
+});
+
+const openRenameTrackDialog = (trackId: string) => {
+  const track = timelineStore.trackLanes.find(item => item.id === trackId);
+  if (!track) return;
+  renameTrackId.value = track.id;
+  renameTrackName.value = track.name;
+  renameTrackError.value = "";
+  nextTick(() => {
+    renameTrackInputRef.value?.focus();
+    renameTrackInputRef.value?.select();
+  });
+};
+
+const confirmRenameTrack = () => {
+  if (!renameTrackId.value) return;
+  const trimmed = renameTrackName.value.trim();
+  if (!trimmed) {
+    renameTrackError.value = t("timeline.track.renameRequired");
+    return;
+  }
+  timelineStore.renameTrack(renameTrackId.value, trimmed);
+  isRenameTrackDialogOpen.value = false;
+};
 const timelineContentRef = ref<HTMLElement | null>(null);
 const trackHeadersRef = ref<InstanceType<typeof TimelineTrackHeaders> | null>(null);
 const scrollLeft = ref(0);
@@ -785,6 +831,7 @@ function handleVolumeSelect(clipId: string) {
         :get-track-effect-count="getTrackEffectCount"
         :get-track-height="getTrackHeight"
         @select-track="timelineStore.selectTrack"
+        @rename-track="openRenameTrackDialog"
         @toggle-track-effect-menu="toggleTrackEffectMenu"
         @toggle-expand="timelineStore.toggleTrackExpand"
         @toggle-visibility="timelineStore.toggleTrackVisibility"
@@ -1235,6 +1282,39 @@ function handleVolumeSelect(clipId: string) {
         </template>
       </div>
     </Teleport>
+
+    <!-- 重命名轨道弹窗 -->
+    <Dialog v-model:open="isRenameTrackDialogOpen">
+      <DialogContent class="sm:max-w-[400px]" data-ui="track-rename-dialog">
+        <DialogHeader>
+          <DialogTitle>{{ t("timeline.track.renameTitle") }}</DialogTitle>
+          <DialogDescription>{{ t("timeline.track.renameDescription") }}</DialogDescription>
+        </DialogHeader>
+        <form class="grid gap-4" @submit.prevent="confirmRenameTrack">
+          <div class="grid gap-2">
+            <Label for="timeline-track-rename-input">{{ t("timeline.track.renameLabel") }}</Label>
+            <Input
+              id="timeline-track-rename-input"
+              ref="renameTrackInputRef"
+              v-model="renameTrackName"
+              :placeholder="t('timeline.track.renamePlaceholder')"
+              maxlength="60"
+              autocomplete="off"
+              @input="renameTrackError = ''"
+            />
+            <p v-if="renameTrackError" role="alert" class="text-xs text-destructive">{{ renameTrackError }}</p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="isRenameTrackDialogOpen = false">
+              {{ t("app.cancel") }}
+            </Button>
+            <Button type="submit">
+              {{ t("timeline.track.renameConfirm") }}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>
 

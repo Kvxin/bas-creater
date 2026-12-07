@@ -32,6 +32,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "select-track", trackId: string): void;
+  (e: "rename-track", trackId: string): void;
   (e: "toggle-track-effect-menu", event: MouseEvent, track: TimelineTrack): void;
   (e: "toggle-expand", trackId: string): void;
   (e: "toggle-visibility", trackId: string): void;
@@ -144,8 +145,9 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
               class="min-w-0 truncate text-left font-medium text-muted-foreground hover:text-foreground"
               :aria-label="t('effects.selectTrack', { name: track.name })"
               :aria-pressed="props.selectedTrackId === track.id"
-              :title="track.name"
+              :title="`${track.name} · ${t('timeline.track.renameHint')}`"
               @click="emit('select-track', track.id)"
+              @dblclick.stop="emit('rename-track', track.id)"
             >
               {{ track.name }}
             </button>
@@ -261,8 +263,9 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
               class="min-w-0 flex items-center gap-1 text-left text-muted-foreground hover:text-foreground"
               :aria-label="t('effects.selectTrack', { name: subTrack.name })"
               :aria-pressed="props.selectedTrackId === subTrack.id"
-              :title="subTrack.name"
+              :title="`${subTrack.name} · ${t('timeline.track.renameHint')}`"
               @click="emit('select-track', subTrack.id)"
+              @dblclick.stop="emit('rename-track', subTrack.id)"
             >
               <component :is="getSubTrackIcon(subTrack)" class="size-3 shrink-0" />
               <span class="truncate">{{ subTrack.name }}</span>

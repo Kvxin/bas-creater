@@ -576,3 +576,22 @@ test("non-destructive trim preserves out-of-bounds keyframes, shifts left trims,
     [2300, 3300]
   );
 });
+
+test("renameTrack renames both regular tracks and sub-tracks and rejects empty names", () => {
+  const { timeline } = setup();
+  timeline.loadTimeline([track("main_track", [])]);
+  const cam = timeline.addCameraClip({ trackId: "main_track", startTime: 0, duration: 1000 });
+  assert.ok(cam);
+  const subTrackId = timeline.tracks[0]!.subTracks![0]!.id;
+
+  assert.equal(timeline.renameTrack("main_track", "  主弹幕轨道  "), true);
+  assert.equal(timeline.tracks[0]!.name, "主弹幕轨道");
+
+  assert.equal(timeline.renameTrack(subTrackId, "  特写机位  "), true);
+  assert.equal(timeline.tracks[0]!.subTracks![0]!.name, "特写机位");
+
+  assert.equal(timeline.renameTrack("main_track", "   "), false);
+  assert.equal(timeline.tracks[0]!.name, "主弹幕轨道");
+
+  assert.equal(timeline.renameTrack("missing_track", "新名称"), false);
+});
