@@ -369,6 +369,8 @@ const currentTimeDisplay = computed(() => formatActiveTime(timelineStore.current
 const effectHoverId = ref<string | null>(null);
 const effectDropError = ref("");
 const effectTrackMenu = ref<{ trackId: string; x: number; y: number } | null>(null);
+/** 每条轨道在预览区域单选显示的特效（trackId → { clipId, effectId }）。 */
+const activeTrackEffects = reactive(new Map<string, { clipId: string; effectId: string }>());
 const effectDragMode = ref<"move" | "left" | "right" | null>(null);
 const effectDragClipId = ref<string | null>(null);
 const effectDragId = ref<string | null>(null);
@@ -409,9 +411,10 @@ const getEffectSpanLabel = (clip: TimelineClip, effect: EffectInstance) => {
 const isEditingEffect = (clip: TimelineClip, effect: EffectInstance) =>
   timelineStore.editingEffect?.clip.id === clip.id && timelineStore.editingEffect.effect.id === effect.id;
 
-const selectEffect = (clip: TimelineClip, effect: EffectInstance) => {
+const selectEffect = (clip: TimelineClip, effect: EffectInstance, trackId = clip.trackId) => {
+  activeTrackEffects.set(trackId, { clipId: clip.id, effectId: effect.id });
   timelineStore.setSelectedClip(clip.id);
-  timelineStore.setEditingEffect(clip.id, effect.id);
+  timelineStore.setEditingEffect(clip.id, isDynamicEffect(effect) ? effect.id : null);
   effectTrackMenu.value = null;
 };
 
@@ -420,7 +423,7 @@ const handleEffectMouseDown = (e: MouseEvent, track: TimelineTrack, clip: Timeli
     startDragEffect(e, clip, effect, "move");
     return;
   }
-  selectEffect(clip, effect);
+  selectEffect(clip, effect, track.id);
 };
 
 /** 轨道内带有特效的资源片段，用于轨道头的 FX 列表。 */
@@ -429,6 +432,45 @@ const getTrackEffectClips = (track: TimelineTrack) =>
 
 const getTrackEffectCount = (track: TimelineTrack) =>
   getTrackEffectClips(track).reduce((count, clip) => count + (clip.effects?.length ?? 0), 0);
+
+/** 解析轨道当前单选显示的特效：优先保留用户通过 FX 选中的有效项，否则回退到轨道内首个特效。 */
+const getActiveTrackEffect = (track: TimelineTrack): { clipId: string; effectId: string } | null => {
+  const effectClips = getTrackEffectClips(track);
+  if (!effectClips.length) return null;
+  const saved = activeTrackEffects.get(track.id);
+  if (saved) {
+    const matchedClip = effectClips.find(clip => clip.id === saved.clipId);
+    if (matchedClip?.effects?.some(effect => effect.id === saved.effectId)) return saved;
+  }
+  const firstClip = effectClips[0]!;
+  const firstEffect = firstClip.effects?.[0];
+  return firstEffect ? { clipId: firstClip.id, effectId: firstEffect.id } : null;
+};
+
+const isActiveTrackEffect = (track: TimelineTrack, clip: TimelineClip, effect: EffectInstance) => {
+  const active = getActiveTrackEffect(track);
+  return active?.clipId === clip.id && active.effectId === effect.id;
+};
+
+const getVisibleClipEffects = (track: TimelineTrack, clip: TimelineClip): EffectInstance[] => {
+  if (clip.kind !== "resource" || !clip.effects?.length) return [];
+  const active = getActiveTrackEffect(track);
+  if (!active || active.clipId !== clip.id) return [];
+  const matched = clip.effects.find(effect => effect.id === active.effectId);
+  return matched ? [matched] : [];
+};
+
+watch(
+  () => timelineStore.editingEffect,
+  editing => {
+    if (!editing) return;
+    activeTrackEffects.set(editing.clip.trackId, {
+      clipId: editing.clip.id,
+      effectId: editing.effect.id
+    });
+  },
+  { immediate: true }
+);
 
 const trackEffectMenuTrack = computed(
   () => timelineStore.trackLanes.find(track => track.id === effectTrackMenu.value?.trackId) ?? null
@@ -1036,12 +1078,12 @@ function handleVolumeSelect(clipId: string) {
                   />
 
                   <div
-                    v-if="clip.kind === 'resource' && clip.effects?.length"
+                    v-if="getVisibleClipEffects(track, clip).length"
                     class="pointer-events-none absolute inset-0 z-30"
                     data-effect-rail
                   >
                     <div
-                      v-for="effect in clip.effects"
+                      v-for="effect in getVisibleClipEffects(track, clip)"
                       :key="`span-${effect.id}`"
                       class="group/fx-span pointer-events-auto absolute inset-y-0 flex items-center gap-1 overflow-hidden rounded-[2px] border px-2.5 transition-colors duration-150 select-none"
                       :class="
@@ -1282,6 +1324,7 @@ function handleVolumeSelect(clipId: string) {
         v-if="effectTrackMenu && trackEffectMenuTrack && getTrackEffectCount(trackEffectMenuTrack) > 0"
         class="fixed z-50 max-h-72 w-60 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
         :style="{ left: effectTrackMenu.x + 'px', top: effectTrackMenu.y + 'px' }"
+        role="menu"
         data-effect-menu
         @mousedown.stop
       >
@@ -1297,13 +1340,16 @@ function handleVolumeSelect(clipId: string) {
             v-for="effect in clip.effects ?? []"
             :key="effect.id"
             type="button"
+            role="menuitemradio"
+            :aria-checked="isActiveTrackEffect(trackEffectMenuTrack, clip, effect)"
+            :data-effect-menu-item="effect.id"
             class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent"
-            :class="{ 'bg-accent text-accent-foreground': isEditingEffect(clip, effect) }"
-            @click.stop="selectEffect(clip, effect)"
+            :class="{ 'bg-accent text-accent-foreground': isActiveTrackEffect(trackEffectMenuTrack, clip, effect) }"
+            @click.stop="selectEffect(clip, effect, trackEffectMenuTrack.id)"
           >
             <span
               class="size-1.5 shrink-0 rounded-full"
-              :class="isEditingEffect(clip, effect) ? 'bg-primary' : 'bg-tertiary/60'"
+              :class="isActiveTrackEffect(trackEffectMenuTrack, clip, effect) ? 'bg-primary' : 'bg-tertiary/60'"
             ></span>
             <span class="min-w-0 flex-1 truncate">{{ getEffectTitle(effect) }}</span>
             <span class="shrink-0 font-mono text-[10px] tabular-nums text-tertiary">
