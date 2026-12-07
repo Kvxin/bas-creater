@@ -10,6 +10,7 @@ import EffectProperties from "./effects/EffectProperties.vue";
 import { loadEffects } from "@/effects/registry";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineKeyframe, TimelineKeyframeProperties } from "@/types/timeline";
 import { VOLUME_STEP } from "@/utils/audio/constants";
@@ -18,11 +19,13 @@ import { flattenTimelineClips } from "@/core/timelineGroups";
 import {
   BASE_KEYFRAME_ID,
   clampKeyframeTime,
+  evaluateClipZAtTime,
   getBaseKeyframeTimeMs,
   getEffectiveDanmuAtTime,
   pickKeyframePropertiesForResource
 } from "@/core/keyframes";
 import AudioClipProperties from "./properties/AudioClipProperties.vue";
+import CameraClipProperties from "./properties/CameraClipProperties.vue";
 import PropertiesAnimationTab from "./properties/PropertiesAnimationTab.vue";
 import PropertiesIdentityTab from "./properties/PropertiesIdentityTab.vue";
 import PropertiesStyleTab from "./properties/PropertiesStyleTab.vue";
@@ -42,7 +45,7 @@ const audioStore = useAudioStore();
 
 const selectedClip = computed(() => {
   if (!timelineStore.selectedClipId) return null;
-  for (const track of timelineStore.tracks) {
+  for (const track of timelineStore.trackLanes) {
     const clip = track.clips.find(c => c.id === timelineStore.selectedClipId);
     if (clip) return clip;
   }
@@ -50,7 +53,13 @@ const selectedClip = computed(() => {
 });
 
 const selected = computed(() => {
-  if (timelineStore.selectedClipIds.length > 1 || selectedClip.value?.kind === "group") return null;
+  if (
+    timelineStore.selectedClipIds.length > 1 ||
+    selectedClip.value?.kind === "group" ||
+    selectedClip.value?.kind === "camera"
+  ) {
+    return null;
+  }
   const resource = danmuStore.selected;
   const clip = selectedClip.value;
   return resource && clip?.kind === "resource" && clip.resourceId === resource.id
@@ -89,7 +98,7 @@ const resolvedSelected = computed(() => effectiveSelection.value.value);
 const selectedAudioClip = computed(() => {
   if (timelineStore.selectedClipIds.length > 1) return null;
   if (!timelineStore.selectedClipId) return null;
-  for (const track of timelineStore.tracks) {
+  for (const track of timelineStore.trackLanes) {
     const clip = track.clips.find(c => c.id === timelineStore.selectedClipId);
     if (clip && audioStore.audioResources.some(r => r.id === clip.resourceId)) {
       return clip;
@@ -124,6 +133,53 @@ const toggleAudioClipMuted = () => {
 };
 
 const selectedGroup = computed(() => (selectedClip.value?.kind === "group" ? selectedClip.value : null));
+const selectedCameraClip = computed(() =>
+  timelineStore.selectedClipIds.length <= 1 && selectedClip.value?.kind === "camera" ? selectedClip.value : null
+);
+const cameraTargetCandidates = computed(() =>
+  timelineStore.trackLanes
+    .flatMap(track => track.clips)
+    .filter((clip): clip is Extract<typeof clip, { kind: "resource" }> => {
+      if (clip.kind !== "resource" || clip.parentClipId) return false;
+      return danmuStore.danmus.some(item => item.id === clip.resourceId && item.type === "text");
+    })
+    .map(clip => {
+      const res = danmuStore.danmus.find(item => item.id === clip.resourceId);
+      const label = clip.name || (res?.type === "text" ? res.content : undefined) || res?.name || clip.id;
+      return { id: clip.id, label };
+    })
+);
+const effectiveClipZ = computed(() => {
+  const clip = selectedClip.value;
+  if (!clip || clip.kind !== "resource") return 0;
+  const localTimeMs = clampKeyframeTime(timelineStore.currentTime - clip.startTime, clip.duration);
+  return Number(evaluateClipZAtTime(clip, localTimeMs).toFixed(4));
+});
+
+const updateClip3d = (patch: { threeD?: boolean; billboard?: boolean; z?: number }) => {
+  const clip = selectedClip.value;
+  if (!clip || clip.kind !== "resource") return;
+  if (patch.threeD !== undefined || patch.billboard !== undefined) {
+    timelineStore.updateClip(clip.id, {
+      ...(patch.threeD !== undefined ? { threeD: patch.threeD } : {}),
+      ...(patch.billboard !== undefined ? { billboard: patch.billboard } : {})
+    });
+  }
+  if (patch.z !== undefined && Number.isFinite(patch.z)) {
+    const rawLocalTimeMs = timelineStore.currentTime - clip.startTime;
+    const localTimeMs = clampKeyframeTime(rawLocalTimeMs, clip.duration);
+    if (
+      timelineStore.autoKeyframe &&
+      rawLocalTimeMs >= 0 &&
+      rawLocalTimeMs <= clip.duration &&
+      localTimeMs !== getBaseKeyframeTimeMs(clip)
+    ) {
+      timelineStore.upsertClipKeyframeAtTime(clip.id, localTimeMs, { z: patch.z });
+    } else {
+      timelineStore.updateClip(clip.id, { z: patch.z });
+    }
+  }
+};
 
 const parentCandidates = computed(() => {
   const clips = flattenTimelineClips(timelineStore.rootTracks).filter(clip =>
@@ -149,7 +205,7 @@ const updateParentClip = (parentClipId: string | undefined) => {
 };
 
 const isSelectedTrackLocked = computed(() =>
-  timelineStore.tracks.some(track => track.id === selectedClip.value?.trackId && track.locked)
+  timelineStore.isTrackLocked(selectedClip.value?.trackId)
 );
 
 const updateGroupStart = (value: string | number) => {
@@ -392,6 +448,17 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
         <p class="font-mono">{{ (selectedGroup.duration / 1000).toFixed(3) }} s</p>
         <p class="text-xs text-muted-foreground">{{ t("groups.durationHint") }}</p>
       </div>
+      <div class="flex items-center justify-between border-t border-border/70 pt-3">
+        <div class="space-y-0.5 pr-2">
+          <Label>{{ t("camera.group.passthrough") }}</Label>
+          <p class="text-xs text-muted-foreground">{{ t("camera.group.passthroughHint") }}</p>
+        </div>
+        <Switch
+          :model-value="selectedGroup.cameraPassthrough !== false"
+          :disabled="isSelectedTrackLocked"
+          @update:model-value="v => timelineStore.updateClip(selectedGroup!.id, { cameraPassthrough: Boolean(v) })"
+        />
+      </div>
       <button
         type="button"
         class="rounded-sm border border-border px-3 py-2 hover:bg-accent"
@@ -400,6 +467,17 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
         {{ t("groups.enter") }}
       </button>
     </div>
+
+    <!-- 摄像机片段属性模式 -->
+    <CameraClipProperties
+      v-else-if="selectedCameraClip"
+      :clip="selectedCameraClip"
+      :selected-keyframe-id="timelineStore.selectedKeyframeId"
+      :current-time-ms="timelineStore.currentTime"
+      :auto-keyframe="timelineStore.autoKeyframe"
+      :locked="isSelectedTrackLocked"
+      :target-candidates="cameraTargetCandidates"
+    />
 
     <!-- 常规弹幕资源编辑模式 -->
     <div v-else-if="selected" class="flex-1 min-h-0 flex overflow-hidden">
@@ -446,11 +524,14 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           v-show="activeTab === 'transform'"
           :selected="selected"
           :resolved-selected="resolvedSelected"
+          :selected-clip="selectedClip"
+          :effective-z="effectiveClipZ"
           :anchor-percentage-mode="anchorPercentageMode"
           :get-percentage-input-value="getPercentageInputValue"
           :inert="effectiveSelection.error"
           @update-field="updateField"
           @update-resource-field="updateResourceField"
+          @update-clip-3d="updateClip3d"
           @update-percentage-value="updatePercentageValue"
           @update-anchor-percentage-mode="updateAnchorPercentageMode"
         />

@@ -14,6 +14,7 @@ const zhCN = {
   keyframes: '动画关键帧',
   track: {
     expand: '展开轨道动画',
+    subTracks: '展开/收起子轨道（{n}）',
     resize: '调整「{name}」的高度',
     resizeHint: '拖动调整轨道高度，双击恢复默认',
     remove: '删除轨道',
@@ -80,6 +81,7 @@ const en: typeof zhCN = {
   keyframes: 'Animation keyframes',
   track: {
     expand: 'Expand track animation',
+    subTracks: 'Toggle sub-tracks ({n})',
     resize: 'Resize {name}',
     resizeHint: 'Drag to resize the track. Double-click to reset.',
     remove: 'Delete track',
@@ -141,6 +143,7 @@ const ja: typeof zhCN = {
   keyframes: 'アニメーションキーフレーム',
   track: {
     expand: 'トラックのアニメーションを展開',
+    subTracks: 'サブトラックの表示切替（{n}）',
     resize: '「{name}」の高さを調整',
     resizeHint: 'ドラッグでトラックの高さを調整、ダブルクリックでリセット',
     remove: 'トラックを削除',

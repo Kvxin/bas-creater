@@ -4,7 +4,9 @@ import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
 import { useAssetsStore } from "@/stores/assets";
 import { useProjectHistory } from "@/composables/useProjectHistory";
+import type { StructuredError } from "@/types/error";
 import type { AutoSaveStatus, BasProjectData, ProjectAsset, SerializedAudioMetadata } from "@/types/storage";
+import { toStructuredError } from "@/core/errors";
 import { normalizeProjectData, PROJECT_VERSION } from "@/core/projectSchema";
 import {
   saveProjectDraft,
@@ -26,6 +28,7 @@ export function useProjectAutoSave(projectId: string) {
   const projectName = ref("默认工程");
   const saveStatus = ref<AutoSaveStatus>("idle");
   const lastSaveError = ref("");
+  const lastError = ref<StructuredError | null>(null);
   const lastSavedTime = ref<Date | null>(null);
   const isDirty = ref(false);
   const isHydrating = ref(true);
@@ -135,6 +138,7 @@ export function useProjectAutoSave(projectId: string) {
     const savedRevision = revision;
     saveStatus.value = "saving";
     lastSaveError.value = "";
+    lastError.value = null;
     try {
       const snapshot = getProjectSnapshot();
       const pending = saveChain.then(() => saveProjectDraft(snapshot));
@@ -146,9 +150,11 @@ export function useProjectAutoSave(projectId: string) {
       lastSavedTime.value = new Date();
       return true;
     } catch (err) {
-      console.error("[AutoSave] Failed to save project:", err);
+      const structured = toStructuredError(err);
+      console.error("[AutoSave] Failed to save project:", { structured, error: err });
       saveStatus.value = "error";
       lastSaveError.value = String(err);
+      lastError.value = structured;
       return false;
     }
   };
@@ -197,13 +203,17 @@ export function useProjectAutoSave(projectId: string) {
 
       lastSavedTime.value = new Date(project.updatedAt || Date.now());
       saveStatus.value = "saved";
+      lastSaveError.value = "";
+      lastError.value = null;
       isDirty.value = false;
       return true;
     } catch (err) {
+      const structured = toStructuredError(err);
       saveBlocked = true;
       saveStatus.value = "error";
       lastSaveError.value = String(err);
-      console.error("[AutoSave] Failed to restore project:", err);
+      lastError.value = structured;
+      console.error("[AutoSave] Failed to restore project:", { structured, error: err });
       return false;
     } finally {
       // 等待恢复触发的响应式更新完成，避免将其当作用户修改。
@@ -236,6 +246,8 @@ export function useProjectAutoSave(projectId: string) {
       ]);
       isDirty.value = false;
       saveStatus.value = "idle";
+      lastSaveError.value = "";
+      lastError.value = null;
       lastSavedTime.value = null;
     } finally {
       setTimeout(() => {
@@ -332,6 +344,7 @@ export function useProjectAutoSave(projectId: string) {
       if (!disposed && changed && revision === checkedRevision && saveStatus.value !== "saving") {
         saveStatus.value = "error";
         lastSaveError.value = "PROJECT_MODIFIED_EXTERNALLY";
+        lastError.value = { code: "PROJECT_MODIFIED_EXTERNALLY" };
       }
     } catch (error) {
       console.warn("[AutoSave] Failed to check external changes:", error);
@@ -363,6 +376,7 @@ export function useProjectAutoSave(projectId: string) {
     projectName,
     saveStatus,
     lastSaveError,
+    lastError,
     lastSavedTime,
     isDirty,
     isHydrating,

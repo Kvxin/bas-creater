@@ -1,5 +1,6 @@
 import app from "./app";
 import projects from "./projects";
+import errors from "./errors";
 import audio from "./audio";
 import common from "./common";
 import danmu from "./danmu";
@@ -11,6 +12,7 @@ import resources from "./resources";
 import timeline from "./timeline";
 import groups from "./groups";
 import effects from "./effects";
+import camera from "./camera";
 import updates from "./updates";
 
 /**
@@ -30,9 +32,11 @@ export const messages = {
     updates: updates["zh-CN"],
     effects: effects["zh-CN"],
     groups: groups["zh-CN"],
+    camera: camera["zh-CN"],
     common: common["zh-CN"],
     app: app["zh-CN"],
     projects: projects["zh-CN"],
+    errors: errors["zh-CN"],
     danmu: danmu["zh-CN"],
     resources: resources["zh-CN"],
     properties: properties["zh-CN"],
@@ -46,9 +50,11 @@ export const messages = {
     updates: updates.en,
     effects: effects.en,
     groups: groups.en,
+    camera: camera.en,
     common: common.en,
     app: app.en,
     projects: projects.en,
+    errors: errors.en,
     danmu: danmu.en,
     resources: resources.en,
     properties: properties.en,
@@ -62,9 +68,11 @@ export const messages = {
     updates: updates.ja,
     effects: effects.ja,
     groups: groups.ja,
+    camera: camera.ja,
     common: common.ja,
     app: app.ja,
     projects: projects.ja,
+    errors: errors.ja,
     danmu: danmu.ja,
     resources: resources.ja,
     properties: properties.ja,

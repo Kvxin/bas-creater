@@ -1,6 +1,10 @@
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import type {
+  CameraModel,
+  CameraScopeMode,
+  CameraTransformProperties,
+  TimelineCameraClip,
   TimelineTrack,
   TimelineClip,
   TimelineResourceClip,
@@ -8,10 +12,16 @@ import type {
   TimelineGroupClip,
   TimelineDisplayMode,
   TimelineMarker,
-  TimelineSettings
+  TimelineSettings,
+  TimelineSubTrack
 } from "@/types/timeline";
 import type { AnyDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
+import {
+  DEFAULT_CAMERA_TRANSFORM,
+  getCameraBaseKeyframeTimeMs,
+  pickCameraTransformProperties
+} from "@/core/camera";
 import {
   buildInstance,
   defaultEffectParams,
@@ -27,8 +37,8 @@ import { i18n } from "@/i18n";
 import { getItemName } from "@/utils/resourceUtils";
 import { useDanmuStore } from "@/stores/danmu";
 import { findEffectTimingConflict } from "@/core/compiler";
-import { splitClipAnimation } from "@/core/splitClip";
-import { getTimelineDuration, updateGroupDurations, visitTimelineClips } from "@/core/timelineGroups";
+import { splitCameraClip, splitClipAnimation } from "@/core/splitClip";
+import { getTimelineDuration, getTrackLanes, updateGroupDurations, visitTimelineClips } from "@/core/timelineGroups";
 import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, roundKeyframeTime } from "@/core/keyframes";
 import {
   clampTimelineFps,
@@ -44,8 +54,11 @@ import {
   applyTrackType,
   clearTrackTypeIfEmpty,
   cloneClip,
+  canTrackHoldClip,
   findClipLocation as findClipLocationIn,
-  getResourceTrackType
+  findTrackLocation,
+  getResourceTrackType,
+  isTrackEmpty
 } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "@/stores/timeline/context";
 import { createTimelineClipboard } from "@/stores/timeline/clipboard";
@@ -125,6 +138,13 @@ export const useTimelineStore = defineStore("timeline", () => {
   });
   const selectedKeyframeId = ref<string | null>(null);
   const autoKeyframe = ref(true);
+  const cameraPreviewEnabled = ref(true);
+  const setCameraPreviewEnabled = (enabled: boolean) => {
+    cameraPreviewEnabled.value = Boolean(enabled);
+  };
+  const toggleCameraPreview = () => {
+    cameraPreviewEnabled.value = !cameraPreviewEnabled.value;
+  };
   const navigationRevision = ref(0);
   const timelineScroll = ref({ left: 0, top: 0 });
   const viewStates = new Map<string, { zoom: number; left: number; top: number }>();
@@ -144,7 +164,18 @@ export const useTimelineStore = defineStore("timeline", () => {
     recalculateDuration: () => recalculateDuration(),
     setSelectedClip: (id) => setSelectedClip(id),
     setSelectedClips: (ids, primaryId) => setSelectedClips(ids, primaryId),
-    addTrack: (name, type) => addTrack(name, type) ?? null
+    addTrack: (name, type) => addTrack(name, type) ?? null,
+    resolveClipTargetTrack: (clip, trackId, startTime) => resolveClipTargetTrack(clip, trackId, startTime),
+    removeEmptySubTracks: (parent) => removeEmptySubTracks(parent)
+  };
+
+  /** 当前层级按显示顺序展开的普通轨道与子轨道。 */
+  const trackLanes = computed(() => getTrackLanes(tracks.value));
+
+  /** 子轨道随父轨道一起锁定。 */
+  const isTrackLocked = (trackId: string | null | undefined) => {
+    const location = trackId ? findTrackLocation(tracks.value, trackId) : null;
+    return Boolean(location?.track.locked || location?.parentTrack?.locked);
   };
   const clipboard = createTimelineClipboard(context);
   const preview = createTimelinePreview(context);
@@ -163,7 +194,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
     if (selectedClipIds.value.length) {
       setSelectedClips(selectedClipIds.value, selectedClipId.value);
-    } else if (selectedTrackId.value && !tracks.value.some((track) => track.id === selectedTrackId.value)) {
+    } else if (selectedTrackId.value && !findTrackLocation(tracks.value, selectedTrackId.value)) {
       selectedTrackId.value = null;
     }
     currentTime.value = Math.max(0, Math.min(currentTime.value, duration.value));
@@ -305,6 +336,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   // 移除轨道
   const removeTrack = (trackId: string) => {
+    if (findTrackLocation(tracks.value, trackId)?.parentTrack) return removeSubTrack(trackId);
     if (tracks.value.find((track) => track.id === trackId)?.locked) return;
     const index = tracks.value.findIndex((t) => t.id === trackId);
     if (index !== -1) {
@@ -324,11 +356,11 @@ export const useTimelineStore = defineStore("timeline", () => {
 
     const resourceType = getResourceTrackType(resource);
     if (activeGroupPath.value.length && resourceType === "audio") return;
-    if (track.clips.length > 0 && track.type && track.type !== resourceType) {
+    if (!isTrackEmpty(track) && track.type && track.type !== resourceType) {
       console.warn(`[TimelineStore] Cannot add ${resourceType} clip to ${track.type} track: ${trackId}`);
       return;
     }
-    if (!track.type || track.clips.length === 0) {
+    if (!track.type || isTrackEmpty(track)) {
       applyTrackType(track, resourceType);
     }
 
@@ -361,14 +393,214 @@ export const useTimelineStore = defineStore("timeline", () => {
     return newClip;
   };
 
+  const cleanupCameraTargets = (removedClipIds: Iterable<string>) => {
+    const removed = new Set(removedClipIds);
+    if (!removed.size) return;
+    visitTimelineClips(rootTracks.value, (clip) => {
+      if (clip.kind !== "camera") return;
+      if (clip.targetClipIds?.length) clip.targetClipIds = clip.targetClipIds.filter((id) => !removed.has(id));
+      if (clip.inheritedTargets) {
+        clip.inheritedTargets.clipIds = clip.inheritedTargets.clipIds.filter((id) => !removed.has(id));
+      }
+    });
+  };
+
+  /** 在普通轨道下找到可放下 [start, end) 的摄像机子轨道，没有则新建。 */
+  const ensureCameraSubTrack = (parent: TimelineTrack, startTime: number, endTime: number): TimelineTrack | null => {
+    if (parent.kind || parent.locked || parent.type === "audio") return null;
+    const free = parent.subTracks?.find(
+      (sub) =>
+        sub.kind === "camera" &&
+        !sub.locked &&
+        sub.clips.every((clip) => clip.startTime >= endTime || clip.startTime + clip.duration <= startTime)
+    );
+    if (free) {
+      parent.expanded = true;
+      parent.subTracksCollapsed = false;
+      return free;
+    }
+    if (!parent.type) applyTrackType(parent, "danmu");
+    const count = (parent.subTracks?.length ?? 0) + 1;
+    const subTrack: TimelineSubTrack = {
+      id: `track_${Math.random().toString(36).slice(2, 9)}`,
+      kind: "camera",
+      name: i18n.global.t("camera.defaultTrackName", { n: count }),
+      type: "danmu",
+      clips: [],
+      visible: true,
+      locked: false,
+      expanded: false
+    };
+    parent.subTracks = [...(parent.subTracks ?? []), subTrack];
+    parent.expanded = true;
+    parent.subTracksCollapsed = false;
+    return parent.subTracks[parent.subTracks.length - 1]!;
+  };
+
+  const removeEmptySubTracks = (parent: TimelineTrack | undefined) => {
+    if (!parent?.subTracks) return;
+    parent.subTracks = parent.subTracks.filter((sub) => sub.clips.length > 0);
+    if (!parent.subTracks.length) {
+      delete parent.subTracks;
+      delete parent.subTracksCollapsed;
+      clearTrackTypeIfEmpty(parent);
+    }
+  };
+
+  /** 摄像机片段投放到普通轨道时改投其摄像机子轨道。 */
+  const resolveClipTargetTrack = (clip: TimelineClip, trackId: string, startTime: number): TimelineTrack | null => {
+    const location = findTrackLocation(tracks.value, trackId);
+    if (!location) return null;
+    if (canTrackHoldClip(location.track, clip)) return location.track;
+    if (clip.kind === "camera" && !location.parentTrack) {
+      return ensureCameraSubTrack(location.track, startTime, startTime + clip.duration);
+    }
+    return null;
+  };
+
+  const addCameraClip = (options: {
+    name?: string;
+    startTime?: number;
+    duration?: number;
+    /** 普通轨道或摄像机子轨道；省略时使用选中轨道，没有则用第一条弹幕轨道。 */
+    trackId?: string;
+    scope?: CameraScopeMode;
+    targetClipIds?: string[];
+    cameraModel?: CameraModel;
+    camera?: CameraTransformProperties;
+  } = {}): TimelineCameraClip | null => {
+    const startTime = Math.max(0, roundTimelineMs(options.startTime ?? currentTime.value));
+    const fallbackDuration =
+      duration.value > startTime ? Math.max(2000, roundTimelineMs(duration.value - startTime)) : 5000;
+    const clipDuration = Math.max(100, roundTimelineMs(options.duration ?? fallbackDuration));
+
+    // 未指定轨道时跳过音频和锁定的轨道，依次尝试选中片段、选中轨道和第一条可用轨道。
+    const canHostCamera = (trackId: string | null | undefined) => {
+      const location = trackId ? findTrackLocation(tracks.value, trackId) : null;
+      const parent = location?.parentTrack ?? location?.track;
+      return Boolean(parent && !parent.locked && parent.type !== "audio");
+    };
+    const hostId =
+      options.trackId ??
+      [
+        selectedClipId.value ? findClipLocation(selectedClipId.value)?.track.id : undefined,
+        selectedTrackId.value,
+        ...tracks.value.map((track) => track.id)
+      ].find(canHostCamera) ??
+      addTrack();
+    if (!hostId) return null;
+    const location = findTrackLocation(tracks.value, hostId);
+    if (!location) return null;
+    const parent = location.parentTrack ?? location.track;
+    const targetTrack =
+      location.track.kind === "camera" &&
+      !location.track.locked &&
+      location.track.clips.every(
+        (clip) => clip.startTime >= startTime + clipDuration || clip.startTime + clip.duration <= startTime
+      )
+        ? location.track
+        : ensureCameraSubTrack(parent, startTime, startTime + clipDuration);
+    if (!targetTrack) return null;
+    if (!parent.type) applyTrackType(parent, "danmu");
+
+    const count = getTrackLanes(tracks.value).flatMap((t) => t.clips).filter((c) => c.kind === "camera").length + 1;
+    const newClip: TimelineCameraClip = {
+      kind: "camera",
+      id: `clip_${Math.random().toString(36).slice(2, 9)}`,
+      name: options.name || i18n.global.t("camera.defaultClipName", { n: count }),
+      startTime,
+      duration: clipDuration,
+      trackId: targetTrack.id,
+      cameraModel: options.cameraModel ?? "one-node",
+      scope: options.scope ?? "track",
+      ...(options.targetClipIds?.length ? { targetClipIds: [...new Set(options.targetClipIds)] } : {}),
+      camera: {
+        ...DEFAULT_CAMERA_TRANSFORM,
+        ...pickCameraTransformProperties(options.camera)
+      },
+      keyframes: []
+    };
+
+    targetTrack.clips.push(newClip);
+    targetTrack.clips.sort((a, b) => a.startTime - b.startTime);
+    recalculateDuration();
+    setSelectedClip(newClip.id);
+    selectedKeyframeId.value = BASE_KEYFRAME_ID;
+    return newClip;
+  };
+
+  const removeSubTrack = (subTrackId: string) => {
+    const location = findTrackLocation(tracks.value, subTrackId);
+    if (!location?.parentTrack || location.track.locked || location.parentTrack.locked) return;
+    const removedIds = location.track.clips.map((clip) => clip.id);
+    location.track.clips = [];
+    removeEmptySubTracks(location.parentTrack);
+    setSelectedClips(selectedClipIds.value.filter((id) => !removedIds.includes(id)));
+    recalculateDuration();
+  };
+
+  const toggleSubTracksCollapsed = (trackId: string) => {
+    const track = tracks.value.find((item) => item.id === trackId);
+    if (!track?.subTracks?.length) return;
+    if (!track.expanded) {
+      track.expanded = true;
+      track.subTracksCollapsed = false;
+      return;
+    }
+    track.subTracksCollapsed = !track.subTracksCollapsed;
+  };
+
+  const canAddCameraToTrack = (trackId: string | null | undefined): boolean => {
+    const track = trackId ? findTrackLocation(tracks.value, trackId) : null;
+    return Boolean(track && !track.parentTrack && !track.track.locked && track.track.type !== "audio");
+  };
+
+  const canAddCameraForClip = (clipId: string | null): boolean => {
+    if (!clipId) return false;
+    const location = findClipLocation(clipId);
+    if (!location || location.clip.kind !== "resource" || location.track.locked || location.track.type === "audio") {
+      return false;
+    }
+    if (location.clip.parentClipId) return false;
+    return useDanmuStore().danmus.some((item) => item.id === location.clip.resourceId);
+  };
+
+  const addCameraForClip = (clipId: string | null): TimelineCameraClip | null => {
+    if (!canAddCameraForClip(clipId)) return null;
+    const location = findClipLocation(clipId!)!;
+    if (location.clip.kind !== "resource") return null;
+    const targetClip = location.clip;
+    targetClip.threeD = true;
+    const label = targetClip.name || getItemName(useDanmuStore().danmus.find((item) => item.id === targetClip.resourceId)!);
+    return addCameraClip({
+      name: i18n.global.t("camera.clipCameraName", { name: label }),
+      startTime: targetClip.startTime,
+      duration: targetClip.duration,
+      trackId: location.track.id,
+      scope: "targets",
+      targetClipIds: [targetClip.id]
+    });
+  };
+
   // 移除片段
   const removeClip = (clipId: string) => {
-    if (findClipLocation(clipId)?.track.locked) return;
-    for (const track of tracks.value) {
+    const location = findClipLocation(clipId);
+    if (location?.track.locked || location?.parentTrack?.locked) return;
+    for (const track of getTrackLanes(tracks.value)) {
       const index = track.clips.findIndex((c) => c.id === clipId);
       if (index !== -1) {
-        track.clips.splice(index, 1);
+        const [removed] = track.clips.splice(index, 1);
+        const removedIds: string[] = [];
+        if (removed?.kind === "group") {
+          visitTimelineClips(removed.tracks, (child) => {
+            if (child.kind === "resource") removedIds.push(child.id);
+          });
+        } else if (removed?.kind === "resource") {
+          removedIds.push(removed.id);
+        }
+        cleanupCameraTargets(removedIds);
         clearTrackTypeIfEmpty(track);
+        removeEmptySubTracks(location?.parentTrack);
         recalculateDuration();
         return;
       }
@@ -377,6 +609,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   // 根据 resourceId 移除片段
   const removeClipsByResourceId = (resourceId: string) => {
+    const removedIds: string[] = [];
     const removeFromTracks = (scope: TimelineTrack[]) => {
       for (const track of scope) {
         for (let index = track.clips.length - 1; index >= 0; index--) {
@@ -384,7 +617,8 @@ export const useTimelineStore = defineStore("timeline", () => {
           if (!clip) continue;
           if (clip.kind === "group") {
             removeFromTracks(clip.tracks);
-          } else if (clip.resourceId === resourceId) {
+          } else if (clip.kind === "resource" && clip.resourceId === resourceId) {
+            removedIds.push(clip.id);
             track.clips.splice(index, 1);
           }
         }
@@ -392,12 +626,13 @@ export const useTimelineStore = defineStore("timeline", () => {
       }
     };
     removeFromTracks(rootTracks.value);
+    cleanupCameraTargets(removedIds);
     recalculateDuration();
   };
 
   // 更新片段
   const updateClip = (clipId: string, updates: Partial<TimelineClip>) => {
-    for (const track of tracks.value) {
+    for (const track of getTrackLanes(tracks.value)) {
       if (track.locked) continue;
       const clip = track.clips.find((c) => c.id === clipId);
       if (clip) {
@@ -437,7 +672,20 @@ export const useTimelineStore = defineStore("timeline", () => {
     )
       return;
     const { clip } = location;
-    if (clip.kind === "resource") {
+    if (clip.kind === "camera") {
+      const deltaStart = roundKeyframeTime(startTime - clip.startTime);
+      const patch: Partial<TimelineCameraClip> = { startTime, duration };
+      if (deltaStart !== 0 && (clip.keyframes?.length || clip.baseKeyframeTimeMs)) {
+        patch.baseKeyframeTimeMs = roundKeyframeTime(getCameraBaseKeyframeTimeMs(clip) - deltaStart);
+        if (clip.keyframes?.length) {
+          patch.keyframes = clip.keyframes.map((keyframe) => ({
+            ...keyframe,
+            timeMs: roundKeyframeTime(keyframe.timeMs - deltaStart)
+          }));
+        }
+      }
+      updateClip(clipId, patch);
+    } else if (clip.kind === "resource") {
       const deltaStart = roundKeyframeTime(startTime - clip.startTime);
       const isAudio = useAudioStore().audioResources.some((resource) => resource.id === clip.resourceId);
       const patch: Partial<TimelineResourceClip> = { startTime, duration };
@@ -475,15 +723,17 @@ export const useTimelineStore = defineStore("timeline", () => {
       return false;
     }
 
-    const targetTrack = tracks.value.find((track) => track.id === targetTrackId);
+    const { track: sourceTrack, clip, clipIndex, parentTrack: sourceParent } = location;
+    const targetTrack =
+      sourceTrack.id === targetTrackId
+        ? sourceTrack
+        : resolveClipTargetTrack(clip, targetTrackId, updates.startTime ?? clip.startTime);
     if (!targetTrack) {
       console.warn(`[TimelineStore] Track not found: ${targetTrackId}`);
       return false;
     }
-
-    const { track: sourceTrack, clip, clipIndex } = location;
-    if (sourceTrack.locked || targetTrack.locked) return false;
-    const clipType = clip.kind === "group" ? "danmu" : (sourceTrack.type ?? options.clipType);
+    if (sourceTrack.locked || targetTrack.locked || sourceParent?.locked) return false;
+    const clipType = clip.kind === "group" || clip.kind === "camera" ? "danmu" : (sourceTrack.type ?? options.clipType);
     if (activeGroupPath.value.length && clipType === "audio") return false;
 
     if (!clipType) {
@@ -499,10 +749,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
 
     const targetType = targetTrack.type ?? options.targetTrackType ?? null;
-    const targetHasClips = targetTrack.clips.length > 0;
+    const targetHasClips = !isTrackEmpty(targetTrack);
 
     if (targetType && targetType !== clipType) {
-      console.warn(`[TimelineStore] Cannot move ${clipType} clip to ${targetType} track: ${targetTrackId}`);
+      console.warn(`[TimelineStore] Cannot move ${clipType} clip to ${targetType} track: ${targetTrack.id}`);
       return false;
     }
 
@@ -513,7 +763,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
     sourceTrack.clips.splice(clipIndex, 1);
     applyClipUpdates(clip, updates);
-    clip.trackId = targetTrackId;
+    clip.trackId = targetTrack.id;
 
     if (!targetTrack.type) {
       applyTrackType(targetTrack, clipType);
@@ -522,6 +772,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     targetTrack.clips.push(clip);
     targetTrack.clips.sort((a, b) => a.startTime - b.startTime);
     clearTrackTypeIfEmpty(sourceTrack);
+    removeEmptySubTracks(sourceParent);
     recalculateDuration();
 
     return true;
@@ -542,30 +793,33 @@ export const useTimelineStore = defineStore("timeline", () => {
       return null;
     }
 
-    const targetTrack = tracks.value.find((t) => t.id === targetTrackId);
+    const { track: sourceTrack, clip: sourceClip } = location;
+    const targetTrack = resolveClipTargetTrack(
+      sourceClip,
+      targetTrackId,
+      (updates.startTime as number | undefined) ?? sourceClip.startTime
+    );
     if (!targetTrack) {
       console.warn(`[TimelineStore] Target track not found for copy: ${targetTrackId}`);
       return null;
     }
-
-    const { track: sourceTrack, clip: sourceClip } = location;
-    if (sourceTrack.locked || targetTrack.locked) return null;
-    const clipType = sourceClip.kind === "group" ? "danmu" : sourceTrack.type;
+    if (sourceTrack.locked || targetTrack.locked || location.parentTrack?.locked) return null;
+    const clipType = sourceClip.kind === "group" || sourceClip.kind === "camera" ? "danmu" : sourceTrack.type;
     if (activeGroupPath.value.length && clipType === "audio") return null;
 
-    if (sourceTrack.id !== targetTrackId) {
+    if (sourceTrack.id !== targetTrack.id) {
       const targetType = targetTrack.type;
       if (targetType && clipType && targetType !== clipType) {
         console.warn(`[TimelineStore] Cannot copy ${clipType} clip to ${targetType} track: ${targetTrackId}`);
         return null;
       }
-      if (targetTrack.clips.length > 0 && !targetType) {
+      if (!isTrackEmpty(targetTrack) && !targetType) {
         console.warn(`[TimelineStore] Cannot copy clip to ambiguous track: ${targetTrackId}`);
         return null;
       }
     }
 
-    const newClip = cloneClip(sourceClip, targetTrackId);
+    const newClip = cloneClip(sourceClip, targetTrack.id);
     applyClipUpdates(newClip, updates);
 
     if (!targetTrack.type && clipType) {
@@ -588,13 +842,16 @@ export const useTimelineStore = defineStore("timeline", () => {
     const location = findClipLocation(clipId);
     if (
       !location ||
-      location.clip.kind !== "resource" ||
+      location.clip.kind === "group" ||
       location.track.locked ||
       selectedClipIds.value.length > 1
     )
       return false;
     const { clip } = location;
     const offsetMs = roundTimelineMs(timeMs - clip.startTime);
+    if (clip.kind === "camera") {
+      return Number.isFinite(clip.duration) && timeMs > clip.startTime && offsetMs > 0 && offsetMs < clip.duration;
+    }
     return (
       Number.isFinite(clip.duration) &&
       timeMs > clip.startTime &&
@@ -608,6 +865,30 @@ export const useTimelineStore = defineStore("timeline", () => {
   const splitClip = (clipId: string | null, timeMs = currentTime.value): TimelineClip | null => {
     if (!canSplitClip(clipId, timeMs)) return null;
     const { track, clip } = findClipLocation(clipId!)!;
+    if (clip.kind === "camera") {
+      const source: TimelineCameraClip = JSON.parse(JSON.stringify(clip));
+      const offsetMs = roundTimelineMs(timeMs - clip.startTime);
+      const split = splitCameraClip(source, offsetMs);
+      const remainingMs = roundTimelineMs(clip.duration - offsetMs);
+      const rightClip: TimelineCameraClip = {
+        ...source,
+        id: `clip_${crypto.randomUUID()}`,
+        startTime: roundTimelineMs(clip.startTime + offsetMs),
+        duration: remainingMs,
+        camera: split.rightCamera,
+        keyframes: split.rightKeyframes
+      };
+      if (split.rightBaseKeyframeTimeMs) rightClip.baseKeyframeTimeMs = split.rightBaseKeyframeTimeMs;
+      else delete rightClip.baseKeyframeTimeMs;
+      clip.duration = offsetMs;
+      clip.keyframes = split.leftKeyframes;
+      track.clips.push(rightClip);
+      track.clips.sort((a, b) => a.startTime - b.startTime);
+      recalculateDuration();
+      selectedClipId.value = rightClip.id;
+      selectedKeyframeId.value = BASE_KEYFRAME_ID;
+      return rightClip;
+    }
     if (clip.kind !== "resource") return null;
     const resource = useDanmuStore().danmus.find((item) => item.id === clip.resourceId);
     const source: typeof clip = JSON.parse(JSON.stringify(clip));
@@ -627,6 +908,12 @@ export const useTimelineStore = defineStore("timeline", () => {
     };
     if (split?.rightBaseKeyframeTimeMs) rightClip.baseKeyframeTimeMs = split.rightBaseKeyframeTimeMs;
     else delete rightClip.baseKeyframeTimeMs;
+    if (split?.rightZ !== undefined && rightClip.kind === "resource") rightClip.z = split.rightZ;
+    visitTimelineClips(rootTracks.value, (camera) => {
+      if (camera.kind !== "camera") return;
+      if (camera.targetClipIds?.includes(clip.id)) camera.targetClipIds = [...camera.targetClipIds, rightClip.id];
+      if (camera.inheritedTargets?.clipIds.includes(clip.id)) camera.inheritedTargets.clipIds.push(rightClip.id);
+    });
     if (source.effects?.length) {
       const left = sliceEffects(source.effects, 0, offsetMs);
       const right = sliceEffects(source.effects, offsetMs, remainingMs, true);
@@ -650,7 +937,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const splitClipLeft = (clipId: string | null, timeMs = currentTime.value): TimelineClip | null => {
     const rightClip = splitClip(clipId, timeMs);
     if (!rightClip || !clipId) return null;
-    if (rightClip.kind !== "resource") return null;
+    if (rightClip.kind === "group") return null;
     removeClip(clipId);
     return rightClip;
   };
@@ -703,7 +990,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   function selectTrack(id: string) {
     setSelectedClip(null);
-    selectedTrackId.value = tracks.value.some((track) => track.id === id) ? id : null;
+    selectedTrackId.value = id && findTrackLocation(tracks.value, id) ? id : null;
   }
 
   const toggleClipSelection = (id: string) => {
@@ -896,14 +1183,14 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const toggleTrackExpand = (trackId: string) => {
-    const track = tracks.value.find((t) => t.id === trackId);
+    const track = findTrackLocation(tracks.value, trackId)?.track;
     if (track) {
       track.expanded = !track.expanded;
     }
   };
 
   const toggleTrackVisibility = (trackId: string) => {
-    const track = tracks.value.find((t) => t.id === trackId);
+    const track = findTrackLocation(tracks.value, trackId)?.track;
     if (track && track.type !== "audio") {
       track.visible = !track.visible;
     }
@@ -976,9 +1263,20 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedClipId,
     selectedKeyframeId,
     autoKeyframe,
+    cameraPreviewEnabled,
+    setCameraPreviewEnabled,
+    toggleCameraPreview,
     addTrack,
     removeTrack,
     addClip,
+    addCameraClip,
+    removeSubTrack,
+    toggleSubTracksCollapsed,
+    canAddCameraToTrack,
+    trackLanes,
+    isTrackLocked,
+    canAddCameraForClip,
+    addCameraForClip,
     removeClip,
     removeClipsByResourceId,
     updateClip,

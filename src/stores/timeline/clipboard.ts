@@ -1,11 +1,12 @@
 import { ref } from "vue";
 import type { TimelineClip, TimelineTrackType } from "@/types/timeline";
 import { BASE_KEYFRAME_ID } from "@/core/keyframes";
-import { applyTrackType, cloneClip } from "@/core/timelineTracks";
+import { applyTrackType, cloneClip, isTrackEmpty } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "./context";
 
 export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
-  const { tracks, activeGroupPath, selectedKeyframeId, findClipLocation, recalculateDuration, setSelectedClip } = ctx;
+  const { activeGroupPath, selectedKeyframeId, findClipLocation, recalculateDuration, setSelectedClip, resolveClipTargetTrack } =
+    ctx;
 
   // ============================================================
   // 剪贴板系统（Clipboard System）
@@ -33,7 +34,7 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     const trackType = location?.track.type;
     clipboardClip.value = {
       clipData: JSON.parse(JSON.stringify(clip)),
-      trackType: clip.kind === "group" ? "danmu" : trackType
+      trackType: clip.kind === "group" || clip.kind === "camera" ? "danmu" : trackType
     };
     console.log(`[TimelineStore] 已复制片段到剪贴板: ${clip.name || clip.id}`);
   };
@@ -48,17 +49,17 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
       return null;
     }
 
-    const track = tracks.value.find((t) => t.id === trackId);
+    const { clipData: source, trackType: sourceTrackType } = clipboardClip.value;
+    const track = resolveClipTargetTrack(source, trackId, Math.max(0, startTime));
     if (!track || track.locked) {
       console.warn(`[TimelineStore] 目标轨道不存在: ${trackId}`);
       return null;
     }
 
-    const { clipData: source, trackType: sourceTrackType } = clipboardClip.value;
     if (activeGroupPath.value.length && sourceTrackType === "audio") return null;
 
     // 检查轨道类型兼容性
-    if (track.clips.length > 0 && track.type && sourceTrackType && track.type !== sourceTrackType) {
+    if (!isTrackEmpty(track) && track.type && sourceTrackType && track.type !== sourceTrackType) {
       console.warn(
         `[TimelineStore] 无法将 ${sourceTrackType} 片段粘贴到 ${track.type} 轨道`
       );
@@ -66,11 +67,11 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     }
 
     // 深拷贝剪贴板数据
-    const newClip = cloneClip(source, trackId);
+    const newClip = cloneClip(source, track.id);
     newClip.startTime = Math.max(0, startTime);
 
     // 确保轨道类型匹配
-    if (!track.type && sourceTrackType) {
+    if ((!track.type || isTrackEmpty(track)) && sourceTrackType) {
       applyTrackType(track, sourceTrackType);
     }
 

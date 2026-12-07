@@ -1,13 +1,100 @@
-import type { TimelineGroupClip, TimelineTrack } from "@/types/timeline";
+import type { TimelineClip, TimelineGroupClip, TimelineTrack } from "@/types/timeline";
 import { i18n } from "@/i18n";
 import { useAudioStore } from "@/stores/audio";
 import { useDanmuStore } from "@/stores/danmu";
-import { createTimelineId, getTimelineDuration, visitTimelineClips } from "@/core/timelineGroups";
-import { clearTrackTypeIfEmpty, cloneClip } from "@/core/timelineTracks";
+import { createTimelineId, getTimelineDuration, getTrackLanes, visitTimelineClips } from "@/core/timelineGroups";
+import { clearTrackTypeIfEmpty, cloneClip, isTrackEmpty } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "./context";
 
+/** 与摄像机作用域解析一致：跳过隐藏轨道，嵌套分组只有允许外部摄像机穿透时才收集其中的片段。 */
+const collectResourceIds = (scopeTracks: TimelineTrack[]): string[] =>
+  scopeTracks
+    .filter((track) => track.visible)
+    .flatMap((track) => track.clips)
+    .flatMap((clip) =>
+      clip.kind === "group"
+        ? clip.cameraPassthrough === false
+          ? []
+          : collectResourceIds(clip.tracks)
+        : clip.kind === "resource"
+          ? [clip.id]
+          : []
+    );
+
+/** 片段离开父轨道后，“父轨道”摄像机把它们记为额外作用片段，保持画面不变。 */
+const keepTrackCamerasOn = (track: TimelineTrack, clipIds: string[]) => {
+  if (!clipIds.length) return;
+  for (const subTrack of track.subTracks ?? []) {
+    for (const camera of subTrack.clips) {
+      if (camera.kind !== "camera" || (camera.scope ?? "track") !== "track") continue;
+      const kept = camera.inheritedTargets?.trackId === track.id ? camera.inheritedTargets.clipIds : [];
+      camera.inheritedTargets = { trackId: track.id, clipIds: [...new Set([...kept, ...clipIds])] };
+    }
+  }
+};
+
 export const createTimelineGroups = (ctx: TimelineStoreContext) => {
-  const { rootTracks, tracks, selectedClipIds, selectedClipId, findClipLocation, recalculateDuration, setSelectedClip, setSelectedClips } = ctx;
+  const {
+    rootTracks,
+    tracks,
+    selectedClipIds,
+    selectedClipId,
+    findClipLocation,
+    recalculateDuration,
+    setSelectedClip,
+    setSelectedClips,
+    removeEmptySubTracks
+  } = ctx;
+
+  /** 放入分组的片段各占一条新轨道；摄像机放在新轨道的摄像机子轨道里，才能被分组内的场景找到。 */
+  const createGroupChildTrack = (clip: TimelineClip, group: TimelineGroupClip, visible: boolean): TimelineTrack => {
+    const base = {
+      name: i18n.global.t("timeline.defaultTrackName", { n: group.tracks.length + 1 }),
+      type: "danmu" as const,
+      visible,
+      muted: false,
+      locked: false,
+      expanded: false
+    };
+    const id = createTimelineId("track");
+    if (clip.kind !== "camera") {
+      clip.trackId = id;
+      return { id, ...base, clips: [clip] };
+    }
+    const subTrackId = createTimelineId("track");
+    clip.trackId = subTrackId;
+    // 新轨道本身没有片段，“父轨道”作用范围不会影响任何内容，改为作用于整个分组。
+    if ((clip.scope ?? "track") === "track") {
+      clip.scope = "composition";
+      delete clip.scopePriority;
+    }
+    return {
+      id,
+      ...base,
+      expanded: true,
+      clips: [],
+      subTracks: [
+        {
+          id: subTrackId,
+          kind: "camera",
+          ...base,
+          name: i18n.global.t("camera.defaultTrackName", { n: 1 }),
+          visible: true,
+          clips: [clip]
+        }
+      ]
+    };
+  };
+
+  /** 分组起点前移时，所有轨道和子轨道的片段一起后移，保持绝对时间不变。 */
+  const shiftGroupStart = (group: TimelineGroupClip, absoluteStart: number) => {
+    if (absoluteStart >= group.startTime) return;
+    const shift = group.startTime - absoluteStart;
+    for (const lane of getTrackLanes(group.tracks)) {
+      for (const childClip of lane.clips) childClip.startTime += shift;
+    }
+    group.startTime = absoluteStart;
+  };
 
 
   /**
@@ -25,7 +112,9 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
     const source = findClipLocation(clipId);
     const target = findClipLocation(groupId);
     if (!source || !target || target.clip.kind !== "group") return false;
-    if (source.track.locked || target.track.locked || source.track.type === "audio") return false;
+    if (source.track.locked || source.parentTrack?.locked || target.track.locked || source.track.type === "audio") {
+      return false;
+    }
     if (source.clip.kind === "resource" && useAudioStore().audioResources.some((resource) => resource.id === source.clip.resourceId)) {
       return false;
     }
@@ -53,30 +142,14 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
     const absoluteStart = sourceClip.startTime;
 
     // 如果素材早于分组开始时间，整体前移分组内容，保证拖入后绝对时间不变。
-    if (absoluteStart < group.startTime) {
-      const shift = group.startTime - absoluteStart;
-      for (const childTrack of group.tracks) {
-        for (const childClip of childTrack.clips) childClip.startTime += shift;
-      }
-      group.startTime = absoluteStart;
-    }
+    shiftGroupStart(group, absoluteStart);
 
     source.track.clips.splice(source.clipIndex, 1);
     clearTrackTypeIfEmpty(source.track);
+    removeEmptySubTracks(source.parentTrack);
 
-    const childTrackId = createTimelineId("track");
-    sourceClip.trackId = childTrackId;
     sourceClip.startTime = Math.max(0, absoluteStart - group.startTime);
-    group.tracks.push({
-      id: childTrackId,
-      name: i18n.global.t("timeline.defaultTrackName", { n: group.tracks.length + 1 }),
-      type: "danmu",
-      clips: [sourceClip],
-      visible: target.track.visible,
-      muted: false,
-      locked: false,
-      expanded: false,
-    });
+    group.tracks.push(createGroupChildTrack(sourceClip, group, target.track.visible));
 
     recalculateDuration();
     setSelectedClip(group.id);
@@ -101,27 +174,11 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
 
     const group = target.clip;
     const absoluteStart = source.clip.startTime;
-    const childTrackId = createTimelineId("track");
-    const copiedClip = cloneClip(source.clip, childTrackId);
-    if (absoluteStart < group.startTime) {
-      const shift = group.startTime - absoluteStart;
-      for (const childTrack of group.tracks) {
-        for (const childClip of childTrack.clips) childClip.startTime += shift;
-      }
-      group.startTime = absoluteStart;
-    }
+    const copiedClip = cloneClip(source.clip, source.track.id);
+    shiftGroupStart(group, absoluteStart);
 
     copiedClip.startTime = Math.max(0, absoluteStart - group.startTime);
-    group.tracks.push({
-      id: childTrackId,
-      name: i18n.global.t("timeline.defaultTrackName", { n: group.tracks.length + 1 }),
-      type: "danmu",
-      clips: [copiedClip],
-      visible: target.track.visible,
-      muted: false,
-      locked: false,
-      expanded: false,
-    });
+    group.tracks.push(createGroupChildTrack(copiedClip, group, target.track.visible));
     recalculateDuration();
     setSelectedClip(group.id);
     return true;
@@ -130,7 +187,8 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
   const canCreateGroup = () => selectedClipIds.value.length > 0 && selectedClipIds.value.every((id) => {
     const location = findClipLocation(id);
     return location && !location.track.locked && location.track.type !== "audio" &&
-      (location.clip.kind === "group" || useDanmuStore().danmus.some((resource) => resource.id === location.clip.resourceId));
+      (location.clip.kind === "group" ||
+        useDanmuStore().danmus.some((resource) => resource.id === location.clip.resourceId));
   });
 
   const createGroup = (): TimelineGroupClip | null => {
@@ -149,7 +207,18 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
         clip.trackId = childTrackId;
       }
       track.clips = track.clips.filter((clip) => !selectedIds.has(clip.id));
-      return { ...track, id: childTrackId, type: "danmu", clips };
+      // 子轨道留在原轨道上，避免同一子轨道同时出现在两处；分组默认允许外部摄像机穿透。
+      if (track.visible) keepTrackCamerasOn(track, collectResourceIds([{ ...track, clips }]));
+      return {
+        id: childTrackId,
+        name: track.name,
+        type: "danmu",
+        clips,
+        visible: track.visible,
+        muted: track.muted,
+        locked: track.locked,
+        expanded: track.expanded
+      };
     });
     let groupNumber = 1;
     const names = new Set<string>();
@@ -167,7 +236,7 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
       id: groupTrackId, name, type: "danmu", clips: [group], visible: true, muted: false, locked: false
     });
     for (const sourceTrack of sourceTracks) {
-      if (!sourceTrack.clips.length) scope.splice(scope.indexOf(sourceTrack), 1);
+      if (isTrackEmpty(sourceTrack)) scope.splice(scope.indexOf(sourceTrack), 1);
     }
     recalculateDuration();
     setSelectedClip(group.id);
@@ -186,12 +255,36 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
     const { clip: group, track, clipIndex } = location;
     const insertIndex = tracks.value.indexOf(track);
     track.clips.splice(clipIndex, 1);
+    // 解组前后画面不变：组内父轨道随轨道移出，作用范围仍然成立；组内全局摄像机收敛为组内片段。
+    // 转换后的摄像机保留原作用范围的优先级；分组所在轨道的“父轨道”摄像机额外作用于移出的组内片段。
+    // 组内摄像机展开后排在同层摄像机之前，保持原先“先找组内、再找组外”的顺序。
+    const groupResourceIds = collectResourceIds(group.tracks);
+    const cameraLanes = (scopeTracks: TimelineTrack[]) => scopeTracks.flatMap((childTrack) => childTrack.subTracks ?? []);
+    const outerDepth = Math.max(
+      0,
+      ...cameraLanes(tracks.value).flatMap((lane) =>
+        lane.clips.map((child) => (child.kind === "camera" ? (child.scopeDepth ?? 0) : 0))
+      )
+    );
+    for (const subTrack of cameraLanes(group.tracks)) {
+      for (const child of subTrack.clips) {
+        if (child.kind !== "camera") continue;
+        child.scopeDepth = outerDepth + 1 + (child.scopeDepth ?? 0);
+        if (child.scope !== "composition") continue;
+        child.scope = "targets";
+        child.scopePriority = "composition";
+        child.targetClipIds = groupResourceIds;
+      }
+    }
+    if (group.cameraPassthrough !== false && track.visible) keepTrackCamerasOn(track, groupResourceIds);
     for (const childTrack of group.tracks) {
       childTrack.visible = track.visible && childTrack.visible;
-      for (const child of childTrack.clips) child.startTime += group.startTime;
+      for (const lane of [childTrack, ...(childTrack.subTracks ?? [])]) {
+        for (const child of lane.clips) child.startTime += group.startTime;
+      }
     }
     const childIds = group.tracks.flatMap((childTrack) => childTrack.clips.map((clip) => clip.id));
-    tracks.value.splice(insertIndex, track.clips.length ? 0 : 1, ...group.tracks);
+    tracks.value.splice(insertIndex, isTrackEmpty(track) ? 1 : 0, ...group.tracks);
     recalculateDuration();
     setSelectedClips(childIds);
     return true;

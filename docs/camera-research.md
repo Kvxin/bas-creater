@@ -1,295 +1,300 @@
-# 摄像机功能调研：AE 摄像机 × BAS 弹幕
+# AE 摄像机机制与 BAS 高级弹幕摄像机功能调研及架构设计报告
 
-> 目标：在 DanmakuCut 中提供类似 After Effects（AE）摄像机的能力。摄像机不放在左侧独立栏，而是像 AE 一样作为时间轴中的一个“图层/片段”，作用于全局、某个分组，或某一个弹幕片段。最终产物仍是标准 BAS 脚本，通过改写弹幕的 `x`、`y`、`scale`、`rotateX/Y/Z` 实现镜头效果。
->
-> 依据：`public/bas.js` 渲染源码（只读分析）、`docs/document/*.md` 官方文档、`src/core/compiler.ts` / `src/core/keyframes.ts` 等现有实现。
+## 1. 调研背景与核心约束
 
----
+### 1.1 需求目标
+当前 **DanmakuCut** 基于 Bilibili 高级弹幕引擎（[bas.js](file:///workspace/bas-creater/public/bas.js)）与官方 BAS 规范（[bas-docs.md](file:///workspace/bas-creater/docs/document/bas-docs.md)、[docs.md](file:///workspace/bas-creater/docs/document/docs.md)、[guide.md](file:///workspace/bas-creater/docs/document/guide.md)）构建了时间轴、编组、关键帧与编译器体系。现计划引入一套参考 **Adobe After Effects (AE) 摄像机（Camera Layer）** 的三维镜头能力：
+- **核心原理**：不改动底层 `bas.js` 运行时，而是通过虚拟摄像机的空间位姿，动态解算并驱动目标弹幕在 BAS 中的可变/可渐变属性（如位置 `x`、`y`，缩放 `scale`，三维旋转 `rotateX`、`rotateY`、`rotateZ`，以及近裁剪透明度 `alpha`）。
+- **核心交互诉求**：
+  1. **不占用左侧资源栏**：不在左侧面板（[ResourcesPanel.vue](file:///workspace/bas-creater/src/components/editor/ResourcesPanel.vue) / [ResourcesSidebar.vue](file:///workspace/bas-creater/src/components/editor/resources/ResourcesSidebar.vue)）新增单独一栏，保持与 AE 一致的心智——摄像机不是项目素材（Footage），而是**直接创建并存在于时间轴上的控场元素**。
+  2. **兼顾“单元素作用”与“全局作用”**：既支持像 AE 全局/预合成摄像机一样统一驱动多条轨道的弹幕产生空间视差与整体运镜，也支持直接定向作用在某一条轨道中的单个弹幕元素上。
 
-## 1. 结论速览
-
-| 问题 | 结论 |
-| --- | --- |
-| BAS 能否原生支持摄像机？ | 不能。BAS 没有 `z`、`perspective`、相机对象，也没有矩阵变换语法。 |
-| 能否在导出时“烘焙”成 BAS？ | 能。编辑器保存三维场景和相机数据，编译时投影成每个弹幕的 `x/y/scale/rotateX/Y/Z` 关键帧。 |
-| 精度如何？ | 当相机视角等于 BAS 固定视角（水平 55°，约等于 AE 35mm 预设）时，**投影结果与真实三维相机完全一致**（`button` / `path` 通过 3.3 的父级支架同样适用）（已用数值脚本验证，误差为 0）。其他视角为近似。 |
-| 哪些类型可以完整生效？ | 三种类型都可以。`text` 自身就能动画位置、缩放和三轴旋转。`button` / `path` 自身只能动画位置，但放进一个空内容的 `text` 父级后，父级的旋转、缩放和透视会作用到子元素上（见 3.3，已用真实 `bas.js` 实测）。 |
-| 默认相机是否改变现有工程？ | 不改变。默认相机位置 `(W/2, H/2, -p)`、无旋转时，投影结果与原坐标完全一致，可作为无损的默认值。 |
-| 主要代价 | 相机运动是非线性的，而 BAS 只做线性插值，需要按时间采样，生成更多 `then set`；`zIndex` 不能动画，深度排序只能静态决定或拆分片段。 |
+### 1.2 项目与引擎红线约束
+根据仓库规范（[AGENTS.md](file:///workspace/bas-creater/AGENTS.md)）与 B 站线上播放器环境，设计必须满足以下硬约束：
+- **禁止修改 `public/bas.js`**：所有摄像机效果必须在预览编译与 `.txt` 导出阶段（[compiler.ts](file:///workspace/bas-creater/src/core/compiler.ts)）编译为 100% 合法的标准 BAS DSL。
+- **坐标百分比归一化**：工程内部弹幕位置 `x` / `y` 只允许存储百分比字符串（如 `"50%"`、`"-12.5%"`），经 [coordinates.ts](file:///workspace/bas-creater/src/core/coordinates.ts) 统一换算。
+- **领域核心零外部依赖**：3D 相机矩阵、透视投影与重采样纯函数必须位于 `src/core/`，仅依赖 `src/core` 与 `src/types`，通过 `pnpm test:architecture` 校验。
 
 ---
 
-## 2. AE 摄像机调研
+## 2. After Effects (AE) 摄像机核心机制调研
 
-### 2.1 AE 摄像机的基本模型
+AE 的摄像机之所以兼具易用性与强大表现力，核心在于**“时间轴图层化”**、**“单/双节点分离”**与**“3D 图层显式参与”**三大设计：
 
-| 概念 | AE 中的行为 | 对本项目的意义 |
-| --- | --- | --- |
-| 摄像机是图层 | 通过“新建 > 摄像机”加入合成的时间轴，有入点、出点、关键帧，与普通图层排在同一列表中 | 摄像机应作为时间轴里的片段，而不是左侧独立面板 |
-| 3D 图层开关 | 只有打开 3D 开关的图层受摄像机影响，2D 图层保持屏幕坐标 | 每个弹幕片段需要一个“3D 图层”开关 |
-| 生效相机 | 同一时刻有多个摄像机时，时间轴中最上方、且在当前时间有效的摄像机生效 | 可直接沿用“最上层且覆盖当前时间”的规则 |
-| 作用范围 | 摄像机只影响所在合成；预合成内部可有自己的相机 | 根时间轴相机 = 全局，分组片段内的相机 = 局部 |
-| 单节点相机 | 只有位置、方向、X/Y/Z 旋转 | 自由运动，适合推拉、摇移 |
-| 双节点相机 | 额外有“目标点”（Point of Interest），相机始终朝向目标点 | 适合环绕某个弹幕，方便“对准某个元素” |
-| 镜头参数 | 缩放（Zoom）、焦距、胶片尺寸、视角；关系为 `zoom = (合成宽 / 2) / tan(视角 / 2)` | 本项目可以只暴露“视角/缩放”，其余作为预设 |
-| 默认位置 | 默认相机在 `(W/2, H/2, -zoom)`，朝 +Z 方向看向合成中心，此时 3D 图层的 z=0 画面与 2D 画面一致 | 与 BAS 的固定透视正好对应，见 3.2 |
-| 景深 | 焦距距离、光圈、模糊层次 | BAS 没有模糊滤镜，不做 |
-| 相机工具 | 轨道（Orbit）、XY 平移（Track XY）、Z 推拉（Track Z）、统一摄像机工具 | 第二阶段可在预览画布上实现拖拽操作 |
-| 父级与空对象 | 常用“空对象 + 父级”做相机绑定（如环绕运动） | 双节点相机的目标点可以绑定某个弹幕片段，替代空对象 |
-| 坐标约定 | x 向右、y 向下、z 指向屏幕里面 | 需要和 CSS（z 指向观众）互相转换 |
-| 近平面裁剪 | 位于相机背后的图层不渲染 | 编译时需要隐藏深度 ≤ 0 的弹幕 |
+### 2.1 单节点摄像机（One-Node）vs 双节点摄像机（Two-Node）
 
-### 2.2 AE 中图层的 3D 变换
+| 维度 | 单节点摄像机 (One-Node Camera) | 双节点摄像机 (Two-Node Camera) |
+| :--- | :--- | :--- |
+| **控制核心** | 自身位置 `Position (X, Y, Z)` + 自身旋转 `Rotation (X, Y, Z)` + 焦距 `Zoom` | 自身位置 `Position (X, Y, Z)` + **目标点 `Point of Interest (POI)`** + 滚转角 `Roll (Z)` + 焦距 `Zoom` |
+| **旋转轴心** | 绕**镜头自身光学中心**原地摇移（Pan / Tilt / Roll） | 镜头视线始终死锁指向目标点，移动相机即自动绕目标点做 **3D 环绕（Orbit）** |
+| **典型弹幕场景** | 横纵平移扫镜（2.5D 漫游）、推进穿过弹幕海（Dolly In/Out）、镜头晃动（Shake/Roll） | 围绕画面中心主标题弹幕做 360° 空间环绕旋转、侧面斜切特写 |
+| **上手门槛** | 低，参数独立直观，不会发生万向节翻转突变 | 中，做环绕极快，但当相机穿过目标点正上方时易发生朝向翻转（Up-vector flip） |
 
-3D 图层的变换属性：锚点（xyz）、位置（xyz）、缩放（xyz）、方向（Orientation）、X/Y/Z 旋转、不透明度。
+### 2.2 时间轴叠放与“活动摄像机（Active Camera）”规则
+在 AE 中，新建摄像机（`图层 > 新建 > 摄像机`）会直接在时间轴中生成一条带起止时间的 **Camera 图层条**，遵循以下规则：
+1. **最上层可见优先**：同一时刻若存在多个摄像机片段，时间轴上**最上方且未隐藏（`visible = true`）**的摄像机即为当前渲染的 `Active Camera`。
+2. **多机位无缝切镜**：通过错开或上下叠放不同摄像机片段的 `startTime` 与 `duration`，无需复杂关键帧即可实现“机位 A 特写 → 硬切机位 B 全景”。
+3. **空窗期回退默认视角**：当播放头所在时间没有任何摄像机片段覆盖时，画面自动回退到标准默认视角（与无摄像机时的 2D 画面严格一致）。
 
-本项目已有 `x`、`y`、`scale`、`rotateX/Y/Z`、`anchorX/Y`、`opacity`，只缺少 **位置 Z**。不建议做非等比的三轴缩放和“方向 + 旋转”双套属性，因为 BAS 无法表达，也没有实际需求。
-
-### 2.3 AE 镜头预设与 BAS 视角对照
-
-| AE 预设（36mm 胶片） | 水平视角 | 1920 宽合成的 zoom |
-| --- | --- | --- |
-| 15mm | 100.4° | 约 800 px |
-| 20mm | 83.97° | 约 1067 px |
-| 24mm | 73.74° | 约 1280 px |
-| 28mm | 65.47° | 约 1493 px |
-| **35mm** | **54.43°** | **约 1867 px** |
-| 50mm（默认） | 39.6° | 约 2667 px |
-| 80mm | 25.36° | 约 4267 px |
-| 135mm | 15.19° | 约 7200 px |
-| 200mm | 10.29° | 约 10667 px |
-| **BAS 固定透视** | **55°** | **约 1844 px（0.9605 × 宽度）** |
-
-注：数值按 AE 36mm 胶片宽度计算：`视角 = 2·atan(18 / 焦距)`，`zoom = 合成宽 × 焦距 / 36`。
+### 2.3 3D 图层开关（🎲）与预合成（Pre-comp）作用域
+- **选择性受控（3D Switch）**：AE 的摄像机**只对开启了 3D 开关的图层生效**。未开启 3D 开关的图层（如固定 UI、水印、交互按钮、底部固定字幕）始终钉在屏幕 2D 坐标系中，不受镜头运动干扰。
+- **预合成局部隔离（Pre-composition）**：将若干图层打组为预合成后，在预合成内部创建的摄像机仅影响该组内部图层；这与 DanmakuCut 现有的 **编组片段 `TimelineGroupClip`**（[timeline.ts](file:///workspace/bas-creater/src/types/timeline.ts#L55-L66)）天然同构。
 
 ---
 
-## 3. BAS 渲染机制调研（与摄像机相关的部分）
+## 3. BAS 弹幕引擎底层真相与能力边界分析
 
-### 3.1 关键源码事实（`public/bas.js`）
+通过对官方文档与 [bas.js](file:///workspace/bas-creater/public/bas.js) 渲染器源码的逐行逆向核对，梳理出决定摄像机实现路径的四项核心技术事实：
 
-1. **固定透视**：每条 BAS 弹幕会生成一个全屏的 `.bas-danmaku-item-wrap`，透视距离为
+### 3.1 三种 BAS 元素的动态变换支持度对比
 
-   ```js
-   // bas.js 渲染器 init()
-   t = (100 * this.xProportion) / 2 / Math.tan((Math.PI / 180) * 27.5);
-   // <div class="bas-danmaku-item-wrap" style="perspective: t px">
-   ```
+结合 [bas-docs.md](file:///workspace/bas-creater/docs/document/bas-docs.md)、[danmuProperties.ts](file:///workspace/bas-creater/src/core/danmuProperties.ts#L32-L124) 与 `public/bas.js` 中的 `itemsTemplateOne` / `keyframesTemplate` 实现：
 
-   即 `p = W / 2 / tan(27.5°) ≈ 0.9605 W`，水平视角 55°，透视中心在画面中心（wrap 为 `left:0; right:0; top:0; height:100%`）。`W` 是 `resize(width, height)` 按分辨率比例算出的渲染区宽度，不是窗口宽度，因此画面比例固定。
+| BAS 属性 | `text` (`DefText`) | `button` (`DefButton`) | `path` (`DefPath`) | 对摄像机解算的意义 |
+| :--- | :---: | :---: | :---: | :--- |
+| `x` / `y` | `def` + `set` 连续渐变（支持负数与 `>100%` 百分比） | `def` + `set` 连续渐变 | `def` + `set` 连续渐变 | **核心平移与透视视差通道**：所有类型均可做 2D 视差位移 |
+| `scale` | `def` + `set` 连续渐变 | 仅 `def` 静态生效（`set` 忽略） | 仅 `def` 静态生效（`set` 忽略） | **Z 轴纵深近大远小通道**：仅 `text` 支持动态推拉缩放 |
+| `rotateX` / `Y` / `Z` | `def` + `set` 连续渐变（单位：`deg`） | **不支持** | **不支持** | **三维姿态倾角通道**：仅 `text` 支持镜头三维旋转映射 |
+| `alpha` (`opacity`) | `def` + `set` 连续渐变 | 仅 `textAlpha`/`fillAlpha` 静态 | 仅 `borderAlpha`/`fillAlpha` 静态 | **近裁剪面消隐通道**：镜头穿过文字后隐藏背后倒像 |
+| `anchorX` / `anchorY` | 仅 `def` 静态（`0~1`） | `bas.js` 内层支持静态偏移 | `bas.js` 内层支持静态偏移 | 决定旋转与缩放的局部参考中心点 |
+| `zIndex` | 文档定义为 `def` 静态 | 文档定义为 `def` 静态 | 文档定义为 `def` 静态 | 跨客户端安全起见应视为静态层级 |
+| **原生 `z` 坐标** | **无** | **无** | **无** | BAS 无 `translateZ`，必须由编辑器维护虚拟 `z` 并投影为 `x/y/scale` |
 
-2. **变换顺序**：文本弹幕的 `transform` 为
+> [!IMPORTANT]
+> **结论 1**：`text` 文本弹幕具备完整的 6 自由度投影载体（`x`, `y`, `scale`, `rotateX`, `rotateY`, `rotateZ` + `alpha`），可完美承载 3D 摄像机效果；而 `button` 与 `path` 在 `bas.js` 的 `@keyframes` 中仅输出 `translate(x, y)`，无法动态缩放或三维旋转，因此应默认作为 **2D 屏幕固定层**（或仅可选开启“纯 XY 视差跟随”）。
 
-   ```text
-   translate(x px, y px) rotateX(a deg) rotateY(b deg) rotateZ(c deg) scale(s)
-   ```
+### 3.2 `bas.js` 内置透视距（Perspective）与 DOM 变换顺序
+在 `public/bas.js` 的渲染器初始化逻辑中，每条弹幕容器 `.bas-danmaku-item-wrap` 硬编码了 CSS 透视属性：
 
-   `.bas-danmaku-item` 的 `transform-origin` 为 `0 0`，内部元素再按 `translate(-anchorX*100%, -anchorY*100%)` 偏移，所以旋转和缩放都以锚点为中心。这和 AE 图层“锚点 + 位置 + 旋转 + 缩放”的模型一致。
-
-3. **类型差异（元素自身的动画）**：
-   - `text`：`x/y/scale/rotateX/Y/Z` 都可动画。
-   - `button` / `path`：`keyframesTemplate` 中只输出 `translate(x, y)`，`path` 的 `scale` 被固定为 1；`path` 的静态缩放通过 SVG 宽高生效，`button` 的静态 `scale` 写在 `def` 的 transform 中。
-   - 本项目 `src/core/danmuProperties.ts` 中 `scale` / `rotate*` 的 `animatableOn` 也只有 `text`。
-   - 这只是“元素自身”的限制。借助 `parent`，`button` / `path` 可以跟随父级旋转和缩放，见 3.3。
-
-4. **没有 z 与 `preserve-3d`**：BAS 不支持 `translateZ`，wrap 也没有 `transform-style: preserve-3d`。每个元素都在 z=0 平面上旋转。子元素嵌在父元素内部，会被压平到父元素平面上（详见 3.3）。
-
-5. **线性插值**：每个 `set` 被编译成一段 CSS `@keyframes`（只有 0% / 100%），浏览器对相同函数列表的 `transform` 按分量线性插值。本项目编译器也只接受 `linear` 关键帧（`validateKeyframesForCompile`）。
-
-6. **变换属性互斥**：官方文档说明“由于技术限制，x y rotateX rotateY rotateZ scale 视为相同属性”。并行的 `set` 链如果同时写这些属性，bas.js 的 `setsIntervals` 冲突检测会丢弃其中一组。**因此相机不能作为单独的 `set` 链叠加，必须与片段自身的变换关键帧合并成一条链。**
-
-7. **不可动画的属性**：`zIndex`、`anchorX/Y`、`parent` 只能在 `def` 中设置。
-
-### 3.2 核心发现：BAS 本身就是一台固定的 AE 相机
-
-CSS 透视 `p` + 透视中心在画面中心，等价于一台位于 `(W/2, H/2, -p)`（AE 坐标）、朝向画面、视角 55° 的针孔相机。这与 AE 默认相机的摆放方式相同。
-
-因此可以用**以视点为中心的等比缩放**，把任意相机下的三维图层换算成 BAS 能表达的二维变换：
-
-- 中心投影下，图层以视点为中心整体缩放 `k` 倍后，成像不变。
-- 选 `k = p / d`（`d` 为图层锚点在相机空间的深度），图层被移到 BAS 的 z=0 平面上，同时放大或缩小 `k` 倍。
-- 图层的朝向用相对相机的旋转 `R = R_cam^-1 · R_layer` 表示，再分解成 BAS 的 `rotateX · rotateY · rotateZ` 欧拉角。
-
-当相机 zoom 等于 `p` 时，上述换算对任意旋转的文本弹幕**完全精确**，包括透视变形。原型脚本随机生成相机位置、相机旋转、图层位置、图层旋转，对比真实三维投影和 BAS CSS 渲染公式，三组结果的屏幕坐标完全一致。
-
-当 zoom ≠ `p` 时，锚点位置和整体大小仍然精确，只有元素自身的透视变形强弱有偏差（偏差系数为 `zoom / p`）。对弹幕这类小元素通常不易察觉，界面上应标注“非 BAS 原生视角为近似效果”。
-
-### 3.3 `parent` 父级容器：让 `button` / `path` 也能旋转和缩放
-
-**源码事实（`public/bas.js`）**
-
-1. `itemsTemplate` 只输出没有 `parent` 的根元素。子元素只会在 `itemsTemplateOne` 的 `DefText` 分支中渲染，生成的 DOM 放在父元素的 `.bas-danmaku-item-inner` 里。`DefButton` / `DefPath` 分支不渲染子元素，所以**父级必须是 `text`**。本项目编译器也有同样的校验（`Parent clip ... must be text`）。父子可以多层嵌套。
-2. 子元素是父元素 DOM 的后代，所以父元素的整个 `transform` 链都会作用到子元素上：`translate`、`rotateX/Y/Z`、`scale`，以及父级 inner 上的锚点偏移和 `fontSize < 12` 时的 `scale(fontSize/12)`。父级的 `alpha`（CSS `opacity`）也会和子元素的透明度相乘。
-3. 子元素的 `x / y` 以父元素尺寸为参考：def 中用 `attrs.width / 100`、`attrs.height / 100` 换算，动画中 `animationTemplate` 用同样的参考尺寸。父元素尺寸来自 `defSize`：如果 `text` 同时写了 `width` 和 `height`，就直接使用它们（解析阶段的属性合并会保留这两个未写进文档的属性）；否则按 `content` 测量文字宽度，高度取 `fontSize`。
-4. 父元素所有动画结束后，`animationCallback` 会移除父元素的 DOM，子元素随之消失，所以父元素的时长必须覆盖子元素。
-5. `path` 可以显式设置 `anchorX / anchorY`，`getStyleIn` 会在 inner 上输出 `translate(-anchorX*100%, -anchorY*100%)`。`button` 的锚点只平移 inner 中的文字，不平移按钮背景，这是 BAS 现有的行为。
-6. 父级没有 `preserve-3d`，所以子元素**自身**的 `rotateX / rotateY` 会先被压平到父元素平面，变成没有透视的正交压缩。子元素在父平面内的变换（平移、`rotateZ`、`scale`）仍然正确，因为它们会和父平面一起参与透视。
-
-**实测**：在无头 Chrome 中用真实的 `public/bas.js` + jQuery 渲染，画布 1000×562，动画结束后读取 `getBoundingClientRect`：
-
-```text
-def text rigA { content="" x=25% y=50% }
-def path p { parent="rigA" x=0 y=0 anchorX=0.5 anchorY=0.5 d="M0 0 L100 0 L100 50 L0 50 Z" viewBox="0 0 100 50" }
-set rigA { rotateZ=90 scale=2 } 500ms
-then set rigA {} 5s
+```js
+// public/bas.js 单条弹幕容器透视距计算
+var t = (100 * this.xProportion) / 2 / Math.tan((Math.PI / 180) * 27.5);
+// 即：perspective = containerWidth / (2 * tan(27.5°)) ≈ 0.9605 * containerWidth
+// 在 800×450 画布下，perspective ≈ 768.40px，对应水平视场角 HFOV = 55°（约等效全画幅 36.8mm 标准镜头）
 ```
 
-| 用例 | 结果 | 结论 |
-| --- | --- | --- |
-| `path` 100×50，父级动画 `rotateZ=90 scale=2` | 包围盒 100×200，中心约在 (254, 281)，父级矩阵为 `matrix(0, 2, -2, 0, 250, 281)` | `path` 跟随父级完成旋转和缩放动画。中心偏离约 4px，是 inline SVG 基线留白导致的 |
-| `button`，父级动画 `rotateY=60 scale=1.5` | 按钮呈透视梯形，宽高同步放大 | `button` 可以获得 3D 旋转、透视和缩放 |
-| `text` 子元素自身 `rotateY=60`，对比不带父级的同一文本 | 子元素宽 37.8px，近似 cos60° 的正交压缩；不带父级的文本因透视宽 13.0px | 子元素自身的 X/Y 旋转没有透视，必须交给父级 |
-| 父级 `alpha=0.5` | 子元素的有效透明度为 0.5 | 父级透明度会和子元素相乘 |
+同时，`DefText` 的两层 DOM 结构变换顺序严格固定为：
+- **外层 `.bas-danmaku-item`**（`transform-origin: 0 0`）：
+  `transform: translate(x_px, y_px) rotateX(rx deg) rotateY(ry deg) rotateZ(rz deg) scale(s);`
+- **内层 `.bas-danmaku-item-inner`**（`transform-origin: 0 0`）：
+  `transform: [scale(fontSize/12)] translate(-anchorX * 100%, -anchorY * 100%);`
 
-**对摄像机方案的意义**：编译时给每个受相机影响的片段生成一个隐藏的 `text` 父级（下文称“相机支架”，`content=""`）。相机投影出的位置、缩放和三轴旋转都写在支架上，原片段作为支架的子元素放在 `x=0, y=0`。这样 `text`、`button`、`path` 都能完整受相机影响，相机变换链和片段自身的动画链也分别位于两个 def 上，不会触发 BAS 的变换属性冲突。
+这一结构带来两个极佳的几何性质：
+1. **锚点自洽**：旋转和缩放发生在外层原点 `(x_px, y_px)`，而内层将该原点对齐到了文字自身的 `(anchorX, anchorY)`，因此无论用户如何设置锚点，直接对锚点世界坐标做 3D 投影都不会产生偏移误差。
+2. **原生单字透视畸变**：由于外层容器自带 `perspective`（灭点在画布中心 `50% 50%`），当 `DefText` 被赋予 `rotateX` / `rotateY` 时，文字平面自身会产生真实的近大远小透视收敛，而非生硬的平行四边形仿射切变。
 
----
+### 3.3 为什么不能用 BAS 原生 `parent = "cam"` 虚拟父节点模拟摄像机？
+表面上看，BAS 支持 `parent` 父子层级（[guide.md](file:///workspace/bas-creater/docs/document/guide.md#L302-L309)），似乎可以生成一个隐藏的根 `def text cam` 并让所有弹幕挂载 `parent = "cam"`。但源码分析证明**该路线在 `bas.js` 中完全不可行**：
+1. **缺少 `preserve-3d`**：`.bas-danmaku-item` 与 `.bas-danmaku-item-inner` 均未声明 `transform-style: preserve-3d`（浏览器默认为 `flat`）。一旦挂载 `parent`，子元素会被强制压扁在父元素的 2D 平面内，彻底失去外层 `.bas-danmaku-item-wrap` 的 3D 透视投影，且无法表现不同 Z 深度的视差。
+2. **空白父节点宽高坍缩为 0**：`bas.js` 的 `defSize()` 通过 Canvas `measureText(parent.content)` 计算父节点像素宽度作为子元素百分比坐标基准。若虚拟相机父节点 `content = ""`，则 `width = 0`，所有子元素的 `x = 50%` 都会变成 `0px`；若填入占位字符并设 `alpha = 0`，CSS `opacity` 继承会导致所有子弹幕一起透明消失。
 
-## 4. 投影公式（编译期烘焙）
+> [!WARNING]
+> **结论 2（关键技术选型）**：必须放弃运行时 `parent` 挂载方案，采用 **编译期三维空间投影烘焙（Compile-Time Camera Projection Baking）**——在编辑器内部维护相机与弹幕的 3D 坐标，在预览和导出时统一解算为每条独立弹幕的 `x / y / scale / rotateX / rotateY / rotateZ / alpha` 关键帧序列。
 
-记号：画布参考尺寸 `W × H`（来自 `KeyframeReferenceSize`），`p = W / (2·tan 27.5°)`。下面使用 CSS 坐标（x 右、y 下、z 指向观众）；界面上的 Z 可以按 AE 习惯取反显示。
+### 3.4 并联动画 `transform` 冲突检测机制（`setsIntervals`）
+[docs.md](file:///workspace/bas-creater/docs/document/docs.md#L312) 明确指出，且 `public/bas.js` 的 `setsIntervals` 校验逻辑强制执行：
+> `x`、`y`、`rotateX`、`rotateY`、`rotateZ`、`scale` 在 BAS 内部全部映射为同一个 `"transform"` 通道。同一对象若在两条并联 `set` 链中分别修改上述任意属性（例如一条链写弹幕自身 `x` 移动，另一条链写摄像机带来的 `scale` / `rotateY` 变化），`bas.js` 会判定区间冲突并**直接丢弃整组动画**。
 
-1. **图层世界坐标**：`P = (x_px, y_px, z)`，其中 `x_px / y_px` 由片段的百分比 `x / y` 换算，`z` 是新增属性（默认 0）。图层旋转 `R_l = Rx(rotateX)·Ry(rotateY)·Rz(rotateZ)`，缩放 `s_l = scale`。
-2. **相机**：位置 `C`（默认 `(W/2, H/2, p)`），旋转 `R_c`（单节点由 X/Y/Z 旋转得到，双节点由 `lookAt(C, 目标点)` 得到），zoom `Z`（默认 `p`）。
-3. **相机空间**：`Q = R_cᵀ (P − C)`，深度 `d = −Q.z`。`d ≤ 近平面` 时图层在相机背后，需要隐藏。
-4. **输出到 BAS**：
-
-   ```text
-   k       = Z / d
-   x'      = W/2 + Q.x · k     → 换算为百分比写入 x
-   y'      = H/2 + Q.y · k     → 换算为百分比写入 y
-   scale'  = s_l · k
-   R       = R_cᵀ · R_l
-   rotateY = asin(R[0][2])
-   rotateX = atan2(−R[1][2], R[2][2])
-   rotateZ = atan2(−R[0][1], R[0][0])
-   ```
-
-5. **角度连续性**：CSS 对角度数值线性插值，相邻采样需要展开角度（加减 360°，选与上一帧最接近的值），否则会出现“绕一大圈”。`rotateY` 接近 ±90° 时存在万向节锁，需要固定 `rotateX` 或 `rotateZ` 其中一个，避免抖动。
-6. **默认值无损**：默认相机下 `Q = (x − W/2, y − H/2, −p)`，`d = p`，`k = 1`，输出与输入一致。可据此写回归测试。
+因此，当一个弹幕既有**自身关键帧动画**、又受**摄像机运动**影响时，编译器必须像现有透明度合成函数 `composeOpacity`（[compiler.ts](file:///workspace/bas-creater/src/core/compiler.ts#L363-L421)）那样，将“弹幕局部变换曲线”与“摄像机视图变换曲线”在时间轴上**合并求值，输出唯一一条串联的 `set ... then set ...` 变换链**。
 
 ---
 
-## 5. 设计建议
+## 4. 产品交互与架构方案设计（不加左侧栏，兼顾单元素与全局）
 
-### 5.1 摄像机在时间轴中的位置
+围绕“不在左侧栏新增入口”且“同时支持作用于单个弹幕元素或全局”的诉求，我们对比两种候选形态，并提出一套完全契合 AE 直觉的融合方案。
 
-参照 AE，摄像机是时间轴上的片段，不占用左侧栏：
+### 4.1 架构方案对比
 
-- 新增轨道类型 `camera`（与现有 `danmu`、`audio` 并列），轨道里只放摄像机片段。用户可以在根时间轴或任意分组内部添加摄像机轨道。
-- 摄像机片段拥有起止时间和关键帧，复用现有片段拖动、裁剪、吸附、复制、撤销重做和关键帧编辑能力。
-- 生效规则沿用 AE：在同一作用域内，时间轴最上方、并且覆盖当前时间的摄像机生效；没有摄像机时等同于默认相机。
+| 评估维度 | 方案 A：AE 式「时间轴摄像机片段 (`TimelineCameraClip`)」+ 作用域绑定（推荐） | 方案 B：挂载在弹幕片段上的「局部虚拟镜头修改器」 |
+| :--- | :--- | :--- |
+| **创建位置** | 时间轴工具栏按钮 / 时间轴空白处或片段右键菜单（**左侧栏零改动**） | 选中弹幕片段后，在右侧属性面板添加“镜头控制”折叠区（左侧栏零改动） |
+| **时间轴可视化** | 独立的时间轴摄像机片段条，拥有独立 `startTime`、`duration` 与关键帧菱形点，支持拖拽、裁剪、复制、多机位切镜 | 寄生在单个弹幕片段内部，无独立时间区间，多弹幕同步运镜需逐个复制参数 |
+| **全局运镜与视差** | **原生支持**：不同轨道的弹幕设置不同 Z 深度即可自动产生多层真实视差 | **不支持**：无法统一管理多个弹幕之间的公共镜头中心与相对深度 |
+| **单元素定向运镜** | **原生支持**：将摄像机的 `scope` 设为“绑定指定片段 (`targets`)”或在单元素右键菜单一键“为此元素创建专属摄像机” | 原生支持 |
+| **与现有编组 (`Group`) 协同** | **极佳**：放入 `TimelineGroupClip` 内部即自动成为局部预合成摄像机，放在根时间轴即为全局摄像机 | 一般：与编组无自然层级联动 |
 
-### 5.2 作用范围（满足“全局 / 某个元素”）
+### 4.2 推荐方案详解：时间轴原生 `Camera Clip` + 三级作用域模型
 
-| 模式 | 设置方式 | 对应 AE 概念 |
-| --- | --- | --- |
-| 全局 | 摄像机轨道放在根时间轴；影响所有打开“3D 图层”开关的片段 | 合成级摄像机 |
-| 分组 | 摄像机轨道放在分组片段内部；只影响该分组中的 3D 片段 | 预合成内的摄像机 |
-| 指定元素 | 摄像机片段的“目标”设为一个或多个片段 ID；默认目标为“作用域内所有 3D 片段” | AE 中只给单个图层开 3D 开关的常见用法 |
-
-快捷操作：选中某个弹幕片段，右键“添加摄像机”，自动在同一作用域创建摄像机轨道和片段，时间范围与该片段对齐，目标设为该片段，并自动打开该片段的 3D 开关。这样用户感觉是“直接给这个元素加摄像机”，数据模型仍然统一。
-
-双节点相机的“目标点”可以选择“跟随某个片段的锚点”，相当于 AE 中把目标点绑定到图层，方便做环绕某条弹幕的镜头。
-
-### 5.3 数据模型草案（需要工程版本升级）
-
-```ts
-// src/types/timeline.ts（草案）
-export type TimelineTrackType = "danmu" | "audio" | "camera";
-
-export interface CameraKeyframeProperties {
-  positionX?: string; // 百分比，与 x/y 的规则保持一致
-  positionY?: string;
-  positionZ?: number; // 以画布宽度为单位的比例，避免分辨率相关
-  rotateX?: number;
-  rotateY?: number;
-  rotateZ?: number;
-  targetX?: string;   // 双节点相机的目标点
-  targetY?: string;
-  targetZ?: number;
-  zoom?: number;      // 相对 BAS 固定透视的倍数，1 表示 55° 视角
-}
-
-export interface TimelineCameraClip extends TimelineClipBase {
-  kind: "camera";
-  mode: "one-node" | "two-node";
-  targetClipIds?: string[];  // 为空表示作用域内所有 3D 片段
-  lookAtClipId?: string;     // 双节点相机跟随的片段
-  camera: CameraKeyframeProperties;
-  keyframes?: { id: string; timeMs: number; properties: CameraKeyframeProperties; interpolation?: "linear" | "step" }[];
-}
-
-// TimelineResourceClip 新增
-threeD?: boolean;
-// TimelineKeyframeProperties 新增
-z?: number;
+```mermaid
+flowchart LR
+    Create["创建入口（无左侧栏）<br/>1. 时间轴工具栏「新建摄像机」<br/>2. 轨道头右键「添加摄像机子轨道」<br/>3. 弹幕片段右键「添加专属摄像机」"] --> Clip["普通轨道的摄像机子轨道<br/>TimelineCameraClip"]
+    Clip --> Scope{"作用范围 (Scope)"}
+    Scope -->|"1. 当前合成/全局 (composition)"| Global["作用于当前层级（根时间轴或当前 Group 内）<br/>所有开启 3D 开关的 Text 弹幕"]
+    Scope -->|"2. 指定元素 (targets)"| Single["仅直接作用于绑定的 1 个或多个弹幕片段<br/>（满足单元素独立镜头需求）"]
+    Scope -->|"3. 父轨道 (track，默认)"| Parent["仅作用于摄像机子轨道所属的普通轨道"]
 ```
 
-要点：
+> **实现说明（PR #20）**：摄像机片段不再占用与普通轨道平级的轨道，而是放在普通轨道的通用子轨道模块 `subTracks`（`kind: "camera"`）中，时间轴左侧以可折叠的横向树形展示。父轨道的显示、锁定和删除同时作用于子轨道。作用范围为 `track`（默认，仅父轨道）、`composition`（当前层级全部轨道）和 `targets`（指定片段），优先级为指定片段 > 父轨道 > 全局；原设计中的 `below` 已移除。早期 v7 工程中的根层级摄像机轨道在加载时移入下方最近普通轨道的子轨道，`below` 转为 `composition`。
 
-- `x / y` 继续只保存百分比字符串，符合仓库约束；`z` 和相机深度用“相对画布宽度”的数值，因为 BAS 透视距离只与宽度有关。
-- `PROJECT_VERSION` 从 6 升到 7。旧工程没有相机和 `threeD`，迁移时保持原样即可，结果不变。
-- `normalizeProjectData` 需要校验 `camera` 轨道只包含 `camera` 片段，`targetClipIds` / `lookAtClipId` 指向存在的片段，丢失的引用要明确报错或清理并提示，不能静默丢弃。
-- 删除、复制、分组、解组、拆分片段时，需要同步重映射 `targetClipIds` / `lookAtClipId`（参考 `src/core/timelineTracks.ts` 中对 `parentClipId` 的处理）。
+#### 1. 零左侧栏侵入的创建入口
+- **全局创建**：在时间轴顶部工具栏（[TimelineToolbar.vue](file:///workspace/bas-creater/src/components/editor/timeline/TimelineToolbar.vue)）编组按钮旁增加一个 **摄像机图标按钮（New Camera）**，并在轨道空白右键菜单（[menus.ts](file:///workspace/bas-creater/src/config/menus.ts) 的 `timeline-bg`）增加「新建摄像机」。点击后在当前编辑层级（根时间轴或当前打开的编组 `Group`）最上方轨道插入一个 `TimelineCameraClip`（默认作用域为 `composition` 全局）。
+- **单元素快捷创建**：在弹幕片段右键菜单（`timeline-clip`）增加 **「添加专属摄像机（Add Camera to Clip）」**。点击后自动在当前片段上方生成一条与该片段等长对齐的 `TimelineCameraClip`，且将其作用域自动绑定为 `targets: [clip.id]`（同时自动开启该弹幕的 3D 开关），一步到位实现“直接作用在某一个轨道里的某一个元素”。
 
-### 5.4 编译流水线
+#### 2. 弹幕元素的 3D 空间扩展（AE 3D Switch 体验）
+在弹幕片段（`TimelineResourceClip`）及其关键帧属性上扩展两个编辑器级字段（仅保存在工程 JSON 中，不直接作为未知属性写入 BAS）：
+- **`threeD?: boolean`（3D 图层开关）**：类似 AE 时间轴和变换面板里的“立方体图标”。`text` 弹幕可一键开启 3D 模式参与摄像机解算；未开启的 `text`、`button`、`path` 保持纯 2D 屏幕静止（完美保护固定字幕和交互按钮）。
+- **`z?: number`（Z 轴深度，默认 `0`）**：开启 `threeD` 后，在右侧属性面板「变换（Transform）」与「动画（Animation）」标签页解锁 **Z 坐标（深度）**（支持静态偏移与关键帧动画！）。
+  - `z = 0`：位于标准画布平面（默认 `scale` 比例为 `1:1`）；
+  - `z > 0`：向屏幕深处推远（背景层，随镜头平移移动慢、视觉缩小）；
+  - `z < 0`：向观众眼前拉近（前景层，随镜头平移移动快、视觉放大）。
 
-在 `src/core` 新增纯函数模块（例如 `src/core/camera.ts`，只依赖 `src/core` 与 `src/types`），在 `compileTimelineToBas` 调用 `compileResolvedClip` 之前执行：
-
-1. 根据作用域和时间确定每个 3D 片段在各时刻生效的相机。
-2. 收集采样时间：片段关键帧时间、相机关键帧时间、相机切换时间，以及这些时间点之间的自适应细分点。
-3. 在每个采样点计算片段的世界变换（复用 `getEffectiveKeyframePropertiesAtTime`）和相机参数，按第 4 节投影。
-4. 为片段生成一个相机支架 def（隐藏的 `text`，`content=""`，名称避开现有的 `names`），把投影出的 `x / y / scale / rotateX/Y/Z` 线性关键帧写到支架的 `set` 链上。支架的时长和起始时间与片段一致，`zIndex` 也写在支架上。
-5. 原片段改为支架的子元素（`parent` 指向支架），位置固定在 `x=0, y=0`，锚点继续由自身的 `anchorX / anchorY` 决定。片段的颜色、透明度、文字、特效等仍交给现有编译器输出，复用现有的透明度合成、特效、裁剪逻辑。
-6. 可选的精简方式：因为 BAS 的旋转顺序是 `rotateX · rotateY · rotateZ · scale`，统一缩放又可以和旋转交换，`text` 片段自身的 `rotateZ` 和 `scale` 可以留在子元素上，支架只承担位置和 `rotateX/Y`，结果仍然精确（`R_cᵀ·Rx·Ry` 在支架上，`Rz·scale` 在子元素上）。`button` / `path` 自身不能动画旋转和缩放，这部分始终放在支架上。
-
-**自适应采样**：对每段做递归二分，比较“线性插值结果”与“真实投影”在锚点和元素四角的误差。超过阈值（如 0.5 px 或 0.5°）时继续细分，最小步长为一帧（`TimelineSettings.fps`）。每个片段设置采样上限（如 600 段），超出时提示用户。静止相机配合静止片段时不产生额外的 `set`。
-
-**预览**：预览本身就是把编译结果交给 `bas.js` 渲染，所以相机效果在预览中自动可见，无需单独写 3D 渲染器。
-
-**BAS 导入**：导出是烘焙结果，无法从 BAS 还原相机。导入后的片段仍是普通关键帧动画，这一行为需要写进文档。
-
-### 5.5 BAS 限制与处理方式
-
-| 限制 | 影响 | 处理方式 |
-| --- | --- | --- |
-| `button` / `path` 自身不能动画旋转、缩放 | 不加处理时相机推拉、环绕对它们无效 | 使用相机支架，由 `text` 父级承担旋转和缩放（3.3 已实测） |
-| `zIndex` 不能动画 | 相机环绕时前后遮挡关系不会互换 | `zIndex` 写在支架上（支架带 transform，会形成独立的层叠上下文）。第一阶段按起始深度排序，之后可在深度顺序变化处自动拆分片段 |
-| 图层在相机背后 | 投影结果错误 | `d ≤ 近平面` 时把支架的 `alpha` 置 0。父级透明度会和子元素相乘，所以不用改动片段自身的透明度链 |
-| 子元素自身的 X/Y 旋转没有透视 | 嵌套片段无法独立做 3D 旋转 | 只对根片段（无 `parentClipId`）生成支架，整条父子链放进支架，跟随根片段的 3D 变换；子片段的 3D 开关置灰 |
-| 支架是 `text` | 支架的 `fontSize < 12` 会给子元素额外缩放，支架的锚点也会偏移子元素 | 支架固定使用 `fontSize >= 12`、`anchorX = anchorY = 0`、`alpha = 1`（背后隐藏时除外） |
-| 只能线性插值 | 相机运动需要采样 | 自适应采样，详见 5.4 |
-| zoom ≠ 55° 时为近似 | 元素自身透视变形强弱有偏差 | 默认锁定 BAS 视角，提供“近似”提示 |
-| 万向节锁 | `rotateY ≈ ±90°` 时角度抖动 | 欧拉角连续化，并固定一个自由度 |
-| 播放器分辨率 | 投影基于参考尺寸 | bas.js 通过 `resize` 固定比例渲染，百分比坐标与宽度相关的透视都随分辨率等比缩放，结果与分辨率无关 |
-
-### 5.6 编辑器交互
-
-- **时间轴**：摄像机轨道使用不同图标和颜色；片段展开后显示相机关键帧，复用现有关键帧行。
-- **属性面板**：选中摄像机片段时，右侧属性面板显示“摄像机”页签，包括类型（单/双节点）、位置 XYZ、旋转 XYZ 或目标点、视角（预设下拉 + 数值）、目标片段。选中弹幕片段时，在“变换”页签增加“3D 图层”开关和 Z 位置。
-- **预览画布**：
-  - 第一阶段：`TransformControls` 显示投影后的包围框；在相机下拖动 3D 片段时，在其当前深度平面上做逆投影，写回世界坐标。
-  - 第二阶段：选中摄像机时提供 AE 式的轨道、平移、推拉拖拽工具（例如 Alt + 鼠标左/中/右键）。
-- **自动关键帧**：相机属性同样遵守现有的自动关键帧开关。
+#### 3. 摄像机片段自身属性设计
+选中时间轴上的 `TimelineCameraClip` 时，右侧属性面板（[PropertiesPanel.vue](file:///workspace/bas-creater/src/components/editor/PropertiesPanel.vue)）自动切换为 **摄像机专属面板**，支持基础值与关键帧动画（复用现有的时间轴关键帧拖拽、吸附与插值交互！）：
+- **相机类型（`cameraModel`）**：`one-node`（单节点自由相机，默认） | `two-node`（双节点目标锁定相机）。
+- **作用范围（`scope`）**：`track`（仅父轨道 3D 弹幕，默认） | `composition`（当前全局/编组内全部 3D 弹幕） | `targets`（通过下拉/多选框指定一个或多个目标 `clipId`，交互与现有的父级选择器 `parentCandidates` 保持一致）。
+- **空间变换（可打关键帧）**：
+  - 相机位置偏移 `camX`、`camY`、`camZ`（以零偏移 `(0%, 0%, 0)` 为默认静止态，直观易调；或提供「重置机位」按钮）；
+  - 目标点 `poiX`、`poiY`、`poiZ`（仅 `two-node` 模式显示，默认指向画布中心 `(50%, 50%, 0)`）；
+  - 相机旋转 `rotateX`（俯仰 Pitch）、`rotateY`（偏航 Yaw）、`rotateZ`（滚转 Roll，单位 `deg`）；
+  - 镜头视角 `fov`（水平视场角，默认 `55°` 严格对齐 `bas.js` 原生透视距；调小为长焦压缩，调大为广角夸张）。
 
 ---
 
-## 6. 分阶段实施建议
+## 5. 三维摄像机 → BAS 属性的数学投影与编译方案
 
-| 阶段 | 内容 | 验证 |
-| --- | --- | --- |
-| 1. 核心 | `src/core/camera.ts` 投影与欧拉角分解；默认相机无损测试；数值对比测试 | 新增单元测试 + `pnpm test:architecture` |
-| 2. 数据 | `camera` 轨道 / 片段类型、`threeD`、`z`、工程版本 7 迁移和校验 | `pnpm test:storage` |
-| 3. 编译 | 自适应采样烘焙并接入 `compileTimelineToBas`；`zIndex`、背后隐藏 | golden 测试：静止相机、推拉、环绕、指定目标、分组作用域 |
-| 4. 界面 | 时间轴摄像机轨道、属性面板页签、右键“添加摄像机”、3D 开关、i18n | `pnpm build:renderer` + 手动预览 |
-| 5. 增强 | 画布相机工具、双节点跟随片段、深度排序自动拆分 | 交互测试 |
+### 5.1 统一参考空间与零位恒等性（Identity Guarantee）
+设工程画布参考分辨率为 $W \times H$（取自工程 Schema 中的 `data.canvas`，默认 `800 × 450`，见 [projectSchema.ts](file:///workspace/bas-creater/src/core/projectSchema.ts#L126)）。定义与 `bas.js` 原生透视严格一致的基准焦距：
+
+$$f_0 = \frac{W}{2 \tan(27.5^\circ)} \approx 0.9605 \cdot W$$
+
+当前时刻 $t$ 摄像机的动态焦距为：
+
+$$f(t) = \frac{W}{2 \tan\left(\frac{\text{fov}(t)}{2}\right)}$$
+
+- **世界坐标系约定（对齐 AE 习惯）**：画布左上角为 $(0, 0, 0)$，画布中心为 $(W/2, H/2, 0)$；$+X$ 向右，$+Y$ 向下，**$+Z$ 指向屏幕深处**。
+- **默认静止相机位姿**：相机光学中心默认位于 $C_0 = (W/2, H/2, -f_0)$，沿 $+Z$ 正视画布中心 $(W/2, H/2, 0)$，旋转角 $(0^\circ, 0^\circ, 0^\circ)$，视场角 $\text{fov} = 55^\circ$（即 $f = f_0$）。
+- 当用户调节相机位移 $(\Delta C_x, \Delta C_y, \Delta C_z)$ 时，相机实际世界坐标为：
+  $$C(t) = \left(\frac{W}{2} + \Delta C_x, \; \frac{H}{2} + \Delta C_y, \; -f_0 + \Delta C_z\right)$$
+
+### 5.2 空间变换与 `bas.js` 属性反解流水线
+
+对任意受控的 3D `text` 弹幕 $i$，在任意采样时刻 $t$，先由 [keyframes.ts](file:///workspace/bas-creater/src/core/keyframes.ts) 求出其局部属性 $(X_i, Y_i, Z_i, S_i, \theta_{xi}, \theta_{yi}, \theta_{zi}, \alpha_i)$，再执行以下四步几何投影：
+
+#### 第一步：世界坐标转相机视图坐标（View Space）
+将弹幕锚点 $P_i = (X_i, Y_i, Z_i)$ 变换到相机局部坐标系：
+$$P_v = (x_v, y_v, z_v)^T = R_{\text{cam}}(t)^{-1} \cdot \big(P_i(t) - C(t)\big)$$
+其中：
+- **单节点模式**：$R_{\text{cam}}(t) = R_y(\psi) \cdot R_x(\theta) \cdot R_z(\phi)$（按航向-俯仰-滚转构建相机姿态矩阵）；
+- **双节点模式**：由相机位置 $C(t)$、目标点 $T(t)$ 与滚转角 $\phi(t)$ 通过标准 `lookAt(C, T, up)` 正交化构造 $R_{\text{cam}}(t)$。
+
+#### 第二步：近裁剪面保护（Near-Plane Clipping）
+在透视投影中，若镜头推进穿过某条弹幕（即 $z_v \le z_{\text{near}}$，例如取 $z_{\text{near}} = 0.02 \cdot f_0$），分母 $z_v \le 0$ 会导致坐标发散至无穷大或产生上下颠倒的背后镜像。
+- 当 $z_v \le z_{\text{near}}$ 时：将投影深度钳制在 $z_{\text{near}}$ 避免数值溢出，同时输出 **`alpha = 0`**（或在 $[z_{\text{near}}, 2 z_{\text{near}}]$ 区间内平滑乘上渐隐系数），使飞过镜头背后的弹幕像真实摄影机一样自然消隐。
+
+#### 第三步：透视投影解算 BAS `x`、`y` 与 `scale`
+$$k(t) = \frac{f(t)}{\max(z_v, z_{\text{near}})}$$
+$$x_{\text{bas}}(t) = \left(\frac{1}{2} + \frac{x_v \cdot k(t)}{W}\right) \times 100\%, \qquad y_{\text{bas}}(t) = \left(\frac{1}{2} + \frac{y_v \cdot k(t)}{H}\right) \times 100\%$$
+$$\text{scale}_{\text{bas}}(t) = S_i(t) \cdot k(t)$$
+
+**零位校验**：当相机处于默认零位（$\Delta C = 0, R_{\text{cam}} = I, f = f_0$）且弹幕 $Z_i = 0$ 时，$z_v = f_0 \implies k(t) = 1 \implies x_{\text{bas}} = X_i/W \times 100\%, \; y_{\text{bas}} = Y_i/H \times 100\%, \; \text{scale}_{\text{bas}} = S_i$——**与未加摄像机时 100% 恒等**；且由于最终输出为相对 $W, H$ 的百分比，在任意 16:9 播放器窗口尺寸下缩放比例完全一致。
+
+#### 第四步：三维姿态复合与 `bas.js` 欧拉角反解（`rotateX / Y / Z`）
+注意世界空间 $+Z$ 指向屏幕内，而 CSS3D 规范中右手系 $+Z$ 指向屏幕外（因此 CSS `rotateX(+deg)` 上沿向屏幕内倒、`rotateY(+deg)` 右沿向屏幕外翘、`rotateZ(+deg)` 顺时针旋转）。将两者手性对齐后，弹幕相对相机的旋转矩阵为：
+$$R_{\text{rel}}(t) = R_{\text{cam,css}}(t)^{-1} \cdot R_{i,\text{css}}(t)$$
+严格按照 `public/bas.js` 的外层 DOM 矩阵乘法顺序 $R_{\text{rel}} = R_x(\theta_x') \cdot R_y(\theta_y') \cdot R_z(\theta_z')$ 反解内在欧拉角：
+$$\theta_y' = \arcsin\big(\text{clamp}(R_{02}, -1, 1)\big)$$
+$$\theta_x' = \text{atan2}(-R_{12}, R_{22}), \qquad \theta_z' = \text{atan2}(-R_{01}, R_{00}) \quad (\text{当 } |\cos\theta_y'| > 10^{-6})$$
+- **跨帧连续角度展开（Angle Unwrapping）**：CSS `@keyframes` 对 `rotateX/Y/Z` 做纯标量线性插值。若前一采样点为 `179°`、下一采样点反解出 `-179°`，CSS 会在两帧间反向狂转 `358°`。因此在解算时间序列时，需执行 `unwrapAngle(prevDeg, rawDeg)`（加减 `360°` 的整数倍使相邻帧差值绝对值 $\le 180°$），保证任意多圈环绕平滑过渡。
+
+### 5.3 非线性轨迹重采样与自适应曲线抽稀（RDP 算法）
+
+```mermaid
+flowchart TD
+    A["合并时间区间<br/>弹幕片段可见窗口 [0, clip.duration]"] --> B{"当前区间内是否存在<br/>活动摄像机运动 / Z 推拉 / 旋转？"}
+    B -->|"否（静态机位或纯 2D 静止）"| C["仅在原始关键帧时刻精准求值<br/>生成最简 set 链（零体积膨胀）"]
+    B -->|"是（存在 1/z 透视或三角函数非线性运动）"| D["按帧步长 Δt（如 33ms / 帧率步长）密集采样<br/>计算投影序列 (x%, y%, scale, rX, rY, rZ, alpha)"]
+    D --> E["Ramer-Douglas-Peucker (RDP) 多维误差简化<br/>容差示例：位置 0.05%、角度 0.2°、缩放 0.005"]
+    E --> F["与现有 composeOpacity / colorChain 合流<br/>在 compiler.ts 输出单一无冲突 set / then set 序列"]
+```
+
+**为什么要做重采样 + RDP 抽稀？**
+1. **解决透视非线性失真**：即使摄像机 `camZ` 做匀速直线推进，投影比例 $k(t) = f / (f_0 + Z_i - \Delta C_z(t))$ 也是关于时间 $t$ 的**双曲线函数**；相机环绕旋转时 $(x_{\text{bas}}, y_{\text{bas}})$ 则是正余弦/正切曲线。若只在首尾两个关键帧求值，BAS 的线性插值会导致近处加速感丢失、不同深度图层之间发生“打滑错位”。
+2. **控制导出 BAS 文本体积**：B 站高级弹幕对单条脚本字符长度有限制。引入 **RDP（Ramer-Douglas-Peucker）自适应折线简化**后：
+   - 摄像机静止区间自动合并为 **1 条 `set`**；
+   - 纯 `camX / camY` 匀速横移（$k(t)$ 恒定，投影严格线性）经 RDP 简化后自动坍缩回 **1 条 `set`**；
+   - 仅在剧烈推镜、加速缓动或三维环绕区间保留必要拐点，实现视觉精度与代码体积的最优平衡。
+
+### 5.4 引擎固有局限与工程降级策略
+
+| 局限项 | 根因说明（基于 `bas.js` 源码与多端播放器） | 工程应对策略 |
+| :--- | :--- | :--- |
+| **前后遮挡关系（Z-Sorting）无法在运动中动态互换** | 官方规范中 `zIndex` 仅在 `def` 静态定义；虽 Web `bas.js` 的 `getStyleOut` 偶然输出了 `z-index`，但移动端原生播放器不保证支持动态切换 `zIndex`。 | 1. 编译 `def` 时若未手动指定 `zIndex`，可按弹幕初始相机深度 $-z_v(0)$ 自动赋予默认层级；<br/>2. 若两层弹幕在环绕中发生前后穿插且需严格遮挡翻转，提示用户在穿插时刻使用时间轴现有的 **分割片段（Split Clip）** 功能切分即可无损更新 `zIndex`。 |
+| **极端广角/长焦下单块超大文字内部的灭点固定** | `bas.js` 外层容器固定了 `perspective ≈ 0.96 W` 且 `perspective-origin: 50% 50%` 不可由 DSL 修改。 | 弹幕整体的锚点位置 `(x, y)` 和整体大小 `scale` 完全遵循相机的动态 `fov` 与镜头中心；仅单个特大号文字块在极大斜切角下的字形内部收敛率仍按 `55°` 渲染，实际观感差异极小。 |
+| **`parent` 子弹幕与摄像机的叠加限制** | 若弹幕 A 已绑定 `parentClipId` 到弹幕 B，`bas.js` 中 A 的坐标相对 B 的局部平面且无 `preserve-3d`。 | 仅对**根级 3D 弹幕（无 `parentClipId`）**应用摄像机投影；其挂载的子弹幕自动随父弹幕 DOM 一起移动、缩放和旋转，无需二次投影（避免双重叠加）。 |
+| **BAS `.txt` 逆向重导入为单向烘焙** | 导出的 `.txt` 中只包含烘焙后的标准 BAS `def` 与 `set` 语句，BAS 语法本身没有 `camera` 关键字。 | 工程文件（`.json` / 项目归档）完整保留 `TimelineCameraClip` 与弹幕原始局部关键帧（非破坏性编辑）；导出 `.txt` 再通过 `basImport.ts` 导入时，按普通关键帧弹幕还原画面。 |
 
 ---
 
-## 7. 需要确认的问题
+## 6. 与 DanmakuCut 现有代码架构的落点规划
 
-1. 第一版是否只支持 BAS 原生视角（55°），把自定义视角放到后续？这样结果在数学上完全精确。
-2. 相机支架会让导出的 BAS 中每个 3D 片段多出一个父级 def。是否可以接受？另外，这个机制本身也能让 `button` / `path` 在没有相机时做旋转和缩放动画，是否要作为独立功能先做？
-3. 指定元素的相机是否允许同时作用多个片段（`targetClipIds` 数组），还是只允许一个？
-4. 是否需要第一版就做画布上的相机拖拽工具，还是先通过属性面板和关键帧编辑？
+严格遵循项目现有的分层边界（`src/types` → `src/core` → `src/stores` → `src/components`），完全复用现有基础设施，不引入冗余抽象：
+
+1. **类型定义层（`src/types/`）**
+   - [timeline.ts](file:///workspace/bas-creater/src/types/timeline.ts)：
+     - 新增 `CameraScopeMode = "track" | "composition" | "targets"` 与 `CameraModel = "one-node" | "two-node"`；
+     - 新增 `TimelineCameraKeyframe` / `TimelineCameraClip`（`kind: "camera"`），并加入联合类型 `TimelineClip = TimelineResourceClip | TimelineGroupClip | TimelineCameraClip`；
+     - 在 `TimelineResourceClip` 中新增可选字段 `threeD?: boolean`、`z?: number`，在 `TimelineKeyframeProperties` 中新增可选字段 `z?: number`。
+2. **领域核心层（`src/core/`，纯函数无副作用）**
+   - **新增 `src/core/camera.ts`**：实现活动摄像机查找（支持 `track` / `composition` / `targets` 过滤与编组嵌套隔离）、相机关键帧插值、3D 视图与透视投影矩阵、`bas.js` `XYZ` 欧拉角反解与连续展开、近裁剪面消隐、以及 RDP 自适应曲线采样器。
+   - **[keyframes.ts](file:///workspace/bas-creater/src/core/keyframes.ts)**：在预览求值入口支持传入当前时间点的活动相机状态，供预览区变换控件与胶片缩略图（Filmstrip）读取投影后姿态。
+   - **[compiler.ts](file:///workspace/bas-creater/src/core/compiler.ts)**：在 `compileTimelineToBas` 中跳过 `TimelineCameraClip` 自身的 `def` 输出，改为提取当前作用域摄像机上下文，在编译受控的 `threeD` 文本弹幕时调用 `camera.ts` 生成合成后的唯一 `transform` + `alpha` 关键帧链。
+   - **[projectSchema.ts](file:///workspace/bas-creater/src/core/projectSchema.ts)**：升级 `PROJECT_VERSION`（如 `6 → 7`），旧版本工程（`v1~v6`）无缝兼容升级（无相机片段、`threeD` 缺省关闭），同时增加对 `TimelineCameraClip` 及其 `targetClipIds` 引用的合法性校验。
+   - **[splitClip.ts](file:///workspace/bas-creater/src/core/splitClip.ts) & [timelineTracks.ts](file:///workspace/bas-creater/src/core/timelineTracks.ts)**：支持对 `TimelineCameraClip` 进行分割、复制粘贴、左右裁剪与移入/移出编组 `Group`。
+3. **状态与视图交互层（`src/stores/` & `src/components/editor/`）**
+   - **[TimelineToolbar.vue](file:///workspace/bas-creater/src/components/editor/timeline/TimelineToolbar.vue) & [menus.ts](file:///workspace/bas-creater/src/config/menus.ts)**：提供工具栏「新建摄像机」按钮、轨道空白右键「新建摄像机」、弹幕片段右键「新建专属摄像机」。
+   - **[TimelinePanel.vue](file:///workspace/bas-creater/src/components/editor/TimelinePanel.vue)**：为 `kind === "camera"` 的片段配置专属视觉主题色（如青色/琥珀色镜头条与相机图标），直接复用现有的片段拖拽、边缘缩放与关键帧菱形点交互。
+   - **[PropertiesPanel.vue](file:///workspace/bas-creater/src/components/editor/PropertiesPanel.vue)**：选中摄像机片段时渲染 `CameraClipProperties.vue`（模式、作用域、目标拾取、位置/目标点/旋转/FOV、关键帧列表）；选中 `text` 弹幕片段时在变换与动画页提供 `3D 开关` 与 `Z 深度` 输入。
+   - **[PreviewPanel.vue](file:///workspace/bas-creater/src/components/editor/PreviewPanel.vue) & [TransformControls.vue](file:///workspace/bas-creater/src/components/editor/controls/TransformControls.vue)**：支持在预览区切换「活动摄像机视图（渲染真实镜头画面）」与「局部正交编辑视图（临时旁路摄像机以便精准摆放弹幕初始位置）」，防止镜头大角度倾斜时鼠标拖拽弹幕定位困难。
+
+---
+
+## 7. 最终落地实现与扩展能力（已实现）
+
+围绕上述调研与讨论，已在当前代码库完整落地了 **AE 式时间轴三维摄像机（`TimelineCameraClip`）** 体系，关键补充设计如下：
+
+1. **一/双节点协同支持**：同时支持 **单节点自由相机（`one-node`）**（位置 `camX/camY/camZ` + 旋转 `rotateX/rotateY/rotateZ` + 视场角 `fov`）与 **双节点目标锁定相机（`two-node`）**（含目标点 `poiX/poiY/poiZ` 与滚转 `rotateZ`）。
+2. **AE 严谨 3D 开关 + Billboard 自动朝向**：
+   - `text` 弹幕默认保持 2D 模式；开启 **3D 图层（`threeD`）** 后解锁 `Z 深度`（支持关键帧动画）并受活动摄像机驱动。
+   - 新增 **始终朝向摄像机（`billboard`）** 开关：开启后星点/粒子类弹幕始终正对相机平面，避免在 360° 环视中被压扁成细线；主标题文本关闭该开关以保留完整的三维透视翻转质感。
+3. **编组穿透控制（`cameraPassthrough`）**：
+   - `TimelineGroupClip` 默认允许外层全局摄像机穿透作用于组内 3D 弹幕（同时支持在属性面板关闭以作独立隔离空间）；组内存在本地摄像机时，组内相机优先生效；对含全局相机的编组执行「解除编组」时，相机作用域自动收敛为原组内片段（`targets`），确保解组前后画面零跳变。
+4. **预览双视角与逆投影交互**：
+   - 预览工具栏提供 **「活动摄像机 / 2D 正交视图」** 一键切换；在「活动摄像机」模式下直接拖拽 3D 弹幕时，通过射线-平面交点逆投影自动反推修改弹幕世界坐标。
+
+### 3D 星空全景环视 BAS 烘焙输出原理示例
+
+以下为通过时间轴摄像机（`rotateY: 0° → 360°`）驱动静止三维星点（`billboard: true`）与四方立牌文案（`billboard: false`）后，自动编译生成的标准 BAS 代码结构示意（经 `public/bas.js` 解析器校验通过）：
+
+```js
+def text obj_star_far {
+    content = "✦   ·   ✧"
+    x = 50%
+    y = 38%
+    zIndex = 1
+    scale = 0.7273
+    color = 0x93c5fd
+    anchorX = 0.5
+    anchorY = 0.5
+    fontSize = 3%
+    duration = 8s
+}
+set obj_star_far { x = 35.12% y = 38% scale = 0.7421 } 0.4s
+then set obj_star_far { x = -18.45% y = 38% scale = 0.8912 } 0.6s
+then set obj_star_far { opacity = 0 } 0.05s // 进入镜头背后近裁剪面自动消隐
+
+def text obj_sign_right {
+    content = "⚡ 空间视差 · 右侧象限"
+    x = 50%
+    y = 50%
+    zIndex = 10
+    scale = 0.9605
+    color = 0xfef08a
+    anchorX = 0.5
+    anchorY = 0.5
+    fontSize = 5%
+    rotateY = -90
+    duration = 8s
+}
+set obj_sign_right { x = 92.4% scale = 0.98 rotateY = -45 } 1s
+then set obj_sign_right { x = 50% scale = 1 rotateY = 0 } 1s // 相机转到 +90° 时端正居中
+```

@@ -1,4 +1,6 @@
 
+import { AppError } from "@/core/errors";
+
 type ReadPermissionHandle = FileSystemFileHandle & {
   queryPermission(descriptor: { mode: "read" }): Promise<PermissionState>;
   requestPermission(descriptor: { mode: "read" }): Promise<PermissionState>;
@@ -11,7 +13,7 @@ type FilePicker = Window & {
 
 /** 选择文件须由用户操作直接触发；浏览器不会暴露真实的本机绝对路径。 */
 export async function pickBrowserAudio(): Promise<FileSystemFileHandle | null> {
-  if (!("showOpenFilePicker" in window)) throw new Error("FILE_PICKER_UNSUPPORTED");
+  if (!("showOpenFilePicker" in window)) throw new AppError("FILE_PICKER_UNSUPPORTED");
   const [handle] = await (window as FilePicker).showOpenFilePicker({
     multiple: false,
     types: [{ description: "Audio", accept: { "audio/*": [".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac"] } }]
@@ -30,7 +32,9 @@ export async function ensureBrowserMediaPermission(handle: FileSystemFileHandle,
 
 
 export async function readBrowserMedia(handle: FileSystemFileHandle): Promise<File> {
-  if (!(await ensureBrowserMediaPermission(handle))) throw new Error("MEDIA_PERMISSION_REQUIRED");
+  if (!(await ensureBrowserMediaPermission(handle))) {
+    throw new AppError("MEDIA_PERMISSION_REQUIRED", { details: { assetName: handle.name } });
+  }
   return handle.getFile();
 }
 
