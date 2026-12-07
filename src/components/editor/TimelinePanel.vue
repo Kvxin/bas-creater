@@ -30,7 +30,7 @@ import { useTimelineInteractions } from "@/composables/useTimelineInteractions";
 import { getCameraBaseKeyframeTimeMs, normalizeCameraKeyframes } from "@/core/camera";
 import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, normalizeKeyframes } from "@/core/keyframes";
 import { getVisibleTrackLanes } from "@/core/timelineTracks";
-import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog } from "@/effects/registry";
+import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
 import type { TimelineClip, TimelineSnapKind, TimelineTrack, TimelineTrackType } from "@/types/timeline";
@@ -468,6 +468,19 @@ watch(
       clipId: editing.clip.id,
       effectId: editing.effect.id
     });
+  },
+  { immediate: true }
+);
+
+const hasAnyTrackEffects = computed(() =>
+  timelineStore.trackLanes.some(track => getTrackEffectCount(track) > 0)
+);
+
+// 打开已包含特效的工程时时间轴可能早于特效库/属性栏挂载，需主动加载插件目录以显示本地化名称。
+watch(
+  hasAnyTrackEffects,
+  hasEffects => {
+    if (hasEffects) void loadEffects();
   },
   { immediate: true }
 );
