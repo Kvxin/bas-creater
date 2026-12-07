@@ -71,6 +71,7 @@ export const createTimelineGroups = (ctx: TimelineStoreContext) => {
     return {
       id,
       ...base,
+      expanded: true,
       clips: [],
       subTracks: [
         {

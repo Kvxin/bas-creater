@@ -67,6 +67,14 @@ export const findTrackLocation = (
 export const canTrackHoldClip = (track: TimelineTrack, clip: TimelineClip) =>
   track.kind === "camera" ? clip.kind === "camera" : clip.kind !== "camera";
 
+/** 主轨道折叠时，子轨道与关键帧一并折叠；仅在主轨道展开且未单独收起子轨道时显示子轨道。 */
+export const areSubTracksExpanded = (track: TimelineTrack) =>
+  Boolean(track.subTracks?.length && track.expanded && !track.subTracksCollapsed);
+
+/** 返回当前可见的轨道行（普通轨道及其已展开的子轨道），保证左右时间轴行顺序一致。 */
+export const getVisibleTrackLanes = (tracks: TimelineTrack[]): TimelineTrack[] =>
+  tracks.flatMap((track) => [track, ...(areSubTracksExpanded(track) ? (track.subTracks ?? []) : [])]);
+
 export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineClip>) => {
   if (clip.kind === "group") {
     if (updates.name !== undefined) clip.name = updates.name;

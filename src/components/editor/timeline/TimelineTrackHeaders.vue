@@ -17,6 +17,7 @@ import {
   ListTree
 } from "lucide-vue-next";
 import type { TimelineSubTrack, TimelineTrack, TimelineTrackType } from "@/types/timeline";
+import { areSubTracksExpanded } from "@/core/timelineTracks";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import TimelineTrackResizeHandle from "./TimelineTrackResizeHandle.vue";
 
@@ -114,9 +115,9 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
     <Collapsible
       v-for="track in props.tracks"
       :key="track.id"
-      :open="!track.subTracksCollapsed"
+      :open="areSubTracksExpanded(track)"
       class="contents"
-      @update:open="(open: boolean) => open === Boolean(track.subTracksCollapsed) && emit('toggle-sub-tracks', track.id)"
+      @update:open="(open: boolean) => open !== areSubTracksExpanded(track) && emit('toggle-sub-tracks', track.id)"
     >
         <div
           class="relative grid grid-cols-[1rem_minmax(0,1fr)_1.25rem_1.25rem_1.25rem_1.25rem_1.25rem] items-center gap-0.5 px-2 text-xs group border-b border-divider hover:bg-accent/50 transition-colors shrink-0"

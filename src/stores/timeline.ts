@@ -414,7 +414,11 @@ export const useTimelineStore = defineStore("timeline", () => {
         !sub.locked &&
         sub.clips.every((clip) => clip.startTime >= endTime || clip.startTime + clip.duration <= startTime)
     );
-    if (free) return free;
+    if (free) {
+      parent.expanded = true;
+      parent.subTracksCollapsed = false;
+      return free;
+    }
     if (!parent.type) applyTrackType(parent, "danmu");
     const count = (parent.subTracks?.length ?? 0) + 1;
     const subTrack: TimelineSubTrack = {
@@ -428,6 +432,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       expanded: false
     };
     parent.subTracks = [...(parent.subTracks ?? []), subTrack];
+    parent.expanded = true;
     parent.subTracksCollapsed = false;
     return parent.subTracks[parent.subTracks.length - 1]!;
   };
@@ -536,7 +541,13 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const toggleSubTracksCollapsed = (trackId: string) => {
     const track = tracks.value.find((item) => item.id === trackId);
-    if (track?.subTracks?.length) track.subTracksCollapsed = !track.subTracksCollapsed;
+    if (!track?.subTracks?.length) return;
+    if (!track.expanded) {
+      track.expanded = true;
+      track.subTracksCollapsed = false;
+      return;
+    }
+    track.subTracksCollapsed = !track.subTracksCollapsed;
   };
 
   const canAddCameraToTrack = (trackId: string | null | undefined): boolean => {

@@ -22,7 +22,7 @@ import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { convertParsedBas } from "../src/core/basImport";
 import { evaluateClipZAtTime, getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
-import { cloneClip, findClipLocation } from "../src/core/timelineTracks";
+import { areSubTracksExpanded, cloneClip, findClipLocation, getVisibleTrackLanes } from "../src/core/timelineTracks";
 import { useAssetsStore } from "../src/stores/assets";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
@@ -783,9 +783,37 @@ test("camera sub-tracks: track menu creates a parent-scoped camera, moves/pastes
   const pasted = timeline.pasteClipFromClipboard("a", 2000)!;
   assert.equal(pasted.kind, "camera");
   assert.equal(findClipLocation(timeline.tracks, pasted.id)?.parentTrack?.id, "a");
+  const pastedSubTrack = timeline.tracks[0]!.subTracks![0]!;
+  assert.equal(timeline.tracks[0]!.expanded, true);
+  assert.equal(areSubTracksExpanded(timeline.tracks[0]!), true);
+  assert.deepEqual(
+    getVisibleTrackLanes(timeline.tracks).map((track) => track.id),
+    ["a", pastedSubTrack.id, "b", timeline.tracks[1]!.subTracks![0]!.id]
+  );
 
+  // 折叠主轨道时，关键帧与子轨道一并折叠；再展开主轨道时一并恢复
+  timeline.toggleTrackExpand("a");
+  assert.equal(timeline.tracks[0]!.expanded, false);
+  assert.equal(areSubTracksExpanded(timeline.tracks[0]!), false);
+  assert.deepEqual(
+    getVisibleTrackLanes(timeline.tracks).map((track) => track.id),
+    ["a", "b", timeline.tracks[1]!.subTracks![0]!.id]
+  );
+
+  // 主轨道折叠时点击子轨道开关，同时展开主轨道和子轨道
+  timeline.toggleSubTracksCollapsed("a");
+  assert.equal(timeline.tracks[0]!.expanded, true);
+  assert.equal(timeline.tracks[0]!.subTracksCollapsed, false);
+  assert.equal(areSubTracksExpanded(timeline.tracks[0]!), true);
+
+  // 主轨道展开时仍可单独折叠子轨道
   timeline.toggleSubTracksCollapsed("a");
   assert.equal(timeline.tracks[0]!.subTracksCollapsed, true);
+  assert.equal(areSubTracksExpanded(timeline.tracks[0]!), false);
+  assert.deepEqual(
+    getVisibleTrackLanes(timeline.tracks).map((track) => track.id),
+    ["a", "b", timeline.tracks[1]!.subTracks![0]!.id]
+  );
 
   timeline.removeTrack(timeline.tracks[0]!.subTracks![0]!.id);
   assert.equal(timeline.tracks[0]!.subTracks, undefined);

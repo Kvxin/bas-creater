@@ -29,6 +29,7 @@ import { useTimelinePlayhead } from "@/composables/useTimelinePlayhead";
 import { useTimelineInteractions } from "@/composables/useTimelineInteractions";
 import { getCameraBaseKeyframeTimeMs, normalizeCameraKeyframes } from "@/core/camera";
 import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, normalizeKeyframes } from "@/core/keyframes";
+import { getVisibleTrackLanes } from "@/core/timelineTracks";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
@@ -60,9 +61,7 @@ const laneParents = computed(
   () => new Map(timelineStore.tracks.flatMap(track => (track.subTracks ?? []).map(sub => [sub.id, track] as const)))
 );
 /** 右侧行与左侧轨道头保持相同顺序：普通轨道后紧跟其未折叠的子轨道。 */
-const visibleLanes = computed(() =>
-  timelineStore.tracks.flatMap(track => [track, ...(track.subTracksCollapsed ? [] : (track.subTracks ?? []))])
-);
+const visibleLanes = computed(() => getVisibleTrackLanes(timelineStore.tracks));
 const isLaneVisible = (track: TimelineTrack) => track.visible && laneParents.value.get(track.id)?.visible !== false;
 
 const resizeTrack = (trackId: string, height: number) => {

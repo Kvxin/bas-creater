@@ -161,11 +161,11 @@ export interface TimelineTrack {
   visible: boolean;
   muted?: boolean;
   locked: boolean;
-  expanded?: boolean; // 是否展开显示动画详情
+  expanded?: boolean; // 是否展开显示动画详情与子轨道
   /** 仅子轨道设置，普通轨道为空。 */
   kind?: TimelineSubTrackKind;
   subTracks?: TimelineSubTrack[];
-  /** 子轨道是否折叠，默认展开。 */
+  /** 主轨道展开时，子轨道是否单独折叠；默认展开。 */
   subTracksCollapsed?: boolean;
 }
 
