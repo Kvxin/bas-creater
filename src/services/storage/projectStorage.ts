@@ -15,6 +15,7 @@ export type RecentProject = { id: string; name: string; createdAt: number; updat
 const RECENT_PROJECTS_KEY = "danmakucut-recent-projects";
 const browserSessions = new Map<string, BrowserProjectFile>();
 const desktopSessions = new Map<string, DesktopProjectSession>();
+const memorySessions = new Map<string, BasProjectData>();
 const browserRecoveryDirectories = new Map<string, FileSystemDirectoryHandle>();
 const browserDirectories = new Map<string, FileSystemDirectoryHandle>();
 
@@ -142,6 +143,7 @@ export function projectSessionDirectory(id: string): string | FileSystemDirector
 
 export function hasDesktopProjectSession(id: string): boolean { return desktopSessions.has(id); }
 export function hasBrowserProjectSession(id: string): boolean { return browserSessions.has(id); }
+export function hasMemorySandboxSession(id: string): boolean { return memorySessions.has(id); }
 
 export async function projectHasExternalChanges(id: string): Promise<boolean> {
   const browser = browserSessions.get(id);
@@ -198,6 +200,17 @@ export async function createDesktopFolderProject(name: string, trackName: string
   desktopSessions.set(project.id, session);
   await rememberProject(project, session.directory);
   return project;
+}
+
+/** 仅用于开发与自动化测试的纯内存沙盒工程，不写入磁盘、IndexedDB 或最近项目列表。 */
+export function createMemorySandboxProject(name: string, trackName: string): BasProjectData {
+  const project = newProject(name, trackName);
+  memorySessions.set(project.id, structuredClone(project));
+  return project;
+}
+
+export function discardMemorySandboxProject(id: string): void {
+  memorySessions.delete(id);
 }
 
 export async function openSelectedProjectDirectory(directory: string | FileSystemDirectoryHandle): Promise<BasProjectData> {
@@ -354,6 +367,7 @@ export async function getProjectLocationLabel(id: string): Promise<string | null
 }
 
 export async function deleteProject(id: string, deleteFile = false): Promise<void> {
+  if (memorySessions.delete(id)) return;
   if (deleteFile) {
     const desktop = (await recentProject(id))?.directory;
     const browser = browserSessions.get(id);
@@ -382,6 +396,8 @@ export async function saveProjectDraft(projectData: Omit<BasProjectData, "versio
   } else if (browser) {
     browserSessions.set(project.id, await saveBrowserProject(browser, project));
     await rememberProject(project);
+  } else if (memorySessions.has(project.id)) {
+    memorySessions.set(project.id, structuredClone(project));
   } else throw new AppError("PROJECT_NOT_OPEN", { details: { projectId: project.id } });
 }
 
@@ -417,7 +433,8 @@ export async function loadProjectDraft(id: string): Promise<{
 } | null> {
   const desktop = desktopSessions.get(id);
   const browser = browserSessions.get(id);
-  const project = desktop?.project ?? browser?.project;
+  const memory = memorySessions.get(id);
+  const project = desktop?.project ?? browser?.project ?? (memory ? structuredClone(memory) : undefined);
   if (!project) {
     if (await recentProject(id)) throw new AppError("PROJECT_NOT_OPEN", { details: { projectId: id } });
     return null;

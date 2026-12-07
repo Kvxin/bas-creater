@@ -30,7 +30,7 @@ import { useTimelineInteractions } from "@/composables/useTimelineInteractions";
 import { getCameraBaseKeyframeTimeMs, normalizeCameraKeyframes } from "@/core/camera";
 import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, normalizeKeyframes } from "@/core/keyframes";
 import { getVisibleTrackLanes } from "@/core/timelineTracks";
-import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog } from "@/effects/registry";
+import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
 import type { TimelineClip, TimelineSnapKind, TimelineTrack, TimelineTrackType } from "@/types/timeline";
@@ -369,6 +369,8 @@ const currentTimeDisplay = computed(() => formatActiveTime(timelineStore.current
 const effectHoverId = ref<string | null>(null);
 const effectDropError = ref("");
 const effectTrackMenu = ref<{ trackId: string; x: number; y: number } | null>(null);
+/** 每条轨道在预览区域单选显示的特效（trackId → { clipId, effectId }）。 */
+const activeTrackEffects = reactive(new Map<string, { clipId: string; effectId: string }>());
 const effectDragMode = ref<"move" | "left" | "right" | null>(null);
 const effectDragClipId = ref<string | null>(null);
 const effectDragId = ref<string | null>(null);
@@ -384,12 +386,18 @@ const getEffectTitle = (effect: EffectInstance) => {
 const getEffectSpan = (effect: EffectInstance): [number, number] =>
   effectDragId.value === effect.id ? effectDragSpan.value : effect.span;
 
+const EFFECT_SPAN_MIN_WIDTH_PX = 18;
+
 const getEffectSpanStyle = (clip: TimelineClip, effect: EffectInstance) => {
   const [start, end] = getEffectSpan(effect);
+  const safeDuration = Math.max(1, clip.duration);
+  const leftPercent = (start / safeDuration) * 100;
+  const widthPercent = ((end - start) / safeDuration) * 100;
   return {
-    left: `${(start / Math.max(1, clip.duration)) * 100}%`,
-    width: `${((end - start) / Math.max(1, clip.duration)) * 100}%`,
-    minWidth: "18px"
+    left: `max(0px, min(${leftPercent}%, calc(100% - ${EFFECT_SPAN_MIN_WIDTH_PX}px)))`,
+    width: `${widthPercent}%`,
+    minWidth: `${EFFECT_SPAN_MIN_WIDTH_PX}px`,
+    maxWidth: "100%"
   };
 };
 
@@ -403,10 +411,19 @@ const getEffectSpanLabel = (clip: TimelineClip, effect: EffectInstance) => {
 const isEditingEffect = (clip: TimelineClip, effect: EffectInstance) =>
   timelineStore.editingEffect?.clip.id === clip.id && timelineStore.editingEffect.effect.id === effect.id;
 
-const selectEffect = (clip: TimelineClip, effect: EffectInstance) => {
+const selectEffect = (clip: TimelineClip, effect: EffectInstance, trackId = clip.trackId) => {
+  activeTrackEffects.set(trackId, { clipId: clip.id, effectId: effect.id });
   timelineStore.setSelectedClip(clip.id);
-  timelineStore.setEditingEffect(clip.id, effect.id);
+  timelineStore.setEditingEffect(clip.id, isDynamicEffect(effect) ? effect.id : null);
   effectTrackMenu.value = null;
+};
+
+const handleEffectMouseDown = (e: MouseEvent, track: TimelineTrack, clip: TimelineClip, effect: EffectInstance) => {
+  if (!track.locked && isDynamicEffect(effect)) {
+    startDragEffect(e, clip, effect, "move");
+    return;
+  }
+  selectEffect(clip, effect, track.id);
 };
 
 /** 轨道内带有特效的资源片段，用于轨道头的 FX 列表。 */
@@ -415,6 +432,58 @@ const getTrackEffectClips = (track: TimelineTrack) =>
 
 const getTrackEffectCount = (track: TimelineTrack) =>
   getTrackEffectClips(track).reduce((count, clip) => count + (clip.effects?.length ?? 0), 0);
+
+/** 解析轨道当前单选显示的特效：优先保留用户通过 FX 选中的有效项，否则回退到轨道内首个特效。 */
+const getActiveTrackEffect = (track: TimelineTrack): { clipId: string; effectId: string } | null => {
+  const effectClips = getTrackEffectClips(track);
+  if (!effectClips.length) return null;
+  const saved = activeTrackEffects.get(track.id);
+  if (saved) {
+    const matchedClip = effectClips.find(clip => clip.id === saved.clipId);
+    if (matchedClip?.effects?.some(effect => effect.id === saved.effectId)) return saved;
+  }
+  const firstClip = effectClips[0]!;
+  const firstEffect = firstClip.effects?.[0];
+  return firstEffect ? { clipId: firstClip.id, effectId: firstEffect.id } : null;
+};
+
+const isActiveTrackEffect = (track: TimelineTrack, clip: TimelineClip, effect: EffectInstance) => {
+  const active = getActiveTrackEffect(track);
+  return active?.clipId === clip.id && active.effectId === effect.id;
+};
+
+const getVisibleClipEffects = (track: TimelineTrack, clip: TimelineClip): EffectInstance[] => {
+  if (clip.kind !== "resource" || !clip.effects?.length) return [];
+  const active = getActiveTrackEffect(track);
+  if (!active || active.clipId !== clip.id) return [];
+  const matched = clip.effects.find(effect => effect.id === active.effectId);
+  return matched ? [matched] : [];
+};
+
+watch(
+  () => timelineStore.editingEffect,
+  editing => {
+    if (!editing) return;
+    activeTrackEffects.set(editing.clip.trackId, {
+      clipId: editing.clip.id,
+      effectId: editing.effect.id
+    });
+  },
+  { immediate: true }
+);
+
+const hasAnyTrackEffects = computed(() =>
+  timelineStore.trackLanes.some(track => getTrackEffectCount(track) > 0)
+);
+
+// 打开已包含特效的工程时时间轴可能早于特效库/属性栏挂载，需主动加载插件目录以显示本地化名称。
+watch(
+  hasAnyTrackEffects,
+  hasEffects => {
+    if (hasEffects) void loadEffects();
+  },
+  { immediate: true }
+);
 
 const trackEffectMenuTrack = computed(
   () => timelineStore.trackLanes.find(track => track.id === effectTrackMenu.value?.trackId) ?? null
@@ -478,9 +547,13 @@ const onDragEffect = (e: MouseEvent) => {
 };
 
 const stopDragEffect = () => {
-  if (effectDragClipId.value && effectDragId.value) {
+  const hasChanged =
+    effectDragSpan.value[0] !== effectDragInitialSpan.value[0] ||
+    effectDragSpan.value[1] !== effectDragInitialSpan.value[1];
+  if (effectDragClipId.value && effectDragId.value && hasChanged) {
     try {
       timelineStore.updateEffectSpan(effectDragClipId.value, effectDragId.value, effectDragSpan.value);
+      effectDropError.value = "";
     } catch (error) {
       effectDropError.value = error instanceof Error ? error.message : String(error);
     }
@@ -887,11 +960,7 @@ function handleVolumeSelect(clipId: string) {
                 :key="clip.id"
                 class="absolute top-1 bottom-1 rounded-sm border text-xs text-white overflow-visible cursor-move select-none transition-[filter,outline-color] hover:brightness-110 group/audio"
                 :class="[
-                  isClipFilmstripMode(track, clip)
-                    ? 'flex flex-col'
-                    : clip.kind === 'resource' && clip.effects?.length
-                      ? 'flex items-start px-2 pt-0.5'
-                      : 'flex items-center px-2',
+                  isClipFilmstripMode(track, clip) ? 'flex flex-col' : 'flex items-center px-2',
                   {
                     'outline outline-1 outline-primary outline-offset-0 z-10': timelineStore.selectedClipIds.includes(
                       clip.id
@@ -1003,10 +1072,11 @@ function handleVolumeSelect(clipId: string) {
                   </span>
                 </div>
 
-                <!-- 展开态：BAS 弹幕连续抽帧胶片条 -->
+                <!-- 展开态：BAS 弹幕连续抽帧胶片条与特效区间叠层 -->
                 <div
                   v-if="isClipFilmstripMode(track, clip)"
                   class="relative flex-1 min-h-0 overflow-hidden rounded-b-[calc(var(--radius-sm)-1px)] bg-[#0b0b0f] pointer-events-none"
+                  data-clip-preview
                 >
                   <TimelineClipFilmstrip
                     :clip="clip"
@@ -1019,66 +1089,82 @@ function handleVolumeSelect(clipId: string) {
                     :canvas-width="filmstripCanvasSize.width"
                     :canvas-height="filmstripCanvasSize.height"
                   />
-                </div>
 
-                <div
-                  v-if="clip.kind === 'resource' && clip.effects?.length"
-                  class="pointer-events-none absolute z-30"
-                  :class="
-                    isClipFilmstripMode(track, clip)
-                      ? 'inset-x-1 bottom-1 h-6 rounded-sm bg-black/50 ring-1 ring-white/10 backdrop-blur-[2px]'
-                      : 'inset-x-0.5 bottom-0.5 h-[16px]'
-                  "
-                  data-effect-rail
-                >
                   <div
-                    v-for="effect in clip.effects"
-                    :key="`span-${effect.id}`"
-                    class="pointer-events-auto absolute flex items-center gap-1 rounded-[4px] border px-2 transition-all duration-150 select-none"
-                    :class="
-                      isEditingEffect(clip, effect)
-                        ? [
-                            'inset-y-[1px] z-20 border-primary bg-primary/90 text-primary-foreground shadow-sm ring-1 ring-primary/40',
-                            isDynamicEffect(effect) ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
-                          ]
-                        : 'inset-y-[2px] z-10 cursor-pointer border-white/25 bg-slate-900/80 text-white/85 hover:z-15 hover:border-primary/70 hover:bg-primary/25 hover:text-white'
-                    "
-                    :style="getEffectSpanStyle(clip, effect)"
-                    :data-effect-span="effect.id"
-                    :title="
-                      isEditingEffect(clip, effect)
-                        ? t('effects.editSpan', { name: getEffectTitle(effect) })
-                        : t('effects.spanLabel', { name: getEffectTitle(effect) })
-                    "
-                    @mousedown.stop.prevent="
-                      isEditingEffect(clip, effect)
-                        ? startDragEffect($event, clip, effect, 'move')
-                        : selectEffect(clip, effect)
-                    "
+                    v-if="getVisibleClipEffects(track, clip).length"
+                    class="pointer-events-none absolute inset-0 z-30"
+                    data-effect-rail
                   >
-                    <Sparkles class="pointer-events-none size-2.5 shrink-0 opacity-85" aria-hidden="true" />
-                    <span
-                      v-if="getEffectSpanLabel(clip, effect)"
-                      class="pointer-events-none min-w-0 truncate text-[11px] font-medium leading-none"
+                    <div
+                      v-for="effect in getVisibleClipEffects(track, clip)"
+                      :key="`span-${effect.id}`"
+                      class="group/fx-span pointer-events-auto absolute inset-y-0 flex items-center gap-1 overflow-hidden rounded-[2px] border px-2.5 transition-colors duration-150 select-none"
+                      :class="
+                        isEditingEffect(clip, effect)
+                          ? [
+                              'z-20 border-primary bg-primary/55 text-primary-foreground shadow-sm ring-1 ring-inset ring-primary/50',
+                              !track.locked && isDynamicEffect(effect)
+                                ? 'cursor-grab active:cursor-grabbing'
+                                : 'cursor-default'
+                            ]
+                          : [
+                              isDynamicEffect(effect) ? 'z-15' : 'z-10',
+                              'border-primary/50 bg-primary/30 text-white/90 hover:z-18 hover:border-primary/85 hover:bg-primary/45 hover:text-white',
+                              !track.locked && isDynamicEffect(effect)
+                                ? 'cursor-grab active:cursor-grabbing'
+                                : 'cursor-pointer'
+                            ]
+                      "
+                      :style="getEffectSpanStyle(clip, effect)"
+                      :data-effect-span="effect.id"
+                      :title="
+                        isEditingEffect(clip, effect)
+                          ? t('effects.editSpan', { name: getEffectTitle(effect) })
+                          : t('effects.spanLabel', { name: getEffectTitle(effect) })
+                      "
+                      @click.stop
+                      @mousedown.left.stop.prevent="handleEffectMouseDown($event, track, clip, effect)"
                     >
-                      {{ getEffectSpanLabel(clip, effect) }}
-                    </span>
-                    <template v-if="isEditingEffect(clip, effect) && isDynamicEffect(effect)">
+                      <Sparkles class="pointer-events-none size-2.5 shrink-0 opacity-90" aria-hidden="true" />
                       <span
-                        class="group/fx-handle absolute inset-y-0 left-0 flex w-2.5 cursor-w-resize items-center justify-center rounded-l-[3px] hover:bg-white/20"
-                        :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
-                        @mousedown.stop.prevent="startDragEffect($event, clip, effect, 'left')"
+                        v-if="getEffectSpanLabel(clip, effect)"
+                        class="pointer-events-none min-w-0 truncate text-[11px] font-medium leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.6)]"
                       >
-                        <span class="h-3 w-0.5 rounded-full bg-white/85 transition-colors group-hover/fx-handle:bg-white"></span>
+                        {{ getEffectSpanLabel(clip, effect) }}
                       </span>
-                      <span
-                        class="group/fx-handle absolute inset-y-0 right-0 flex w-2.5 cursor-e-resize items-center justify-center rounded-r-[3px] hover:bg-white/20"
-                        :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
-                        @mousedown.stop.prevent="startDragEffect($event, clip, effect, 'right')"
-                      >
-                        <span class="h-3 w-0.5 rounded-full bg-white/85 transition-colors group-hover/fx-handle:bg-white"></span>
-                      </span>
-                    </template>
+                      <template v-if="!track.locked && isDynamicEffect(effect)">
+                        <span
+                          class="group/fx-handle absolute inset-y-0 left-0 flex w-2 cursor-w-resize items-center justify-center hover:bg-white/25"
+                          :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
+                          data-effect-handle="left"
+                          @mousedown.left.stop.prevent="startDragEffect($event, clip, effect, 'left')"
+                        >
+                          <span
+                            class="h-4 max-h-[60%] w-0.5 rounded-full bg-white/85 transition-opacity group-hover/fx-handle:bg-white"
+                            :class="
+                              isEditingEffect(clip, effect)
+                                ? 'opacity-100'
+                                : 'opacity-0 group-hover/fx-span:opacity-80'
+                            "
+                          ></span>
+                        </span>
+                        <span
+                          class="group/fx-handle absolute inset-y-0 right-0 flex w-2 cursor-e-resize items-center justify-center hover:bg-white/25"
+                          :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
+                          data-effect-handle="right"
+                          @mousedown.left.stop.prevent="startDragEffect($event, clip, effect, 'right')"
+                        >
+                          <span
+                            class="h-4 max-h-[60%] w-0.5 rounded-full bg-white/85 transition-opacity group-hover/fx-handle:bg-white"
+                            :class="
+                              isEditingEffect(clip, effect)
+                                ? 'opacity-100'
+                                : 'opacity-0 group-hover/fx-span:opacity-80'
+                            "
+                          ></span>
+                        </span>
+                      </template>
+                    </div>
                   </div>
                 </div>
 
@@ -1251,6 +1337,7 @@ function handleVolumeSelect(clipId: string) {
         v-if="effectTrackMenu && trackEffectMenuTrack && getTrackEffectCount(trackEffectMenuTrack) > 0"
         class="fixed z-50 max-h-72 w-60 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
         :style="{ left: effectTrackMenu.x + 'px', top: effectTrackMenu.y + 'px' }"
+        role="menu"
         data-effect-menu
         @mousedown.stop
       >
@@ -1266,13 +1353,16 @@ function handleVolumeSelect(clipId: string) {
             v-for="effect in clip.effects ?? []"
             :key="effect.id"
             type="button"
+            role="menuitemradio"
+            :aria-checked="isActiveTrackEffect(trackEffectMenuTrack, clip, effect)"
+            :data-effect-menu-item="effect.id"
             class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent"
-            :class="{ 'bg-accent text-accent-foreground': isEditingEffect(clip, effect) }"
-            @click.stop="selectEffect(clip, effect)"
+            :class="{ 'bg-accent text-accent-foreground': isActiveTrackEffect(trackEffectMenuTrack, clip, effect) }"
+            @click.stop="selectEffect(clip, effect, trackEffectMenuTrack.id)"
           >
             <span
               class="size-1.5 shrink-0 rounded-full"
-              :class="isEditingEffect(clip, effect) ? 'bg-primary' : 'bg-tertiary/60'"
+              :class="isActiveTrackEffect(trackEffectMenuTrack, clip, effect) ? 'bg-primary' : 'bg-tertiary/60'"
             ></span>
             <span class="min-w-0 flex-1 truncate">{{ getEffectTitle(effect) }}</span>
             <span class="shrink-0 font-mono text-[10px] tabular-nums text-tertiary">
