@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import {
   Plus,
   Trash2,
+  ChevronLeft,
   ChevronRight,
   ChevronDown,
   Eye,
@@ -16,7 +17,14 @@ import {
   Camera,
   ListTree
 } from "lucide-vue-next";
-import type { TimelineSubTrack, TimelineTrack, TimelineTrackType } from "@/types/timeline";
+import type {
+  KeyframeChannelId,
+  PropertyKeyframeChannelId,
+  TimelineSubTrack,
+  TimelineTrack,
+  TimelineTrackType
+} from "@/types/timeline";
+import { KEYFRAME_CHANNEL_SHORTCUTS, isPropertyKeyframeChannel } from "@/core/keyframeChannels";
 import { areSubTracksExpanded } from "@/core/timelineTracks";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import TimelineTrackResizeHandle from "./TimelineTrackResizeHandle.vue";
@@ -24,10 +32,15 @@ import TimelineTrackResizeHandle from "./TimelineTrackResizeHandle.vue";
 const props = defineProps<{
   tracks: TimelineTrack[];
   selectedTrackId: string | null;
+  selectedKeyframeChannel: KeyframeChannelId | null;
   effectMenuTrackId: string | null;
   getTrackType: (track: TimelineTrack) => TimelineTrackType | null;
   getTrackEffectCount: (track: TimelineTrack) => number;
   getTrackHeight: (trackId: string) => number;
+  getTrackExpandedChannels: (trackId: string) => KeyframeChannelId[];
+  isChannelKeyframeActiveAtPlayhead: (track: TimelineTrack, channel: PropertyKeyframeChannelId) => boolean;
+  canSeekChannelKeyframe: (track: TimelineTrack, channel: PropertyKeyframeChannelId, direction: -1 | 1) => boolean;
+  canEditTrackChannel: (track: TimelineTrack) => boolean;
 }>();
 
 const emit = defineEmits<{
@@ -43,6 +56,9 @@ const emit = defineEmits<{
   (e: "track-contextmenu", event: MouseEvent, trackId: string): void;
   (e: "resize-track", trackId: string, height: number): void;
   (e: "scroll-tracks", scrollTop: number): void;
+  (e: "focus-channel", trackId: string, channel: KeyframeChannelId): void;
+  (e: "toggle-channel-keyframe", trackId: string, channel: PropertyKeyframeChannelId): void;
+  (e: "seek-channel-keyframe", trackId: string, channel: PropertyKeyframeChannelId, direction: -1 | 1): void;
 }>();
 
 const { t } = useI18n();
@@ -66,6 +82,39 @@ defineExpose({ setScrollTop });
 
 const SUB_TRACK_ICONS = { camera: Camera } as const;
 const getSubTrackIcon = (subTrack: TimelineSubTrack) => SUB_TRACK_ICONS[subTrack.kind];
+
+const CHANNEL_DOT_CLASS: Record<KeyframeChannelId, string> = {
+  position: "bg-sky-400",
+  scale: "bg-emerald-400",
+  rotation: "bg-amber-400",
+  opacity: "bg-violet-400",
+  style: "bg-pink-400",
+  effects: "bg-primary"
+};
+
+const CHANNEL_DIAMOND_ACTIVE_CLASS: Record<PropertyKeyframeChannelId, string> = {
+  position: "border-sky-400 bg-sky-400",
+  scale: "border-emerald-400 bg-emerald-400",
+  rotation: "border-amber-400 bg-amber-400",
+  opacity: "border-violet-400 bg-violet-400",
+  style: "border-pink-400 bg-pink-400"
+};
+
+const getChannelLabel = (track: TimelineTrack, channel: KeyframeChannelId) => {
+  if (track.kind === "camera" && channel === "scale") return t("timeline.channels.cameraFov");
+  if (channel === "position") return t("timeline.channels.position");
+  if (channel === "scale") return t("timeline.channels.scale");
+  if (channel === "rotation") return t("timeline.channels.rotation");
+  if (channel === "opacity") return t("timeline.channels.opacity");
+  if (channel === "style") return t("timeline.channels.style");
+  return t("timeline.channels.effects");
+};
+
+const getChannelTooltip = (track: TimelineTrack, channel: KeyframeChannelId) => {
+  const label = getChannelLabel(track, channel);
+  const shortcut = KEYFRAME_CHANNEL_SHORTCUTS[channel];
+  return shortcut ? `${label} · ${t("timeline.channels.shortcutHint", { key: shortcut })}` : label;
+};
 
 const getTrackTypeLabel = (track: TimelineTrack) => {
   const type = props.getTrackType(track);
@@ -222,13 +271,89 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
           />
         </div>
 
-        <!-- Expanded Panel Header -->
+        <!-- Expanded AE Property / Effects Channel Headers -->
         <div
-          v-if="track.expanded"
-          class="h-16 bg-muted/30 border-b border-divider flex items-center justify-end px-3 text-xs text-muted-foreground shrink-0"
-          :class="{ 'opacity-55': !track.visible }"
+          v-for="channel in props.getTrackExpandedChannels(track.id)"
+          :key="`${track.id}-ch-${channel}`"
+          class="h-8 bg-muted/25 border-b border-divider flex items-center justify-between gap-1.5 pl-6 pr-2 text-xs text-muted-foreground shrink-0 cursor-pointer hover:bg-accent/40 transition-colors"
+          :class="{
+            'opacity-55': !track.visible,
+            'bg-primary/10 text-foreground':
+              props.selectedTrackId === track.id && props.selectedKeyframeChannel === channel
+          }"
+          :data-channel-header="channel"
+          :data-channel-track-id="track.id"
+          :title="getChannelTooltip(track, channel)"
+          @click="emit('focus-channel', track.id, channel)"
         >
-          <span class="opacity-70">{{ t("timeline.keyframes") }}</span>
+          <div class="min-w-0 flex items-center gap-1.5">
+            <span class="size-1.5 rounded-full shrink-0" :class="CHANNEL_DOT_CLASS[channel]" aria-hidden="true"></span>
+            <span class="truncate text-[11px] font-medium">{{ getChannelLabel(track, channel) }}</span>
+            <kbd
+              v-if="KEYFRAME_CHANNEL_SHORTCUTS[channel]"
+              class="rounded-[2px] border border-border/70 bg-background/70 px-1 py-0 text-[9px] font-mono leading-tight text-muted-foreground shrink-0"
+            >
+              {{ KEYFRAME_CHANNEL_SHORTCUTS[channel] }}
+            </kbd>
+          </div>
+          <div v-if="isPropertyKeyframeChannel(channel)" class="flex items-center gap-0.5 shrink-0" @click.stop>
+            <button
+              type="button"
+              class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
+              :disabled="!props.canSeekChannelKeyframe(track, channel, -1)"
+              :title="t('timeline.channels.prevKeyframe')"
+              :aria-label="t('timeline.channels.prevKeyframe')"
+              :data-ui="`channel-kf-prev-${channel}`"
+              @click="emit('seek-channel-keyframe', track.id, channel, -1)"
+            >
+              <ChevronLeft class="size-3" />
+            </button>
+            <button
+              type="button"
+              class="size-5 inline-flex items-center justify-center rounded-sm hover:bg-accent disabled:opacity-30"
+              :disabled="!props.canEditTrackChannel(track)"
+              :title="
+                props.isChannelKeyframeActiveAtPlayhead(track, channel)
+                  ? t('timeline.channels.removeKeyframe', { channel: getChannelLabel(track, channel) })
+                  : t('timeline.channels.addKeyframe', { channel: getChannelLabel(track, channel) })
+              "
+              :aria-label="
+                props.isChannelKeyframeActiveAtPlayhead(track, channel)
+                  ? t('timeline.channels.removeKeyframe', { channel: getChannelLabel(track, channel) })
+                  : t('timeline.channels.addKeyframe', { channel: getChannelLabel(track, channel) })
+              "
+              :aria-pressed="props.isChannelKeyframeActiveAtPlayhead(track, channel)"
+              data-ui="channel-kf-toggle"
+              :data-channel="channel"
+              @click="emit('toggle-channel-keyframe', track.id, channel)"
+            >
+              <span
+                class="size-2 rotate-45 rounded-[1px] border transition-colors"
+                :class="
+                  props.isChannelKeyframeActiveAtPlayhead(track, channel)
+                    ? CHANNEL_DIAMOND_ACTIVE_CLASS[channel]
+                    : 'border-muted-foreground/70 bg-transparent'
+                "
+              ></span>
+            </button>
+            <button
+              type="button"
+              class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
+              :disabled="!props.canSeekChannelKeyframe(track, channel, 1)"
+              :title="t('timeline.channels.nextKeyframe')"
+              :aria-label="t('timeline.channels.nextKeyframe')"
+              :data-ui="`channel-kf-next-${channel}`"
+              @click="emit('seek-channel-keyframe', track.id, channel, 1)"
+            >
+              <ChevronRight class="size-3" />
+            </button>
+          </div>
+          <span
+            v-else
+            class="rounded-sm border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-primary shrink-0"
+          >
+            FX {{ props.getTrackEffectCount(track) }}
+          </span>
         </div>
 
       <CollapsibleContent v-if="track.subTracks?.length" class="contents">
@@ -295,11 +420,81 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
             />
           </div>
           <div
-            v-if="subTrack.expanded"
-            class="h-16 bg-muted/30 border-b border-divider flex items-center justify-end px-3 text-xs text-muted-foreground shrink-0"
-            :class="{ 'opacity-55': !subTrack.visible || !track.visible }"
+            v-for="channel in props.getTrackExpandedChannels(subTrack.id)"
+            :key="`${subTrack.id}-ch-${channel}`"
+            class="h-8 bg-muted/25 border-b border-divider flex items-center justify-between gap-1.5 pl-9 pr-2 text-xs text-muted-foreground shrink-0 cursor-pointer hover:bg-accent/40 transition-colors"
+            :class="{
+              'opacity-55': !subTrack.visible || !track.visible,
+              'bg-primary/10 text-foreground':
+                props.selectedTrackId === subTrack.id && props.selectedKeyframeChannel === channel
+            }"
+            :data-channel-header="channel"
+            :data-channel-track-id="subTrack.id"
+            :title="getChannelTooltip(subTrack, channel)"
+            @click="emit('focus-channel', subTrack.id, channel)"
           >
-            <span class="opacity-70">{{ t("timeline.keyframes") }}</span>
+            <div class="min-w-0 flex items-center gap-1.5">
+              <span class="size-1.5 rounded-full shrink-0" :class="CHANNEL_DOT_CLASS[channel]" aria-hidden="true"></span>
+              <span class="truncate text-[11px] font-medium">{{ getChannelLabel(subTrack, channel) }}</span>
+              <kbd
+                v-if="KEYFRAME_CHANNEL_SHORTCUTS[channel]"
+                class="rounded-[2px] border border-border/70 bg-background/70 px-1 py-0 text-[9px] font-mono leading-tight text-muted-foreground shrink-0"
+              >
+                {{ KEYFRAME_CHANNEL_SHORTCUTS[channel] }}
+              </kbd>
+            </div>
+            <div v-if="isPropertyKeyframeChannel(channel)" class="flex items-center gap-0.5 shrink-0" @click.stop>
+              <button
+                type="button"
+                class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
+                :disabled="!props.canSeekChannelKeyframe(subTrack, channel, -1)"
+                :title="t('timeline.channels.prevKeyframe')"
+                :aria-label="t('timeline.channels.prevKeyframe')"
+                :data-ui="`channel-kf-prev-${channel}`"
+                @click="emit('seek-channel-keyframe', subTrack.id, channel, -1)"
+              >
+                <ChevronLeft class="size-3" />
+              </button>
+              <button
+                type="button"
+                class="size-5 inline-flex items-center justify-center rounded-sm hover:bg-accent disabled:opacity-30"
+                :disabled="!props.canEditTrackChannel(subTrack)"
+                :title="
+                  props.isChannelKeyframeActiveAtPlayhead(subTrack, channel)
+                    ? t('timeline.channels.removeKeyframe', { channel: getChannelLabel(subTrack, channel) })
+                    : t('timeline.channels.addKeyframe', { channel: getChannelLabel(subTrack, channel) })
+                "
+                :aria-label="
+                  props.isChannelKeyframeActiveAtPlayhead(subTrack, channel)
+                    ? t('timeline.channels.removeKeyframe', { channel: getChannelLabel(subTrack, channel) })
+                    : t('timeline.channels.addKeyframe', { channel: getChannelLabel(subTrack, channel) })
+                "
+                :aria-pressed="props.isChannelKeyframeActiveAtPlayhead(subTrack, channel)"
+                data-ui="channel-kf-toggle"
+                :data-channel="channel"
+                @click="emit('toggle-channel-keyframe', subTrack.id, channel)"
+              >
+                <span
+                  class="size-2 rotate-45 rounded-[1px] border transition-colors"
+                  :class="
+                    props.isChannelKeyframeActiveAtPlayhead(subTrack, channel)
+                      ? CHANNEL_DIAMOND_ACTIVE_CLASS[channel]
+                      : 'border-muted-foreground/70 bg-transparent'
+                  "
+                ></span>
+              </button>
+              <button
+                type="button"
+                class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
+                :disabled="!props.canSeekChannelKeyframe(subTrack, channel, 1)"
+                :title="t('timeline.channels.nextKeyframe')"
+                :aria-label="t('timeline.channels.nextKeyframe')"
+                :data-ui="`channel-kf-next-${channel}`"
+                @click="emit('seek-channel-keyframe', subTrack.id, channel, 1)"
+              >
+                <ChevronRight class="size-3" />
+              </button>
+            </div>
           </div>
         </template>
       </CollapsibleContent>

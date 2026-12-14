@@ -8,6 +8,7 @@ import {
   roundTimelineMs
 } from "@/core/timeline";
 import type {
+  PropertyKeyframeChannelId,
   TimelineClip,
   TimelineSnapCandidate,
   TimelineSnapKind,
@@ -75,6 +76,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const isDraggingKeyframe = ref(false);
   const draggedKeyframeId = ref<string | null>(null);
   const draggedKeyframeClipId = ref<string | null>(null);
+  const draggedKeyframeChannel = ref<PropertyKeyframeChannelId | null>(null);
   const initialKeyframeTime = ref(0);
   const dragKeyframeStartX = ref(0);
   const tempKeyframeTime = ref(0);
@@ -436,11 +438,19 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     window.addEventListener("mouseup", stopResizeClip);
   };
 
-  const selectKeyframeMarker = (clip: TimelineClip, marker: { id: string; isBase: boolean }, event?: MouseEvent) => {
+  const selectKeyframeMarker = (
+    clip: TimelineClip,
+    marker: { id: string; isBase: boolean },
+    event?: MouseEvent,
+    channel?: PropertyKeyframeChannelId | null
+  ) => {
     if (clip.kind === "group") return;
     event?.stopPropagation();
     timelineStore.setSelectedClip(clip.id);
     timelineStore.setSelectedKeyframe(marker.id);
+    if (channel !== undefined) {
+      timelineStore.setSelectedKeyframeChannel(channel);
+    }
     if (clip.kind === "resource") {
       danmuStore.select(clip.resourceId);
     } else {
@@ -448,11 +458,18 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     }
   };
 
-  const getKeyframeMarkerStyle = (clip: TimelineClip, marker: { id: string; timeMs: number }) => {
-    let timeMs =
-      isDraggingKeyframe.value && draggedKeyframeClipId.value === clip.id && draggedKeyframeId.value === marker.id
-        ? tempKeyframeTime.value
-        : marker.timeMs;
+  const getKeyframeMarkerStyle = (
+    clip: TimelineClip,
+    marker: { id: string; timeMs: number },
+    channel?: PropertyKeyframeChannelId | null
+  ) => {
+    const isThisMarkerDragging =
+      isDraggingKeyframe.value &&
+      draggedKeyframeClipId.value === clip.id &&
+      draggedKeyframeId.value === marker.id &&
+      (!draggedKeyframeChannel.value || !channel || draggedKeyframeChannel.value === channel);
+
+    let timeMs = isThisMarkerDragging ? tempKeyframeTime.value : marker.timeMs;
 
     // 实时向左/向右拖拽片段左边缘时，关键帧标记在时间轴上保持原绝对位置不动。
     if (
@@ -488,6 +505,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     isDraggingKeyframe.value = false;
     draggedKeyframeId.value = null;
     draggedKeyframeClipId.value = null;
+    draggedKeyframeChannel.value = null;
     interactionSnapKind.value = null;
     activeSnapCandidates = [];
     if (typeof window !== "undefined") {
@@ -501,9 +519,20 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
 
   const stopDragKeyframe = () => {
     if (isDraggingKeyframe.value && draggedKeyframeClipId.value && draggedKeyframeId.value) {
-      timelineStore.updateClipKeyframe(draggedKeyframeClipId.value, draggedKeyframeId.value, {
-        timeMs: tempKeyframeTime.value
-      });
+      if (tempKeyframeTime.value !== initialKeyframeTime.value) {
+        if (draggedKeyframeChannel.value) {
+          timelineStore.moveChannelKeyframe(
+            draggedKeyframeClipId.value,
+            draggedKeyframeId.value,
+            draggedKeyframeChannel.value,
+            tempKeyframeTime.value
+          );
+        } else {
+          timelineStore.updateClipKeyframe(draggedKeyframeClipId.value, draggedKeyframeId.value, {
+            timeMs: tempKeyframeTime.value
+          });
+        }
+      }
     }
 
     cancelDragKeyframe();
@@ -512,17 +541,19 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const startDragKeyframe = (
     event: MouseEvent,
     clip: TimelineClip,
-    marker: { id: string; timeMs: number; isBase: boolean }
+    marker: { id: string; timeMs: number; isBase: boolean },
+    channel?: PropertyKeyframeChannelId | null
   ) => {
     if (event.button !== 0) return;
 
-    selectKeyframeMarker(clip, marker, event);
-    if (marker.isBase) return;
+    selectKeyframeMarker(clip, marker, event, channel);
+    if (marker.isBase || timelineStore.isTrackLocked(clip.trackId)) return;
 
     event.preventDefault();
     isDraggingKeyframe.value = true;
     draggedKeyframeId.value = marker.id;
     draggedKeyframeClipId.value = clip.id;
+    draggedKeyframeChannel.value = channel ?? null;
     initialKeyframeTime.value = marker.timeMs;
     tempKeyframeTime.value = marker.timeMs;
     dragKeyframeStartX.value = event.clientX;
@@ -559,6 +590,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     resizingHandle,
     initialResizeStartTime,
     isDraggingKeyframe,
+    draggedKeyframeChannel,
     getTrackIdAtPoint,
     canDropDraggedClipIntoGroup,
     canDropDraggedClipOnTrack,

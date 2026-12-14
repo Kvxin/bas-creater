@@ -6,8 +6,9 @@
 
 | 能力 | 唯一事实源（文件与符号） | 说明 |
 | --- | --- | --- |
-| **类型与判别联合** | `src/types/timeline.ts`（`TimelineTrack`、`TimelineSubTrack`、`TimelineClip`、`TimelineResourceClip`、`TimelineGroupClip`、`TimelineCameraClip`、`TimelineMarker`、`TimelineTimeDisplayMode`） | 三种片段通过 `kind` 与 `never` 字段在编译期互斥，运行时由 `src/core/projectSchema.ts` 镜像校验 |
+| **类型与判别联合** | `src/types/timeline.ts`（`TimelineTrack`、`TimelineSubTrack`、`TimelineClip`、`TimelineResourceClip`、`TimelineGroupClip`、`TimelineCameraClip`、`TimelineMarker`、`TimelineTimeDisplayMode`、`PropertyKeyframeChannelId`、`KeyframeChannelId`） | 三种片段通过 `kind` 与 `never` 字段在编译期互斥，运行时由 `src/core/projectSchema.ts` 镜像校验 |
 | **帧率、标尺、标记与磁吸** | `src/core/timeline.ts`（`roundTimelineMs`、`clampTimelineFps`、`getFrameDurationMs`、`getMinClipDurationMs`、`getKeyframeToleranceMs`、`formatFrameTimecode`、`stepFrameTimeMs`、`getRulerTicks`、`collectTimelineSnapCandidates`、`resolveTimelineSnap`） | 全链路时间量化精度 `0.1ms`，对齐 BAS 编译器 `toFixed(4)` 秒 |
+| **AE 属性通道与独立关键帧运算** | `src/core/keyframeChannels.ts`（`PROPERTY_KEYFRAME_CHANNEL_IDS`、`KEYFRAME_CHANNEL_SHORTCUTS`、`SHORTCUT_CODE_TO_CHANNEL`、`getSupportedChannelsForTrack`、`getClipChannelKeyframes`、`resolveTrackExpandedChannels`、`resolveRevealAnimatedChannels`、`moveClipChannelKeyframe`、`removeClipChannelKeyframe`、`snapshotChannelPropertiesAtTime`、`findAdjacentChannelKeyframe`、`formatChannelKeyframeSummary`） | 零 Schema 变更实现按 `position`/`scale`/`rotation`/`opacity`/`style`/`effects` 拆轨展示、单通道拖拽拆分、单通道删除与 `P/S/R/T/E/U` 切换 |
 | **轨道树、子轨道、裁剪与克隆** | `src/core/timelineTracks.ts`（`areSubTracksExpanded`、`getVisibleTrackLanes`、`isTrackEmpty`、`clearTrackTypeIfEmpty`、`canTrackHoldClip`、`applyClipUpdates`、`trimClip`、`cloneClip`） | 负责主/子轨道展开、类型隔离、非破坏性左/右裁剪与深拷贝 ID 重映射 |
 | **分组遍历与展平** | `src/core/timelineGroups.ts`（`createTimelineId`、`getTimelineDuration`、`updateGroupDurations`、`visitTimelineClips`、`flattenTimelineClips`、`getTrackLanes`） | 后序重算嵌套分组时长；仅展平 `visible` 轨道并跳过 `camera` |
 | **片段拆分** | `src/core/splitClip.ts`（`splitClipAnimation`）、`src/utils/splitAction.ts` | 无损切分资源片段关键帧与偏移，不污染共享资源 |
@@ -35,17 +36,19 @@
 - **左边缘裁剪**：`trimClip` 将 `baseKeyframeTimeMs` 与全部 `keyframes[].timeMs` 平移 `-deltaStart` 使关键帧锚定绝对时间原位（`baseKeyframeTimeMs === 0` 时自动删键）；音频片段则同步推进 `sourceInMs` 并受音频源文件时长约束。
 - **片段拆分**：`splitClipAnimation` 在切点求值写入右段 `overrides`（不修改共享 `resource`），按需在左段末尾补关键帧保斜率，并平移右段关键帧与 `baseKeyframeTimeMs`；Store 层同步更新音频 `sourceInMs`、摄像机 `targetClipIds`/`inheritedTargets` 与特效切片。
 
-### 4. 自适应胶片条与交互性能边界
-- 轨道高度超过 `CLIP_FILMSTRIP_HEIGHT_THRESHOLD`（`56px`）时展开胶片条；`computeFilmstripLayout` 仅输出与可视区域相交的瓦片，瓦片锚定片段左起点避免滚动/右拉抖动；`renderFilmstripCanvas` 维护上限 128 的 `Path2D` LRU 缓存。
-- 特效区间条（`[data-effect-rail]`）随胶片条预览区域（`[data-clip-preview]`）自适应高度并在紧凑态隐藏；每条轨道的 `FX` 菜单单选控制当前显示的特效以避免多特效重叠，工程含特效时在 `TimelinePanel.vue` 自动调用 `loadEffects()` 显示正式插件名。
-- 60fps 拖拽与音量线编辑必须经 `src/composables/useTimelineInteractions.ts` 与 `src/stores/timeline/preview.ts` 的 `previewOverlay` / 本地瞬态状态，松手后一次性提交 Store；销毁作用域时取消进行中拖拽，防止 `mouseup` 漏提交。
+### 4. AE 风格独立属性通道、特效通道与交互性能边界
+- **独立通道与快捷键**：选中弹幕或摄像机轨道/片段后，单按 `P`（位置）、`S`（缩放 / 摄像机 FOV）、`R`（旋转）、`T`（不透明度）、`E`（特效）单选展开对应通道，按住 `Shift` 可叠加展开多条通道，按 `U` 一键展开全部已设关键帧或特效的通道（再按收起）；原片段拆分快捷键调整为 AE 习惯的 `Ctrl/Cmd+Shift+D`。
+- **零 Schema 变更的单通道拆分与删除**：`moveClipChannelKeyframe` 在某时间戳同时存有多通道字段（如 `{ scale, rotateZ }`）时，仅将拖拽通道的字段拆分到目标时刻（容差内自动并入目标帧），其余通道保持原时间戳与数值不变；`removeClipChannelKeyframe` 与 `Delete`/`Backspace` 仅剥离当前选中通道字段，所有字段清空后才移除整帧。
+- **左右行高严格对齐**：`src/components/editor/timeline/TimelineTrackHeaders.vue` 与 `src/components/editor/TimelinePanel.vue` 均消费同一组 `getTrackExpandedChannels(track.id)`，按每通道固定 `32px`（`h-8`）渲染左侧 `< ◆ >` 关键帧控制条与右侧关键帧/特效行。
+- **自适应胶片条与双入口特效时间条**：轨道高度超过 `CLIP_FILMSTRIP_HEIGHT_THRESHOLD`（`56px`）时展开胶片条与 `[data-effect-rail]`；同时按 `E` 或通过轨道 `FX` 菜单可在任意轨高（含默认紧凑轨高）下展开 `[data-timeline-channel="effects"]` 直接拖拽/缩放全部附加特效区间；工程含特效时在 `TimelinePanel.vue` 自动调用 `loadEffects()` 显示正式插件名。
+- 60fps 拖拽与音量线编辑必须经 `src/composables/useTimelineInteractions.ts`（含 `draggedKeyframeChannel` 单通道拖拽隔离）与 `src/stores/timeline/preview.ts` 的 `previewOverlay` / 本地瞬态状态，松手后一次性提交 Store；销毁作用域时取消进行中拖拽，防止 `mouseup` 漏提交。
 
 ---
 
 ## Verification
 
 ```sh
-node --import tsx --test tests/timeline-store.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts
+node --import tsx --test tests/timeline-store.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts
 pnpm test:storage
 pnpm test:architecture
 pnpm type-check

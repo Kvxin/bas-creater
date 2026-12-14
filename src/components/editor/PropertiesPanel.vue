@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { AnyDanmu } from "@/types/danmu";
-import type { TimelineKeyframe, TimelineKeyframeProperties } from "@/types/timeline";
+import type { PropertyKeyframeChannelId, TimelineKeyframe, TimelineKeyframeProperties } from "@/types/timeline";
 import { VOLUME_STEP } from "@/utils/audio/constants";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { flattenTimelineClips } from "@/core/timelineGroups";
@@ -264,6 +264,22 @@ watch(selectedClip, clip => {
     timelineStore.setSelectedKeyframe(BASE_KEYFRAME_ID);
   }
 });
+
+watch(
+  () => timelineStore.selectedKeyframeChannel,
+  channel => {
+    if (!channel || selectedClip.value?.kind !== "resource") return;
+    activeTab.value = channel === "effects" ? "effects" : "animation";
+  }
+);
+
+const handleSelectChannel = (channel: PropertyKeyframeChannelId | null) => {
+  timelineStore.setSelectedKeyframeChannel(channel);
+};
+
+const handleRemoveChannelKeyframe = (clipId: string, keyframeId: string, channel: PropertyKeyframeChannelId) => {
+  timelineStore.removeChannelKeyframe(clipId, keyframeId, channel);
+};
 
 const handleSelectKeyframe = (keyframeId: string, absoluteTimeMs?: number) => {
   if (selectedClip.value) {
@@ -558,15 +574,19 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :resolved-selected="resolvedSelected"
           :selected-clip="selectedClip"
           :selected-keyframe-id="timelineStore.selectedKeyframeId"
+          :selected-channel="timelineStore.selectedKeyframeChannel"
           :current-time-ms="timelineStore.currentTime"
           :auto-keyframe="timelineStore.autoKeyframe"
           :canvas-reference-size="timelineStore.canvasReferenceSize"
           @set-auto-keyframe="timelineStore.setAutoKeyframe"
           @select-keyframe="handleSelectKeyframe"
+          @select-channel="handleSelectChannel"
           @add-keyframe="handleAddKeyframe"
           @remove-keyframe="handleRemoveKeyframe"
+          @remove-channel-keyframe="handleRemoveChannelKeyframe"
           @update-keyframe="handleUpdateKeyframe"
           @update-resource-field="updateResourceField"
+          @open-effects="activeTab = 'effects'"
         />
       </div>
 

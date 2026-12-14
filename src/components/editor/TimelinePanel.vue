@@ -14,6 +14,7 @@ import {
   collectTimelineSnapCandidates,
   formatTime,
   formatTimelineTime,
+  getKeyframeToleranceMs,
   getMinClipDurationMs,
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
@@ -27,13 +28,27 @@ import { useAudioStore } from "@/stores/audio";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useTimelinePlayhead } from "@/composables/useTimelinePlayhead";
 import { useTimelineInteractions } from "@/composables/useTimelineInteractions";
-import { getCameraBaseKeyframeTimeMs, normalizeCameraKeyframes } from "@/core/camera";
-import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, normalizeKeyframes } from "@/core/keyframes";
+import { getCameraBaseKeyframeTimeMs } from "@/core/camera";
+import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs } from "@/core/keyframes";
+import {
+  findAdjacentChannelKeyframe,
+  formatChannelKeyframeSummary,
+  getClipChannelKeyframes,
+  isPropertyKeyframeChannel,
+  SHORTCUT_CODE_TO_CHANNEL
+} from "@/core/keyframeChannels";
 import { getVisibleTrackLanes } from "@/core/timelineTracks";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
-import type { TimelineClip, TimelineSnapKind, TimelineTrack, TimelineTrackType } from "@/types/timeline";
+import type {
+  KeyframeChannelId,
+  PropertyKeyframeChannelId,
+  TimelineClip,
+  TimelineSnapKind,
+  TimelineTrack,
+  TimelineTrackType
+} from "@/types/timeline";
 import AudioWaveform from "./audio/AudioWaveform.vue";
 import AudioVolumeLine from "./audio/AudioVolumeLine.vue";
 import { dBToLinear } from "@/utils/audio/audio-math";
@@ -415,6 +430,13 @@ const selectEffect = (clip: TimelineClip, effect: EffectInstance, trackId = clip
   activeTrackEffects.set(trackId, { clipId: clip.id, effectId: effect.id });
   timelineStore.setSelectedClip(clip.id);
   timelineStore.setEditingEffect(clip.id, isDynamicEffect(effect) ? effect.id : null);
+  timelineStore.setSelectedKeyframeChannel("effects");
+  if (!isClipFilmstripExpanded(getTrackHeight(trackId))) {
+    const current = timelineStore.getTrackExpandedChannels(trackId);
+    if (!current.includes("effects")) {
+      timelineStore.setTrackExpandedChannels(trackId, [...current, "effects"]);
+    }
+  }
   effectTrackMenu.value = null;
 };
 
@@ -654,32 +676,133 @@ const getCameraScopeBadge = (clip: TimelineClip) => {
   return t("camera.scope.badgeComposition");
 };
 
-const getClipKeyframeMarkers = (clip: TimelineClip) => {
+const CHANNEL_DIAMOND_CLASS: Record<PropertyKeyframeChannelId, string> = {
+  position: "border-sky-400 bg-sky-400",
+  scale: "border-emerald-400 bg-emerald-400",
+  rotation: "border-amber-400 bg-amber-400",
+  opacity: "border-violet-400 bg-violet-400",
+  style: "border-pink-400 bg-pink-400"
+};
+
+const getChannelLabel = (track: TimelineTrack, channel: KeyframeChannelId) => {
+  if (track.kind === "camera" && channel === "scale") return t("timeline.channels.cameraFov");
+  if (channel === "position") return t("timeline.channels.position");
+  if (channel === "scale") return t("timeline.channels.scale");
+  if (channel === "rotation") return t("timeline.channels.rotation");
+  if (channel === "opacity") return t("timeline.channels.opacity");
+  if (channel === "style") return t("timeline.channels.style");
+  return t("timeline.channels.effects");
+};
+
+const getActiveClipForTrack = (track: TimelineTrack): TimelineClip | null => {
+  if (timelineStore.selectedClipId) {
+    const selected = track.clips.find(clip => clip.id === timelineStore.selectedClipId && clip.kind !== "group");
+    if (selected) return selected;
+  }
+  const atPlayhead = track.clips.find(
+    clip =>
+      clip.kind !== "group" &&
+      timelineStore.currentTime >= clip.startTime &&
+      timelineStore.currentTime <= clip.startTime + clip.duration
+  );
+  if (atPlayhead) return atPlayhead;
+  return track.clips.find(clip => clip.kind !== "group") ?? null;
+};
+
+const canEditTrackChannel = (track: TimelineTrack) =>
+  !timelineStore.isTrackLocked(track.id) && Boolean(getActiveClipForTrack(track));
+
+const isChannelKeyframeActiveAtPlayhead = (track: TimelineTrack, channel: PropertyKeyframeChannelId) => {
+  const clip = getActiveClipForTrack(track);
+  if (!clip || clip.kind === "group") return false;
+  const localTime = timelineStore.currentTime - clip.startTime;
+  const tolerance = getKeyframeToleranceMs(timelineStore.fps);
+  const baseTime = clip.kind === "camera" ? getCameraBaseKeyframeTimeMs(clip) : getBaseKeyframeTimeMs(clip);
+  if (Math.abs(localTime - baseTime) <= tolerance) return true;
+  return getClipChannelKeyframes(clip, channel).some(keyframe => Math.abs(keyframe.timeMs - localTime) <= tolerance);
+};
+
+const canSeekChannelKeyframe = (track: TimelineTrack, channel: PropertyKeyframeChannelId, direction: -1 | 1) => {
+  const clip = getActiveClipForTrack(track);
+  if (!clip) return false;
+  return Boolean(
+    findAdjacentChannelKeyframe(
+      clip,
+      channel,
+      timelineStore.currentTime - clip.startTime,
+      direction,
+      getKeyframeToleranceMs(timelineStore.fps)
+    )
+  );
+};
+
+const handleFocusChannel = (trackId: string, channel: KeyframeChannelId) => {
+  const track = timelineStore.trackLanes.find(item => item.id === trackId);
+  const clip = track ? getActiveClipForTrack(track) : null;
+  if (clip) {
+    if (timelineStore.selectedClipId !== clip.id) {
+      timelineStore.setSelectedClip(clip.id);
+    }
+  } else {
+    timelineStore.selectTrack(trackId);
+  }
+  timelineStore.setSelectedKeyframeChannel(channel);
+};
+
+const handleToggleChannelKeyframe = (trackId: string, channel: PropertyKeyframeChannelId) => {
+  const track = timelineStore.trackLanes.find(item => item.id === trackId);
+  const clip = track ? getActiveClipForTrack(track) : null;
+  if (!clip) return;
+  timelineStore.toggleChannelKeyframeAtTime(clip.id, channel);
+};
+
+const handleSeekChannelKeyframe = (trackId: string, channel: PropertyKeyframeChannelId, direction: -1 | 1) => {
+  const track = timelineStore.trackLanes.find(item => item.id === trackId);
+  const clip = track ? getActiveClipForTrack(track) : null;
+  if (!clip) return;
+  timelineStore.seekAdjacentChannelKeyframe(clip.id, channel, direction);
+};
+
+const getClipChannelKeyframeMarkers = (clip: TimelineClip, channel: PropertyKeyframeChannelId) => {
   if (clip.kind === "group") return [];
   const baseTimeMs = clip.kind === "camera" ? getCameraBaseKeyframeTimeMs(clip) : getBaseKeyframeTimeMs(clip);
-  const rawKeyframes =
-    clip.kind === "camera" ? normalizeCameraKeyframes(clip.keyframes) : normalizeKeyframes(clip.keyframes);
+  const channelKeyframes = getClipChannelKeyframes(clip, channel);
+  const clipKind = clip.kind === "camera" ? "camera" : "resource";
   const rawMarkers = [
     {
       id: BASE_KEYFRAME_ID,
       timeMs: baseTimeMs,
       isBase: true,
       isOutOfBounds: baseTimeMs < 0 || baseTimeMs > clip.duration,
-      label: t("common.keyframeBase")
+      label: t("common.keyframeBase"),
+      summary: ""
     },
-    ...rawKeyframes.map((keyframe, index) => ({
+    ...channelKeyframes.map((keyframe, index) => ({
       id: keyframe.id,
       timeMs: keyframe.timeMs,
       isBase: false,
       isOutOfBounds: keyframe.timeMs < 0 || keyframe.timeMs > clip.duration,
-      label: t("common.keyframeLabel", { n: index + 2 })
+      label: t("common.keyframeLabel", { n: index + 2 }),
+      summary: formatChannelKeyframeSummary(keyframe.properties, clipKind, channel)
     }))
   ];
   return rawMarkers.filter(marker => clip.startTime + marker.timeMs >= 0);
 };
 
-const isKeyframeSelected = (clip: TimelineClip, keyframeId: string) =>
-  timelineStore.selectedClipId === clip.id && timelineStore.selectedKeyframeId === keyframeId;
+const isChannelKeyframeSelected = (clip: TimelineClip, keyframeId: string, channel: PropertyKeyframeChannelId) =>
+  timelineStore.selectedClipId === clip.id &&
+  timelineStore.selectedKeyframeId === keyframeId &&
+  (!timelineStore.selectedKeyframeChannel || timelineStore.selectedKeyframeChannel === channel);
+
+const getChannelMarkerTooltip = (
+  track: TimelineTrack,
+  channel: PropertyKeyframeChannelId,
+  marker: { label: string; timeMs: number; summary: string }
+) => {
+  const timeText = `${marker.timeMs < 0 ? "-" : ""}${formatActiveTime(Math.abs(marker.timeMs))}`;
+  const base = `${getChannelLabel(track, channel)} · ${marker.label} · ${timeText}`;
+  return marker.summary ? `${base} · ${marker.summary}` : base;
+};
 
 /** 双击关键帧 → 将播放头定位到关键帧所在时间 */
 const handleKeyframeDblClick = (clip: TimelineClip, marker: { timeMs: number }) => {
@@ -712,6 +835,17 @@ const handleClipClick = (clip: TimelineClip, e: MouseEvent) => {
   timelineStore.setSelectedClip(clip.id);
 };
 
+const resolveShortcutTargetTrackId = (): string | null => {
+  if (timelineStore.selectedClipId) {
+    const ownerTrack = timelineStore.trackLanes.find(track =>
+      track.clips.some(clip => clip.id === timelineStore.selectedClipId)
+    );
+    if (ownerTrack) return ownerTrack.id;
+  }
+  if (timelineStore.selectedTrackId) return timelineStore.selectedTrackId;
+  return null;
+};
+
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
   const activeElement = document.activeElement as HTMLElement | null;
@@ -721,6 +855,14 @@ const handleKeyDown = (e: KeyboardEvent) => {
     if (!e.repeat) {
       if (e.shiftKey) timelineStore.ungroupClip();
       else timelineStore.createGroup();
+    }
+    return;
+  }
+  // AE 风格拆分片段快捷键：Ctrl/Cmd + Shift + D（释放单键 S 给 AE 缩放关键帧通道）
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyD" && !e.altKey && !e.repeat) {
+    if (timelineStore.canSplitClip(timelineStore.selectedClipId)) {
+      e.preventDefault();
+      runSplitAction(() => timelineStore.splitClip(timelineStore.selectedClipId));
     }
     return;
   }
@@ -739,12 +881,25 @@ const handleKeyDown = (e: KeyboardEvent) => {
     timelineStore.seekToAdjacentMarker(1);
     return;
   }
-  if (e.code === "KeyS" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
-    if (timelineStore.canSplitClip(timelineStore.selectedClipId)) {
-      e.preventDefault();
-      runSplitAction(() => timelineStore.splitClip(timelineStore.selectedClipId));
+  // AE 风格单属性通道快捷键：P(位置) / S(缩放) / R(旋转) / T(不透明度) / E(特效)，按住 Shift 叠加；U 展开全部已设动画通道
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+    const channel = SHORTCUT_CODE_TO_CHANNEL[e.code];
+    if (channel) {
+      const targetTrackId = resolveShortcutTargetTrackId();
+      if (targetTrackId) {
+        e.preventDefault();
+        timelineStore.toggleTrackChannel(targetTrackId, channel, { additive: e.shiftKey });
+      }
+      return;
     }
-    return;
+    if (e.code === "KeyU" && !e.shiftKey) {
+      const targetTrackId = resolveShortcutTargetTrackId();
+      if (targetTrackId) {
+        e.preventDefault();
+        timelineStore.revealTrackAnimatedChannels(targetTrackId);
+      }
+      return;
+    }
   }
   if (e.key === "Delete" || e.key === "Backspace") {
     const activeTag = document.activeElement?.tagName.toLowerCase();
@@ -761,7 +916,18 @@ const handleKeyDown = (e: KeyboardEvent) => {
       timelineStore.selectedKeyframeId !== BASE_KEYFRAME_ID &&
       timelineStore.selectedClipId
     ) {
-      timelineStore.removeClipKeyframe(timelineStore.selectedClipId, timelineStore.selectedKeyframeId);
+      if (
+        timelineStore.selectedKeyframeChannel &&
+        isPropertyKeyframeChannel(timelineStore.selectedKeyframeChannel)
+      ) {
+        timelineStore.removeChannelKeyframe(
+          timelineStore.selectedClipId,
+          timelineStore.selectedKeyframeId,
+          timelineStore.selectedKeyframeChannel
+        );
+      } else {
+        timelineStore.removeClipKeyframe(timelineStore.selectedClipId, timelineStore.selectedKeyframeId);
+      }
     } else if (timelineStore.selectedClipId) {
       timelineStore.removeSelectedClips();
     }
@@ -899,10 +1065,15 @@ function handleVolumeSelect(clipId: string) {
         ref="trackHeadersRef"
         :tracks="timelineStore.tracks"
         :selected-track-id="timelineStore.selectedTrackId"
+        :selected-keyframe-channel="timelineStore.selectedKeyframeChannel"
         :effect-menu-track-id="effectTrackMenu?.trackId ?? null"
         :get-track-type="getTrackType"
         :get-track-effect-count="getTrackEffectCount"
         :get-track-height="getTrackHeight"
+        :get-track-expanded-channels="timelineStore.getTrackExpandedChannels"
+        :is-channel-keyframe-active-at-playhead="isChannelKeyframeActiveAtPlayhead"
+        :can-seek-channel-keyframe="canSeekChannelKeyframe"
+        :can-edit-track-channel="canEditTrackChannel"
         @select-track="timelineStore.selectTrack"
         @rename-track="openRenameTrackDialog"
         @toggle-track-effect-menu="toggleTrackEffectMenu"
@@ -915,6 +1086,9 @@ function handleVolumeSelect(clipId: string) {
         @track-contextmenu="(event, trackId) => handleContextMenu(event, 'track', trackId)"
         @resize-track="resizeTrack"
         @scroll-tracks="handleTrackHeaderScroll"
+        @focus-channel="handleFocusChannel"
+        @toggle-channel-keyframe="handleToggleChannelKeyframe"
+        @seek-channel-keyframe="handleSeekChannelKeyframe"
       />
 
       <!-- 右侧：时间轴内容区 (主滚动区域) -->
@@ -1230,47 +1404,143 @@ function handleVolumeSelect(clipId: string) {
               />
             </div>
 
-            <!-- Expanded Animation Row -->
+            <!-- Expanded AE Per-Property & Effects Channel Rows -->
             <div
-              v-if="track.expanded"
-              class="h-16 relative bg-muted/30 border-b border-divider"
+              v-for="channel in timelineStore.getTrackExpandedChannels(track.id)"
+              :key="`${track.id}-lane-${channel}`"
+              class="h-8 relative bg-muted/25 border-b border-divider"
               :class="{
+                'opacity-45 saturate-50': !isLaneVisible(track),
+                'bg-primary/5':
+                  timelineStore.selectedTrackId === track.id && timelineStore.selectedKeyframeChannel === channel,
                 'bg-primary/10': isDragTargetTrack(track) && canDropDraggedClipOnTrack(track),
                 'bg-destructive/10': isInvalidDragTargetTrack(track)
               }"
               :data-timeline-track-id="track.id"
+              :data-timeline-channel="channel"
             >
-              <!-- Keyframe Containers (aligned with clips) -->
-              <div
-                v-for="clip in track.clips.filter(item => item.kind !== 'group')"
-                :key="clip.id"
-                class="absolute top-0 bottom-0 pointer-events-none"
-                :style="{ ...getClipStyle(clip), border: 'none', background: 'transparent' }"
-              >
-                <div class="absolute inset-x-1 top-1/2 h-px bg-border/70"></div>
-                <div class="absolute inset-0">
-                  <button
-                    v-for="marker in getClipKeyframeMarkers(clip)"
-                    :key="marker.id"
-                    type="button"
-                    class="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] border pointer-events-auto transition-colors"
-                    :class="[
-                      marker.isBase
-                        ? 'border-muted-foreground/60 bg-muted-foreground/70'
-                        : 'border-primary/80 bg-primary',
-                      marker.isOutOfBounds ? 'opacity-40' : '',
-                      isKeyframeSelected(clip, marker.id)
-                        ? 'ring-2 ring-primary/45 ring-offset-1 ring-offset-background'
-                        : 'hover:ring-2 hover:ring-primary/30'
-                    ]"
-                    :style="getKeyframeMarkerStyle(clip, marker)"
-                    :title="`${marker.label} · ${marker.timeMs < 0 ? '-' : ''}${formatActiveTime(Math.abs(marker.timeMs))}`"
-                    @click="selectKeyframeMarker(clip, marker, $event)"
-                    @dblclick.stop="handleKeyframeDblClick(clip, marker)"
-                    @mousedown.stop="startDragKeyframe($event, clip, marker)"
-                  ></button>
+              <!-- Property Keyframe Channel Lane -->
+              <template v-if="isPropertyKeyframeChannel(channel)">
+                <div
+                  v-for="clip in track.clips.filter(item => item.kind !== 'group')"
+                  :key="`${clip.id}-${channel}`"
+                  class="absolute top-0 bottom-0 pointer-events-none"
+                  :style="{ left: getClipStyle(clip).left, width: getClipStyle(clip).width }"
+                >
+                  <div class="absolute inset-x-1 top-1/2 h-px bg-border/60"></div>
+                  <div class="absolute inset-0">
+                    <button
+                      v-for="marker in getClipChannelKeyframeMarkers(clip, channel)"
+                      :key="`${marker.id}-${channel}`"
+                      type="button"
+                      class="absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] border pointer-events-auto transition-colors"
+                      :class="[
+                        marker.isBase
+                          ? 'border-muted-foreground/60 bg-muted-foreground/65'
+                          : CHANNEL_DIAMOND_CLASS[channel],
+                        marker.isOutOfBounds ? 'opacity-40' : '',
+                        isChannelKeyframeSelected(clip, marker.id, channel)
+                          ? 'ring-2 ring-primary/55 ring-offset-1 ring-offset-background z-40'
+                          : 'z-30 hover:ring-2 hover:ring-primary/35'
+                      ]"
+                      :style="getKeyframeMarkerStyle(clip, marker, channel)"
+                      :data-keyframe-marker="marker.id"
+                      :data-keyframe-channel="channel"
+                      :data-keyframe-base="marker.isBase ? 'true' : 'false'"
+                      :title="getChannelMarkerTooltip(track, channel, marker)"
+                      @click.stop="selectKeyframeMarker(clip, marker, $event, channel)"
+                      @dblclick.stop="handleKeyframeDblClick(clip, marker)"
+                      @mousedown.stop="startDragKeyframe($event, clip, marker, channel)"
+                    ></button>
+                  </div>
                 </div>
-              </div>
+              </template>
+
+              <!-- Effects Timeline Channel Lane (E): direct timeline span editing at any track height -->
+              <template v-else>
+                <div
+                  v-for="clip in track.clips.filter(item => item.kind === 'resource')"
+                  :key="`${clip.id}-effects`"
+                  class="absolute top-0 bottom-0 pointer-events-none"
+                  :style="{ left: getClipStyle(clip).left, width: getClipStyle(clip).width }"
+                >
+                  <div
+                    v-if="!clip.effects?.length"
+                    class="absolute inset-x-1 top-1/2 border-b border-dashed border-border/45"
+                    :title="t('timeline.channels.noEffects')"
+                  ></div>
+                  <div
+                    v-for="effect in clip.effects ?? []"
+                    :key="`lane-fx-${effect.id}`"
+                    class="group/fx-span pointer-events-auto absolute top-1 bottom-1 flex items-center gap-1 overflow-hidden rounded-[2px] border px-2 transition-colors select-none"
+                    :class="
+                      isEditingEffect(clip, effect)
+                        ? [
+                            'z-30 border-primary bg-primary/55 text-primary-foreground shadow-sm ring-1 ring-inset ring-primary/50',
+                            !track.locked && isDynamicEffect(effect)
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : 'cursor-default'
+                          ]
+                        : [
+                            isDynamicEffect(effect) ? 'z-25' : 'z-10',
+                            'border-primary/50 bg-primary/30 text-foreground hover:z-30 hover:border-primary/85 hover:bg-primary/45',
+                            !track.locked && isDynamicEffect(effect)
+                              ? 'cursor-grab active:cursor-grabbing'
+                              : 'cursor-pointer'
+                          ]
+                    "
+                    :style="getEffectSpanStyle(clip, effect)"
+                    :data-effect-channel-span="effect.id"
+                    :title="
+                      isEditingEffect(clip, effect)
+                        ? t('effects.editSpan', { name: getEffectTitle(effect) })
+                        : t('effects.spanLabel', { name: getEffectTitle(effect) })
+                    "
+                    @click.stop
+                    @mousedown.left.stop.prevent="handleEffectMouseDown($event, track, clip, effect)"
+                  >
+                    <Sparkles class="pointer-events-none size-2.5 shrink-0 opacity-90" aria-hidden="true" />
+                    <span
+                      v-if="getEffectSpanLabel(clip, effect)"
+                      class="pointer-events-none min-w-0 truncate text-[10px] font-medium leading-none"
+                    >
+                      {{ getEffectSpanLabel(clip, effect) }}
+                    </span>
+                    <template v-if="!track.locked && isDynamicEffect(effect)">
+                      <span
+                        class="group/fx-handle absolute inset-y-0 left-0 flex w-2 cursor-w-resize items-center justify-center hover:bg-white/25"
+                        :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
+                        data-effect-handle="left"
+                        @mousedown.left.stop.prevent="startDragEffect($event, clip, effect, 'left')"
+                      >
+                        <span
+                          class="h-3.5 max-h-[65%] w-0.5 rounded-full bg-white/85 transition-opacity group-hover/fx-handle:bg-white"
+                          :class="
+                            isEditingEffect(clip, effect)
+                              ? 'opacity-100'
+                              : 'opacity-0 group-hover/fx-span:opacity-80'
+                          "
+                        ></span>
+                      </span>
+                      <span
+                        class="group/fx-handle absolute inset-y-0 right-0 flex w-2 cursor-e-resize items-center justify-center hover:bg-white/25"
+                        :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
+                        data-effect-handle="right"
+                        @mousedown.left.stop.prevent="startDragEffect($event, clip, effect, 'right')"
+                      >
+                        <span
+                          class="h-3.5 max-h-[65%] w-0.5 rounded-full bg-white/85 transition-opacity group-hover/fx-handle:bg-white"
+                          :class="
+                            isEditingEffect(clip, effect)
+                              ? 'opacity-100'
+                              : 'opacity-0 group-hover/fx-span:opacity-80'
+                          "
+                        ></span>
+                      </span>
+                    </template>
+                  </div>
+                </div>
+              </template>
             </div>
           </template>
 
@@ -1279,7 +1549,7 @@ function handleVolumeSelect(clipId: string) {
 
           <!-- Playhead Line (内容区域) -->
           <div
-            class="timeline-playhead timeline-playhead--content absolute top-0 bottom-0 w-px z-30 cursor-ew-resize"
+            class="timeline-playhead timeline-playhead--content absolute top-0 bottom-0 w-px z-20 cursor-ew-resize"
             :style="playheadStyle"
             :title="t('timeline.playhead.dragHint')"
             @mousedown.stop="startDragPlayhead"

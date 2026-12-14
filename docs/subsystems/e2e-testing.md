@@ -8,10 +8,10 @@
 | --- | --- | --- |
 | **Web E2E 配置** | `playwright.config.ts` | 对齐 `vite.config.ts`（端口 `5173`、路径 `/bas-creater/`），开启 `video: "on"` 原生跨平台 WebM 录像，产物输出至 `test-results/web/` 与 `playwright-report/web/` |
 | **Web 目录选择桥** | `e2e/web/helpers/fsaBridge.ts`（`installWebDirectoryPickerBridge`） | 利用 Chromium 原生 OPFS `navigator.storage.getDirectory()` 挂载 `window.showDirectoryPicker`，使无头浏览器能真实写入 IndexedDB 并经受 `page.reload()`，零修改业务源码 |
-| **Web E2E 样板用例** | `e2e/web/editor.spec.ts` | 覆盖：新建工程 → 进编辑器 → 添加文本弹幕并上新轨道 → 修改属性等待自动保存 → 导出 BAS 并经真实 `parseBas` 校验 → 刷新重开工程校验持久化 → 主题与三语（`zh-CN`/`en`/`ja`）切换持久化 |
+| **Web E2E 样板用例** | `e2e/web/editor.spec.ts`、`e2e/web/keyframe-channels.spec.ts` | 覆盖：新建工程 → 进编辑器 → 添加文本弹幕并上新轨道 → 修改属性等待自动保存 → 导出 BAS 并经真实 `parseBas` 校验 → 刷新重开工程校验持久化 → 主题与三语切换持久化；以及附加淡入特效后在时间轴 `E` 通道直接拖拽区间、`P/S/Shift+R/U` 独立属性通道拆分/删除与 BAS 解析校验 |
 | **双端公共底座** | `e2e/shared/fixtures.ts`（`buildSeededProjectData`、`createSeededDiskProject`、`readDiskProjectSnapshot`）、`e2e/shared/pacing.ts`（`resolveE2EPacing`、`pauseForVideo`、`holdEndFrame`）、`e2e/shared/recorder.ts`（`buildFfmpegRecordArgs`、`startScreenRecording`、`isFfmpegAvailable`）、`e2e/shared/tauriRunner.ts`（`resolveTauriBinaryPath`、`buildTauriRunnerCommand`） | 复用 `src/core/projectSchema.ts` 构造合法 Schema v7 工程夹具；提供统一的双端录像节拍控制、跨平台 `ffmpeg` 全程录像与无 GUI Linux `xvfb-run` 自动包装 |
 | **Tauri 桌面隔离环境** | `e2e/tauri/helpers/desktopEnv.ts`（`resolveDesktopIsolation`、`prepareDesktopE2EEnv`、`cleanupDesktopE2EEnv`） | 预置临时目录 `.basproj` 与 `recent-projects.json` 绕过原生 OS 文件夹对话框；Linux 隔离 `XDG_*`，Windows 隔离 `WEBVIEW2_USER_DATA_FOLDER` 并原样备份/恢复 `recent-projects.json` |
-| **Tauri E2E 配置与用例** | `e2e/tauri/wdio.conf.ts`、`e2e/tauri/editor.spec.ts` | 管理 `tauri-driver` 进程与用例级 MP4 录像（失败同步截屏），验证真实桌面窗口打开工程、编辑弹幕、`Ctrl+S` 落盘校验真实磁盘 `.basproj` 与语言切换 |
+| **Tauri E2E 配置与用例** | `e2e/tauri/wdio.conf.ts`、`e2e/tauri/editor.spec.ts` | 管理 `tauri-driver` 进程与用例级 MP4 录像（失败同步截屏），验证真实桌面窗口打开工程、编辑弹幕、`Ctrl+S` 落盘校验真实磁盘 `.basproj`、时间轴 AE 关键帧通道快捷键（`P`/`Shift+S`/`Shift+R`/`U`）与语言切换 |
 | **CI 集成** | `.github/workflows/ci.yml`（Web E2E 常规 PR 必跑并上传录像）、`.github/workflows/e2e-tauri.yml`（Linux + Windows Tauri E2E，支持手动触发与按路径/主干触发并上传录像） | 录像产物目录 `/test-results/` 与 `/playwright-report/` 均列入 `.gitignore` |
 
 ---

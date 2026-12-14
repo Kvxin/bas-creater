@@ -19,6 +19,7 @@ import {
   resolveCameraTransformDefaults,
   type CameraTransformKey
 } from "@/core/camera";
+import { isPropertyKeyframeChannel } from "@/core/keyframeChannels";
 import { clampKeyframeTime } from "@/core/keyframes";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
@@ -56,6 +57,15 @@ watch(
   () => {
     if (!timelineStore.selectedKeyframeId) {
       timelineStore.setSelectedKeyframe(CAMERA_BASE_KEYFRAME_ID);
+    }
+  }
+);
+
+watch(
+  () => timelineStore.selectedKeyframeChannel,
+  channel => {
+    if (channel && isPropertyKeyframeChannel(channel)) {
+      activeTab.value = "animation";
     }
   }
 );
