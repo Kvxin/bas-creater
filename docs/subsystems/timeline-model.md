@@ -37,6 +37,7 @@
 
 ### 4. 自适应胶片条与交互性能边界
 - 轨道高度超过 `CLIP_FILMSTRIP_HEIGHT_THRESHOLD`（`56px`）时展开胶片条；`computeFilmstripLayout` 仅输出与可视区域相交的瓦片，瓦片锚定片段左起点避免滚动/右拉抖动；`renderFilmstripCanvas` 维护上限 128 的 `Path2D` LRU 缓存。
+- 特效区间条（`[data-effect-rail]`）随胶片条预览区域（`[data-clip-preview]`）自适应高度并在紧凑态隐藏；每条轨道的 `FX` 菜单单选控制当前显示的特效以避免多特效重叠，工程含特效时在 `TimelinePanel.vue` 自动调用 `loadEffects()` 显示正式插件名。
 - 60fps 拖拽与音量线编辑必须经 `src/composables/useTimelineInteractions.ts` 与 `src/stores/timeline/preview.ts` 的 `previewOverlay` / 本地瞬态状态，松手后一次性提交 Store；销毁作用域时取消进行中拖拽，防止 `mouseup` 漏提交。
 
 ---
