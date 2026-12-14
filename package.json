@@ -16,13 +16,16 @@
     "build-only": "vite build",
     "preview": "vite preview",
     "type-check": "vue-tsc --build",
-    "test": "run-s test:architecture test:guards test:compiler test:effects test:storage test:updater test:window-controls",
+    "test": "run-s test:architecture test:guards test:e2e:unit test:compiler test:effects test:storage test:updater test:window-controls",
     "test:effects": "node --import tsx --test tests/effect-plugins.test.ts",
     "test:updater": "node --import tsx --test tests/updater-manifest.test.mjs tests/app-update.test.ts",
     "test:window-controls": "node --import tsx --test tests/window-preferences.test.ts",
     "test:compiler": "node --import tsx --test tests/danmu-properties.test.ts tests/compiler-golden.test.ts tests/bas-import-golden.test.ts tests/bas-import.test.ts tests/legacy-animation-migration.test.ts tests/camera.test.ts",
     "test:architecture": "node --import tsx --test tests/architecture.test.ts",
     "test:guards": "node --import tsx --test tests/agent-guards.test.ts",
+    "test:e2e:unit": "node --import tsx --test tests/e2e-shared.test.ts",
+    "test:e2e:web": "playwright test",
+    "test:e2e:tauri": "node --import tsx e2e/shared/tauriRunner.ts",
     "test:storage": "node --import tsx --test tests/app-errors.test.ts tests/browser-project-file.test.ts tests/folder-project-storage.test.ts tests/desktop-recent-projects.test.ts tests/project-asset-migration.test.ts tests/clip-instances.test.ts tests/audio-clip.test.ts tests/asset-bins.test.ts tests/danmu-store.test.ts tests/timeline-store.test.ts tests/filmstrip.test.ts"
   },
   "dependencies": {
@@ -50,18 +53,24 @@
   "devDependencies": {
     "@iconify-json/radix-icons": "^1.2.5",
     "@iconify/vue": "^5.0.0",
+    "@playwright/test": "^1.66.0",
     "@tauri-apps/cli": "^2.12.4",
     "@tsconfig/node24": "^24.0.3",
     "@types/node": "^24.10.1",
     "@vitejs/plugin-vue": "^6.0.2",
     "@vitejs/plugin-vue-jsx": "^5.1.2",
     "@vue/tsconfig": "^0.8.1",
+    "@wdio/cli": "^10.2.0",
+    "@wdio/local-runner": "^10.2.0",
+    "@wdio/mocha-framework": "^10.2.0",
+    "@wdio/spec-reporter": "^10.2.0",
     "npm-run-all2": "^8.0.4",
     "tsx": "^4.23.15",
     "tw-animate-css": "^1.4.0",
     "typescript": "~5.9.0",
     "vite": "^7.2.4",
     "vite-plugin-vue-devtools": "^8.0.5",
-    "vue-tsc": "^3.1.5"
+    "vue-tsc": "^3.1.5",
+    "webdriverio": "^10.2.0"
   }
 }

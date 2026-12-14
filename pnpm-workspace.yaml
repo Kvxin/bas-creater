@@ -1,5 +1,7 @@
 allowBuilds:
+  edgedriver: false
   esbuild: false
+  geckodriver: false
   vue-demi: false
 onlyBuiltDependencies:
   - esbuild

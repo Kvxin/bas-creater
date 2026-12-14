@@ -11,6 +11,7 @@
 | Pinia Stores 权威边界、撤销重做、自动保存、交互 Composables 与音频引擎 | [编辑器状态与音频](editor-state-audio.md) |
 | 工程 Schema v7 迁移、Web（FSA+IDB+Web Locks）与 Tauri 磁盘存储、备份、打包与结构化错误码 | [工程存储与迁移](project-storage.md) |
 | Tauri 2 桌面壳、20 个 IPC 命令、自动更新、窗口控制、Vite 双基路径与三语 i18n | [桌面壳与国际化](desktop-shell-i18n.md) |
+| Web（Playwright）与 Tauri（WebdriverIO + `tauri-driver`）端到端测试及跨平台录像 | [端到端测试系统](e2e-testing.md) |
 
 > B 站官方 BAS 语法规范原始参考保留在 `docs/document/`（`docs/document/bas-docs.md`、`docs/document/docs.md`、`docs/document/guide.md`）；本仓库各模块的现行实现契约均以本目录（`docs/subsystems/`）及源码为准。
 

@@ -57,14 +57,19 @@ pnpm type-check         # vue-tsc --build
 pnpm build:renderer     # 并行执行 type-check + vite build
 
 # 自动化测试与守卫（核心推荐：改完跑 pnpm test）
-pnpm test               # 全量顺序运行全部 7 组前端/架构/守卫测试
-pnpm test:architecture  # src/core、src/types、src/effects、Tauri 边界守卫
-pnpm test:guards        # 跨层守卫：Tauri IPC/权限、i18n 占位符与 key、特效插件、Schema、文档链接、测试覆盖
-pnpm test:compiler      # 编译器与 BAS 导入 golden 测试（用真实 public/bas.js 校验）、属性注册表、3D 摄像机
-pnpm test:effects       # 时间轴特效插件单测
-pnpm test:storage       # 工程存储、迁移、资产箱、时间轴、音频片段、胶片条与错误码测试
-pnpm test:updater       # 更新清单与自动更新状态机测试
+pnpm test                 # 全量顺序运行全部 8 组单元/架构/守卫测试
+pnpm test:architecture    # src/core、src/types、src/effects、Tauri 边界守卫
+pnpm test:guards          # 跨层守卫：Tauri IPC/权限、i18n 占位符与 key、特效插件、Schema、文档链接、E2E 配置与测试覆盖
+pnpm test:e2e:unit        # E2E 公共底座、跨平台录像参数与桌面隔离逻辑单测
+pnpm test:compiler        # 编译器与 BAS 导入 golden 测试（用真实 public/bas.js 校验）、属性注册表、3D 摄像机
+pnpm test:effects         # 时间轴特效插件单测
+pnpm test:storage         # 工程存储、迁移、资产箱、时间轴、音频片段、胶片条与错误码测试
+pnpm test:updater         # 更新清单与自动更新状态机测试
 pnpm test:window-controls # 跨平台窗口按钮与偏好测试
+
+# 端到端测试与全程录像（产物落盘在 test-results/）
+pnpm test:e2e:web         # Web 端 Playwright E2E（Windows 本地与无 GUI Linux 均原生录像）
+pnpm test:e2e:tauri       # Tauri 端 WebdriverIO + tauri-driver E2E（Linux 自动 xvfb-run + x11grab，Windows 用 gdigrab）
 ```
 
 - 编译器与 BAS 导入有意变更输出时，使用 `UPDATE_GOLDEN=1 pnpm test:compiler` 刷新快照，并逐行审阅 `tests/fixtures/` 的 golden diff。
@@ -76,7 +81,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
-- 当前 `e2e/` 不是默认 CI 入口；仅当显式补充依赖与脚本后才纳入常规验证。
+- 端到端测试系统说明见 [docs/subsystems/e2e-testing.md](docs/subsystems/e2e-testing.md)；Web E2E 已接入常规 CI，Tauri 桌面 E2E 位于独立 workflow `.github/workflows/e2e-tauri.yml`。
 
 ---
 

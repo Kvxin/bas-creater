@@ -1,0 +1,56 @@
+# 端到端测试与跨平台录像系统（Web + Tauri）
+
+## 职责与边界（Source of Truth）
+
+本子系统提供覆盖 **Web 端（Playwright）** 与 **Tauri 2 桌面客户端（WebdriverIO + `tauri-driver`）** 的端到端回归测试与全程录像能力，同时兼容 Windows 本地开发与无 GUI Linux（含 GitHub Actions CI），且**对 `src/` 与 `src-tauri/` 业务代码零侵入**。
+
+| 模块 | 文件与符号 | 职责边界 |
+| --- | --- | --- |
+| **Web E2E 配置** | `playwright.config.ts` | 对齐 `vite.config.ts`（端口 `5173`、路径 `/bas-creater/`），开启 `video: "on"` 原生跨平台 WebM 录像，产物输出至 `test-results/web/` 与 `playwright-report/web/` |
+| **Web 目录选择桥** | `e2e/web/helpers/fsaBridge.ts`（`installWebDirectoryPickerBridge`） | 利用 Chromium 原生 OPFS `navigator.storage.getDirectory()` 挂载 `window.showDirectoryPicker`，使无头浏览器能真实写入 IndexedDB 并经受 `page.reload()`，零修改业务源码 |
+| **Web E2E 样板用例** | `e2e/web/editor.spec.ts` | 覆盖：新建工程 → 进编辑器 → 添加文本弹幕并上新轨道 → 修改属性等待自动保存 → 导出 BAS 并经真实 `parseBas` 校验 → 刷新重开工程校验持久化 → 主题与三语（`zh-CN`/`en`/`ja`）切换持久化 |
+| **双端公共底座** | `e2e/shared/fixtures.ts`（`buildSeededProjectData`、`createSeededDiskProject`、`readDiskProjectSnapshot`）、`e2e/shared/recorder.ts`（`buildFfmpegRecordArgs`、`startScreenRecording`、`isFfmpegAvailable`）、`e2e/shared/tauriRunner.ts`（`resolveTauriBinaryPath`、`buildTauriRunnerCommand`） | 复用 `src/core/projectSchema.ts` 构造合法 Schema v7 工程夹具；提供跨平台 `ffmpeg` 全程录像与无 GUI Linux `xvfb-run` 自动包装 |
+| **Tauri 桌面隔离环境** | `e2e/tauri/helpers/desktopEnv.ts`（`resolveDesktopIsolation`、`prepareDesktopE2EEnv`、`cleanupDesktopE2EEnv`） | 预置临时目录 `.basproj` 与 `recent-projects.json` 绕过原生 OS 文件夹对话框；Linux 隔离 `XDG_*`，Windows 隔离 `WEBVIEW2_USER_DATA_FOLDER` 并原样备份/恢复 `recent-projects.json` |
+| **Tauri E2E 配置与用例** | `e2e/tauri/wdio.conf.ts`、`e2e/tauri/editor.spec.ts` | 管理 `tauri-driver` 进程与用例级 MP4 录像（失败同步截屏），验证真实桌面窗口打开工程、编辑弹幕、`Ctrl+S` 落盘校验真实磁盘 `.basproj` 与语言切换 |
+| **CI 集成** | `.github/workflows/ci.yml`（Web E2E 常规 PR 必跑并上传录像）、`.github/workflows/e2e-tauri.yml`（Linux + Windows Tauri E2E，支持手动触发与按路径/主干触发并上传录像） | 录像产物目录 `/test-results/` 与 `/playwright-report/` 均列入 `.gitignore` |
+
+---
+
+## 主运行路径与跨平台录像机制
+
+### 1. Web 端（Playwright）
+- 自动启动 `pnpm dev:renderer -- --host 127.0.0.1 --port 5173`，在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
+- 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。
+
+### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
+- **Linux 无 GUI 环境**：`pnpm test:e2e:tauri` 执行 `e2e/shared/tauriRunner.ts`，检测到 `platform === "linux"` 且未设置 `DISPLAY` 时，自动通过 `xvfb-run -a -s "-screen 0 1440x900x24"` 拉起虚拟 X11 显示并启动 WDIO；`wdio.conf.ts` 在 `beforeTest` 启动 `ffmpeg -f x11grab -i $DISPLAY` 全程录屏，在 `afterTest` 向 `ffmpeg.stdin` 发送 `q` 优雅落盘 MP4（含 `+faststart` 索引）。
+- **Windows 本地与 CI**：直接启动 WDIO 与 `tauri-driver`（依赖 `msedgedriver`），`recorder.ts` 自动切换为 `ffmpeg -f gdigrab -i desktop` 全程录制 MP4。
+- **平台限制**：`tauri-driver` 官方仅支持 Linux（`WebKitWebDriver`）与 Windows（`msedgedriver`），不支持 macOS；在 macOS 上运行 `tauriRunner.ts` 会明确报错退出。
+
+---
+
+## 重要约束与故障隔离
+
+- **宿主机零污染**：Web 测试只在浏览器临时上下文与 OPFS 独立子目录中运行；Linux Tauri 测试全部落入 `os.tmpdir()` 下的独立 `XDG_CONFIG_HOME`；Windows Tauri 测试将工程放进临时目录、通过 `WEBVIEW2_USER_DATA_FOLDER` 隔离浏览器态，并在 `onComplete` 字节级恢复原 `recent-projects.json`。
+- **录像强制开关**：本地若缺少 `ffmpeg` 默认打印警告跳过录像不阻塞调试；CI 或设置 `E2E_REQUIRE_VIDEO=1` 时，缺少 `ffmpeg` 直接报错失败，防止假绿。
+- **扩展新 E2E 场景**：
+  - Web 新场景直接放 `e2e/web/*.spec.ts`，通过 `installWebDirectoryPickerBridge` 复用真实目录持久化；
+  - Tauri 新场景放 `e2e/tauri/*.spec.ts` 并在 `e2e/tauri/wdio.conf.ts` 的 `specs` 覆盖（或改为 `./*.spec.ts`）。
+
+---
+
+## Verification
+
+```sh
+# 1. E2E 公共底座与跨平台录像参数单测 + 全仓守卫
+pnpm test:e2e:unit
+pnpm test:guards
+
+# 2. Web 端 E2E（Windows 本地与无 GUI Linux 均开箱即用，自动产出 WebM 录像）
+pnpm exec playwright install chromium   # 首次运行安装浏览器
+pnpm test:e2e:web
+
+# 3. Tauri 桌面端 E2E（需先构建桌面二进制；Linux 需 tauri-driver + WebKitWebDriver + xvfb + ffmpeg；Windows 需 tauri-driver + msedgedriver + ffmpeg）
+pnpm tauri build --debug --no-bundle
+pnpm test:e2e:tauri
+```

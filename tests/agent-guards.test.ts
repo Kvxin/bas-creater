@@ -59,13 +59,27 @@ const toPosix = (p: string) => p.split(path.sep).join("/");
 test("every test file under tests/ is wired into package.json scripts and CI", () => {
   const pkg = JSON.parse(readText("package.json")) as { scripts: Record<string, string> };
   const ci = readText(".github/workflows/ci.yml");
+  const tauriE2eCi = readText(".github/workflows/e2e-tauri.yml");
 
+  const browserOrDesktopE2eScripts = new Set(["test:e2e:web", "test:e2e:tauri"]);
   const testScripts = Object.entries(pkg.scripts).filter(([name]) => name.startsWith("test:"));
   assert.ok(testScripts.length > 0, "expected test:* scripts in package.json");
   assert.ok(pkg.scripts.test, "expected unified `test` script in package.json");
 
   const referencedTests = new Set<string>();
   for (const [name, cmd] of testScripts) {
+    if (name === "test:e2e:web") {
+      assert.ok(ci.includes("pnpm test:e2e:web"), `.github/workflows/ci.yml must run "pnpm test:e2e:web"`);
+      continue;
+    }
+    if (name === "test:e2e:tauri") {
+      assert.ok(
+        tauriE2eCi.includes("pnpm test:e2e:tauri"),
+        `.github/workflows/e2e-tauri.yml must run "pnpm test:e2e:tauri"`
+      );
+      continue;
+    }
+    assert.ok(!browserOrDesktopE2eScripts.has(name));
     assert.ok(
       pkg.scripts.test.includes(name),
       `package.json script "test" must include "${name}"`
@@ -532,7 +546,7 @@ test("agent control-plane docs, subsystem index, links, and code references stay
 
     // 2. Backticked explicit repo file paths (skip globs/placeholders/brace expansions)
     for (const match of content.matchAll(
-      /`((?:src|src-tauri|tests|docs|scripts|public|rule|\.github)\/[A-Za-z0-9._/-]+\.[a-z0-9]+)`/g
+      /`((?:src|src-tauri|tests|e2e|docs|scripts|public|rule|\.github)\/[A-Za-z0-9._/-]+\.[a-z0-9]+)`/g
     )) {
       const candidate = match[1]!;
       if (/[*<>\{\}]/.test(candidate)) continue;
@@ -544,4 +558,36 @@ test("agent control-plane docs, subsystem index, links, and code references stay
 
   assert.deepEqual(brokenLinks, [], "Broken relative markdown links in control-plane docs");
   assert.deepEqual(brokenCodePaths, [], "Non-existent backticked file paths in control-plane docs");
+});
+
+test("E2E system config stays aligned with Vite dev server and removes obsolete draft", () => {
+  assert.equal(
+    fs.existsSync(path.join(rootDir, "e2e", "video-editor.spec.ts")),
+    false,
+    "Obsolete e2e/video-editor.spec.ts draft must stay removed"
+  );
+
+  const viteConfig = readText("vite.config.ts");
+  const pwConfig = readText("playwright.config.ts");
+  const vitePortMatch = viteConfig.match(/\bport:\s*(\d+)/);
+  assert.ok(vitePortMatch, "vite.config.ts must declare server.port");
+  assert.ok(
+    pwConfig.includes(vitePortMatch[1]!),
+    `playwright.config.ts default port must match vite.config.ts (${vitePortMatch[1]})`
+  );
+  assert.match(pwConfig, /\/bas-creater\//, "playwright.config.ts baseURL must target /bas-creater/");
+  assert.match(pwConfig, /mode:\s*["']on["']/, "playwright.config.ts must enable full-run video recording");
+
+  for (const requiredFile of [
+    "e2e/web/editor.spec.ts",
+    "e2e/web/helpers/fsaBridge.ts",
+    "e2e/tauri/wdio.conf.ts",
+    "e2e/tauri/editor.spec.ts",
+    "e2e/tauri/helpers/desktopEnv.ts",
+    "e2e/shared/fixtures.ts",
+    "e2e/shared/recorder.ts",
+    "e2e/shared/tauriRunner.ts"
+  ]) {
+    assert.ok(fs.existsSync(path.join(rootDir, requiredFile)), `Missing required E2E file: ${requiredFile}`);
+  }
 });

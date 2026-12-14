@@ -1,0 +1,161 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import type { Options } from "@wdio/types";
+import { startScreenRecording, type ScreenRecorderHandle } from "../shared/recorder";
+import { resolveTauriBinaryPath } from "../shared/tauriRunner";
+import { cleanupDesktopE2EEnv, prepareDesktopE2EEnv, type DesktopE2EState } from "./helpers/desktopEnv";
+
+const rootDir = path.resolve(import.meta.dirname, "../..");
+const driverHost = "127.0.0.1";
+const driverPort = Number(process.env.TAURI_DRIVER_PORT || 4444);
+const resultsDir = path.join(rootDir, "test-results", "tauri");
+const stateFilePath = path.join(resultsDir, ".session-state.json");
+
+let tauriDriver: ChildProcess | null = null;
+let activeRecorder: ScreenRecorderHandle | null = null;
+
+function waitForPort(host: string, port: number, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve, reject) => {
+    const attempt = () => {
+      const socket = net.createConnection({ host, port });
+      socket.once("connect", () => {
+        socket.end();
+        resolve();
+      });
+      socket.once("error", () => {
+        socket.destroy();
+        if (Date.now() >= deadline) {
+          reject(new Error(`Timed out waiting for tauri-driver on ${host}:${port}`));
+          return;
+        }
+        setTimeout(attempt, 200);
+      });
+    };
+    attempt();
+  });
+}
+
+function sanitizeFileName(input: string): string {
+  return (
+    input
+      .toLowerCase()
+      .replace(/[^a-z0-9\u4e00-\u9fff._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 80) || "test"
+  );
+}
+
+function readStateFile(): DesktopE2EState | null {
+  if (!fs.existsSync(stateFilePath)) return null;
+  return JSON.parse(fs.readFileSync(stateFilePath, "utf8")) as DesktopE2EState;
+}
+
+const binaryPath = resolveTauriBinaryPath(rootDir);
+
+export const config: Options.Testrunner = {
+  hostname: driverHost,
+  port: driverPort,
+  specs: ["./editor.spec.ts"],
+  maxInstances: 1,
+  capabilities: [
+    {
+      maxInstances: 1,
+      "tauri:options": {
+        application: binaryPath
+      }
+    } as Record<string, unknown>
+  ],
+  logLevel: "warn",
+  bail: 0,
+  waitforTimeout: 15_000,
+  connectionRetryTimeout: 120_000,
+  connectionRetryCount: 2,
+  framework: "mocha",
+  reporters: ["spec"],
+  mochaOpts: {
+    ui: "bdd",
+    timeout: 90_000
+  },
+
+  onPrepare() {
+    fs.mkdirSync(resultsDir, { recursive: true });
+    const state = prepareDesktopE2EEnv({
+      id: "e2e_tauri_seeded",
+      name: "Tauri E2E Project",
+      trackName: "轨道 1",
+      danmuContent: "Tauri 初始弹幕"
+    });
+    fs.writeFileSync(stateFilePath, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  },
+
+  async beforeSession() {
+    const state = readStateFile();
+    const driverBin = process.env.TAURI_DRIVER_PATH || "tauri-driver";
+    const driverArgs = ["--port", String(driverPort)];
+    if (process.env.TAURI_NATIVE_DRIVER_PATH) {
+      driverArgs.push("--native-driver", process.env.TAURI_NATIVE_DRIVER_PATH);
+    }
+
+    tauriDriver = spawn(driverBin, driverArgs, {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        ...(state?.isolatedEnv ?? {})
+      }
+    });
+
+    tauriDriver.stderr?.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf8").trim();
+      if (text) console.warn(`[tauri-driver] ${text}`);
+    });
+
+    await waitForPort(driverHost, driverPort);
+  },
+
+  beforeTest(test) {
+    const baseName = sanitizeFileName(`${test.parent}-${test.title}`);
+    const videoPath = path.join(resultsDir, "videos", `${baseName}.mp4`);
+    activeRecorder = startScreenRecording({
+      outputPath: videoPath,
+      fps: Number(process.env.E2E_VIDEO_FPS || 15)
+    });
+  },
+
+  async afterTest(test, _context, { passed }) {
+    if (!passed) {
+      const shotDir = path.join(resultsDir, "screenshots");
+      fs.mkdirSync(shotDir, { recursive: true });
+      const shotPath = path.join(shotDir, `${sanitizeFileName(`${test.parent}-${test.title}`)}.png`);
+      try {
+        await browser.saveScreenshot(shotPath);
+      } catch {
+        // 忽略窗口已崩溃导致的截图异常
+      }
+    }
+    if (activeRecorder) {
+      const recorded = await activeRecorder.stop();
+      if (recorded) console.log(`[e2e-tauri] Video saved: ${recorded}`);
+      activeRecorder = null;
+    }
+  },
+
+  afterSession() {
+    if (tauriDriver && tauriDriver.exitCode === null) {
+      tauriDriver.kill();
+    }
+    tauriDriver = null;
+  },
+
+  onComplete() {
+    const state = readStateFile();
+    cleanupDesktopE2EEnv(state);
+    try {
+      fs.rmSync(stateFilePath, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+};
