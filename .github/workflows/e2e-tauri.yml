@@ -1,0 +1,218 @@
+name: Tauri Desktop E2E
+
+on:
+  workflow_dispatch:
+    inputs:
+      step_delay_ms:
+        description: "每步停顿毫秒数（默认 600，设为 0 关闭停顿）"
+        required: false
+        default: "600"
+      video_fps:
+        description: "录屏帧率 FPS（默认 15，更顺滑可填 24/30）"
+        required: false
+        default: "15"
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "src-tauri/**"
+      - "e2e/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/e2e-tauri.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src-tauri/**"
+      - "e2e/**"
+      - ".github/workflows/e2e-tauri.yml"
+
+concurrency:
+  group: e2e-tauri-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  e2e-tauri:
+    name: Tauri E2E (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # tauri-driver 官方仅支持 Linux (WebKitWebDriver) 与 Windows (msedgedriver)
+        os: [ubuntu-22.04, windows-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        shell: bash
+        run: |
+          channel=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+
+      - name: Install Linux Tauri, WebDriver, Xvfb and ffmpeg deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            webkit2gtk-driver xvfb xauth openbox fonts-noto-cjk ffmpeg
+
+      - name: Ensure Windows Edge WebDriver and ffmpeg
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+          }
+          ffmpeg -version | Select-Object -First 1
+
+          # 优先读取 Tauri 实际使用的 WebView2 Runtime 版本，再回退到系统 Edge 浏览器版本
+          $edgeVersion = $null
+          $wv2RegPaths = @(
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          )
+          foreach ($regPath in $wv2RegPaths) {
+            if (Test-Path $regPath) {
+              $pv = (Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue).pv
+              if ($pv -and $pv -ne "0.0.0.0") {
+                $edgeVersion = $pv
+                Write-Host "Detected WebView2 Runtime version: $edgeVersion"
+                break
+              }
+            }
+          }
+          if (-not $edgeVersion) {
+            $edgeExe = @(
+              "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+              "${env:ProgramFiles}\Microsoft\Edge\Application\msedge.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $edgeExe) { throw "Neither WebView2 Runtime nor Microsoft Edge executable found" }
+            $edgeVersion = (Get-Item $edgeExe).VersionInfo.ProductVersion
+            Write-Host "Detected Edge browser version: $edgeVersion"
+          }
+
+          $major = ($edgeVersion -split '\.')[0]
+          $driverExe = $null
+
+          # 若 runner 预装的 msedgedriver 主版本已匹配，直接复用
+          if ($env:EDGEWEBDRIVER) {
+            $preinstalled = Join-Path $env:EDGEWEBDRIVER "msedgedriver.exe"
+            if (Test-Path $preinstalled) {
+              $verLine = (& $preinstalled --version) | Out-String
+              if ($verLine -match "(\d+)\.\d+\.\d+\.\d+" -and $Matches[1] -eq $major) {
+                Write-Host "Reusing preinstalled msedgedriver: $verLine"
+                $driverExe = $preinstalled
+              }
+            }
+          }
+
+          if (-not $driverExe) {
+            $driverDir = Join-Path $env:RUNNER_TEMP "msedgedriver"
+            New-Item -ItemType Directory -Force -Path $driverDir | Out-Null
+            $zipPath = Join-Path $driverDir "edgedriver_win64.zip"
+            $baseUrl = "https://msedgedriver.microsoft.com"
+            $url = "$baseUrl/$edgeVersion/edgedriver_win64.zip"
+            try {
+              Write-Host "Downloading msedgedriver from $url"
+              Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+            } catch {
+              $resp = Invoke-WebRequest -Uri "$baseUrl/LATEST_RELEASE_${major}_WINDOWS" -UseBasicParsing
+              $raw = if ($resp.RawContentStream) {
+                $bytes = $resp.Content
+                if ($bytes -is [byte[]]) {
+                  if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+                    [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+                  } else {
+                    [System.Text.Encoding]::UTF8.GetString($bytes)
+                  }
+                } else {
+                  [string]$bytes
+                }
+              } else {
+                [string]$resp.Content
+              }
+              $latest = ($raw -replace '[^0-9.]', '').Trim()
+              if (-not $latest) { throw "Failed to parse LATEST_RELEASE_${major}_WINDOWS version" }
+              Write-Host "Falling back to LATEST_RELEASE for Edge $major -> $latest"
+              Invoke-WebRequest -Uri "$baseUrl/$latest/edgedriver_win64.zip" -OutFile $zipPath -UseBasicParsing
+            }
+            Expand-Archive -Path $zipPath -DestinationPath $driverDir -Force
+            $driverExe = Join-Path $driverDir "msedgedriver.exe"
+            if (-not (Test-Path $driverExe)) { throw "msedgedriver.exe not found after extraction" }
+          }
+
+          "TAURI_NATIVE_DRIVER_PATH=$driverExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $driverExe --version
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install tauri-driver
+        shell: bash
+        run: cargo install tauri-driver --locked
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Tauri debug binary for E2E
+        run: pnpm tauri build --debug --no-bundle
+
+      - name: Run Tauri Desktop E2E tests with screen recording (Linux)
+        if: runner.os == 'Linux'
+        env:
+          E2E_REQUIRE_VIDEO: "1"
+          E2E_STEP_DELAY_MS: ${{ inputs.step_delay_ms || '600' }}
+          E2E_VIDEO_FPS: ${{ inputs.video_fps || '15' }}
+        run: pnpm test:e2e:tauri
+
+      - name: Run Tauri Desktop E2E tests with screen recording (Windows Medium Integrity)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          E2E_REQUIRE_VIDEO: "1"
+          E2E_STEP_DELAY_MS: ${{ inputs.step_delay_ms || '600' }}
+          E2E_VIDEO_FPS: ${{ inputs.video_fps || '15' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # WebView2 Runtime 150+ 会对提权进程忽略 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS（--remote-debugging-port）；
+          # 在提权的 GitHub Actions Windows runner 中降权至 Medium Integrity 运行，还原真实非管理员桌面环境。
+          $scriptPath = Join-Path (Get-Location).Path "e2e\tauri\helpers\runMediumIntegrity.ps1"
+          & $scriptPath `
+            -WorkingDirectory (Get-Location).Path `
+            -CommandLine 'cmd.exe /c "whoami /groups | findstr /i S-1-16- & call pnpm test:e2e:tauri"'
+
+      - name: Upload Tauri E2E videos and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-tauri-${{ matrix.os }}-artifacts
+          path: test-results/tauri
+          retention-days: 7
+          if-no-files-found: ignore
