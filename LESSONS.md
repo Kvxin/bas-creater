@@ -17,17 +17,17 @@
 ## `public/bas.js` 运行时边界
 
 **不要靠 `basService.reset()` 期望重置内部播放时钟，也不要在暂停刷新与播放之间触发两次绘制。**
-- **原因与证据**：`public/bas.js` 的 `reset()`/`clear()` 不重置 `pTime`/`cTime` 且无 DOM 去重；`add()` 默认立刻调用 `refresh()`，紧接着 `play()` 的 `render()` 循环会再次把同一弹幕插入 DOM，导致拖拽后播放出现两条重复弹幕。此外，预览态中的负 `animation-delay = delay - startTime` 是 BAS 快进到中段状态的刻意特性，绝不可强制归零。（见 `docs/duplicate-danmaku-analysis.md`、`src/utils/bas.ts`）
+- **原因与证据**：`public/bas.js` 的 `reset()`/`clear()` 不重置 `pTime`/`cTime` 且无 DOM 去重；`add()` 默认立刻调用 `refresh()`，紧接着 `play()` 的 `render()` 循环会再次把同一弹幕插入 DOM，导致拖拽后播放出现两条重复弹幕。此外，预览态中的负 `animation-delay = delay - startTime` 是 BAS 快进到中段状态的刻意特性，绝不可强制归零。（见 `src/utils/bas.ts`、`src/components/editor/PreviewPanel.vue`）
 - **防护方式**：播放前重编译时通过 `addRaw(..., { noRefresh: true })` 避免双绘制，或暂停态仅更新预览、播放时复用实例恢复。
 - **Seen**: 1×（历史排障沉淀）
 
 **不要将系统实时时钟直接作为 `timeSyncFunc` 传给 `BasDanmaku`。**
-- **原因与证据**：`public/bas.js` 的 `updateTime()` 在暂停期间若读到持续前进的外部 `timeSyncFunc`，恢复播放时 `cTime` 会瞬间跳至真实时刻，默认 4s 弹幕立刻超时消失。（见 `docs/bas-pause.md`、`src/utils/bas.ts` 中 `VirtualClock`）
+- **原因与证据**：`public/bas.js` 的 `updateTime()` 在暂停期间若读到持续前进的外部 `timeSyncFunc`，恢复播放时 `cTime` 会瞬间跳至真实时刻，默认 4s 弹幕立刻超时消失。（见 `src/utils/bas.ts` 中 `VirtualClock`）
 - **防护方式**：统一由 `BasService` 内部可冻结的 `VirtualClock` 驱动 `timeSyncFunc`，`play`/`pause`/`seek` 同步维护虚拟时钟，并在 `seek`/`play` 保留 `seekEpsilonSec = 1e-6` 避免临界帧遗漏。
 - **Seen**: 1×（历史排障沉淀）
 
 **绝不生成跨并行 `set` 链修改同一 CSS 通道的 BAS 代码，也不要用 `parent = "cam"` 虚拟父节点实现 3D 摄像机。**
-- **原因与证据**：① `public/bas.js` 的 `setsIntervals` 将 `x/y/scale/rotateX/rotateY/rotateZ` 全部归入 `"transform"` 通道，`alpha` 与 `color` 各自独占通道；并联 `set` 链区间重叠会导致 `bas.js` 直接丢弃整组动画。② `bas.js` 弹幕容器没有 `transform-style: preserve-3d`，且空文案父节点 `measureText` 宽高坍缩为 0、`alpha = 0` 会被子元素继承。（见 `docs/camera-research.md`、`src/core/compiler.ts` 的 `composeOpacity` / `findEffectTimingConflict` / `compileCameraRig`）
+- **原因与证据**：① `public/bas.js` 的 `setsIntervals` 将 `x/y/scale/rotateX/rotateY/rotateZ` 全部归入 `"transform"` 通道，`alpha` 与 `color` 各自独占通道；并联 `set` 链区间重叠会导致 `bas.js` 直接丢弃整组动画。② `bas.js` 弹幕容器没有 `transform-style: preserve-3d`，且空文案父节点 `measureText` 宽高坍缩为 0、`alpha = 0` 会被子元素继承。（见 `docs/subsystems/camera-3d.md`、`src/core/compiler.ts` 的 `composeOpacity` / `findEffectTimingConflict` / `compileCameraRig`）
 - **防护方式**：同一通道的宿主关键帧、特效曲线与摄像机烘焙必须在编译期合流为唯一串联 `set ... then set ...` 链，且所有新增编译器输出必须经 `tests/helpers/basParser.ts` 的真实 `parseBas` 校验。
 - **Seen**: 1×（3D 摄像机与特效合流沉淀）
 
@@ -36,7 +36,7 @@
 ## 编辑器交互与渲染性能
 
 **时间轴 60fps 拖拽、缩放与音量线编辑禁止每帧直写全局 Pinia Store，也禁止在拖拽元素上加 `transition-all`。**
-- **原因与证据**：`mousemove` 直接调用 `timelineStore.updateClip` 会每帧触发整棵 `tracks` 响应式 Diff、片段排序、历史监听与自动保存防抖；叠加 CSS `transition-all` 会引发合成线程严重抖动卡顿。（见 `docs/timeline-optimization.md`、`src/stores/timeline/preview.ts`、`src/composables/useTimelineInteractions.ts`）
+- **原因与证据**：`mousemove` 直接调用 `timelineStore.updateClip` 会每帧触发整棵 `tracks` 响应式 Diff、片段排序、历史监听与自动保存防抖；叠加 CSS `transition-all` 会引发合成线程严重抖动卡顿。（见 `docs/subsystems/timeline-model.md`、`src/stores/timeline/preview.ts`、`src/composables/useTimelineInteractions.ts`）
 - **防护方式**：拖拽过程中只写组件本地瞬态状态或 `timelineStore.previewOverlay`，`pointerup` 结束时一次性提交；同时在 `onScopeDispose` 中清理全局事件防止卸载后误提交。
 - **Seen**: 1×（历史排障沉淀）
 
@@ -80,4 +80,3 @@
 - `src/stores/counter.ts`（`useCounterStore`）与 `src/stores/danmu.ts` 中的 `viewport` 相关方法：全仓零引用，属于早期重构遗留代码。
 - `src/utils/audio/audio-engine.ts` 与 `src/utils/audio/waveform-cache.ts`：`invalidateBuffer`/`clearBufferCache` 与 `waveformCache.invalidate`/`clear` 目前零调用，移除音频或切换工程时解码缓冲未随 `URL.revokeObjectURL` 同步清理。
 - `src/components/editor/AssetBundleDialog.vue`、`EditorLayout.vue`、`useProjectAutoSave.ts`、`browserProjectFile.ts` 中存在少量绕过 `src/i18n/messages/` 的内联多语或硬编码文案；`browserMediaFile.ts` 音频扩展名列表相比桌面端缺少 `.opus`。
-- `docs/i18n.md` 仍停留在早期 10 个命名空间与旧版 `EditorLayout.vue` 切换器描述（权威现状以 [docs/subsystems/desktop-shell-i18n.md](docs/subsystems/desktop-shell-i18n.md) 为准）。

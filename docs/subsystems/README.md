@@ -12,7 +12,7 @@
 | 工程 Schema v7 迁移、Web（FSA+IDB+Web Locks）与 Tauri 磁盘存储、备份、打包与结构化错误码 | [工程存储与迁移](project-storage.md) |
 | Tauri 2 桌面壳、20 个 IPC 命令、自动更新、窗口控制、Vite 双基路径与三语 i18n | [桌面壳与国际化](desktop-shell-i18n.md) |
 
-> 历史调研与专项排障归档仍保留在 `docs/` 根目录（如 `docs/camera-research.md`、`docs/duplicate-danmaku-analysis.md`、`docs/bas-pause.md`、`docs/timeline-optimization.md`、`docs/i18n.md`），但**当前线上契约以本目录（`docs/subsystems/`）及源码为准**。
+> B 站官方 BAS 语法规范原始参考保留在 `docs/document/`（`docs/document/bas-docs.md`、`docs/document/docs.md`、`docs/document/guide.md`）；本仓库各模块的现行实现契约均以本目录（`docs/subsystems/`）及源码为准。
 
 ---
 
