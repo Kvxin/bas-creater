@@ -38,6 +38,12 @@ jobs:
       - name: Architecture boundary tests
         run: pnpm test:architecture
 
+      - name: Agent and cross-layer guard tests
+        run: pnpm test:guards
+
+      - name: E2E shared runtime unit tests
+        run: pnpm test:e2e:unit
+
       - name: Compiler and BAS import tests
         run: pnpm test:compiler
 
@@ -52,6 +58,43 @@ jobs:
 
       - name: Window controls tests
         run: pnpm test:window-controls
+
+  e2e-web:
+    name: Web E2E (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run Web E2E tests with video recording
+        run: pnpm test:e2e:web
+
+      - name: Upload Web E2E videos and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-web-artifacts
+          path: |
+            test-results/web
+            playwright-report/web
+          retention-days: 7
+          if-no-files-found: ignore
 
   backend:
     name: Backend Checks (${{ matrix.os }})
