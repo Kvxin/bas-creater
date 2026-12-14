@@ -19,12 +19,13 @@
 ## 主运行路径与跨平台录像机制
 
 ### 1. Web 端（Playwright）
-- 自动启动 `pnpm dev:renderer -- --host 127.0.0.1 --port 5173`，在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
+- 自动拉起 Vite 开发服务器（`127.0.0.1:5173/bas-creater/`），在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
 - 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。
 
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
-- **Linux 无 GUI 环境**：`pnpm test:e2e:tauri` 执行 `e2e/shared/tauriRunner.ts`，检测到 `platform === "linux"` 且未设置 `DISPLAY` 时，自动通过 `xvfb-run -a -s "-screen 0 1440x900x24"` 拉起虚拟 X11 显示并启动 WDIO；`wdio.conf.ts` 在 `beforeTest` 启动 `ffmpeg -f x11grab -i $DISPLAY` 全程录屏，在 `afterTest` 向 `ffmpeg.stdin` 发送 `q` 优雅落盘 MP4（含 `+faststart` 索引）。
-- **Windows 本地与 CI**：直接启动 WDIO 与 `tauri-driver`（依赖 `msedgedriver`），`recorder.ts` 自动切换为 `ffmpeg -f gdigrab -i desktop` 全程录制 MP4。
+- **Linux 无 GUI 环境**：`pnpm test:e2e:tauri` 执行 `e2e/shared/tauriRunner.ts`，检测到 `platform === "linux"` 且未设置 `DISPLAY` 时，自动通过 `xvfb-run`（或在缺少 `xauth` 时直接拉起 `Xvfb`）提供 `1440x900x24` 虚拟 X11 显示并启动 WDIO；`wdio.conf.ts` 在无头 Xvfb 下若检测到 `openbox` 会一并拉起轻量窗口管理器以确保 GTK 窗口正确居中与获焦，在 `beforeTest` 启动 `ffmpeg -f x11grab -i $DISPLAY` 全程录屏，在 `afterTest` 向 `ffmpeg.stdin` 发送 `q` 优雅落盘 MP4（含 `+faststart` 索引）。
+- **Windows 本地与 CI**：直接启动 WDIO 与 `tauri-driver`（依赖与本机 WebView2 Runtime 主版本匹配的 `msedgedriver`，微软官方下载地址为 `https://msedgedriver.microsoft.com/`），`recorder.ts` 自动切换为 `ffmpeg -f gdigrab -i desktop` 全程录制 MP4。
+- **WebDriver Classic 与串行查询约束**：`wdio.conf.ts` 显式设置 `"wdio:enforceWebDriverClassic": true`，且桌面用例通过串行 `waitForVisible` 替代 WDIO v10 内置的 `waitForDisplayed()`（其内部 `Promise.all` 并发 `executeScript` 会在单线程 `WebKitWebDriver` 下死锁）。
 - **平台限制**：`tauri-driver` 官方仅支持 Linux（`WebKitWebDriver`）与 Windows（`msedgedriver`），不支持 macOS；在 macOS 上运行 `tauriRunner.ts` 会明确报错退出。
 
 ---

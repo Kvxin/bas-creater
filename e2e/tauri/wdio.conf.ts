@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -14,6 +14,7 @@ const resultsDir = path.join(rootDir, "test-results", "tauri");
 const stateFilePath = path.join(resultsDir, ".session-state.json");
 
 let tauriDriver: ChildProcess | null = null;
+let windowManager: ChildProcess | null = null;
 let activeRecorder: ScreenRecorderHandle | null = null;
 
 function waitForPort(host: string, port: number, timeoutMs = 15_000): Promise<void> {
@@ -63,6 +64,8 @@ export const config: Options.Testrunner = {
   capabilities: [
     {
       maxInstances: 1,
+      // 强制使用 WebDriver Classic，避免 WDIO v10 向 WebKitWebDriver / msedgedriver 探测 BiDi 引发卡死
+      "wdio:enforceWebDriverClassic": true,
       "tauri:options": {
         application: binaryPath
       }
@@ -71,7 +74,7 @@ export const config: Options.Testrunner = {
   logLevel: "warn",
   bail: 0,
   waitforTimeout: 15_000,
-  connectionRetryTimeout: 120_000,
+  connectionRetryTimeout: 30_000,
   connectionRetryCount: 2,
   framework: "mocha",
   reporters: ["spec"],
@@ -92,6 +95,20 @@ export const config: Options.Testrunner = {
   },
 
   async beforeSession() {
+    // 无 GUI Linux Xvfb 下若安装了轻量窗口管理器（openbox），提前拉起以确保 GTK 窗口正确居中且获得焦点
+    if (
+      process.platform === "linux" &&
+      process.env.E2E_HEADLESS_XVFB === "1" &&
+      process.env.DISPLAY &&
+      spawnSync("which", ["openbox"], { stdio: "ignore" }).status === 0
+    ) {
+      windowManager = spawn("openbox", [], {
+        stdio: "ignore",
+        env: process.env
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+
     const state = readStateFile();
     const driverBin = process.env.TAURI_DRIVER_PATH || "tauri-driver";
     const driverArgs = ["--port", String(driverPort)];
@@ -131,8 +148,9 @@ export const config: Options.Testrunner = {
       const shotPath = path.join(shotDir, `${sanitizeFileName(`${test.parent}-${test.title}`)}.png`);
       try {
         await browser.saveScreenshot(shotPath);
-      } catch {
-        // 忽略窗口已崩溃导致的截图异常
+        console.log(`[e2e-tauri] Failure screenshot saved: ${shotPath}`);
+      } catch (error) {
+        console.warn(`[e2e-tauri] Failed to capture screenshot: ${String(error)}`);
       }
     }
     if (activeRecorder) {
@@ -147,6 +165,10 @@ export const config: Options.Testrunner = {
       tauriDriver.kill();
     }
     tauriDriver = null;
+    if (windowManager && windowManager.exitCode === null) {
+      windowManager.kill("SIGTERM");
+    }
+    windowManager = null;
   },
 
   onComplete() {

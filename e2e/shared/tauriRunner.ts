@@ -122,7 +122,8 @@ function runMain(): void {
   const childEnv: NodeJS.ProcessEnv = {
     ...process.env,
     TAURI_E2E_APP: binaryPath,
-    E2E_SCREEN_SIZE: screenSize
+    E2E_SCREEN_SIZE: screenSize,
+    ...(launch.usesXvfb ? { E2E_HEADLESS_XVFB: "1" } : {})
   };
 
   if (launch.directXvfb) {

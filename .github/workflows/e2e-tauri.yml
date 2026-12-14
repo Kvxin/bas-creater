@@ -67,7 +67,7 @@ jobs:
             build-essential pkg-config libssl-dev \
             libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
             libwebkit2gtk-4.1-dev libsoup-3.0-dev \
-            webkit2gtk-driver xvfb xauth ffmpeg
+            webkit2gtk-driver xvfb xauth openbox fonts-noto-cjk ffmpeg
 
       - name: Ensure Windows Edge WebDriver and ffmpeg
         if: runner.os == 'Windows'
@@ -79,31 +79,83 @@ jobs:
           }
           ffmpeg -version | Select-Object -First 1
 
-          # 下载与当前系统 Edge 精确匹配的 msedgedriver，避免版本漂移导致会话启动失败
-          $edgeExe = @(
-            "$env:ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe",
-            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $edgeExe) { throw "Microsoft Edge executable not found" }
-          $edgeVersion = (Get-Item $edgeExe).VersionInfo.ProductVersion
-          Write-Host "Detected Edge version: $edgeVersion"
-
-          $driverDir = Join-Path $env:RUNNER_TEMP "msedgedriver"
-          New-Item -ItemType Directory -Force -Path $driverDir | Out-Null
-          $zipPath = Join-Path $driverDir "edgedriver_win64.zip"
-          $url = "https://msedgewebdriverstorage.blob.core.windows.net/edgewebdriver/$edgeVersion/edgedriver_win64.zip"
-          try {
-            Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
-          } catch {
-            $major = ($edgeVersion -split '\.')[0]
-            $latest = (Invoke-WebRequest -Uri "https://msedgewebdriverstorage.blob.core.windows.net/edgewebdriver/LATEST_RELEASE_${major}_WINDOWS" -UseBasicParsing).Content.Trim()
-            $latest = $latest -replace "`0", ""
-            Write-Host "Falling back to LATEST_RELEASE for Edge $major -> $latest"
-            Invoke-WebRequest -Uri "https://msedgewebdriverstorage.blob.core.windows.net/edgewebdriver/$latest/edgedriver_win64.zip" -OutFile $zipPath -UseBasicParsing
+          # 优先读取 Tauri 实际使用的 WebView2 Runtime 版本，再回退到系统 Edge 浏览器版本
+          $edgeVersion = $null
+          $wv2RegPaths = @(
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          )
+          foreach ($regPath in $wv2RegPaths) {
+            if (Test-Path $regPath) {
+              $pv = (Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue).pv
+              if ($pv -and $pv -ne "0.0.0.0") {
+                $edgeVersion = $pv
+                Write-Host "Detected WebView2 Runtime version: $edgeVersion"
+                break
+              }
+            }
           }
-          Expand-Archive -Path $zipPath -DestinationPath $driverDir -Force
-          $driverExe = Join-Path $driverDir "msedgedriver.exe"
-          if (-not (Test-Path $driverExe)) { throw "msedgedriver.exe not found after extraction" }
+          if (-not $edgeVersion) {
+            $edgeExe = @(
+              "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+              "${env:ProgramFiles}\Microsoft\Edge\Application\msedge.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $edgeExe) { throw "Neither WebView2 Runtime nor Microsoft Edge executable found" }
+            $edgeVersion = (Get-Item $edgeExe).VersionInfo.ProductVersion
+            Write-Host "Detected Edge browser version: $edgeVersion"
+          }
+
+          $major = ($edgeVersion -split '\.')[0]
+          $driverExe = $null
+
+          # 若 runner 预装的 msedgedriver 主版本已匹配，直接复用
+          if ($env:EDGEWEBDRIVER) {
+            $preinstalled = Join-Path $env:EDGEWEBDRIVER "msedgedriver.exe"
+            if (Test-Path $preinstalled) {
+              $verLine = (& $preinstalled --version) | Out-String
+              if ($verLine -match "(\d+)\.\d+\.\d+\.\d+" -and $Matches[1] -eq $major) {
+                Write-Host "Reusing preinstalled msedgedriver: $verLine"
+                $driverExe = $preinstalled
+              }
+            }
+          }
+
+          if (-not $driverExe) {
+            $driverDir = Join-Path $env:RUNNER_TEMP "msedgedriver"
+            New-Item -ItemType Directory -Force -Path $driverDir | Out-Null
+            $zipPath = Join-Path $driverDir "edgedriver_win64.zip"
+            $baseUrl = "https://msedgedriver.microsoft.com"
+            $url = "$baseUrl/$edgeVersion/edgedriver_win64.zip"
+            try {
+              Write-Host "Downloading msedgedriver from $url"
+              Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
+            } catch {
+              $resp = Invoke-WebRequest -Uri "$baseUrl/LATEST_RELEASE_${major}_WINDOWS" -UseBasicParsing
+              $raw = if ($resp.RawContentStream) {
+                $bytes = $resp.Content
+                if ($bytes -is [byte[]]) {
+                  if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+                    [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2)
+                  } else {
+                    [System.Text.Encoding]::UTF8.GetString($bytes)
+                  }
+                } else {
+                  [string]$bytes
+                }
+              } else {
+                [string]$resp.Content
+              }
+              $latest = ($raw -replace '[^0-9.]', '').Trim()
+              if (-not $latest) { throw "Failed to parse LATEST_RELEASE_${major}_WINDOWS version" }
+              Write-Host "Falling back to LATEST_RELEASE for Edge $major -> $latest"
+              Invoke-WebRequest -Uri "$baseUrl/$latest/edgedriver_win64.zip" -OutFile $zipPath -UseBasicParsing
+            }
+            Expand-Archive -Path $zipPath -DestinationPath $driverDir -Force
+            $driverExe = Join-Path $driverDir "msedgedriver.exe"
+            if (-not (Test-Path $driverExe)) { throw "msedgedriver.exe not found after extraction" }
+          }
+
           "TAURI_NATIVE_DRIVER_PATH=$driverExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           & $driverExe --version
 

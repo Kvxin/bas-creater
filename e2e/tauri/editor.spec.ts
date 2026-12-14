@@ -12,39 +12,116 @@ function loadDesktopState(): DesktopE2EState {
   return JSON.parse(fs.readFileSync(stateFilePath, "utf8")) as DesktopE2EState;
 }
 
+/**
+ * 串行可见性等待（避免 WDIO v10 内置 isDisplayed() 内部 Promise.all 并发 executeScript
+ * 在单线程 WebKitWebDriver 下触发死锁）。
+ */
+async function waitForVisible(selector: string, timeoutMs = 15_000): Promise<void> {
+  await browser.waitUntil(
+    async () =>
+      browser.execute((sel: string) => {
+        const el = document.querySelector(sel);
+        if (!(el instanceof HTMLElement)) return false;
+        const style = window.getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
+          return false;
+        }
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      }, selector),
+    {
+      timeout: timeoutMs,
+      interval: 200,
+      timeoutMsg: `Timed out waiting for visible selector: ${selector}`
+    }
+  );
+}
+
 describe("DanmakuCut Tauri Desktop E2E", () => {
   it("opens seeded project, edits danmaku, saves to disk .basproj, and toggles settings", async () => {
     const state = loadDesktopState();
 
     // 1. 确认进入桌面版项目列表页与桌面标题栏
-    const projectsShell = await $('[data-ui="projects-shell"]');
-    await projectsShell.waitForDisplayed({ timeout: 20_000 });
-    const titleBar = await $('[data-ui="title-bar"]');
-    await titleBar.waitForDisplayed({ timeout: 10_000 });
+    console.log("[e2e-tauri] Step 1: waiting for projects-shell & title-bar");
+    await waitForVisible('[data-ui="projects-shell"]', 20_000);
+    await waitForVisible('[data-ui="title-bar"]', 10_000);
+
+    const geom = await browser.execute(() => ({
+      screenX: window.screenX,
+      screenY: window.screenY,
+      outerWidth: window.outerWidth,
+      outerHeight: window.outerHeight,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight
+    }));
+    console.log("[e2e-tauri] Window geometry:", JSON.stringify(geom));
 
     // 2. 点击预置项目卡片进入编辑器（零侵入跳过系统原生对话框）
+    console.log(`[e2e-tauri] Step 2: opening seeded project "${state.projectName}"`);
+    await browser.waitUntil(
+      async () =>
+        browser.execute((name: string) => {
+          const cards = Array.from(document.querySelectorAll("article"));
+          return cards.some((card) => card.textContent?.includes(name));
+        }, state.projectName),
+      {
+        timeout: 15_000,
+        interval: 200,
+        timeoutMsg: `Seeded project card "${state.projectName}" did not appear`
+      }
+    );
     const projectCard = await $(`article*=${state.projectName}`);
-    await projectCard.waitForDisplayed({ timeout: 15_000 });
     await projectCard.click();
 
-    const editorShell = await $('[data-ui="editor-shell"]');
-    await editorShell.waitForDisplayed({ timeout: 20_000 });
-    const headerTitle = await editorShell.$("h1");
-    assert.equal((await headerTitle.getText()).trim(), state.projectName);
+    await waitForVisible('[data-ui="editor-shell"]', 20_000);
+    await browser.waitUntil(
+      async () => {
+        const title = await browser.execute(
+          () => document.querySelector('[data-ui="editor-shell"] h1')?.textContent?.trim() ?? ""
+        );
+        return title === state.projectName;
+      },
+      {
+        timeout: 20_000,
+        interval: 200,
+        timeoutMsg: `Expected editor header title to become "${state.projectName}"`
+      }
+    );
 
     // 3. 选中预置文本弹幕并在右侧属性面板修改内容
+    console.log("[e2e-tauri] Step 3: selecting seeded resource & editing danmaku content");
+    await waitForVisible('[data-ui="resources-list"] .resource-item', 15_000);
     const resourceItem = await $('[data-ui="resources-list"] .resource-item');
-    await resourceItem.waitForDisplayed({ timeout: 15_000 });
     await resourceItem.click();
 
+    await waitForVisible("#properties-tab-identity textarea", 10_000);
     const contentArea = await $("#properties-tab-identity textarea");
-    await contentArea.waitForDisplayed({ timeout: 10_000 });
     const editedText = "Hello Tauri E2E Saved";
-    await contentArea.setValue(editedText);
-    await headerTitle.click();
+    await contentArea.click();
+    await contentArea.clearValue();
+    await contentArea.addValue(editedText);
 
-    // 4. 触发保存并等待真实磁盘 `.basproj` 落盘包含新内容
-    await browser.keys(["Control", "s"]);
+    const currentValue = await contentArea.getValue();
+    assert.equal(currentValue, editedText, `Expected textarea value to equal "${editedText}"`);
+
+    // 显式失焦（避免点击含 titleBarDrag preventDefault 的标题栏）并触发保存快捷键
+    await browser.execute(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "s",
+          code: "KeyS",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true
+        })
+      );
+    });
+
+    // 4. 等待真实磁盘 `.basproj` 落盘包含新内容（覆盖 Ctrl+S 与自动保存链路）
+    console.log("[e2e-tauri] Step 4: waiting for disk .basproj persistence");
     await browser.waitUntil(
       () => {
         try {
@@ -64,17 +141,26 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     );
 
     // 5. 打开设置页切换语言为 en，校验 <html lang="en">，再切回 zh-CN
-    const settingsBtn = await editorShell.$('button[aria-label="设置"], button[aria-label="Settings"]');
-    await settingsBtn.waitForDisplayed({ timeout: 10_000 });
+    console.log("[e2e-tauri] Step 5: toggling language in Settings");
+    const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';
+    await waitForVisible(settingsBtnSelector, 10_000);
+    const settingsBtn = await $(settingsBtnSelector);
     await settingsBtn.click();
 
-    const settingsPage = await $('[data-ui="settings-page"]');
-    await settingsPage.waitForDisplayed({ timeout: 10_000 });
+    await waitForVisible('[data-ui="settings-page"]', 10_000);
+    await waitForVisible("#settings-language", 10_000);
     const langSelect = await $("#settings-language");
     await langSelect.selectByAttribute("value", "en");
-    await browser.waitUntil(async () => (await $("html").getAttribute("lang")) === "en", { timeout: 10_000 });
+    await browser.waitUntil(
+      async () => (await browser.execute(() => document.documentElement.getAttribute("lang"))) === "en",
+      { timeout: 10_000, interval: 200, timeoutMsg: 'Expected <html lang="en">' }
+    );
 
     await langSelect.selectByAttribute("value", "zh-CN");
-    await browser.waitUntil(async () => (await $("html").getAttribute("lang")) === "zh-CN", { timeout: 10_000 });
+    await browser.waitUntil(
+      async () => (await browser.execute(() => document.documentElement.getAttribute("lang"))) === "zh-CN",
+      { timeout: 10_000, interval: 200, timeoutMsg: 'Expected <html lang="zh-CN">' }
+    );
+    console.log("[e2e-tauri] All steps passed");
   });
 });
