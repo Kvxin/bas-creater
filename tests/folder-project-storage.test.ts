@@ -3,7 +3,18 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { createFolderProject, loadProjectDraft, openSelectedProjectDirectory, projectSessionDirectory, saveProjectDraft } from "../src/services/storage/projectStorage";
+import {
+  createFolderProject,
+  createMemorySandboxProject,
+  discardMemorySandboxProject,
+  hasMemorySandboxSession,
+  listProjects,
+  loadProjectDraft,
+  openSelectedProjectDirectory,
+  projectHasExternalChanges,
+  projectSessionDirectory,
+  saveProjectDraft
+} from "../src/services/storage/projectStorage";
 import { writeProjectAudio } from "../src/services/storage/projectAssets";
 import { bundleProject } from "../src/services/storage/projectBundle";
 import { openBrowserProject, restoreBrowserProjectFile } from "../src/services/storage/browserProjectFile";
@@ -178,5 +189,50 @@ test("recovering a missing project retains its project-owned assets", async () =
     assert.equal(await readFile(join(audio, "sound.wav"), "utf8"), "audio");
   } finally {
     await rm(path, { recursive: true, force: true });
+  }
+});
+
+test("memory sandbox projects load, auto-save, and discard in memory without touching recent projects", async () => {
+  const values = new Map<string, string>();
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key)
+  } });
+  try {
+    const project = createMemorySandboxProject("Sandbox", "轨道 1");
+    assert.equal(hasMemorySandboxSession(project.id), true);
+    assert.equal(projectSessionDirectory(project.id), null);
+    assert.deepEqual(await listProjects(), []);
+    assert.equal(await projectHasExternalChanges(project.id), false);
+
+    const loaded = await loadProjectDraft(project.id);
+    assert.equal(loaded?.project.id, project.id);
+    assert.equal(loaded?.project.name, "Sandbox");
+    assert.equal(loaded?.project.tracks[0]?.name, "轨道 1");
+
+    const updatedTrack = {
+      ...project.tracks[0]!,
+      clips: [{ kind: "resource" as const, id: "clip-1", resourceId: "danmu-1", trackId: "track_1", startTime: 0, duration: 2000 }]
+    };
+    const danmu = { id: "danmu-1", type: "text", name: "Text", content: "Hello" };
+    await saveProjectDraft({
+      ...project,
+      tracks: [updatedTrack],
+      assets: [{ id: danmu.id, type: "text" as const, binId: null, danmu: danmu as typeof project.danmus[number] }]
+    });
+    assert.deepEqual(await listProjects(), []);
+
+    const reloaded = await loadProjectDraft(project.id);
+    assert.equal(reloaded?.project.tracks[0]?.clips[0]?.id, "clip-1");
+    assert.equal(reloaded?.project.assets[0]?.id, "danmu-1");
+
+    discardMemorySandboxProject(project.id);
+    assert.equal(hasMemorySandboxSession(project.id), false);
+    assert.equal(await loadProjectDraft(project.id), null);
+  } finally {
+    if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
   }
 });

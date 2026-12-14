@@ -4,9 +4,8 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createPinia, setActivePinia } from "pinia";
 import fade from "../src/effects/plugins/fade-in";
-import outline from "../src/effects/plugins/text-outline";
 import { discoverEffects } from "../src/effects/registry";
-import { assertPlugin, resolveEffectPreviewPatch, sampleEffectPreview } from "../src/core/effects";
+import { assertPlugin, defineEffect, resolveEffectPreviewPatch, sampleEffectPreview } from "../src/core/effects";
 import { matchesEffect, type EffectInstance } from "../src/effects/types";
 import { basNameForClip, compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
@@ -15,6 +14,32 @@ import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
 import type { AnyDanmu, TextDanmu } from "../src/types/danmu";
 import type { TimelineClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
+
+const outline = defineEffect({
+  id: "test.text-outline",
+  apiVersion: 2,
+  version: "1.0.0",
+  category: "style",
+  title: { "zh-CN": "文字描边", en: "Text outline", ja: "文字の縁取り" },
+  targets: ["text"],
+  params: {
+    width: {
+      type: "number",
+      label: { "zh-CN": "描边宽度", en: "Stroke width", ja: "線幅" },
+      default: 2,
+      min: 0,
+      max: 12,
+      step: 0.5
+    },
+    color: { type: "color", label: { "zh-CN": "描边颜色", en: "Stroke color", ja: "縁の色" }, default: "#334155" }
+  },
+  preview: {
+    params: { width: 3, color: "#38bdf8" }
+  },
+  build({ params }) {
+    return { defStyle: { strokeWidth: params.width, strokeColor: Number.parseInt(params.color.slice(1), 16) } };
+  }
+});
 
 const resource: TextDanmu = { id: "shared", type: "text", content: "字幕" };
 const instance = (id: string, extra: Partial<TimelineResourceClip> = {}): TimelineResourceClip => ({

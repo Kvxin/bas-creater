@@ -19,6 +19,7 @@ import { useTitleBarDrag } from "@/composables/useTitleBarDrag";
 import {
   createFolderProject,
   createDesktopFolderProject,
+  createMemorySandboxProject,
   deleteProject,
   getProjectLocationLabel,
   listProjectBackups,
@@ -39,6 +40,7 @@ const emit = defineEmits<{ open: [id: string] }>();
 const { t, locale } = useI18n();
 const isDark = useDark({ initialValue: "dark" });
 const isDesktop = isDesktopApp();
+const isDevSandbox = import.meta.env.DEV;
 const windowPreferences = useWindowPreferencesStore();
 const hasControls = computed(() => windowPreferences.hasCustomControls);
 const titleBarListeners = useTitleBarDrag(() => windowPreferences.usesCustomTitleBar);
@@ -65,6 +67,14 @@ const name = ref("");
 const directory = ref<FileSystemDirectoryHandle | null>(null);
 const desktopDirectory = ref<string | null>(null);
 const supportsFolder = isDesktop || "showDirectoryPicker" in window;
+const openSandbox = () => {
+  if (!isDevSandbox) return;
+  const project = createMemorySandboxProject(
+    t("projects.sandboxProjectName"),
+    t("timeline.defaultTrackName", { n: 1 })
+  );
+  emit("open", project.id);
+};
 const filtered = computed(() =>
   projects.value
     .filter(project => project.name.toLowerCase().includes(search.value.trim().toLowerCase()))
@@ -285,6 +295,15 @@ const confirmRemove = async () => {
               :placeholder="t('projects.search')"
               class="w-36 sm:w-48 bg-transparent text-foreground text-sm outline-none"
           /></label>
+          <button
+            v-if="isDevSandbox"
+            type="button"
+            class="ui-button"
+            data-ui="open-sandbox"
+            @click="openSandbox"
+          >
+            {{ t("projects.openSandbox") }}
+          </button>
           <button v-if="supportsFolder" class="ui-button" @click="openExisting">
             {{ t("projects.openExisting") }}
           </button>

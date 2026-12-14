@@ -30,7 +30,7 @@
   - Tauri：默认保存外部绝对路径（`location: { kind: "external", path }`），读取走 `read_audio_reference`（扩展名白名单 + `512 MiB` 上限）；桌面端禁用拖放音频并提示改用文件选择；打开打包工程时支持读取 `kind: "project"` 音频（`read_project_audio`）。
 - **自动备份与恢复**：双端均以 5 分钟最小间隔、最多 10 份滚动保留备份（Web 命名 `backup-<ms>-<uuid>.basproj`，Rust 命名 `backup-<ms>.basproj` 且兼容读取两者）。原文件缺失恢复走 `restore_missing_disk_project` / `recovered-<uuid>.basproj` 避免覆盖并发重建工程。
 - **资产打包（`projectBundle.ts` 的 `bundleProject`）**：前置校验全部音频在线（任一缺失即抛 `AUDIO_OFFLINE`，不产出残缺工程），以新 `project.id` 将所有音频拷入目标工程 `assets/audio/` 并改写为 `kind: "project"`，不改动原工程。
-- **Web 降级边界**：浏览器不支持 `showDirectoryPicker` 时无静默草稿降级，直接抛出 `DIRECTORY_PICKER_UNSUPPORTED` 并在 `ProjectsView.vue` 展示提示；IndexedDB 句柄失效时须在用户手势首个 `await` 前触发 `pickProjectDirectory()` 重新授权。
+- **Web 降级边界与开发沙盒**：浏览器不支持 `showDirectoryPicker` 时无静默草稿降级，直接抛出 `DIRECTORY_PICKER_UNSUPPORTED` 并在 `ProjectsView.vue` 展示提示；IndexedDB 句柄失效时须在用户手势首个 `await` 前触发 `pickProjectDirectory()` 重新授权。仅在开发模式（`import.meta.env.DEV`）下提供纯内存沙盒会话（`createMemorySandboxProject`、`discardMemorySandboxProject`、`hasMemorySandboxSession`，经 `?sandbox=1` 或 `[data-ui="open-sandbox"]` 进入），不写入磁盘、IndexedDB 或近期项目列表。
 
 ### 3. Schema v1 → v7 升级迁移链（`src/core/projectSchema.ts`）
 `normalizeProjectData` 接受版本 `1..PROJECT_VERSION`（缺失视作 `1`，高于 `PROJECT_VERSION` 抛 `UNSUPPORTED_PROJECT_VERSION`）：
