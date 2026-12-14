@@ -2,6 +2,15 @@ name: Tauri Desktop E2E
 
 on:
   workflow_dispatch:
+    inputs:
+      step_delay_ms:
+        description: "每步停顿毫秒数（默认 600，设为 0 关闭停顿）"
+        required: false
+        default: "600"
+      video_fps:
+        description: "录屏帧率 FPS（默认 15，更顺滑可填 24/30）"
+        required: false
+        default: "15"
   push:
     branches: [main]
     paths:
@@ -179,6 +188,8 @@ jobs:
         if: runner.os == 'Linux'
         env:
           E2E_REQUIRE_VIDEO: "1"
+          E2E_STEP_DELAY_MS: ${{ inputs.step_delay_ms || '600' }}
+          E2E_VIDEO_FPS: ${{ inputs.video_fps || '15' }}
         run: pnpm test:e2e:tauri
 
       - name: Run Tauri Desktop E2E tests with screen recording (Windows Medium Integrity)
@@ -186,6 +197,8 @@ jobs:
         shell: pwsh
         env:
           E2E_REQUIRE_VIDEO: "1"
+          E2E_STEP_DELAY_MS: ${{ inputs.step_delay_ms || '600' }}
+          E2E_VIDEO_FPS: ${{ inputs.video_fps || '15' }}
         run: |
           $ErrorActionPreference = 'Stop'
           # WebView2 Runtime 150+ 会对提权进程忽略 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS（--remote-debugging-port）；

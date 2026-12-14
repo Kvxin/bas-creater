@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
+import { holdEndFrame, pauseForVideo } from "../shared/pacing";
 import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Web E2E", () => {
@@ -28,6 +29,7 @@ test.describe("DanmakuCut Web E2E", () => {
     const editorShell = page.locator('[data-ui="editor-shell"]');
     await expect(editorShell).toBeVisible();
     await expect(editorShell.locator("h1")).toHaveText(projectName);
+    await pauseForVideo();
 
     // 3. 添加文本弹幕素材，并一键加入新轨道
     await page.locator('[data-ui="resources-header"] button[title="添加文本弹幕"]').click();
@@ -43,6 +45,7 @@ test.describe("DanmakuCut Web E2E", () => {
     await contentBox.fill(editedText);
     await contentBox.blur();
     await expect(editorShell.getByText("已自动保存")).toBeVisible();
+    await pauseForVideo();
 
     // 5. 导出 BAS 文本并用真实 public/bas.js 解析器校验输出合法性
     await editorShell.getByRole("button", { name: "导出" }).click();
@@ -61,6 +64,7 @@ test.describe("DanmakuCut Web E2E", () => {
 
     const parsed = parseBas(exportedBas);
     expect(parsed.defs.length).toBeGreaterThanOrEqual(1);
+    await pauseForVideo();
 
     // 6. 返回项目列表并刷新页面，验证工程与修改后的弹幕持久化恢复
     await editorShell.locator('button[aria-label="返回项目列表"]').click();
@@ -77,6 +81,7 @@ test.describe("DanmakuCut Web E2E", () => {
     await expect(timelineClip).toBeVisible();
     await timelineClip.click();
     await expect(page.locator("#properties-tab-identity textarea").first()).toHaveValue(editedText);
+    await holdEndFrame();
 
     expect(pageErrors, "Page must not throw uncaught runtime errors").toEqual([]);
 
@@ -102,18 +107,22 @@ test.describe("DanmakuCut Web E2E", () => {
     await expect(html).toHaveClass(/dark/);
     await settingsPage.getByRole("button", { name: "浅色" }).click();
     await expect(html).not.toHaveClass(/dark/);
+    await pauseForVideo();
     await settingsPage.getByRole("button", { name: "深色" }).click();
     await expect(html).toHaveClass(/dark/);
+    await pauseForVideo();
 
     // 三语切换验证（含 <html lang> 同步）
     const langSelect = settingsPage.locator("#settings-language");
     await langSelect.selectOption("en");
     await expect(html).toHaveAttribute("lang", "en");
     await expect(settingsPage.locator("h2")).toHaveText("Settings");
+    await pauseForVideo();
 
     await langSelect.selectOption("ja");
     await expect(html).toHaveAttribute("lang", "ja");
     await expect(settingsPage.locator("h2")).toHaveText("設定");
+    await pauseForVideo();
 
     // 刷新页面验证语言持久化
     await page.reload();
@@ -124,6 +133,7 @@ test.describe("DanmakuCut Web E2E", () => {
     // 恢复为 zh-CN
     await page.locator("#settings-language").selectOption("zh-CN");
     await expect(html).toHaveAttribute("lang", "zh-CN");
+    await holdEndFrame();
     expect(pageErrors).toEqual([]);
   });
 });

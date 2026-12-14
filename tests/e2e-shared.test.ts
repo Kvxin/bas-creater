@@ -10,6 +10,12 @@ import {
   createSeededDiskProject,
   readDiskProjectSnapshot
 } from "../e2e/shared/fixtures";
+import {
+  DEFAULT_END_HOLD_MS,
+  DEFAULT_STEP_DELAY_MS,
+  DEFAULT_WEB_SLOW_MO_MS,
+  resolveE2EPacing
+} from "../e2e/shared/pacing";
 import { buildFfmpegRecordArgs, startScreenRecording } from "../e2e/shared/recorder";
 import { buildTauriRunnerCommand, resolveTauriBinaryPath } from "../e2e/shared/tauriRunner";
 import { resolveDesktopIsolation } from "../e2e/tauri/helpers/desktopEnv";
@@ -159,4 +165,33 @@ test("resolveDesktopIsolation isolates XDG on Linux and WebView2 on Windows", ()
     path.join("C:\\Users\\dev\\AppData\\Roaming", "com.kvxin.bascreater", "recent-projects.json")
   );
   assert.equal(win.isolatedEnv.WEBVIEW2_USER_DATA_FOLDER, path.join("C:\\temp\\e2e-root", "webview2-user-data"));
+});
+
+test("resolveE2EPacing defaults to readable pacing and honors master-off / overrides", () => {
+  assert.deepEqual(resolveE2EPacing({}), {
+    stepDelayMs: DEFAULT_STEP_DELAY_MS,
+    endHoldMs: DEFAULT_END_HOLD_MS,
+    webSlowMoMs: DEFAULT_WEB_SLOW_MO_MS
+  });
+
+  // E2E_STEP_DELAY_MS=0 作为总开关一键切回全速模式
+  assert.deepEqual(resolveE2EPacing({ E2E_STEP_DELAY_MS: "0" }), {
+    stepDelayMs: 0,
+    endHoldMs: 0,
+    webSlowMoMs: 0
+  });
+
+  // 自定义每步停顿与单独覆盖
+  assert.deepEqual(resolveE2EPacing({ E2E_STEP_DELAY_MS: "1200", E2E_SLOW_MO: "400" }), {
+    stepDelayMs: 1200,
+    endHoldMs: 1200,
+    webSlowMoMs: 400
+  });
+
+  // 非法或负数回退默认值
+  assert.deepEqual(resolveE2EPacing({ E2E_STEP_DELAY_MS: "-50", E2E_END_HOLD_MS: "abc" }), {
+    stepDelayMs: DEFAULT_STEP_DELAY_MS,
+    endHoldMs: DEFAULT_END_HOLD_MS,
+    webSlowMoMs: DEFAULT_WEB_SLOW_MO_MS
+  });
 });

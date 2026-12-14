@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { readDiskProjectSnapshot } from "../shared/fixtures";
+import { holdEndFrame, pauseForVideo } from "../shared/pacing";
 import type { DesktopE2EState } from "./helpers/desktopEnv";
 
 const rootDir = path.resolve(import.meta.dirname, "../..");
@@ -71,6 +72,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       }
     );
     const projectCard = await $(`article*=${state.projectName}`);
+    await pauseForVideo();
     await projectCard.click();
 
     await waitForVisible('[data-ui="editor-shell"]', 20_000);
@@ -92,11 +94,13 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     console.log("[e2e-tauri] Step 3: selecting seeded resource & editing danmaku content");
     const resourceCellSelector = '[data-ui="resources-list"] .resource-item td:first-child';
     await waitForVisible(resourceCellSelector, 15_000);
+    await pauseForVideo();
     const resourceCell = await $(resourceCellSelector);
     await resourceCell.click();
 
     console.log("[e2e-tauri] Step 3b: waiting for #properties-tab-identity textarea");
     await waitForVisible("#properties-tab-identity textarea", 10_000);
+    await pauseForVideo();
     const contentArea = await $("#properties-tab-identity textarea");
     const editedText = "Hello Tauri E2E Saved";
     await contentArea.click();
@@ -151,6 +155,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
         timeoutMsg: `Expected disk project ${state.projectFilePath} to persist "${editedText}"`
       }
     );
+    await pauseForVideo();
 
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
@@ -161,6 +166,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
 
     await waitForVisible('[data-ui="settings-page"]', 10_000);
     await waitForVisible("#settings-language", 10_000);
+    await pauseForVideo();
     const langSelect = await $("#settings-language");
     for (const targetLang of ["ja", "en", "zh-CN"] as const) {
       await langSelect.selectByAttribute("value", targetLang);
@@ -168,7 +174,9 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
         async () => (await browser.execute(() => document.documentElement.getAttribute("lang"))) === targetLang,
         { timeout: 10_000, interval: 200, timeoutMsg: `Expected <html lang="${targetLang}">` }
       );
+      await pauseForVideo();
     }
+    await holdEndFrame();
     console.log("[e2e-tauri] All steps passed");
   });
 });

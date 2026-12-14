@@ -3,6 +3,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { Options } from "@wdio/types";
+import { resolveE2EPacing } from "../shared/pacing";
 import { startScreenRecording, type ScreenRecorderHandle } from "../shared/recorder";
 import { resolveTauriBinaryPath } from "../shared/tauriRunner";
 import { cleanupDesktopE2EEnv, prepareDesktopE2EEnv, type DesktopE2EState } from "./helpers/desktopEnv";
@@ -55,6 +56,7 @@ function readStateFile(): DesktopE2EState | null {
 }
 
 const binaryPath = resolveTauriBinaryPath(rootDir);
+const pacing = resolveE2EPacing();
 
 export const config: Options.Testrunner = {
   hostname: driverHost,
@@ -80,7 +82,7 @@ export const config: Options.Testrunner = {
   reporters: ["spec"],
   mochaOpts: {
     ui: "bdd",
-    timeout: 90_000
+    timeout: Math.max(90_000, 90_000 + pacing.stepDelayMs * 15)
   },
 
   onPrepare() {

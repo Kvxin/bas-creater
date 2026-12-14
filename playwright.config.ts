@@ -1,9 +1,11 @@
 import os from "node:os";
 import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
+import { resolveE2EPacing } from "./e2e/shared/pacing";
 
 const port = Number(process.env.E2E_WEB_PORT || 5173);
 const baseURL = `http://127.0.0.1:${port}/bas-creater/`;
+const pacing = resolveE2EPacing();
 
 // 无头 Linux 容器/沙盒下若 $HOME/.config 不可写，Chromium crashpad 会因缺少可写目录退出；
 // 仅给浏览器进程指定临时 XDG 目录，不影响宿主或 pnpm 缓存。
@@ -23,7 +25,7 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   workers: 1,
-  timeout: 60_000,
+  timeout: Math.max(60_000, 60_000 + pacing.stepDelayMs * 20),
   expect: {
     timeout: 15_000
   },
@@ -50,6 +52,7 @@ export default defineConfig({
         ...devices["Desktop Chrome"],
         viewport: { width: 1440, height: 900 },
         launchOptions: {
+          ...(pacing.webSlowMoMs > 0 ? { slowMo: pacing.webSlowMoMs } : {}),
           ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
             ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
             : {}),
