@@ -1,0 +1,60 @@
+# 编辑器状态管理、撤销重做、自动保存与音频引擎
+
+## 职责与边界（Source of Truth）
+
+本子系统定义 Pinia Stores 的单一真源边界、撤销重做/自动保存的协同机制，以及 Web Audio 播放与波形缓存边界。
+
+| 模块 | 文件与符号 | 权威职责与边界 |
+| --- | --- | --- |
+| **工程资产与素材箱** | `src/stores/assets.ts`（`useAssetsStore`） | **全部持久化资产（弹幕 + 音频元数据与位置）及素材箱树 `bins` 的唯一真相源**；删除资产前校验 `useTimelineStore().rootTracks` 无引用 |
+| **弹幕投影门面与选中态** | `src/stores/danmu.ts`（`useDanmuStore`） | `danmus` 是代理读写 `useAssetsStore` 的可写 `computed`，**不再持有独立弹幕数组**；负责 `selectedId`/`selected` 与本地化新建文案注入（`localizedIdentity`） |
+| **运行时音频句柄** | `src/stores/audio.ts`（`useAudioStore`） | 仅持有不可序列化的 `File` 与会话级 `blob:` URL；持久化元数据归 `useAssetsStore`，由 `useProjectAutoSave` 双向同步 |
+| **时间轴主 Store 与 5 个子模块** | `src/stores/timeline.ts`（`useTimelineStore`）、`src/stores/timeline/context.ts`、`clipboard.ts`、`preview.ts`、`groups.ts`、`basImport.ts`、`keyframes.ts` | 持有持久化树（`rootTracks`/`rootMarkers`/`fps`/`timeDisplayMode`/`snapEnabled`/`zoomScale`）与编辑态（选区、分组栈、`previewOverlay`、`cameraPreviewEnabled`）；子模块经 `TimelineStoreContext` 拆分 |
+| **弹窗与右键菜单状态** | `src/stores/basImport.ts`、`src/stores/clipDetails.ts`、`src/stores/contextMenu.ts`、`src/config/menus.ts` | 局部交互状态；菜单项仅存 `labelKey` 由 `src/components/GlobalContextMenu.vue` 实时翻译 |
+| **撤销重做** | `src/composables/useProjectHistory.ts`（`useProjectHistory`） | 持久化快照栈、拖拽/输入期合并提交、快捷键拦截与异步音频恢复校验 |
+| **自动保存与生命周期门禁** | `src/composables/useProjectAutoSave.ts`（`useProjectAutoSave`） | 防抖串行落盘、外部变更探测、退出前刷盘与更新前保存注册 |
+| **交互 Composables** | `src/composables/useTimelineInteractions.ts`、`useTimelinePlayhead.ts`、`usePreviewViewport.ts`、`useTitleBarDrag.ts` | 拖拽/缩放/吸附/舞台视口/标题栏交互，均在 `onScopeDispose` 释放全局监听 |
+| **音频播放与波形** | `src/utils/audio/audio-engine.ts`（`AudioEngine`、`getAudioEngine`）、`waveform-cache.ts`（`WaveformCache`、`waveformCache`）、`audio-math.ts`、`audio-cover.ts` | 浏览器 Web Audio 调度与多声道峰值桶缓存（见下述独立缓存约束） |
+
+---
+
+## 核心运行路径与协同契约
+
+### 1. 水合、撤销重做与自动保存协同（`isHydrating` 护栏）
+- `useProjectAutoSave` 内部持有 `isHydrating: Ref<boolean>` 并实例化 `useProjectHistory(isHydrating, projectId)`。
+- **水合期隔离**：加载/切换工程或执行撤销/重做时将 `isHydrating = true`，屏蔽自动保存监听并重置/冻结历史基线；水合结束置为 `false` 后采样初始 `baseline`。
+- **历史快照边界（`useProjectHistory`）**：
+  - 仅持久化字段（`tracks`、`markers`、`fps`、`assets`、`bins`、`loadedAudioIds`）变化才入栈，纯选区/分组导航切换不产生新条目；快照通过 JSON replacer 剥离 `blob:` 前缀 `coverUrl`。
+  - 同步深监听（`flush: "sync"`）标记脏并推迟到 `nextTick` 提交，但**在 `pointerdown..pointerup` 拖拽或文本框 `focusin..focusout` 期间挂起合并为单条快照**。
+  - 上限 `MAX_ENTRIES = 100` 且估算体积上限 `MAX_BYTES = 10 MiB`。
+  - 跨音频变更的撤销/重做会异步恢复目标音频并校检 `size`/`type`，同时反向探测即将卸载的音频是否仍可从磁盘恢复（防止重做失效）；await 返回后核验 `revision === atRevision && !isHydrating.value` 防竞态覆写。
+- **自动保存防线（`useProjectAutoSave`）**：
+  - 监听持久化状态与音频元数据投影（不监听 `zoomScale`、`currentTime`、`isPlaying`、选区及 `previewOverlay`），以 `DEBOUNCE_DELAY_MS = 800` 防抖并经 `saveChain` 严格串行写盘。
+  - **加载失败阻断落盘**：`restoreProject` 失败时置 `saveBlocked = true`，阻断后续 `saveNow`，防止空状态覆盖原始磁盘工程。
+  - 窗口获得焦点或切回前台时，在 `saveChain` 完成后调用 `projectHasExternalChanges` 探测外部编辑，命中时转为 `PROJECT_MODIFIED_EXTERNALLY` 错误态。
+  - 退出工程、关闭桌面窗口或安装应用更新前，通过 `flushBeforeLeaving` / `registerUpdatePreparation` 强制停播并刷盘。
+
+### 2. 音频播放与波形渲染边界
+- `AudioEngine`（`src/components/editor/PreviewPanel.vue` 消费）以 `basService.getCurrentTime()` 为同步时钟，跳过静音轨道、隐藏非音频轨道与静音片段，按 `clip.sourceInMs` 与 `timelineStore.getEffectiveVolume`（含实时 `previewOverlay`）调度播放。
+- `WaveformCache`（`src/components/editor/audio/AudioWaveform.vue` 消费）按 `audioUrl` 缓存桶宽 `128` 的 `SourceWaveformSummary` 并合并同 URL 并发解码，解码时新建临时 `AudioContext` 并在 `finally` 关闭，**与 `AudioEngine.bufferCache` 独立不共享**。
+- 音量线交互采用非线性 dB 映射（`[-60, 20] dB`，`src/utils/audio/audio-math.ts`），拖拽过程写 `previewOverlay`，松手经 `commitPreview` 写回真实片段参数。
+
+---
+
+## 重要约束与已知演进点
+
+- **持久化字段三方同步**：凡新增需持久化的时间轴/资产字段，必须同时检查 `src/core/projectSchema.ts`、`src/composables/useProjectAutoSave.ts`（watch 与快照构建）和 `src/composables/useProjectHistory.ts`（`Snapshot` 与 `projectData`），避免出现“修改后不能撤销”或“修改后不触发自动保存”。
+- **历史遗留备注**（登记于 `LESSONS.md`，后续专项清理）：
+  - `src/stores/counter.ts` 为早期脚手架遗留无引用文件；`src/stores/danmu.ts` 中的 `viewport` 辅助方法已被 `usePreviewViewport.ts` 取代。
+  - `AudioEngine.invalidateBuffer`/`clearBufferCache` 与 `waveformCache.invalidate`/`clear` 目前尚未接入音频删除与工程切换路径。
+
+---
+
+## Verification
+
+```sh
+node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
+pnpm test:storage
+pnpm test:architecture
+pnpm type-check
+```

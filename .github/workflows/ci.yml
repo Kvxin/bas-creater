@@ -38,6 +38,9 @@ jobs:
       - name: Architecture boundary tests
         run: pnpm test:architecture
 
+      - name: Agent and cross-layer guard tests
+        run: pnpm test:guards
+
       - name: Compiler and BAS import tests
         run: pnpm test:compiler
 

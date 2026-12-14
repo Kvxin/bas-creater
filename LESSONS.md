@@ -1,0 +1,83 @@
+# Lessons Learned（AI 错题本与架构审计记忆）
+
+本文件记录 DanmakuCut（`bas-creater`）在真实研发、排障与架构审计中发现的返工模式、外部引擎陷阱与存量隐患。所有 Coding Agent 动手改代码前必须先读本文件。
+
+## 使用与晋升规则
+
+- 每条教训固定包含：**一句话规则 → 原因与证据（具体文件/符号/提交/文档）→ 防护方式 → `Seen` 计数**。
+- **三级硬化飞轮**：
+  1. 首次踩坑 → 记入本文件（`Seen: 1×`）；
+  2. 在 **3 个不同日期** 再次出现（`Seen ≥ 3×`）→ 晋升为 [docs/code-standards.md](docs/code-standards.md) 中的强制规范；
+  3. 写入规范后仍被频繁漏掉的规则 → 下沉为 `tests/architecture.test.ts` 或 `tests/agent-guards.test.ts` 中的**自动化守卫测试**，让违规改动当场红灯。
+- **定期审计指令模板**（可每周或阶段性开新会话让 Agent 执行）：
+  > 检查最近 N 个 git commit、近期报错与 `tests/agent-guards.test.ts` 白名单：1) 哪些提交在修复此前提交引入的回归；2) 哪些变更漏改了兄弟路径、i18n、Tauri 契约或子系统文档；3) 将可复用教训补充到 `LESSONS.md`，已达 `Seen ≥ 3×` 的条目提议晋升到 `docs/code-standards.md` 或固化为自动化 Guard Test。
+
+---
+
+## `public/bas.js` 运行时边界
+
+**不要靠 `basService.reset()` 期望重置内部播放时钟，也不要在暂停刷新与播放之间触发两次绘制。**
+- **原因与证据**：`public/bas.js` 的 `reset()`/`clear()` 不重置 `pTime`/`cTime` 且无 DOM 去重；`add()` 默认立刻调用 `refresh()`，紧接着 `play()` 的 `render()` 循环会再次把同一弹幕插入 DOM，导致拖拽后播放出现两条重复弹幕。此外，预览态中的负 `animation-delay = delay - startTime` 是 BAS 快进到中段状态的刻意特性，绝不可强制归零。（见 `docs/duplicate-danmaku-analysis.md`、`src/utils/bas.ts`）
+- **防护方式**：播放前重编译时通过 `addRaw(..., { noRefresh: true })` 避免双绘制，或暂停态仅更新预览、播放时复用实例恢复。
+- **Seen**: 1×（历史排障沉淀）
+
+**不要将系统实时时钟直接作为 `timeSyncFunc` 传给 `BasDanmaku`。**
+- **原因与证据**：`public/bas.js` 的 `updateTime()` 在暂停期间若读到持续前进的外部 `timeSyncFunc`，恢复播放时 `cTime` 会瞬间跳至真实时刻，默认 4s 弹幕立刻超时消失。（见 `docs/bas-pause.md`、`src/utils/bas.ts` 中 `VirtualClock`）
+- **防护方式**：统一由 `BasService` 内部可冻结的 `VirtualClock` 驱动 `timeSyncFunc`，`play`/`pause`/`seek` 同步维护虚拟时钟，并在 `seek`/`play` 保留 `seekEpsilonSec = 1e-6` 避免临界帧遗漏。
+- **Seen**: 1×（历史排障沉淀）
+
+**绝不生成跨并行 `set` 链修改同一 CSS 通道的 BAS 代码，也不要用 `parent = "cam"` 虚拟父节点实现 3D 摄像机。**
+- **原因与证据**：① `public/bas.js` 的 `setsIntervals` 将 `x/y/scale/rotateX/rotateY/rotateZ` 全部归入 `"transform"` 通道，`alpha` 与 `color` 各自独占通道；并联 `set` 链区间重叠会导致 `bas.js` 直接丢弃整组动画。② `bas.js` 弹幕容器没有 `transform-style: preserve-3d`，且空文案父节点 `measureText` 宽高坍缩为 0、`alpha = 0` 会被子元素继承。（见 `docs/camera-research.md`、`src/core/compiler.ts` 的 `composeOpacity` / `findEffectTimingConflict` / `compileCameraRig`）
+- **防护方式**：同一通道的宿主关键帧、特效曲线与摄像机烘焙必须在编译期合流为唯一串联 `set ... then set ...` 链，且所有新增编译器输出必须经 `tests/helpers/basParser.ts` 的真实 `parseBas` 校验。
+- **Seen**: 1×（3D 摄像机与特效合流沉淀）
+
+---
+
+## 编辑器交互与渲染性能
+
+**时间轴 60fps 拖拽、缩放与音量线编辑禁止每帧直写全局 Pinia Store，也禁止在拖拽元素上加 `transition-all`。**
+- **原因与证据**：`mousemove` 直接调用 `timelineStore.updateClip` 会每帧触发整棵 `tracks` 响应式 Diff、片段排序、历史监听与自动保存防抖；叠加 CSS `transition-all` 会引发合成线程严重抖动卡顿。（见 `docs/timeline-optimization.md`、`src/stores/timeline/preview.ts`、`src/composables/useTimelineInteractions.ts`）
+- **防护方式**：拖拽过程中只写组件本地瞬态状态或 `timelineStore.previewOverlay`，`pointerup` 结束时一次性提交；同时在 `onScopeDispose` 中清理全局事件防止卸载后误提交。
+- **Seen**: 1×（历史排障沉淀）
+
+---
+
+## 跨平台桌面端与存储安全
+
+**修改 Tauri 窗口状态或平台窗口控制时，不要恢复旧版本的 `DECORATIONS | VISIBLE` 状态，且 Linux 须按工作区动态修正最小窗口尺寸。**
+- **原因与证据**：`tauri-plugin-window-state` 默认会恢复旧版本缓存的装饰与可见性导致按钮错乱或首帧闪烁；Linux GTK 在小屏幕或高缩放比下使用固定 `1100x680` 最小尺寸会超出工作区。（见 `src-tauri/src/lib.rs`、`src-tauri/src/window_geometry.rs`、`src-tauri/src/window_preferences.rs`、`#7`、`#8`）
+- **防护方式**：窗口默认 `visible: false`，由 Rust `window_preferences::initialize` 与 `window_geometry::initialize` 配置就绪后再 `show()`；前端 `src/main.ts` 在挂载前等待 `useWindowPreferencesStore().initialize()`；Web 端全部门控回退。
+- **Seen**: 1×（`#7` / `#8` 历史沉淀）
+
+**桌面端文件保存与外部链接绝不能复用浏览器 `<a download>`。**
+- **原因与证据**：WKWebView 与 WebKitGTK 不支持 `<a download>`，静默失效。（见 `src/utils/desktop.ts` 中 `saveTextFile` 与 `openExternalUrl`）
+- **防护方式**：所有导出文本统一走 `saveTextFile`（桌面弹系统保存框 + `write_text_file`，Web 回退 `<a download>`）。
+- **Seen**: 1×（桌面端迁移沉淀）
+
+**Tauri 与前端的命令名、事件名、权限和错误码必须视为同一份跨语言契约同步修改。**
+- **原因与证据**：初始架构审计发现，Rust `src-tauri/src/project_files.rs` 返回了 `"INVALID_ASSET_DIRECTORY"` 和 `"BACKUP_TIMESTAMP_OVERFLOW"`，但未同步登记到 `src/core/errors.ts` 的 `APP_ERROR_CODES`，导致前端退化为 `UNKNOWN_ERROR` 提示。
+- **防护方式**：已在 `tests/agent-guards.test.ts` 中建立 Tauri IPC 双向对齐守卫、Capabilities 权限守卫与 Rust 错误码棘轮守卫（存量 2 项记入待清理白名单，禁止新增）。
+- **Seen**: 1×（2026-12-14 初始 Agent 架构审计）
+
+---
+
+## Agent 规则、i18n 与存量架构债（2026-12-14 初始审计登记）
+
+**规则文件本身必须匹配仓库真实技术栈，不能照搬外部通用提示词模板。**
+- **原因与证据**：`AGENTS.md` 引用的 `rule/vue3.md` 原内容是从通用 Nuxt 3 模板复制的（要求使用 `pages/`、`server/`、`useFetch`、`defineComponent`、Nuxt 自动导入），与 DanmakuCut 的 Vite + `<script setup>` + Tauri 2 栈直接冲突，会误导 Coding Agent。
+- **防护方式**：已重写 `rule/vue3.md` 对齐真实技术栈，并在 `tests/agent-guards.test.ts` 中加守卫禁止 `rule/vue3.md` 出现 Nuxt 规则残留。
+- **Seen**: 1×（2026-12-14）
+
+**不能仅依赖 `vue-tsc` 检查 `t("...")` 是否存在，也不能假设 `typeof zhCN` 能防住占位符漂移。**
+- **原因与证据**：`vue-i18n` 的 `t()` 存在宽松 `string` 重载，导致 `src/components/editor/ResourcesPanel.vue` 中的 `t("common.cancel")`（正确键为 `app.cancel`）逃过 `pnpm type-check`，运行时按钮直接显示字面量 `"common.cancel"`；此外 `typeof zhCN` 只检查键名不检查 `{param}` 占位符一致性。
+- **防护方式**：已在 `tests/agent-guards.test.ts` 中建立全量 i18n 守卫（三语键/空串/占位符一致性 + 全仓源码静态 `t()`/`labelKey` 存在性校验；现存 `ResourcesPanel.vue` 的 `common.cancel` 暂记入棘轮白名单，待业务修复后同步清空）。
+- **Seen**: 1×（2026-12-14）
+
+**待后续专项清理的存量技术债清单（仅记录，不随无关任务顺手修改）**
+- `src/components/editor/ResourcesPanel.vue`：删除确认对话框调用了不存在的 `t("common.cancel")`（应改为 `t("app.cancel")`）。
+- `src-tauri/src/project_files.rs` vs `src/core/errors.ts`：`INVALID_ASSET_DIRECTORY` 与 `BACKUP_TIMESTAMP_OVERFLOW` 尚未加入 `APP_ERROR_CODES` 与三语 `errors` 译文。
+- `src/core/basImport.ts`：`FALLBACK_INITIAL_VALUES` 漏了 `color`（应与 `BAS_TEXT_DEFAULTS.color` 对齐）。
+- `src/stores/counter.ts`（`useCounterStore`）与 `src/stores/danmu.ts` 中的 `viewport` 相关方法：全仓零引用，属于早期重构遗留代码。
+- `src/utils/audio/audio-engine.ts` 与 `src/utils/audio/waveform-cache.ts`：`invalidateBuffer`/`clearBufferCache` 与 `waveformCache.invalidate`/`clear` 目前零调用，移除音频或切换工程时解码缓冲未随 `URL.revokeObjectURL` 同步清理。
+- `src/components/editor/AssetBundleDialog.vue`、`EditorLayout.vue`、`useProjectAutoSave.ts`、`browserProjectFile.ts` 中存在少量绕过 `src/i18n/messages/` 的内联多语或硬编码文案；`browserMediaFile.ts` 音频扩展名列表相比桌面端缺少 `.opus`。
+- `docs/i18n.md` 仍停留在早期 10 个命名空间与旧版 `EditorLayout.vue` 切换器描述（权威现状以 [docs/subsystems/desktop-shell-i18n.md](docs/subsystems/desktop-shell-i18n.md) 为准）。

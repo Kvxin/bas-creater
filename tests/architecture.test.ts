@@ -16,32 +16,50 @@ const listFiles = (dir: string): string[] =>
     return entry.isDirectory() ? listFiles(full) : /\.(ts|vue)$/.test(entry.name) ? [full] : [];
   });
 
+/** 提取 .vue 单文件组件中的所有 <script> 块，非 .vue 文件原样返回。 */
+const scriptBlocksOf = (file: string, sourceText: string): string[] => {
+  if (!file.endsWith(".vue")) return [sourceText];
+  const blocks: string[] = [];
+  for (const match of sourceText.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
+    blocks.push(match[1] ?? "");
+  }
+  return blocks;
+};
+
 /** 使用 TypeScript AST 提取源码中的所有静态导入（含副作用导入）、重新导出、动态 import() 与 import 类型。 */
 const importsOfSource = (sourceText: string, fileName = "module.ts"): string[] => {
   const specifiers: string[] = [];
-  const sourceFile = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  for (const block of scriptBlocksOf(fileName, sourceText)) {
+    const sourceFile = ts.createSourceFile(
+      fileName.endsWith(".vue") ? `${fileName}.ts` : fileName,
+      block,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS
+    );
 
-  const visit = (node: ts.Node) => {
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
-      if (ts.isStringLiteralLike(node.moduleSpecifier)) {
-        specifiers.push(node.moduleSpecifier.text);
+    const visit = (node: ts.Node) => {
+      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+        if (ts.isStringLiteralLike(node.moduleSpecifier)) {
+          specifiers.push(node.moduleSpecifier.text);
+        }
+      } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const firstArg = node.arguments[0];
+        if (firstArg && ts.isStringLiteralLike(firstArg)) {
+          specifiers.push(firstArg.text);
+        }
+      } else if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteralLike(node.argument.literal)
+      ) {
+        specifiers.push(node.argument.literal.text);
       }
-    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-      const firstArg = node.arguments[0];
-      if (firstArg && ts.isStringLiteralLike(firstArg)) {
-        specifiers.push(firstArg.text);
-      }
-    } else if (
-      ts.isImportTypeNode(node) &&
-      ts.isLiteralTypeNode(node.argument) &&
-      ts.isStringLiteralLike(node.argument.literal)
-    ) {
-      specifiers.push(node.argument.literal.text);
-    }
-    ts.forEachChild(node, visit);
-  };
+      ts.forEachChild(node, visit);
+    };
 
-  visit(sourceFile);
+    visit(sourceFile);
+  }
   return specifiers;
 };
 
@@ -110,6 +128,52 @@ test("src/types stays type-only", () => {
     scanSourceViolations(file, fs.readFileSync(file, "utf8"), [typesDir])
   );
   assert.deepEqual(violations, []);
+});
+
+test("src/effects/registry.ts only depends on vue, src/core, src/types, and pure src/effects", () => {
+  const specifiers = importsOfSource(fs.readFileSync(effectsRegistryFile, "utf8"), effectsRegistryFile);
+  const violations = specifiers
+    .filter(
+      (specifier) =>
+        specifier !== "vue" &&
+        !isAllowedImport(effectsRegistryFile, specifier, [coreDir, typesDir, effectsDir], [effectsRegistryFile])
+    )
+    .map((specifier) => `${relative(effectsRegistryFile)} -> ${specifier}`);
+  assert.deepEqual(violations, []);
+});
+
+test("only explicit desktop boundary files import @tauri-apps/*", () => {
+  const allowedDesktopImporters = new Set([
+    "components/editor/EditorLayout.vue",
+    "components/editor/WindowControls.vue",
+    "composables/useTitleBarDrag.ts",
+    "services/storage/desktopProjectFile.ts",
+    "services/storage/projectAssets.ts",
+    "services/storage/projectStorage.ts",
+    "utils/desktop.ts"
+  ]);
+  const actualImporters = new Set<string>();
+  const violations: string[] = [];
+
+  for (const file of listFiles(srcDir)) {
+    const rel = relative(file);
+    const tauriImports = importsOfSource(fs.readFileSync(file, "utf8"), file).filter((specifier) =>
+      specifier.startsWith("@tauri-apps/")
+    );
+    if (tauriImports.length === 0) continue;
+    actualImporters.add(rel);
+    if (!allowedDesktopImporters.has(rel)) {
+      violations.push(...tauriImports.map((specifier) => `${rel} -> ${specifier}`));
+    }
+  }
+
+  assert.deepEqual(violations, []);
+  const staleAllowlist = [...allowedDesktopImporters].filter((rel) => !actualImporters.has(rel));
+  assert.deepEqual(
+    staleAllowlist,
+    [],
+    "Remove files that no longer import @tauri-apps/* from allowedDesktopImporters"
+  );
 });
 
 test("scanner catches side-effect imports, dynamic imports, and relative imports escaping boundaries", () => {

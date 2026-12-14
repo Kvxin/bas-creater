@@ -1,0 +1,63 @@
+# 工程存储、Schema 迁移、备份打包与结构化错误码
+
+## 职责与边界（Source of Truth）
+
+本子系统负责 `.basproj` 工程文件的校验迁移、Web 与 Tauri 桌面双端持久化、自动备份恢复、自包含资产打包以及跨前后端的错误码归口。
+
+| 关注域 | 唯一事实源（文件与符号） | 说明 |
+| --- | --- | --- |
+| **工程 Schema 与迁移** | `src/core/projectSchema.ts`（`PROJECT_VERSION = 7`、`normalizeProjectData`、`serializeProjectData`、`validateTracks`、`moveCameraClipsToSubTracks`） | 落盘前剥离 `danmus` 与 `audioMeta`，只写 `assets` 与 `bins` |
+| **结构化错误码与译文** | `src/types/error.ts`、`src/core/errors.ts`（`APP_ERROR_CODES`、`AppError`、`toStructuredError`、`toAppError`）、`src/utils/errorMessage.ts`（`resolveStructuredErrorMessage`、`formatErrorMessage`） | 34 个结构化错误码 + `never` 穷尽 `switch` 映射到 `src/i18n/messages/errors.ts` |
+| **存储协调入口** | `src/services/storage/projectStorage.ts`、`projectAssets.ts`、`projectBundle.ts` | 统一分派 Web / Tauri 实现、处理资产打包与近期项目列表 |
+| **Web 端实现** | `src/services/storage/browserProjectFile.ts`、`browserProjectHandles.ts`、`browserBackups.ts`、`browserMediaFile.ts` | 基于 File System Access API + IndexedDB 目录句柄缓存 + `localStorage` 近期列表 + Web Locks（**未使用 OPFS**） |
+| **Tauri 桌面端实现** | `src/services/storage/desktopProjectFile.ts`、`src-tauri/src/project_files.rs`、`src-tauri/src/recent_projects.rs` | Rust 原子读写、`PROJECT_IO` / `RECENT_IO` 互斥锁、符号链接拒绝与跨平台原子替换 |
+
+---
+
+## 双端存储协议与主运行路径
+
+### 1. 文件布局与附属目录约定
+- 主工程文件：`<name>.basproj`（兼容旧文件夹格式 `<dir>/project.basproj`）。
+- 附属支持目录：同级 `.<fileName>.danmakucut/`，内含自动备份 `.danmakucut-backups/` 与工程内置音频 `assets/audio/`。
+- **旧附属目录迁移**：双端对称将旧 `.danmakucut-<projectId>` 按字节比对迁入 `.<fileName>.danmakucut/`；目标存在且内容一致则跳过，内容冲突或含符号链接则立刻抛 `SUPPORT_DIRECTORY_CONFLICT` 拒绝覆盖；成功后写幂等标记 `.legacy-<projectId>.migrated` 并保留旧目录。
+
+### 2. Web vs Tauri 实现差异与回退路径
+- **并发与防脏写**：
+  - Web：`navigator.locks`（`danmakucut-create:<fileName>`、`danmakucut-project:<id>`）跨标签页串行化，写入前后以 `SHA-256` 比对探测外部修改。
+  - Tauri：`reserve_project_support` + `OpenOptions::create_new` 防新建覆写；`save_disk_project` 执行 `expected` 比对 → 自动备份 → 临时文件 `sync_all` → 二次比对 → 原子 `rename`；`recent_projects.rs` 在 Windows 使用 `MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH)`。
+- **音频素材位置**：
+  - Web：导入/重新链接时复制到 `assets/audio/<uuid>.audio`（`location: { kind: "project", path }`），因浏览器无法持有本机绝对路径。
+  - Tauri：默认保存外部绝对路径（`location: { kind: "external", path }`），读取走 `read_audio_reference`（扩展名白名单 + `512 MiB` 上限）；桌面端禁用拖放音频并提示改用文件选择；打开打包工程时支持读取 `kind: "project"` 音频（`read_project_audio`）。
+- **自动备份与恢复**：双端均以 5 分钟最小间隔、最多 10 份滚动保留备份（Web 命名 `backup-<ms>-<uuid>.basproj`，Rust 命名 `backup-<ms>.basproj` 且兼容读取两者）。原文件缺失恢复走 `restore_missing_disk_project` / `recovered-<uuid>.basproj` 避免覆盖并发重建工程。
+- **资产打包（`projectBundle.ts` 的 `bundleProject`）**：前置校验全部音频在线（任一缺失即抛 `AUDIO_OFFLINE`，不产出残缺工程），以新 `project.id` 将所有音频拷入目标工程 `assets/audio/` 并改写为 `kind: "project"`，不改动原工程。
+- **Web 降级边界**：浏览器不支持 `showDirectoryPicker` 时无静默草稿降级，直接抛出 `DIRECTORY_PICKER_UNSUPPORTED` 并在 `ProjectsView.vue` 展示提示；IndexedDB 句柄失效时须在用户手势首个 `await` 前触发 `pickProjectDirectory()` 重新授权。
+
+### 3. Schema v1 → v7 升级迁移链（`src/core/projectSchema.ts`）
+`normalizeProjectData` 接受版本 `1..PROJECT_VERSION`（缺失视作 `1`，高于 `PROJECT_VERSION` 抛 `UNSUPPORTED_PROJECT_VERSION`）：
+1. **v1**：缺失 `kind` 的片段补齐 `kind: "resource"`；
+2. **v1–v2 → v3+**：将 `danmus`/`audioMeta` 迁为 `assets`/`bins`，音频片段补 `sourceInMs = 0`，资源级 `parentId` 转为片段级 `clip.parentClipId`；
+3. **v1–v3 → v4+**：像素坐标经 `normalizeCoordinates` 归一化为百分比；旧 `animations` 经 `convertLegacyAnimations` 一次性转关键帧（v4+ 禁止 `animations`，任何版本禁止 `keyframes` 与 `animations` 共存）；剥离废弃 `group.effect`；
+4. **v5 → v6+**：为特效补齐 `span: [0, clip.duration]` 并迁移旧 `patch.style`；
+5. **早期 v7 → 现行 v7**：`moveCameraClipsToSubTracks` 将主轨道摄像机片段迁入 `subTracks` 并规范旧 `scope: "below"` 为 `"composition"`。
+
+校验阶段强制：全工程 ID 唯一、`bins` 无环、分组内无音频轨道/片段、`parentClipId` 合法无环、相对资源路径禁止绝对路径与 `..` 遍历；所有内部校验失败统一包装为 `AppError("INVALID_PROJECT_SCHEMA", { reason })`。
+
+---
+
+## 重要不变量与失败语义
+
+- 所有持久化和迁移读写必须经 `src/services/storage/` 与 `src/core/projectSchema.ts`，严禁在组件中直读写工程 JSON 或 `localStorage` 工程数据。
+- 磁盘读取/解析失败、外部并发修改或版本不支持时严禁静默覆盖原文件。
+- 升级 `PROJECT_VERSION` 时必须同步扩展允许版本列表、补充迁移与往返测试（由 `pnpm test:guards` 校验 `1..PROJECT_VERSION` 连续兼容及 `PROJECT_VERSION + 1` 拒绝）。
+- Rust 端新增返回给前端的 `UPPER_SNAKE_CASE` 错误码时，必须同步登记到 `src/core/errors.ts` 的 `APP_ERROR_CODES`、`src/utils/errorMessage.ts` 与 `src/i18n/messages/errors.ts`（由 `pnpm test:guards` 守卫）。
+
+---
+
+## Verification
+
+```sh
+pnpm test:storage       # 覆盖 app-errors、browser/folder storage、recent-projects、asset/legacy 迁移等
+pnpm test:guards        # Schema 1..PROJECT_VERSION 连续兼容与 Rust 错误码映射守卫
+pnpm type-check
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+```
