@@ -175,10 +175,25 @@ jobs:
       - name: Build Tauri debug binary for E2E
         run: pnpm tauri build --debug --no-bundle
 
-      - name: Run Tauri Desktop E2E tests with screen recording
+      - name: Run Tauri Desktop E2E tests with screen recording (Linux)
+        if: runner.os == 'Linux'
         env:
           E2E_REQUIRE_VIDEO: "1"
         run: pnpm test:e2e:tauri
+
+      - name: Run Tauri Desktop E2E tests with screen recording (Windows Medium Integrity)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          E2E_REQUIRE_VIDEO: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # WebView2 Runtime 150+ 会对提权进程忽略 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS（--remote-debugging-port）；
+          # 在提权的 GitHub Actions Windows runner 中降权至 Medium Integrity 运行，还原真实非管理员桌面环境。
+          $scriptPath = Join-Path (Get-Location).Path "e2e\tauri\helpers\runMediumIntegrity.ps1"
+          & $scriptPath `
+            -WorkingDirectory (Get-Location).Path `
+            -CommandLine 'cmd.exe /c "whoami /groups | findstr /i S-1-16- & call pnpm test:e2e:tauri"'
 
       - name: Upload Tauri E2E videos and screenshots
         if: always()

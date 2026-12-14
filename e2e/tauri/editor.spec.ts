@@ -88,12 +88,14 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       }
     );
 
-    // 3. 选中预置文本弹幕并在右侧属性面板修改内容
+    // 3. 选中预置文本弹幕并在右侧属性面板修改内容（点击 <td> 单元格避免 WebKitWebDriver 对 <tr> 点击报不可交互）
     console.log("[e2e-tauri] Step 3: selecting seeded resource & editing danmaku content");
-    await waitForVisible('[data-ui="resources-list"] .resource-item', 15_000);
-    const resourceItem = await $('[data-ui="resources-list"] .resource-item');
-    await resourceItem.click();
+    const resourceCellSelector = '[data-ui="resources-list"] .resource-item td';
+    await waitForVisible(resourceCellSelector, 15_000);
+    const resourceCell = await $(resourceCellSelector);
+    await resourceCell.click();
 
+    console.log("[e2e-tauri] Step 3b: waiting for #properties-tab-identity textarea");
     await waitForVisible("#properties-tab-identity textarea", 10_000);
     const contentArea = await $("#properties-tab-identity textarea");
     const editedText = "Hello Tauri E2E Saved";
@@ -102,6 +104,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await contentArea.addValue(editedText);
 
     const currentValue = await contentArea.getValue();
+    console.log(`[e2e-tauri] Step 3c: textarea value = ${JSON.stringify(currentValue)}`);
     assert.equal(currentValue, editedText, `Expected textarea value to equal "${editedText}"`);
 
     // 显式失焦（避免点击含 titleBarDrag preventDefault 的标题栏）并触发保存快捷键

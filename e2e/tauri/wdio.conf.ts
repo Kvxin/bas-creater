@@ -74,8 +74,8 @@ export const config: Options.Testrunner = {
   logLevel: "warn",
   bail: 0,
   waitforTimeout: 15_000,
-  connectionRetryTimeout: 30_000,
-  connectionRetryCount: 2,
+  connectionRetryTimeout: 60_000,
+  connectionRetryCount: 1,
   framework: "mocha",
   reporters: ["spec"],
   mochaOpts: {
@@ -124,6 +124,10 @@ export const config: Options.Testrunner = {
       }
     });
 
+    tauriDriver.stdout?.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf8").trim();
+      if (text) console.log(`[tauri-driver] ${text}`);
+    });
     tauriDriver.stderr?.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8").trim();
       if (text) console.warn(`[tauri-driver] ${text}`);
@@ -141,16 +145,20 @@ export const config: Options.Testrunner = {
     });
   },
 
-  async afterTest(test, _context, { passed }) {
-    if (!passed) {
+  async afterTest(test, _context, { error, passed }) {
+    if (!passed && error) {
+      console.error("[e2e-tauri] Test failure:", error);
+    }
+    // Linux WebKitWebDriver 在无头软件渲染下 GET /screenshot 会阻塞超时，且已有全程 MP4 录像，仅在非 Linux 额外截屏
+    if (!passed && process.platform !== "linux") {
       const shotDir = path.join(resultsDir, "screenshots");
       fs.mkdirSync(shotDir, { recursive: true });
       const shotPath = path.join(shotDir, `${sanitizeFileName(`${test.parent}-${test.title}`)}.png`);
       try {
         await browser.saveScreenshot(shotPath);
         console.log(`[e2e-tauri] Failure screenshot saved: ${shotPath}`);
-      } catch (error) {
-        console.warn(`[e2e-tauri] Failed to capture screenshot: ${String(error)}`);
+      } catch (shotErr) {
+        console.warn(`[e2e-tauri] Failed to capture screenshot: ${String(shotErr)}`);
       }
     }
     if (activeRecorder) {
