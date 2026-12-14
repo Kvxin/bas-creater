@@ -88,9 +88,9 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       }
     );
 
-    // 3. 选中预置文本弹幕并在右侧属性面板修改内容（点击 <td> 单元格避免 WebKitWebDriver 对 <tr> 点击报不可交互）
+    // 3. 选中预置文本弹幕并在右侧属性面板修改内容（点击首个 <td> 单元格避免 WebKitWebDriver 对 <tr> 点击报不可交互，且满足 WDIO v10 strictSelectors）
     console.log("[e2e-tauri] Step 3: selecting seeded resource & editing danmaku content");
-    const resourceCellSelector = '[data-ui="resources-list"] .resource-item td';
+    const resourceCellSelector = '[data-ui="resources-list"] .resource-item td:first-child';
     await waitForVisible(resourceCellSelector, 15_000);
     const resourceCell = await $(resourceCellSelector);
     await resourceCell.click();
@@ -101,6 +101,15 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     const editedText = "Hello Tauri E2E Saved";
     await contentArea.click();
     await contentArea.clearValue();
+    if ((await contentArea.getValue()) !== "") {
+      await browser.execute(() => {
+        const el = document.querySelector("#properties-tab-identity textarea");
+        if (!(el instanceof HTMLTextAreaElement)) return;
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        setter?.call(el, "");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
     await contentArea.addValue(editedText);
 
     const currentValue = await contentArea.getValue();
@@ -143,7 +152,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       }
     );
 
-    // 5. 打开设置页切换语言为 en，校验 <html lang="en">，再切回 zh-CN
+    // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';
     await waitForVisible(settingsBtnSelector, 10_000);
@@ -153,17 +162,13 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-ui="settings-page"]', 10_000);
     await waitForVisible("#settings-language", 10_000);
     const langSelect = await $("#settings-language");
-    await langSelect.selectByAttribute("value", "en");
-    await browser.waitUntil(
-      async () => (await browser.execute(() => document.documentElement.getAttribute("lang"))) === "en",
-      { timeout: 10_000, interval: 200, timeoutMsg: 'Expected <html lang="en">' }
-    );
-
-    await langSelect.selectByAttribute("value", "zh-CN");
-    await browser.waitUntil(
-      async () => (await browser.execute(() => document.documentElement.getAttribute("lang"))) === "zh-CN",
-      { timeout: 10_000, interval: 200, timeoutMsg: 'Expected <html lang="zh-CN">' }
-    );
+    for (const targetLang of ["ja", "en", "zh-CN"] as const) {
+      await langSelect.selectByAttribute("value", targetLang);
+      await browser.waitUntil(
+        async () => (await browser.execute(() => document.documentElement.getAttribute("lang"))) === targetLang,
+        { timeout: 10_000, interval: 200, timeoutMsg: `Expected <html lang="${targetLang}">` }
+      );
+    }
     console.log("[e2e-tauri] All steps passed");
   });
 });
