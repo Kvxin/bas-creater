@@ -529,6 +529,7 @@ test("agent control-plane docs, subsystem index, links, and code references stay
     "LESSONS.md",
     "rule/vue3.md",
     "docs/code-standards.md",
+    "docs/ui-design-standards.md",
     "docs/subsystems/README.md",
     ...subsystemFiles.map((name) => `docs/subsystems/${name}`)
   ];
@@ -642,4 +643,130 @@ test("every animatable danmu/camera property maps to a valid abstract keyframe c
       );
     }
   }
+});
+
+// ============================================================================
+// 6. UI design standards guards (ratchet: shadcn-vue / Reka UI convergence)
+// ============================================================================
+
+const listUiVueFiles = (): Array<{ rel: string; content: string }> => {
+  const dirs = [path.join(srcDir, "components"), path.join(srcDir, "views")];
+  return dirs
+    .flatMap((dir) => walkFiles(dir, (name) => name.endsWith(".vue")))
+    .sort()
+    .map((full) => ({
+      rel: toPosix(path.relative(rootDir, full)),
+      content: fs.readFileSync(full, "utf8")
+    }));
+};
+
+const stripHtmlComments = (text: string): string => text.replace(/<!--[\s\S]*?-->/g, " ");
+
+const assertRatchetSet = (found: Set<string>, known: Set<string>, unexpectedMsg: string, staleMsg: string) => {
+  const unexpected = [...found].filter((entry) => !known.has(entry)).sort();
+  assert.deepEqual(unexpected, [], unexpectedMsg);
+  const stale = [...known].filter((entry) => !found.has(entry)).sort();
+  assert.deepEqual(stale, [], staleMsg);
+};
+
+test("UI components avoid non-essential native controls and raw modal overlays (ratchet)", () => {
+  // Legacy debt recorded by docs/ui-design-standards.md; shrink only as migrated to src/components/ui/ (shadcn-vue + Reka UI).
+  const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set([
+    "src/components/editor/ResourcesPanel.vue",
+    "src/components/editor/properties/CameraClipProperties.vue",
+    "src/components/editor/properties/PropertiesIdentityTab.vue",
+    "src/views/SettingsView.vue"
+  ]);
+  const KNOWN_LEGACY_NATIVE_INPUT_FILES = new Set([
+    "src/components/editor/properties/CameraClipProperties.vue",
+    "src/views/ProjectsView.vue"
+  ]);
+  const KNOWN_LEGACY_NATIVE_OVERLAY_FILES = new Set([
+    "src/components/AppUpdatePanel.vue",
+    "src/components/editor/ResourcesPanel.vue"
+  ]);
+  const KNOWN_LEGACY_WINDOW_DIALOG_FILES = new Set([
+    "src/components/editor/EditorLayout.vue",
+    "src/components/editor/ResourcesPanel.vue",
+    "src/views/ProjectsView.vue"
+  ]);
+
+  const nativeSelectFound = new Set<string>();
+  const nativeInputFound = new Set<string>();
+  const nativeOverlayFound = new Set<string>();
+  const windowDialogFound = new Set<string>();
+
+  for (const { rel, content } of listUiVueFiles()) {
+    const clean = stripHtmlComments(content);
+
+    if (/<select\b/.test(clean)) {
+      nativeSelectFound.add(rel);
+    }
+    if (/<input\b[^>]*\btype\s*=\s*["'](?:checkbox|radio|range|color)["']/.test(clean)) {
+      nativeInputFound.add(rel);
+    }
+    const hasNativeDisclosureOrDialog = /<(?:dialog|details)\b/.test(clean);
+    const hasRawFixedOverlay = !rel.startsWith("src/components/ui/dialog/") && /\bfixed\s+inset-0\b/.test(clean);
+    if (hasNativeDisclosureOrDialog || hasRawFixedOverlay) {
+      nativeOverlayFound.add(rel);
+    }
+    if (/\bwindow\.(?:alert|confirm|prompt)\s*\(/.test(clean)) {
+      windowDialogFound.add(rel);
+    }
+  }
+
+  assertRatchetSet(
+    nativeSelectFound,
+    KNOWN_LEGACY_NATIVE_SELECT_FILES,
+    "New native <select> elements are forbidden; use/add a Reka UI Select in src/components/ui/",
+    "Remove migrated entries from KNOWN_LEGACY_NATIVE_SELECT_FILES"
+  );
+  assertRatchetSet(
+    nativeInputFound,
+    KNOWN_LEGACY_NATIVE_INPUT_FILES,
+    "New visible native checkbox/radio/range/color <input> elements are forbidden; use src/components/ui/",
+    "Remove migrated entries from KNOWN_LEGACY_NATIVE_INPUT_FILES"
+  );
+  assertRatchetSet(
+    nativeOverlayFound,
+    KNOWN_LEGACY_NATIVE_OVERLAY_FILES,
+    "New <dialog>/<details> or raw `fixed inset-0` overlays are forbidden; use src/components/ui/dialog/ or collapsible/",
+    "Remove migrated entries from KNOWN_LEGACY_NATIVE_OVERLAY_FILES"
+  );
+  assertRatchetSet(
+    windowDialogFound,
+    KNOWN_LEGACY_WINDOW_DIALOG_FILES,
+    "New window.alert/confirm/prompt calls are forbidden; use src/components/ui/dialog/",
+    "Remove migrated entries from KNOWN_LEGACY_WINDOW_DIALOG_FILES"
+  );
+});
+
+test("UI Vue components use semantic CSS tokens instead of hardcoded Tailwind palette colors (ratchet)", () => {
+  // Legacy palette color usages; replace with semantic tokens from src/assets/main.css (e.g. text-caution, text-constructive).
+  const KNOWN_LEGACY_PALETTE_COLORS = new Set([
+    "src/components/dialogs/ClipDetailsDialog.vue -> text-green-500",
+    "src/components/editor/TimelinePanel.vue -> bg-green-400",
+    "src/components/editor/TimelinePanel.vue -> border-green-400",
+    "src/components/editor/TimelinePanel.vue -> ring-green-400",
+    "src/components/editor/TimelinePanel.vue -> text-green-900",
+    "src/components/editor/properties/CameraClipProperties.vue -> text-amber-500"
+  ]);
+
+  const paletteColorPattern =
+    /\b(?:bg|text|border|ring|fill|stroke)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}\b/g;
+
+  const found = new Set<string>();
+  for (const { rel, content } of listUiVueFiles()) {
+    const clean = stripHtmlComments(content);
+    for (const match of clean.matchAll(paletteColorPattern)) {
+      found.add(`${rel} -> ${match[0]}`);
+    }
+  }
+
+  assertRatchetSet(
+    found,
+    KNOWN_LEGACY_PALETTE_COLORS,
+    "Hardcoded Tailwind palette colors are forbidden in Vue components; use semantic tokens from src/assets/main.css",
+    "Remove cleaned entries from KNOWN_LEGACY_PALETTE_COLORS"
+  );
 });

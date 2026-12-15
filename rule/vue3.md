@@ -37,7 +37,8 @@ type: "always_apply"
 
 ## UI、样式与桌面/Web 双端边界
 
+- **统一遵循 UI 设计规范**：所有界面与控件改动必须遵守 [docs/ui-design-standards.md](../docs/ui-design-standards.md)。
 - **克制的界面信息密度**：Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）不要在通道名、筛选项或控件旁堆砌多余的按键徽标（`<kbd>`）、次级分组标题或大段解释性说明，优先通过清晰的层级、对齐与上下文布局自解释。
-- 通用基础控件优先复用 `src/components/ui/`（基于 Reka UI + Tailwind CSS v4 + `class-variance-authority` + `tailwind-merge`），图标使用 `lucide-vue-next` 或 `@iconify/vue`。
+- **严禁非必要原生组件，统一收敛到 shadcn-vue / Reka UI**：禁止新增原生 `<select>`、可见 `<input type="checkbox|radio|range|color">`、`<dialog>`、`<details>`、`window.alert/confirm/prompt` 或手写 `fixed inset-0` 裸弹窗遮罩；全部控件优先复用 `src/components/ui/`（基于 Reka UI + Tailwind CSS v4 + `class-variance-authority` + `tailwind-merge`），缺失基础组件时优先按 shadcn-vue / Reka UI 补齐到 `src/components/ui/`；颜色严格使用 `src/assets/main.css` 语义 Token，图标统一使用 `lucide-vue-next`。
 - 组件层不得直接调用 Tauri IPC 处理业务存储或文件保存，必须经 `src/utils/desktop.ts` 或 `src/services/storage/` 边界；任何桌面专属行为必须保证 Web 端安全降级。
 - 静态资源与路由路径须同时兼容 Tauri 根路径 `/` 与 GitHub Pages 子路径 `/bas-creater/`（始终通过 `import.meta.env.BASE_URL` 解析，不硬编码根斜杠路径）。

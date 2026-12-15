@@ -10,8 +10,9 @@ DanmakuCut 是基于 Vue 3 + TypeScript + Vite + Pinia + Tailwind CSS v4 + Tauri
 
 1. **子系统设计与语义审查**：改动任何模块前，先查 [docs/subsystems/README.md](docs/subsystems/README.md) 阅读对应子系统参考，并核对文中链接的源码符号；凡改动接口、状态流转、持久化格式或失败语义，**必须在同一提交/PR 中同步更新对应子系统文档**。
 2. **代码规范与验收红线**：编写与评审改动必须遵守 [docs/code-standards.md](docs/code-standards.md)（含先红后绿验证、诚实汇报 `Not tried`、多 Agent worktree 隔离与提交留痕规则）。
-3. **历史错题本**：动手改代码前必读 [LESSONS.md](LESSONS.md)，避免重踩已记录的 `public/bas.js`、时间轴性能、跨端存储与并发坑。
-4. **Vue / 前端写法约束**：编写 Vue 组件、Composable 与 Pinia Store 遵循 [rule/vue3.md](rule/vue3.md)。
+3. **统一 UI 设计规范**：编写或修改任何界面、面板、弹窗与交互控件前必读 [docs/ui-design-standards.md](docs/ui-design-standards.md)（严禁新增非必要原生控件，统一收敛到 `src/components/ui/` 的 shadcn-vue / Reka UI 组件与 `src/assets/main.css` 语义 Token，由 `pnpm test:guards` 棘轮锁死）。
+4. **历史错题本**：动手改代码前必读 [LESSONS.md](LESSONS.md)，避免重踩已记录的 `public/bas.js`、时间轴性能、跨端存储与并发坑。
+5. **Vue / 前端写法约束**：编写 Vue 组件、Composable 与 Pinia Store 遵循 [rule/vue3.md](rule/vue3.md)。
 
 ---
 

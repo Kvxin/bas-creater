@@ -17,6 +17,7 @@
 | **Web 与 Tauri 双端契约一致** | 新增桌面能力须保留 Web 回退，并同步维护：Rust `#[tauri::command]`、`src-tauri/src/lib.rs` 注册表、`src-tauri/capabilities/default.json` 权限白名单、前端边界封装及对应测试。 |
 | **文档与注释只写符号名，不写行号** | 注释说明非显而易见的原因、外部引擎限制（如 `bas.js` 行为）或数据不变量；文档与注释引用代码只写文件路径与具名符号（函数/常量/类型名），不写易过期的行号。 |
 | **高频路径按帧率计费** | 拖拽、滚轮缩放、游标移动、胶片条重绘、预览逐帧渲染等 60fps 路径，禁止每次事件直写 Pinia 全量状态或重复触发昂贵排序/编译/解码；优先走本地瞬态状态、`previewOverlay` 与缓存。 |
+| **遵循统一 UI 规范，禁用非必要原生组件** | 界面改动须符合 [UI 设计规范](ui-design-standards.md)：控件统一收敛到 `src/components/ui/`（shadcn-vue / Reka UI），严禁新增原生 `<select>`、可见原生 `checkbox/radio/range/color`、`<dialog>`、`<details>`、`window.alert/confirm/prompt`、手写 `fixed inset-0` 裸遮罩或硬编码 Tailwind 调色板色（由 `tests/agent-guards.test.ts` 棘轮锁死）。 |
 | **用户可见文案统一走三语 i18n** | 新增或修改界面文本放进 `src/i18n/messages/<namespace>.ts`，同步补齐 `zh-CN`、`en`、`ja` 且保持 `{param}` 占位符完全一致；模块级标签用 `computed` 或 `labelKey`。 |
 
 ---
