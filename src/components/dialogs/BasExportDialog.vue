@@ -1,0 +1,298 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
+import { Check, Copy, CornerUpRight, Download } from "lucide-vue-next";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  compileTimelineToBas,
+  computeBasCodeStats,
+  resolveBasParseError,
+  type BasDiagnostic
+} from "@/core/compiler";
+import { parseBasDSL } from "@/utils/bas";
+import { saveTextFile } from "@/utils/desktop";
+import { useDanmuStore } from "@/stores/danmu";
+import { useTimelineStore } from "@/stores/timeline";
+
+type ExportExtension = "txt" | "bas";
+
+const props = defineProps<{
+  open: boolean;
+  audioResourceIds: string[];
+}>();
+
+const emit = defineEmits<{
+  (e: "update:open", open: boolean): void;
+}>();
+
+const { t } = useI18n();
+const timelineStore = useTimelineStore();
+const danmuStore = useDanmuStore();
+
+const exportFileName = ref("bas-creater-timeline");
+const exportExt = ref<ExportExtension>("txt");
+const compiledCode = ref("");
+const diagnostics = ref<BasDiagnostic[]>([]);
+const validating = ref(false);
+const actionError = ref("");
+const copied = ref(false);
+
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+let compileRevision = 0;
+
+const clearCopyTimer = () => {
+  if (copyResetTimer) {
+    clearTimeout(copyResetTimer);
+    copyResetTimer = null;
+  }
+};
+
+onBeforeUnmount(clearCopyTimer);
+
+const stats = computed(() => computeBasCodeStats(compiledCode.value));
+const isEmptyTimeline = computed(
+  () => !validating.value && diagnostics.value.length === 0 && !compiledCode.value.trim()
+);
+const canExport = computed(
+  () => !validating.value && diagnostics.value.length === 0 && Boolean(compiledCode.value.trim())
+);
+
+const runCompileAndValidate = async () => {
+  const rev = ++compileRevision;
+  validating.value = true;
+  actionError.value = "";
+  copied.value = false;
+  clearCopyTimer();
+
+  const nextDiagnostics: BasDiagnostic[] = [];
+  const ranges: Array<{ clipId: string; startLine: number; endLine: number }> = [];
+  const code = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus, {
+    audioResourceIds: props.audioResourceIds,
+    reference: timelineStore.canvasReferenceSize ?? undefined,
+    onDiagnostic: diag => nextDiagnostics.push(diag),
+    onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
+  });
+
+  if (nextDiagnostics.length === 0 && code.trim()) {
+    try {
+      await parseBasDSL(code);
+    } catch (error) {
+      nextDiagnostics.push(resolveBasParseError(error, code, ranges, timelineStore.rootTracks));
+    }
+  }
+
+  if (rev !== compileRevision) return;
+  compiledCode.value = code;
+  diagnostics.value = nextDiagnostics;
+  validating.value = false;
+};
+
+watch(
+  () => props.open,
+  open => {
+    if (open) {
+      void runCompileAndValidate();
+    } else {
+      compileRevision += 1;
+      clearCopyTimer();
+    }
+  }
+);
+
+const onExtChange = (val: unknown) => {
+  if (val === "txt" || val === "bas") {
+    exportExt.value = val;
+  }
+};
+
+const handleCopyCode = async () => {
+  if (!canExport.value) return;
+  actionError.value = "";
+  try {
+    if (!navigator.clipboard?.writeText) {
+      throw new Error("Clipboard unavailable");
+    }
+    await navigator.clipboard.writeText(compiledCode.value);
+    copied.value = true;
+    clearCopyTimer();
+    copyResetTimer = setTimeout(() => {
+      copied.value = false;
+      copyResetTimer = null;
+    }, 2000);
+  } catch {
+    actionError.value = t("dialogs.basExport.copyFailed");
+  }
+};
+
+const handleSaveFile = async () => {
+  if (!canExport.value) return;
+  actionError.value = "";
+  try {
+    const rawName = exportFileName.value.trim().replace(/\.(txt|bas)$/i, "");
+    const safeName = rawName.replace(/[\\/:*?"<>|]/g, "_") || "bas-creater-timeline";
+    const ext = exportExt.value;
+    const saved = await saveTextFile({
+      fileName: `${safeName}.${ext}`,
+      content: compiledCode.value,
+      filters:
+        ext === "bas"
+          ? [{ name: "BAS Script", extensions: ["bas", "txt"] }]
+          : [{ name: "Text", extensions: ["txt", "bas"] }]
+    });
+    if (saved) emit("update:open", false);
+  } catch (error) {
+    actionError.value = error instanceof Error ? error.message : String(error);
+  }
+};
+
+const handleLocateDiagnostic = (clipId: string | undefined) => {
+  if (!clipId) return;
+  emit("update:open", false);
+  timelineStore.locateAndSelectClip(clipId);
+};
+</script>
+
+<template>
+  <Dialog :open="props.open" @update:open="emit('update:open', $event)">
+    <DialogContent class="sm:max-w-[640px]" data-ui="bas-export-dialog">
+      <DialogHeader>
+        <DialogTitle>{{ t("dialogs.basExport.title") }}</DialogTitle>
+        <DialogDescription>{{ t("dialogs.basExport.description") }}</DialogDescription>
+      </DialogHeader>
+
+      <div class="space-y-3">
+        <div class="grid grid-cols-[1fr_6.25rem] gap-2">
+          <div class="space-y-1">
+            <Label for="export-file-name">{{ t("dialogs.basExport.fileName") }}</Label>
+            <Input
+              id="export-file-name"
+              v-model="exportFileName"
+              class="font-mono text-xs"
+              :placeholder="t('dialogs.basExport.fileNamePlaceholder')"
+              autocomplete="off"
+              @keydown.enter.prevent="handleSaveFile"
+            />
+          </div>
+          <div class="space-y-1">
+            <Label for="export-file-ext">{{ t("dialogs.basExport.extension") }}</Label>
+            <Select :model-value="exportExt" @update:model-value="onExtChange">
+              <SelectTrigger id="export-file-ext" data-ui="bas-export-ext" class="font-mono text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="txt">.txt</SelectItem>
+                <SelectItem value="bas">.bas</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+
+        <div v-if="validating" class="rounded-sm border border-border bg-surface p-3 text-xs text-muted-foreground">
+          {{ t("dialogs.basExport.validating") }}
+        </div>
+
+        <div
+          v-else-if="diagnostics.length > 0"
+          role="alert"
+          data-ui="bas-export-errors"
+          class="space-y-2 rounded-sm border border-destructive/40 bg-destructive/10 p-3 text-xs"
+        >
+          <p class="font-medium text-destructive">
+            {{ t("dialogs.basExport.errorCount", { n: diagnostics.length }) }}
+          </p>
+          <ul class="max-h-40 space-y-1.5 overflow-y-auto">
+            <li
+              v-for="(diag, index) in diagnostics"
+              :key="`${diag.clipId ?? 'err'}-${index}`"
+              class="flex items-start justify-between gap-2 rounded-sm bg-panel/70 px-2 py-1.5"
+            >
+              <span class="min-w-0 break-words font-mono text-destructive">{{ diag.message }}</span>
+              <button
+                v-if="diag.clipId"
+                type="button"
+                data-ui="locate-diagnostic-clip"
+                class="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border bg-surface px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent transition-colors"
+                @click="handleLocateDiagnostic(diag.clipId)"
+              >
+                <CornerUpRight class="size-3" />
+                {{ t("dialogs.basExport.locateClip") }}
+              </button>
+            </li>
+          </ul>
+        </div>
+
+        <div
+          v-else-if="isEmptyTimeline"
+          data-ui="bas-export-empty"
+          class="rounded-sm border border-border bg-surface p-4 text-center text-xs text-muted-foreground"
+        >
+          {{ t("dialogs.basExport.empty") }}
+        </div>
+
+        <div v-else class="space-y-1.5">
+          <div class="flex items-center justify-between text-xs">
+            <span class="text-muted-foreground">{{ t("dialogs.codePreview") }}</span>
+            <span data-ui="bas-export-stats" class="font-mono tabular-nums text-muted-foreground">
+              {{
+                t("dialogs.basExport.stats", {
+                  objects: stats.objectCount,
+                  lines: stats.lineCount,
+                  chars: stats.charCount
+                })
+              }}
+            </span>
+          </div>
+          <Textarea
+            data-ui="bas-export-preview"
+            :model-value="compiledCode"
+            readonly
+            spellcheck="false"
+            class="h-56 resize-y font-mono text-xs leading-relaxed bg-input/60"
+          />
+        </div>
+
+        <p v-if="actionError" role="alert" class="break-words text-xs text-destructive">
+          {{ actionError }}
+        </p>
+      </div>
+
+      <DialogFooter>
+        <button type="button" class="ui-button" @click="emit('update:open', false)">
+          {{ t("app.cancel") }}
+        </button>
+        <button
+          type="button"
+          data-ui="bas-export-save"
+          class="ui-button inline-flex items-center gap-1.5"
+          :disabled="!canExport"
+          @click="handleSaveFile"
+        >
+          <Download class="size-3.5" />
+          {{ t("dialogs.basExport.saveFile") }}
+        </button>
+        <button
+          type="button"
+          data-ui="bas-export-copy"
+          class="ui-button ui-button-primary inline-flex items-center gap-1.5"
+          :disabled="!canExport"
+          @click="handleCopyCode"
+        >
+          <Check v-if="copied" class="size-3.5" />
+          <Copy v-else class="size-3.5" />
+          {{ copied ? t("dialogs.basExport.copied") : t("dialogs.basExport.copy") }}
+        </button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+</template>

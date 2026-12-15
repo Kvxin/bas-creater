@@ -159,6 +159,7 @@ const unsupportedTransforms = ref<Set<string>>(new Set())
 const marquee = ref<MarqueeState | null>(null)
 const textEditor = ref<TextEditorState | null>(null)
 const snapLines = ref<SnapLine[]>([])
+const parentReferenceBoxStyle = ref<CSSProperties | null>(null)
 
 const overlayElements = new Map<string, HTMLElement>()
 const actualElements = new Map<string, HTMLElement>()
@@ -639,7 +640,16 @@ function childDragGeometry(item: TransformOverlayItem, element: HTMLElement | nu
     const inverseParent = matrix.inverse()
     if (![transform.a, transform.b, transform.c, transform.d, transform.e, transform.f,
       inverseParent.a, inverseParent.b, inverseParent.c, inverseParent.d].every(Number.isFinite)) return null
-    return { element, transform, inverseParent, parentWidth: reference.width, parentHeight: reference.height, canvasWidth: canvas.width, canvasHeight: canvas.height }
+    return {
+      element,
+      transform,
+      parentMatrix: matrix,
+      inverseParent,
+      parentWidth: reference.width,
+      parentHeight: reference.height,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height
+    }
   } catch {
     return null
   }
@@ -776,6 +786,31 @@ const syncStageState = async () => {
 
   unsupportedTransforms.value = nextUnsupported
   drafts.value = nextDrafts
+
+  // 选中同一父级的子片段且父级为纯 2D 变换（is2D）时，绘制父级 0%–100% 局部参照框；含 3D 旋转时跳过避免失真。
+  let nextParentBox: CSSProperties | null = null
+  if (selectedClipIds.value.length > 0) {
+    const selectedItems = selectedClipIds.value
+      .map((id) => itemByClipId.value.get(id))
+      .filter((item): item is TransformOverlayItem => Boolean(item))
+    const sharedParentId = selectedItems[0]?.parentClipId
+    if (sharedParentId && selectedItems.length === selectedClipIds.value.length && selectedItems.every((it) => it.parentClipId === sharedParentId)) {
+      const sampleItem = selectedItems[0]!
+      const geometry = childDragGeometry(sampleItem, findDanmakuElement(sampleItem.clipId))
+      if (geometry) {
+        const pm = geometry.parentMatrix
+        nextParentBox = {
+          left: '0px',
+          top: '0px',
+          width: `${round(geometry.parentWidth)}px`,
+          height: `${round(geometry.parentHeight)}px`,
+          transformOrigin: '0 0',
+          transform: `matrix(${round(pm.a, 6)}, ${round(pm.b, 6)}, ${round(pm.c, 6)}, ${round(pm.d, 6)}, ${round(pm.e, 4)}, ${round(pm.f, 4)})`,
+        }
+      }
+    }
+  }
+  parentReferenceBoxStyle.value = nextParentBox
 
   const filteredSelection = selectedClipIds.value.filter((clipId) => itemByClipId.value.has(clipId))
   if (filteredSelection.length !== selectedClipIds.value.length) {
@@ -1562,13 +1597,28 @@ watch(
         'transform-target--editing': textEditor?.clipId === item.clipId,
       }"
       :data-clip-id="item.clipId"
-      :title="unsupportedTransforms.has(item.clipId) ? '当前变换或父级尺寸不支持画布操作，请使用属性面板编辑' : item.parentClipId ? '支持单选或同一父级子对象多选拖动；其他多选、缩放、旋转和锚点请使用属性面板' : selectedClipIds.length > 1 && selectedClipIds.some((id) => itemByClipId.get(id)?.parentClipId) ? '根对象与子对象混合选择时不能拖动，请分别编辑' : undefined"
+      :title="
+        unsupportedTransforms.has(item.clipId)
+          ? t('preview.transform.unsupportedTransformTitle')
+          : item.parentClipId
+            ? t('preview.transform.childDragHintTitle')
+            : selectedClipIds.length > 1 && selectedClipIds.some((id) => itemByClipId.get(id)?.parentClipId)
+              ? t('preview.transform.mixedSelectionHintTitle')
+              : undefined
+      "
       :style="getOverlayStyle(item.clipId)"
       @pointerdown="(event) => onTargetPointerDown(event, item.clipId)"
       @dblclick.stop="onTargetDoubleClick(item.clipId)"
     >
       <div v-if="!selectedBoundsStyle || !selectedClipIdSet.has(item.clipId)" class="transform-target__chrome" />
     </div>
+
+    <div
+      v-if="parentReferenceBoxStyle"
+      data-ui="parent-reference-box"
+      class="transform-parent-reference absolute"
+      :style="parentReferenceBoxStyle"
+    />
 
     <div
       v-if="groupBoundsStyle"
@@ -1738,6 +1788,15 @@ watch(
 .transform-group-bounds {
   border: var(--transform-screen-pixel) dashed var(--transform-selection);
   box-shadow: 0 0 0 var(--transform-screen-pixel) rgb(12 22 41 / 0.58);
+}
+
+.transform-parent-reference {
+  box-sizing: border-box;
+  z-index: 15;
+  pointer-events: none;
+  border: var(--transform-screen-pixel) dashed color-mix(in oklab, var(--primary) 62%, transparent);
+  background: color-mix(in oklab, var(--primary) 4%, transparent);
+  border-radius: 2px;
 }
 
 .transform-handle {

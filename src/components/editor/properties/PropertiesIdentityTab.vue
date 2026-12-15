@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Crosshair, Square, Circle, Triangle, Star, ArrowRight, Scan } from "lucide-vue-next";
+import { CornerUpRight, Crosshair, Square, Circle, Triangle, Star, ArrowRight, Scan } from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -15,7 +15,8 @@ import {
 } from "@/core/svgPath";
 import type { AnyDanmu, ButtonDanmu, PathDanmu } from "@/types/danmu";
 import type { ResolvedDanmu } from "@/core/danmuDefaults";
-import type { TimelineClip, TimelineResourceClip } from "@/types/timeline";
+import type { ParentClipCandidate, ParentClipLinkDiagnosis } from "@/core/timelineTracks";
+import type { TimelineClip } from "@/types/timeline";
 
 type ButtonTargetMode = "none" | "seek" | "av" | "bangumi";
 
@@ -23,7 +24,8 @@ const props = defineProps<{
   selected: AnyDanmu;
   resolvedSelected: ResolvedDanmu<AnyDanmu> | null;
   selectedClip: TimelineClip | null;
-  parentCandidates: TimelineResourceClip[];
+  parentCandidates: ParentClipCandidate[];
+  parentDiagnosis: ParentClipLinkDiagnosis | null;
   currentTimeMs: number;
   inert?: boolean;
 }>();
@@ -32,6 +34,7 @@ const emit = defineEmits<{
   (e: "update-field", key: string, value: unknown): void;
   (e: "update-resource-field", key: string, value: unknown): void;
   (e: "update-parent-clip", parentClipId: string | undefined): void;
+  (e: "locate-parent"): void;
 }>();
 
 const { t } = useI18n();
@@ -42,6 +45,20 @@ const onParentChange = (value: unknown) => {
   const next = typeof value === "string" && value !== NO_PARENT_VALUE ? value : undefined;
   emit("update-parent-clip", next);
 };
+
+const parentWarningMessage = computed<string | null>(() => {
+  const diag = props.parentDiagnosis;
+  if (!diag || diag.issues.length === 0) return null;
+  if (diag.issues.includes("missingParent")) return t("properties.parentWarnings.missingParent");
+  if (diag.issues.includes("invalidParentType")) return t("properties.parentWarnings.invalidParentType");
+  if (diag.issues.includes("parentHidden")) return t("properties.parentWarnings.parentHidden");
+  const early = diag.issues.includes("startsBeforeParent");
+  const late = diag.issues.includes("endsAfterParent");
+  if (early && late) return t("properties.parentWarnings.outsideParent");
+  if (early) return t("properties.parentWarnings.startsBeforeParent");
+  if (late) return t("properties.parentWarnings.endsAfterParent");
+  return null;
+});
 
 const currentButtonTarget = computed<ButtonDanmu["target"]>(() =>
   props.selected.type === "button" ? props.selected.target : undefined
@@ -278,20 +295,41 @@ const normalizeManualViewBox = (raw: string | number | undefined) => {
       </div>
       <div v-if="props.selectedClip?.kind === 'resource'" class="space-y-1">
         <label class="text-xs text-muted-foreground font-medium" for="parent-clip">{{ t("properties.parentClip") }}</label>
-        <Select
-          :model-value="props.selectedClip.parentClipId ?? NO_PARENT_VALUE"
-          @update:model-value="onParentChange"
+        <div class="flex items-center gap-1.5">
+          <Select
+            :model-value="props.selectedClip.parentClipId ?? NO_PARENT_VALUE"
+            @update:model-value="onParentChange"
+          >
+            <SelectTrigger id="parent-clip" size="sm" class="min-w-0 flex-1" data-ui="parent-clip-select">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem :value="NO_PARENT_VALUE">{{ t("properties.noParent") }}</SelectItem>
+              <SelectItem v-for="candidate in props.parentCandidates" :key="candidate.id" :value="candidate.id">
+                {{ candidate.hidden ? t("properties.parentHiddenOption", { label: candidate.label }) : candidate.label }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <button
+            v-if="props.selectedClip.parentClipId"
+            type="button"
+            data-ui="locate-parent-clip"
+            class="size-7 shrink-0 rounded-sm border border-border bg-surface inline-flex items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+            :title="t('properties.locateParent')"
+            :aria-label="t('properties.locateParent')"
+            @click="emit('locate-parent')"
+          >
+            <CornerUpRight class="size-3.5" />
+          </button>
+        </div>
+        <p
+          v-if="parentWarningMessage"
+          data-ui="parent-lifecycle-warning"
+          class="text-xs leading-snug"
+          :class="props.parentDiagnosis?.status === 'error' ? 'text-destructive' : 'text-caution'"
         >
-          <SelectTrigger id="parent-clip" size="sm">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem :value="NO_PARENT_VALUE">{{ t("properties.noParent") }}</SelectItem>
-            <SelectItem v-for="clip in props.parentCandidates" :key="clip.id" :value="clip.id">
-              {{ clip.name || clip.id }}
-            </SelectItem>
-          </SelectContent>
-        </Select>
+          {{ parentWarningMessage }}
+        </p>
       </div>
 
       <!-- 文本特有：内容 -->

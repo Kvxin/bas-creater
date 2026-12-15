@@ -95,6 +95,7 @@ const zhCN = {
   },
   /** Auto generated name of a new track; `n` is the 1-based track index. */
   defaultTrackName: '轨道 {n}',
+  clipParentBadge: '父级：{name}',
 }
 
 const en: typeof zhCN = {
@@ -178,6 +179,7 @@ const en: typeof zhCN = {
     resize: 'Start: {start} · Duration: {duration} · End: {end}',
   },
   defaultTrackName: 'Track {n}',
+  clipParentBadge: 'Parent: {name}',
 }
 
 const ja: typeof zhCN = {
@@ -261,6 +263,7 @@ const ja: typeof zhCN = {
     resize: '開始: {start} · 長さ: {duration} · 終了: {end}',
   },
   defaultTrackName: 'トラック {n}',
+  clipParentBadge: '親: {name}',
 }
 
 export default { 'zh-CN': zhCN, en, ja }

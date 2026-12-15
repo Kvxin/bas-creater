@@ -39,7 +39,13 @@ import { getItemName } from "@/utils/resourceUtils";
 import { useDanmuStore } from "@/stores/danmu";
 import { findEffectTimingConflict } from "@/core/compiler";
 import { splitCameraClip, splitClipAnimation } from "@/core/splitClip";
-import { getTimelineDuration, getTrackLanes, updateGroupDurations, visitTimelineClips } from "@/core/timelineGroups";
+import {
+  findClipGroupPath,
+  getTimelineDuration,
+  getTrackLanes,
+  updateGroupDurations,
+  visitTimelineClips
+} from "@/core/timelineGroups";
 import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, roundKeyframeTime } from "@/core/keyframes";
 import {
   DEFAULT_EXPANDED_CAMERA_CHANNELS,
@@ -62,6 +68,8 @@ import {
   applyClipUpdates,
   applyTrackType,
   clearTrackTypeIfEmpty,
+  collectResourceClipIdsFromClip,
+  collectResourceClipIdsFromTrack,
   cloneClip,
   canTrackHoldClip,
   findClipLocation as findClipLocationIn,
@@ -75,6 +83,7 @@ import { createTimelinePreview } from "@/stores/timeline/preview";
 import { createTimelineGroups } from "@/stores/timeline/groups";
 import { createTimelineBasImport } from "@/stores/timeline/basImport";
 import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
+import { createTimelineSubtitleImport } from "@/stores/timeline/subtitleImport";
 import { createTimelineKeyframes } from "@/stores/timeline/keyframes";
 
 export const useTimelineStore = defineStore("timeline", () => {
@@ -199,6 +208,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const groups = createTimelineGroups(context);
   const basImport = createTimelineBasImport(context);
   const svgImport = createTimelineSvgImport(context);
+  const subtitleImport = createTimelineSubtitleImport(context);
   const keyframes = createTimelineKeyframes(context);
   const { clearClipboard } = clipboard;
   const { discardPreview } = preview;
@@ -358,7 +368,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (tracks.value.find((track) => track.id === trackId)?.locked) return;
     const index = tracks.value.findIndex((t) => t.id === trackId);
     if (index !== -1) {
-      tracks.value.splice(index, 1);
+      const [removedTrack] = tracks.value.splice(index, 1);
+      if (removedTrack) {
+        cleanupRemovedClipReferences(collectResourceClipIdsFromTrack(removedTrack));
+      }
       if (selectedTrackId.value === trackId) selectedTrackId.value = null;
       recalculateDuration();
     }
@@ -421,6 +434,23 @@ export const useTimelineStore = defineStore("timeline", () => {
         clip.inheritedTargets.clipIds = clip.inheritedTargets.clipIds.filter((id) => !removed.has(id));
       }
     });
+  };
+
+  const cleanupOrphanedParents = (removedClipIds: Iterable<string>) => {
+    const removed = new Set(removedClipIds);
+    if (!removed.size) return;
+    visitTimelineClips(rootTracks.value, (clip) => {
+      if (clip.kind === "resource" && clip.parentClipId && removed.has(clip.parentClipId)) {
+        delete clip.parentClipId;
+      }
+    });
+  };
+
+  const cleanupRemovedClipReferences = (removedClipIds: Iterable<string>) => {
+    const removed = Array.from(removedClipIds);
+    if (!removed.length) return;
+    cleanupCameraTargets(removed);
+    cleanupOrphanedParents(removed);
   };
 
   /** 在普通轨道下找到可放下 [start, end) 的摄像机子轨道，没有则新建。 */
@@ -608,15 +638,8 @@ export const useTimelineStore = defineStore("timeline", () => {
       const index = track.clips.findIndex((c) => c.id === clipId);
       if (index !== -1) {
         const [removed] = track.clips.splice(index, 1);
-        const removedIds: string[] = [];
-        if (removed?.kind === "group") {
-          visitTimelineClips(removed.tracks, (child) => {
-            if (child.kind === "resource") removedIds.push(child.id);
-          });
-        } else if (removed?.kind === "resource") {
-          removedIds.push(removed.id);
-        }
-        cleanupCameraTargets(removedIds);
+        const removedIds = removed ? collectResourceClipIdsFromClip(removed) : [];
+        cleanupRemovedClipReferences(removedIds);
         clearTrackTypeIfEmpty(track);
         removeEmptySubTracks(location?.parentTrack);
         recalculateDuration();
@@ -644,7 +667,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       }
     };
     removeFromTracks(rootTracks.value);
-    cleanupCameraTargets(removedIds);
+    cleanupRemovedClipReferences(removedIds);
     recalculateDuration();
   };
 
@@ -660,6 +683,10 @@ export const useTimelineStore = defineStore("timeline", () => {
           let parent: TimelineClip | undefined = byId.get(updates.parentClipId);
           const seen = new Set([clip.id]);
           if (!parent || parent.kind !== "resource") throw new Error("Invalid parent clip");
+          const parentResource = useDanmuStore().danmus.find((item) => item.id === parent!.resourceId);
+          if (!parentResource || parentResource.type !== "text") {
+            throw new Error("Parent clip must be text");
+          }
           while (parent) {
             if (seen.has(parent.id)) throw new Error("Cyclic parent clip relationship");
             seen.add(parent.id);
@@ -1064,6 +1091,27 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const leaveGroup = () => navigateToGroup(activeGroupPath.value.length - 1);
 
+  /** 跨嵌套分组定位并选中指定片段（供父片段跳转与编译报错定位共用）。 */
+  const locateAndSelectClip = (clipId: string): boolean => {
+    const targetPath = findClipGroupPath(rootTracks.value, clipId);
+    if (targetPath === null) return false;
+    const sameGroup =
+      targetPath.length === activeGroupPath.value.length &&
+      targetPath.every((groupId, index) => groupId === activeGroupPath.value[index]);
+    if (!sameGroup) {
+      viewStates.set(activeGroupPath.value.join("/"), { zoom: zoomScale.value, ...timelineScroll.value });
+      clearEditingState();
+      activeGroupPath.value = [...targetPath];
+      const view = viewStates.get(activeGroupPath.value.join("/"));
+      zoomScale.value = view?.zoom ?? 50;
+      timelineScroll.value = { left: view?.left ?? 0, top: view?.top ?? 0 };
+      currentTime.value = Math.min(currentTime.value, duration.value);
+      navigationRevision.value += 1;
+    }
+    setSelectedClip(clipId);
+    return selectedClipId.value === clipId;
+  };
+
   const applyTimelineSettings = (settings?: TimelineSettings & { zoomScale?: number }) => {
     fps.value = clampTimelineFps(settings?.fps);
     timeDisplayMode.value =
@@ -1325,6 +1373,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     ...groups,
     ...basImport,
     ...svgImport,
+    ...subtitleImport,
     ...keyframes,
     rootTracks,
     rootDuration,
@@ -1408,6 +1457,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     splitClipRight,
     setCurrentTime,
     setSelectedClip,
+    locateAndSelectClip,
     setSelectedKeyframe,
     setSelectedKeyframeChannel,
     setAutoKeyframe,

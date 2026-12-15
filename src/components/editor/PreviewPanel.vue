@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Camera, Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
+import { Camera, CornerUpRight, Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
 import basService, { parseBasDSL } from "@/utils/bas";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
 import { useAudioStore } from "@/stores/audio";
 import { usePreviewViewport } from "@/composables/usePreviewViewport";
 import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
-import { basNameForClip, compileTimelineToBas, formatBasParseError } from "@/core/compiler";
+import {
+  basNameForClip,
+  compileTimelineToBas,
+  resolveBasParseError,
+  type BasDiagnostic
+} from "@/core/compiler";
 import { getAudioEngine } from "@/utils/audio/audio-engine";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
 import TransformControls from "./controls/TransformControls.vue";
@@ -259,7 +264,7 @@ let animationFrameId: number | null = null;
 let publishingClock = false;
 let playbackRequestId = 0;
 const needsRecompile = ref(true);
-const previewErrors = ref<string[]>([]);
+const previewErrors = ref<BasDiagnostic[]>([]);
 let previewRevision = 0;
 let previewFrame: number | null = null;
 let previewUnmounted = false;
@@ -423,10 +428,10 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
   const measurement = startPreviewMeasurement(previewRequestedAt ?? performance.now());
   previewRequestedAt = undefined;
   if (!basInitialized.value || !basService.isReady() || previewUnmounted) {
-    previewErrors.value = ["BAS preview is not initialized"];
+    previewErrors.value = [{ message: t("preview.errors.notInitialized") }];
     return false;
   }
-  const errors: string[] = [];
+  const diagnostics: BasDiagnostic[] = [];
   const ranges: Array<{ clipId: string; startLine: number; endLine: number }> = [];
   try {
     const compileStart = measurement ? performance.now() : 0;
@@ -434,11 +439,21 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
       audioResourceIds: audioStore.audioResources.map(resource => resource.id),
       reference: timelineStore.canvasReferenceSize ?? undefined,
       disableCamera: !timelineStore.cameraPreviewEnabled,
-      onError: message => errors.push(message),
+      onDiagnostic: diag => diagnostics.push(diag),
       onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
     });
     if (measurement) measurement.compileMs = performance.now() - compileStart;
-    if (errors.length) throw new Error(errors.join("; "));
+    if (diagnostics.length) {
+      if (revision !== previewRevision || previewUnmounted) {
+        if (measurement) measurement.outcome = "superseded";
+        return false;
+      }
+      if (measurement) measurement.outcome = "error";
+      measurePreviewPaint(measurement);
+      previewErrors.value = diagnostics;
+      needsRecompile.value = true;
+      return false;
+    }
     if (code === loadedCode) {
       refreshParentReferenceSizes();
       if (seekToCurrent) basService.seek(timelineStore.currentTime / 1000, true);
@@ -453,7 +468,15 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
     try {
       parsed = code.trim() ? await parseBasDSL(code) : { defs: [], sets: [] };
     } catch (error) {
-      throw new Error(formatBasParseError(error, code, ranges, timelineStore.tracks));
+      if (revision !== previewRevision || previewUnmounted) {
+        if (measurement) measurement.outcome = "superseded";
+        return false;
+      }
+      if (measurement) measurement.outcome = "error";
+      measurePreviewPaint(measurement);
+      previewErrors.value = [resolveBasParseError(error, code, ranges, timelineStore.tracks)];
+      needsRecompile.value = true;
+      return false;
     } finally {
       if (measurement) measurement.parseMs = performance.now() - parseStart;
     }
@@ -508,7 +531,7 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
     }
     if (measurement) measurement.outcome = "error";
     measurePreviewPaint(measurement);
-    previewErrors.value = [error instanceof Error ? error.message : String(error)];
+    previewErrors.value = [{ message: error instanceof Error ? error.message : String(error) }];
     needsRecompile.value = true;
     return false;
   }
@@ -750,9 +773,30 @@ const skipForward = () => {
       <div
         v-if="previewErrors.length"
         role="alert"
-        class="absolute top-2 left-2 z-20 max-w-96 rounded-sm bg-destructive p-2 text-xs text-destructive-foreground"
+        data-ui="preview-error-banner"
+        class="absolute top-2 left-2 z-20 max-w-md space-y-1 rounded-sm bg-destructive p-2 text-xs text-destructive-foreground cursor-default"
+        @mousedown.stop
       >
-        {{ `Preview may be out of date: ${previewErrors.join("; ")}` }}
+        <p class="font-medium">{{ t("preview.errors.outOfDate") }}</p>
+        <ul class="space-y-1">
+          <li
+            v-for="(diag, index) in previewErrors"
+            :key="`${diag.clipId ?? 'preview-err'}-${index}`"
+            class="flex items-start justify-between gap-2"
+          >
+            <span class="min-w-0 break-words font-mono">{{ diag.message }}</span>
+            <button
+              v-if="diag.clipId"
+              type="button"
+              data-ui="preview-locate-clip"
+              class="inline-flex shrink-0 items-center gap-0.5 rounded-sm bg-destructive-foreground/15 px-1.5 py-0.5 text-[11px] font-medium text-destructive-foreground hover:bg-destructive-foreground/25 transition-colors"
+              @click.stop="timelineStore.locateAndSelectClip(diag.clipId)"
+            >
+              <CornerUpRight class="size-3" />
+              {{ t("preview.errors.locateClip") }}
+            </button>
+          </li>
+        </ul>
       </div>
 
       <!-- Controls Overlay: Camera View + Zoom + Fullscreen -->

@@ -6,6 +6,7 @@ import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
 import { useAssetsStore } from "@/stores/assets";
 import { useAppDialogStore } from "@/stores/appDialog";
+import { useSubtitleImportStore } from "@/stores/subtitleImport";
 import type { DanmuType, AnyDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import type { SerializedAudioMetadata } from "@/types/storage";
@@ -345,6 +346,24 @@ const isAudioFile = (file: File) => file.type.startsWith("audio/");
 const isSvgFile = (file: File) =>
   file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg");
 
+const isSubtitleFile = (file: File) => /\.(srt|lrc)$/i.test(file.name);
+
+const subtitleImportStore = useSubtitleImportStore();
+
+const handleSubtitleImport = async (file: File) => {
+  try {
+    const buffer = await file.arrayBuffer();
+    subtitleImportStore.open({
+      fileName: file.name,
+      bytes: new Uint8Array(buffer),
+      binId: currentBin.value
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await appDialog.alert(t("dialogs.subtitleImport.importFailed", { message }));
+  }
+};
+
 const formatSvgWarning = (warning: SvgImportWarning): string => {
   switch (warning.code) {
     case "invalidSvg":
@@ -427,6 +446,13 @@ const handleDrop = (event: DragEvent) => {
     return;
   }
 
+  // 字幕/歌词文件识别必须置于桌面音频拦截之前，确保桌面工程模式同样支持拖放导入 .srt / .lrc。
+  const subtitleFile = files.find(isSubtitleFile);
+  if (subtitleFile) {
+    void handleSubtitleImport(subtitleFile);
+    return;
+  }
+
   if (hasDesktopProjectSession(props.projectId)) {
     void appDialog.alert(t("projects.selectAudioInstead"));
     return;
@@ -497,6 +523,7 @@ const toggleResourceLayout = () => {
         @add-danmu="handleAddDanmu"
         @upload-audio="handleAudioUpload"
         @import-svg="handleSvgImport"
+        @import-subtitle="handleSubtitleImport"
       />
       <div class="flex flex-wrap items-center gap-1 px-2 py-1 border-b border-border text-xs">
         <Select

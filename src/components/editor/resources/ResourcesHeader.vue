@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Search, MessageSquareText, SquareMousePointer, Waypoints, AudioLines, FileCode2 } from "lucide-vue-next";
+import {
+  Search,
+  MessageSquareText,
+  SquareMousePointer,
+  Waypoints,
+  AudioLines,
+  FileCode2,
+  Captions
+} from "lucide-vue-next";
 import type { DanmuType } from "@/types/danmu";
 import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 
@@ -15,10 +23,12 @@ const emit = defineEmits<{
   (e: "add-danmu", type: DanmuType): void;
   (e: "upload-audio", file: File, path?: string): void;
   (e: "import-svg", file: File): void;
+  (e: "import-subtitle", file: File): void;
 }>();
 
 const audioInputRef = ref<HTMLInputElement | null>(null);
 const svgInputRef = ref<HTMLInputElement | null>(null);
+const subtitleInputRef = ref<HTMLInputElement | null>(null);
 
 const { t } = useI18n();
 
@@ -54,6 +64,18 @@ const handleSvgUpload = (event: Event) => {
   const input = event.target as HTMLInputElement;
   if (input.files && input.files[0]) {
     emit("import-svg", input.files[0]);
+    input.value = "";
+  }
+};
+
+const triggerSubtitleImport = () => {
+  subtitleInputRef.value?.click();
+};
+
+const handleSubtitleUpload = (event: Event) => {
+  const input = event.target as HTMLInputElement;
+  if (input.files && input.files[0]) {
+    emit("import-subtitle", input.files[0]);
     input.value = "";
   }
 };
@@ -96,6 +118,15 @@ const handleSvgUpload = (event: Event) => {
           <FileCode2 class="size-3.5" />
         </button>
         <button
+          @click="triggerSubtitleImport"
+          data-ui="import-subtitle-btn"
+          class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+          :title="t('resources.importSubtitle')"
+          :aria-label="t('resources.importSubtitle')"
+        >
+          <Captions class="size-3.5" />
+        </button>
+        <button
           @click="triggerAudioUpload"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
           :title="t('resources.uploadAudio')"
@@ -111,6 +142,14 @@ const handleSvgUpload = (event: Event) => {
           data-ui="import-svg-input"
           class="hidden"
           @change="handleSvgUpload"
+        />
+        <input
+          type="file"
+          ref="subtitleInputRef"
+          accept=".srt,.lrc"
+          data-ui="import-subtitle-input"
+          class="hidden"
+          @change="handleSubtitleUpload"
         />
       </div>
     </div>

@@ -22,6 +22,7 @@ import type {
 import { VOLUME_STEP } from "@/utils/audio/constants";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { flattenTimelineClips } from "@/core/timelineGroups";
+import { collectParentClipCandidates, diagnoseParentClipLink } from "@/core/timelineTracks";
 import {
   BASE_KEYFRAME_ID,
   clampKeyframeTime,
@@ -187,22 +188,27 @@ const updateClip3d = (patch: { threeD?: boolean; billboard?: boolean; z?: number
   }
 };
 
-const parentCandidates = computed(() => {
-  const clips = flattenTimelineClips(timelineStore.rootTracks).filter(clip =>
-    danmuStore.danmus.some(resource => resource.id === clip.resourceId && resource.type === "text")
-  );
-  const byId = new Map(clips.map(clip => [clip.id, clip]));
-  return clips.filter(clip => {
-    const seen = new Set([selectedClip.value?.id]);
-    let current: typeof clip | undefined = clip;
-    while (current) {
-      if (seen.has(current.id)) return false;
-      seen.add(current.id);
-      current = current.parentClipId ? byId.get(current.parentClipId) : undefined;
-    }
-    return true;
-  });
+const parentCandidates = computed(() =>
+  collectParentClipCandidates(
+    timelineStore.rootTracks,
+    danmuStore.danmus,
+    selectedClip.value?.id ?? null,
+    selectedClip.value?.kind === "resource" ? selectedClip.value.parentClipId : undefined
+  )
+);
+
+const parentDiagnosis = computed(() => {
+  const clip = selectedClip.value;
+  if (!clip || clip.kind !== "resource" || !clip.parentClipId) return null;
+  return diagnoseParentClipLink(timelineStore.rootTracks, clip.id, danmuStore.danmus);
 });
+
+const locateParentClip = () => {
+  const clip = selectedClip.value;
+  if (clip?.kind === "resource" && clip.parentClipId) {
+    timelineStore.locateAndSelectClip(clip.parentClipId);
+  }
+};
 
 const updateParentClip = (parentClipId: string | undefined) => {
   const clip = selectedClip.value;
@@ -553,11 +559,13 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :resolved-selected="resolvedSelected"
           :selected-clip="selectedClip"
           :parent-candidates="parentCandidates"
+          :parent-diagnosis="parentDiagnosis"
           :current-time-ms="timelineStore.currentTime"
           :inert="effectiveSelection.error"
           @update-field="updateField"
           @update-resource-field="updateResourceField"
           @update-parent-clip="updateParentClip"
+          @locate-parent="locateParentClip"
         />
 
         <PropertiesTransformTab

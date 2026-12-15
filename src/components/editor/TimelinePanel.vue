@@ -2,7 +2,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { useElementSize } from "@vueuse/core";
-import { Camera, FolderOpen, Sparkles } from "lucide-vue-next";
+import { Camera, FolderOpen, Link2, Sparkles } from "lucide-vue-next";
 import TimeRuler from "./TimeRuler.vue";
 import TimelineToolbar from "./timeline/TimelineToolbar.vue";
 import TimelineTrackHeaders from "./timeline/TimelineTrackHeaders.vue";
@@ -39,7 +39,7 @@ import {
   SHORTCUT_CODE_TO_CHANNEL
 } from "@/core/keyframeChannels";
 import { getChannelDiamondClass, getTrackChannelLabel } from "@/utils/keyframeChannelUi";
-import { getVisibleTrackLanes } from "@/core/timelineTracks";
+import { buildParentClipLabelMap, getVisibleTrackLanes } from "@/core/timelineTracks";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
@@ -661,6 +661,10 @@ const handleDrop = (event: DragEvent, trackId: string) => {
   }
 };
 
+const parentClipLabels = computed(() =>
+  buildParentClipLabelMap(timelineStore.rootTracks, danmuStore.danmus)
+);
+
 const getClipName = (clip: TimelineClip) => {
   if (clip.kind === "camera") return clip.name || t("camera.badge");
   const danmu = clip.kind === "resource" ? danmuStore.danmus.find(d => d.id === clip.resourceId) : undefined;
@@ -1181,6 +1185,18 @@ function handleVolumeSelect(clipId: string) {
                 >
                   <FolderOpen v-if="clip.kind === 'group'" class="size-3 shrink-0 mr-1" />
                   <Camera v-else-if="clip.kind === 'camera'" class="size-3 shrink-0 mr-1" />
+                  <span
+                    v-else-if="clip.kind === 'resource' && clip.parentClipId"
+                    data-ui="clip-parent-badge"
+                    class="mr-1 inline-flex shrink-0 items-center text-white/85"
+                    :title="
+                      t('timeline.clipParentBadge', {
+                        name: parentClipLabels[clip.parentClipId] ?? clip.parentClipId
+                      })
+                    "
+                  >
+                    <Link2 class="size-3" />
+                  </span>
                   <Input
                     v-if="editingGroupId === clip.id"
                     v-model="editingGroupName"

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { CornerUpRight, FolderOpen } from "lucide-vue-next";
 import {
   Dialog,
   DialogContent,
@@ -24,6 +25,7 @@ import {
   type BasImportWarning
 } from "@/core/basImport";
 import { formatTime } from "@/core/timeline";
+import { extractBasErrorLineExcerpt } from "@/core/compiler";
 
 const { t } = useI18n();
 const store = useBasImportStore();
@@ -42,6 +44,53 @@ const preview = ref<BasImportResult | null>(null);
 /** 预览对应的输入快照，防止防抖未完成时用旧结果导入。 */
 const previewSource = ref("");
 const previewStartTime = ref("");
+const fileInputRef = ref<HTMLInputElement | null>(null);
+const isFileDragging = ref(false);
+
+const errorLineExcerpt = computed(() =>
+  parseError.value ? extractBasErrorLineExcerpt(parseError.value, source.value) : null
+);
+
+const loadBasFile = async (file: File) => {
+  try {
+    const text = await file.text();
+    source.value = text;
+  } catch (error) {
+    importError.value = error instanceof Error ? error.message : String(error);
+  }
+};
+
+const triggerOpenFile = () => {
+  fileInputRef.value?.click();
+};
+
+const handleFileInputChange = (event: Event) => {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (file) {
+    void loadBasFile(file);
+    input.value = "";
+  }
+};
+
+const handleDialogDrop = (event: DragEvent) => {
+  isFileDragging.value = false;
+  const file = Array.from(event.dataTransfer?.files ?? []).find(item =>
+    /\.(bas|txt)$/i.test(item.name) || item.type === "text/plain"
+  );
+  if (file) {
+    void loadBasFile(file);
+  }
+};
+
+const focusErrorLine = () => {
+  const hit = errorLineExcerpt.value;
+  if (!hit) return;
+  const textarea = document.getElementById("bas-import-source") as HTMLTextAreaElement | null;
+  if (!textarea) return;
+  textarea.focus();
+  textarea.setSelectionRange(hit.selectionStart, hit.selectionEnd);
+};
 
 const currentTrack = computed(
   () => timelineStore.tracks.find(track => track.id === store.trackId) ?? null
@@ -94,6 +143,7 @@ const resetState = () => {
   preview.value = null;
   previewSource.value = "";
   previewStartTime.value = "";
+  isFileDragging.value = false;
 };
 
 const runParse = async () => {
@@ -187,7 +237,13 @@ const warningText = (warning: BasImportWarning) => {
 
 <template>
   <Dialog :open="store.visible" @update:open="handleOpenChange">
-    <DialogContent class="sm:max-w-[680px]">
+    <DialogContent
+      class="sm:max-w-[680px]"
+      @dragenter.prevent="isFileDragging = true"
+      @dragover.prevent="isFileDragging = true"
+      @dragleave.prevent="isFileDragging = false"
+      @drop.prevent="handleDialogDrop"
+    >
       <DialogHeader>
         <DialogTitle>{{ t("dialogs.basImport.title") }}</DialogTitle>
         <DialogDescription>{{ t("dialogs.basImport.description") }}</DialogDescription>
@@ -236,21 +292,64 @@ const warningText = (warning: BasImportWarning) => {
         </div>
 
         <div class="space-y-1">
-          <Label for="bas-import-source">{{ t("dialogs.basImport.source") }}</Label>
+          <div class="flex items-center justify-between gap-2">
+            <Label for="bas-import-source">{{ t("dialogs.basImport.source") }}</Label>
+            <button
+              type="button"
+              data-ui="bas-import-file-btn"
+              class="inline-flex h-6 items-center gap-1 rounded-sm border border-border bg-surface px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+              @click="triggerOpenFile"
+            >
+              <FolderOpen class="size-3" />
+              {{ t("dialogs.basImport.openFile") }}
+            </button>
+            <input
+              ref="fileInputRef"
+              type="file"
+              accept=".bas,.txt,text/plain"
+              data-ui="bas-import-file-input"
+              class="hidden"
+              @change="handleFileInputChange"
+            />
+          </div>
           <Textarea
             id="bas-import-source"
             v-model="source"
             class="h-52 resize-y font-mono text-xs leading-relaxed"
-            :placeholder="t('dialogs.basImport.sourcePlaceholder')"
+            :class="isFileDragging ? 'border-primary ring-1 ring-primary' : ''"
+            :placeholder="isFileDragging ? t('dialogs.basImport.dropHint') : t('dialogs.basImport.sourcePlaceholder')"
             spellcheck="false"
           />
         </div>
 
         <div class="space-y-1 rounded-sm border border-border bg-input/40 p-3 text-xs">
           <p v-if="parsing" class="text-muted-foreground">{{ t("dialogs.basImport.parsing") }}</p>
-          <p v-else-if="parseError" role="alert" class="whitespace-pre-wrap break-words text-destructive">
-            {{ parseError }}
-          </p>
+          <div v-else-if="parseError" role="alert" class="space-y-1.5 text-destructive">
+            <p class="whitespace-pre-wrap break-words">{{ parseError }}</p>
+            <div
+              v-if="errorLineExcerpt"
+              data-ui="bas-import-error-line"
+              class="flex items-center justify-between gap-2 rounded-sm bg-panel/80 px-2 py-1 font-mono"
+            >
+              <span class="min-w-0 truncate">
+                {{
+                  t("dialogs.basImport.errorLineExcerpt", {
+                    line: errorLineExcerpt.line,
+                    excerpt: errorLineExcerpt.excerpt
+                  })
+                }}
+              </span>
+              <button
+                type="button"
+                data-ui="bas-import-locate-line"
+                class="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border bg-surface px-1.5 py-0.5 text-[11px] font-sans font-medium text-foreground hover:bg-accent transition-colors"
+                @click="focusErrorLine"
+              >
+                <CornerUpRight class="size-3" />
+                {{ t("dialogs.basImport.locateErrorLine") }}
+              </button>
+            </div>
+          </div>
           <template v-else-if="preview">
             <p class="text-foreground">
               {{ t("dialogs.basImport.objectCount", { n: preview.objects.length }) }} ·

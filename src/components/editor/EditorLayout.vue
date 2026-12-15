@@ -9,28 +9,16 @@ import PropertiesPanel from "./PropertiesPanel.vue";
 import TimelinePanel from "./TimelinePanel.vue";
 import WindowControls from "./WindowControls.vue";
 import AssetBundleDialog from "./AssetBundleDialog.vue";
+import BasExportDialog from "@/components/dialogs/BasExportDialog.vue";
 import { bundleProject } from "@/services/storage/projectBundle";
 import { useTitleBarDrag } from "@/composables/useTitleBarDrag";
 import { useI18n } from "vue-i18n";
 import SettingsView from "@/views/SettingsView.vue";
 import { registerUpdatePreparation } from "@/services/updatePreparation";
 import { useProjectAutoSave } from "@/composables/useProjectAutoSave";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { useTimelineStore } from "@/stores/timeline";
-import { useDanmuStore } from "@/stores/danmu";
 import { useAppDialogStore } from "@/stores/appDialog";
-import { compileTimelineToBas, formatBasParseError } from "@/core/compiler";
-import { parseBasDSL } from "@/utils/bas";
-import { isDesktopApp, saveTextFile } from "@/utils/desktop";
+import { isDesktopApp } from "@/utils/desktop";
 import { formatErrorMessage, resolveStructuredErrorMessage } from "@/utils/errorMessage";
 import { useWindowPreferencesStore } from "@/stores/windowPreferences";
 
@@ -52,13 +40,11 @@ const isReady = ref(false);
 const loadFailed = ref(false);
 const isLeaving = ref(false);
 const timelineStore = useTimelineStore();
-const danmuStore = useDanmuStore();
 const appDialog = useAppDialogStore();
 const isExportDialogOpen = ref(false);
 const isBundleDialogOpen = ref(false);
 const collectProject = () => bundleProject(props.projectId, autoSave.getProjectSnapshot);
-const exportFileName = ref("bas-creater-timeline");
-const exportError = ref("");
+const exportAudioResourceIds = computed(() => autoSave.getProjectSnapshot().audioMeta.map(audio => audio.id));
 const isSettingsOpen = ref(false);
 // 原生 Linux 标题栏由桌面环境处理拖动；其余模式使用应用页头。
 const isDesktop = isDesktopApp();
@@ -68,36 +54,7 @@ const hasTrafficLights = computed(() => windowPreferences.hasTrafficLights);
 const titleBarListeners = useTitleBarDrag(() => windowPreferences.usesCustomTitleBar);
 
 const openExportDialog = () => {
-  exportError.value = "";
   isExportDialogOpen.value = true;
-};
-
-const exportTimelineAsTxt = async () => {
-  exportError.value = "";
-  try {
-    const ranges: Array<{ clipId: string; startLine: number; endLine: number }> = [];
-    const content = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus, {
-      audioResourceIds: autoSave.getProjectSnapshot().audioMeta.map(audio => audio.id),
-      reference: timelineStore.canvasReferenceSize ?? undefined,
-      onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
-    });
-    if (content.trim()) {
-      try {
-        await parseBasDSL(content);
-      } catch (error) {
-        throw new Error(formatBasParseError(error, content, ranges, timelineStore.rootTracks));
-      }
-    }
-    const safeName = exportFileName.value.trim().replace(/[\\/:*?"<>|]/g, "_") || "bas-creater-timeline";
-    const saved = await saveTextFile({
-      fileName: `${safeName}.txt`,
-      content,
-      filters: [{ name: "Text", extensions: ["txt"] }]
-    });
-    if (saved) isExportDialogOpen.value = false;
-  } catch (error) {
-    exportError.value = error instanceof Error ? error.message : String(error);
-  }
 };
 
 let unlistenClose: (() => void) | undefined;
@@ -335,32 +292,7 @@ useEventListener("mouseleave", stopResize);
       </div>
     </header>
 
-    <Dialog :open="isExportDialogOpen" @update:open="isExportDialogOpen = $event">
-      <DialogContent class="sm:max-w-[460px]">
-        <DialogHeader>
-          <DialogTitle>{{ t("app.exportTitle") }}</DialogTitle>
-          <DialogDescription>{{ t("app.exportDescription") }}</DialogDescription>
-        </DialogHeader>
-        <div class="space-y-2">
-          <Label for="export-file-name">{{ t("app.exportFileName") }}</Label>
-          <Input
-            id="export-file-name"
-            v-model="exportFileName"
-            :placeholder="t('app.exportFileNamePlaceholder')"
-            autocomplete="off"
-            @keydown.enter="exportTimelineAsTxt"
-          />
-          <p class="text-xs text-muted-foreground">{{ t("app.exportFileExtensionHint") }}</p>
-        </div>
-        <p v-if="exportError" role="alert" class="text-sm text-destructive break-words">{{ exportError }}</p>
-        <DialogFooter>
-          <button type="button" class="ui-button" @click="isExportDialogOpen = false">{{ t("app.cancel") }}</button>
-          <button type="button" class="ui-button ui-button-primary" @click="exportTimelineAsTxt">
-            {{ t("app.exportConfirm") }}
-          </button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <BasExportDialog v-model:open="isExportDialogOpen" :audio-resource-ids="exportAudioResourceIds" />
     <AssetBundleDialog v-model:open="isBundleDialogOpen" :bundle="collectProject" />
 
     <!-- Main Content -->

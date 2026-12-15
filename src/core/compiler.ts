@@ -759,6 +759,14 @@ function describeClip(tracks: TimelineTrack[], id: string) {
   return label;
 }
 
+export interface BasDiagnostic {
+  message: string;
+  clipId?: string;
+  property?: string;
+  line?: number;
+  sourceLine?: string;
+}
+
 export const compileTimelineToBas = (
   tracks: TimelineTrack[],
   resources: AnyDanmu[],
@@ -766,10 +774,16 @@ export const compileTimelineToBas = (
     audioResourceIds?: Iterable<string>;
     reference?: KeyframeReferenceSize;
     disableCamera?: boolean;
-    onError?: (message: string) => void;
+    onError?: (message: string, clipId?: string) => void;
+    onDiagnostic?: (diagnostic: BasDiagnostic) => void;
     onRange?: (clipId: string, startLine: number, endLine: number) => void;
   } = {}
 ): string => {
+  const reportError = (message: string, clipId?: string) => {
+    if (!options.onError && !options.onDiagnostic) throw new Error(message);
+    options.onError?.(message, clipId);
+    options.onDiagnostic?.({ message, ...(clipId ? { clipId } : {}) });
+  };
   const audioResourceIds = new Set(options.audioResourceIds);
   const audioIds = new Set<string>();
   const collectAudio = (scope: TimelineTrack[]) => {
@@ -786,9 +800,7 @@ export const compileTimelineToBas = (
   );
   const byId = new Map(clips.map(clip => [clip.id, clip]));
   if (byId.size !== clips.length) {
-    const message = "Duplicate timeline clip ID";
-    if (!options.onError) throw new Error(message);
-    options.onError(message);
+    reportError("Duplicate timeline clip ID");
     return "";
   }
   const names = new Map(clips.map(clip => [clip.id, basNameForClip(clip.id)]));
@@ -824,12 +836,40 @@ export const compileTimelineToBas = (
         return code;
       } catch (error) {
         const message = `Clip ${describeClip(tracks, clip.id)}: ${error instanceof Error ? error.message : String(error)}`;
-        if (!options.onError) throw new Error(message);
-        options.onError(message);
+        reportError(message, clip.id);
         return "";
       }
     })
+    .filter(Boolean)
     .join("\n");
+};
+
+export const resolveBasParseError = (
+  error: unknown,
+  code: string,
+  ranges: Array<{ clipId: string; startLine: number; endLine: number }>,
+  tracks: TimelineTrack[] = []
+): BasDiagnostic => {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  const parsedLine = Number(rawMessage.match(/line\s*[:：]\s*(\d+)/i)?.[1]);
+  const line = Number.isInteger(parsedLine) && parsedLine > 0 ? parsedLine : undefined;
+  const sourceLine = line !== undefined ? code.split("\n")[line - 1] : undefined;
+  const range = line !== undefined ? ranges.find(item => line >= item.startLine && line <= item.endLine) : undefined;
+  if (!range) {
+    return {
+      message: rawMessage,
+      ...(line !== undefined ? { line } : {}),
+      ...(sourceLine !== undefined ? { sourceLine } : {})
+    };
+  }
+  const property = (sourceLine ?? "").match(/\b([A-Za-z_]\w*)\s*=/)?.[1];
+  return {
+    message: `Clip ${describeClip(tracks, range.clipId)}${property ? `, property ${property}` : ""}: ${rawMessage}`,
+    clipId: range.clipId,
+    ...(property ? { property } : {}),
+    ...(line !== undefined ? { line } : {}),
+    ...(sourceLine !== undefined ? { sourceLine } : {})
+  };
 };
 
 export const formatBasParseError = (
@@ -837,12 +877,63 @@ export const formatBasParseError = (
   code: string,
   ranges: Array<{ clipId: string; startLine: number; endLine: number }>,
   tracks: TimelineTrack[] = []
-) => {
-  const message = error instanceof Error ? error.message : String(error);
-  const line = Number(message.match(/line\s*[:：]\s*(\d+)/i)?.[1]);
-  const range = ranges.find(item => line >= item.startLine && line <= item.endLine);
-  if (!range) return message;
-  const sourceLine = code.split("\n")[line - 1] ?? "";
-  const property = sourceLine.match(/\b([A-Za-z_]\w*)\s*=/)?.[1];
-  return `Clip ${describeClip(tracks, range.clipId)}${property ? `, property ${property}` : ""}: ${message}`;
+) => resolveBasParseError(error, code, ranges, tracks).message;
+
+export interface BasCodeStats {
+  objectCount: number;
+  lineCount: number;
+  charCount: number;
+}
+
+export const computeBasCodeStats = (code: string): BasCodeStats => {
+  if (!code.trim()) {
+    return { objectCount: 0, lineCount: 0, charCount: 0 };
+  }
+  const lines = code.split(/\r?\n/);
+  let objectCount = 0;
+  for (const line of lines) {
+    if (/^\s*def\s+(?:text|button|path)\b/.test(line)) {
+      objectCount += 1;
+    }
+  }
+  return {
+    objectCount,
+    lineCount: lines.length,
+    charCount: code.length
+  };
+};
+
+export interface BasErrorLineExcerpt {
+  line: number;
+  excerpt: string;
+  selectionStart: number;
+  selectionEnd: number;
+}
+
+export const extractBasErrorLineExcerpt = (errorMessage: string, source: string): BasErrorLineExcerpt | null => {
+  if (!source) return null;
+  const lineMatch = errorMessage.match(/line\s*[:：]\s*(\d+)/i) ?? errorMessage.match(/第\s*(\d+)\s*行/);
+  const targetLine = Number(lineMatch?.[1]);
+  if (!Number.isInteger(targetLine) || targetLine < 1) return null;
+
+  let currentLine = 1;
+  let lineStart = 0;
+  for (let i = 0; i <= source.length; i += 1) {
+    const isEnd = i === source.length;
+    const ch = isEnd ? "" : source[i];
+    if (isEnd || ch === "\n") {
+      if (currentLine === targetLine) {
+        const lineEnd = i > lineStart && source[i - 1] === "\r" ? i - 1 : i;
+        return {
+          line: targetLine,
+          excerpt: source.slice(lineStart, lineEnd).trim(),
+          selectionStart: lineStart,
+          selectionEnd: lineEnd
+        };
+      }
+      currentLine += 1;
+      lineStart = i + 1;
+    }
+  }
+  return null;
 };

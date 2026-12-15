@@ -48,3 +48,17 @@ export const flattenTimelineClips = (tracks: TimelineTrack[], offsetMs = 0): Tim
   }
   return clips;
 };
+
+/** 递归查找任意片段所在的嵌套分组路径（顶层返回 []，未找到返回 null）。 */
+export const findClipGroupPath = (tracks: TimelineTrack[], clipId: string): string[] | null => {
+  for (const track of getTrackLanes(tracks)) {
+    for (const clip of track.clips) {
+      if (clip.id === clipId) return [];
+      if (clip.kind === "group") {
+        const nested = findClipGroupPath(clip.tracks, clipId);
+        if (nested !== null) return [clip.id, ...nested];
+      }
+    }
+  }
+  return null;
+};

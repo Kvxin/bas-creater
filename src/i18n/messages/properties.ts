@@ -28,6 +28,16 @@ const zhCN = {
   title: '属性设置',
   parentClip: '父片段',
   noParent: '无',
+  locateParent: '跳转并选中父片段',
+  parentHiddenOption: '{label}（已隐藏）',
+  parentWarnings: {
+    missingParent: '关联的父片段不存在，请重新选择。',
+    invalidParentType: '父片段必须是文本弹幕。',
+    parentHidden: '父片段所在轨道已隐藏，当前无法预览或导出。',
+    startsBeforeParent: '早于父片段开始，父级显现前子元素可能不可见。',
+    endsAfterParent: '晚于父片段结束，父级结束时会一并销毁子元素。',
+    outsideParent: '起止时间超出父片段区间，父级结束时会一并销毁子元素。',
+  },
   tabs: {
     /** aria-label of the category tab strip. */
     ariaLabel: '属性分类',
@@ -160,6 +170,16 @@ const zhCN = {
 const en: typeof zhCN = {
   parentClip: 'Parent clip',
   noParent: 'None',
+  locateParent: 'Locate and select parent clip',
+  parentHiddenOption: '{label} (hidden)',
+  parentWarnings: {
+    missingParent: 'The linked parent clip is missing. Choose another parent.',
+    invalidParentType: 'The parent clip must be a text danmaku.',
+    parentHidden: 'The parent clip track is hidden; preview and export will fail.',
+    startsBeforeParent: 'Starts before the parent clip; hidden until the parent appears.',
+    endsAfterParent: 'Ends after the parent clip; destroyed when the parent ends.',
+    outsideParent: 'Extends outside the parent clip lifespan; clipped to the parent.',
+  },
   title: 'Properties',
   tabs: {
     ariaLabel: 'Property categories',
@@ -290,6 +310,16 @@ const en: typeof zhCN = {
 const ja: typeof zhCN = {
   parentClip: '親クリップ',
   noParent: 'なし',
+  locateParent: '親クリップへ移動して選択',
+  parentHiddenOption: '{label}（非表示）',
+  parentWarnings: {
+    missingParent: '関連付けられた親クリップが見つかりません。再選択してください。',
+    invalidParentType: '親クリップはテキスト弾幕である必要があります。',
+    parentHidden: '親クリップのトラックが非表示のため、プレビューと書き出しができません。',
+    startsBeforeParent: '親クリップより先に開始するため、親の出現まで非表示になります。',
+    endsAfterParent: '親クリップより後に終了するため、親の終了と同時に破棄されます。',
+    outsideParent: '開始・終了時刻が親クリップの範囲外です（親の終了時に破棄されます）。',
+  },
   title: 'プロパティ',
   tabs: {
     ariaLabel: 'プロパティの分類',

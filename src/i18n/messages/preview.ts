@@ -58,6 +58,14 @@ const zhCN = {
     scaleHandle: '缩放 {corner}',
     rotateHandle: '旋转',
     anchorHandle: '移动变换锚点',
+    unsupportedTransformTitle: '当前变换或父级尺寸不支持画布操作，请使用属性面板编辑',
+    childDragHintTitle: '支持单选或同一父级子对象多选拖动；其他多选、缩放、旋转和锚点请使用属性面板',
+    mixedSelectionHintTitle: '根对象与子对象混合选择时不能拖动，请分别编辑',
+  },
+  errors: {
+    notInitialized: 'BAS 预览尚未初始化',
+    outOfDate: '预览未同步最新修改：',
+    locateClip: '定位片段',
   },
 }
 
@@ -94,6 +102,14 @@ const en: typeof zhCN = {
     scaleHandle: 'Scale {corner}',
     rotateHandle: 'Rotate',
     anchorHandle: 'Move transform anchor',
+    unsupportedTransformTitle: 'Current transform or parent size cannot be edited on stage; use the Properties panel',
+    childDragHintTitle: 'Supports dragging single or sibling child items; use Properties for scale, rotation and anchor',
+    mixedSelectionHintTitle: 'Root and child items cannot be dragged together; edit them separately',
+  },
+  errors: {
+    notInitialized: 'BAS preview is not initialized',
+    outOfDate: 'Preview may be out of date:',
+    locateClip: 'Locate clip',
   },
 }
 
@@ -130,6 +146,14 @@ const ja: typeof zhCN = {
     scaleHandle: '拡大縮小 {corner}',
     rotateHandle: '回転',
     anchorHandle: '変形の基準点を移動',
+    unsupportedTransformTitle: '現在の変形または親サイズはキャンバス上で操作できません。プロパティパネルで編集してください',
+    childDragHintTitle: '単一または同じ親の子要素のドラッグに対応しています。拡大縮小・回転・基準点はプロパティパネルを使用してください',
+    mixedSelectionHintTitle: '親要素と子要素を混在選択した状態ではドラッグできません。個別に編集してください',
+  },
+  errors: {
+    notInitialized: 'BAS プレビューが初期化されていません',
+    outOfDate: 'プレビューは最新の変更を反映していません:',
+    locateClip: 'クリップへ移動',
   },
 }
 
