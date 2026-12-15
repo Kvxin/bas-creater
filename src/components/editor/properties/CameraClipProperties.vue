@@ -2,8 +2,10 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Camera, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-vue-next";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   CAMERA_BASE_KEYFRAME_ID,
@@ -330,40 +332,44 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
           <Input
             :model-value="props.clip.name ?? ''"
             :disabled="props.locked"
-            class="h-8 text-xs"
+            class="h-7 text-xs"
             @update:model-value="v => timelineStore.updateClip(props.clip.id, { name: String(v) })"
           />
         </div>
 
         <div class="space-y-1">
           <label class="text-xs text-muted-foreground" for="camera-model-select">{{ t("camera.model.label") }}</label>
-          <select
-            id="camera-model-select"
-            class="w-full h-8 rounded border border-input bg-background px-2 text-xs"
+          <Select
             :disabled="props.locked"
-            :value="cameraModel"
-            data-ui="camera-model-select"
-            @change="updateCameraModel(($event.target as HTMLSelectElement).value as CameraModel)"
+            :model-value="cameraModel"
+            @update:model-value="v => { if (v === 'one-node' || v === 'two-node') updateCameraModel(v); }"
           >
-            <option value="one-node">{{ t("camera.model.oneNode") }}</option>
-            <option value="two-node">{{ t("camera.model.twoNode") }}</option>
-          </select>
+            <SelectTrigger id="camera-model-select" size="sm" data-ui="camera-model-select">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="one-node">{{ t("camera.model.oneNode") }}</SelectItem>
+              <SelectItem value="two-node">{{ t("camera.model.twoNode") }}</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
 
         <div class="space-y-1.5">
           <label class="text-xs text-muted-foreground" for="camera-scope-select">{{ t("camera.scope.label") }}</label>
-          <select
-            id="camera-scope-select"
-            class="w-full h-8 rounded border border-input bg-background px-2 text-xs"
+          <Select
             :disabled="props.locked"
-            :value="cameraScope"
-            data-ui="camera-scope-select"
-            @change="updateCameraScope(($event.target as HTMLSelectElement).value as CameraScopeMode)"
+            :model-value="cameraScope"
+            @update:model-value="v => { if (v === 'track' || v === 'composition' || v === 'targets') updateCameraScope(v); }"
           >
-            <option value="track">{{ t("camera.scope.track") }}</option>
-            <option value="composition">{{ t("camera.scope.composition") }}</option>
-            <option value="targets">{{ t("camera.scope.targets") }}</option>
-          </select>
+            <SelectTrigger id="camera-scope-select" size="sm" data-ui="camera-scope-select">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="track">{{ t("camera.scope.track") }}</SelectItem>
+              <SelectItem value="composition">{{ t("camera.scope.composition") }}</SelectItem>
+              <SelectItem value="targets">{{ t("camera.scope.targets") }}</SelectItem>
+            </SelectContent>
+          </Select>
 
           <div
             v-if="cameraScope === 'targets'"
@@ -381,11 +387,10 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               :key="candidate.id"
               class="flex items-center gap-2 text-xs cursor-pointer hover:text-foreground"
             >
-              <input
-                type="checkbox"
+              <Checkbox
                 :disabled="props.locked"
-                :checked="Boolean(props.clip.targetClipIds?.includes(candidate.id))"
-                @change="toggleTargetClip(candidate.id)"
+                :model-value="Boolean(props.clip.targetClipIds?.includes(candidate.id))"
+                @update:model-value="() => toggleTargetClip(candidate.id)"
               />
               <span class="truncate">{{ candidate.label }}</span>
             </label>
@@ -536,7 +541,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             class="h-7 text-xs font-mono"
           />
           <p class="text-[11px] text-muted-foreground/80">{{ t("camera.params.fovHint") }}</p>
-          <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-amber-500" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
+          <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-caution" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
         </div>
       </div>
 
@@ -668,15 +673,19 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             </div>
             <div class="space-y-1">
               <Label class="text-xs text-muted-foreground">Interpolation</Label>
-              <select
-                class="w-full h-7 rounded border border-input bg-background px-2 text-xs"
+              <Select
                 :disabled="props.locked || activeKeyframeId === CAMERA_BASE_KEYFRAME_ID"
-                :value="activeKeyframeInterpolation"
-                @change="updateKeyframeInterpolation(($event.target as HTMLSelectElement).value as KeyframeInterpolation)"
+                :model-value="activeKeyframeInterpolation"
+                @update:model-value="v => { if (v === 'linear' || v === 'step') updateKeyframeInterpolation(v); }"
               >
-                <option value="linear">linear</option>
-                <option value="step">step</option>
-              </select>
+                <SelectTrigger size="sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="linear">linear</SelectItem>
+                  <SelectItem value="step">step</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 
@@ -834,7 +843,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('fov', v))"
               class="h-7 text-xs font-mono"
             />
-            <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-amber-500" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
+            <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-caution" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
           </div>
         </div>
       </div>

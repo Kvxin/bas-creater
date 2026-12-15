@@ -6,6 +6,7 @@ import { openExternalUrl } from "@/utils/desktop";
 import AppUpdatePanel from "@/components/AppUpdatePanel.vue";
 import { useWindowPreferencesStore } from "@/stores/windowPreferences";
 import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const isDark = defineModel<boolean>("isDark", { required: true });
 defineEmits<{ close: [] }>();
@@ -74,13 +75,19 @@ const windowPreferences = useWindowPreferencesStore();
               <p class="mt-1 text-xs text-muted-foreground">{{ t("app.languageDescription") }}</p>
             </div>
           </div>
-          <select
-            id="settings-language"
-            v-model="locale"
-            class="h-8 min-w-36 rounded-sm border border-border bg-input px-3 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
+          <Select
+            :model-value="String(locale)"
+            @update:model-value="value => { if (typeof value === 'string') locale = value; }"
           >
-            <option v-for="item in SUPPORTED_LOCALES" :key="item.value" :value="item.value">{{ item.label }}</option>
-          </select>
+            <SelectTrigger id="settings-language" class="w-auto min-w-36" :aria-label="t('app.language')">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="item in SUPPORTED_LOCALES" :key="item.value" :value="item.value">
+                {{ item.label }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <div
           v-if="windowPreferences.isLinux"

@@ -27,6 +27,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
+import { useAppDialogStore } from "@/stores/appDialog";
 import { compileTimelineToBas, formatBasParseError } from "@/core/compiler";
 import { parseBasDSL } from "@/utils/bas";
 import { isDesktopApp, saveTextFile } from "@/utils/desktop";
@@ -52,6 +53,7 @@ const loadFailed = ref(false);
 const isLeaving = ref(false);
 const timelineStore = useTimelineStore();
 const danmuStore = useDanmuStore();
+const appDialog = useAppDialogStore();
 const isExportDialogOpen = ref(false);
 const isBundleDialogOpen = ref(false);
 const collectProject = () => bundleProject(props.projectId, autoSave.getProjectSnapshot);
@@ -106,8 +108,11 @@ const flushBeforeLeaving = async (): Promise<boolean> => {
   if (!isReady.value && !loadFailed.value) return false;
   if (!loadFailed.value) {
     while (autoSave.isDirty.value || autoSave.saveStatus.value === "saving") {
-      if (!(await autoSave.saveNow()))
-        return window.confirm(`${saveErrorMessage.value}\n\n${t("projects.discardAfterSaveFailed")}`);
+      if (!(await autoSave.saveNow())) {
+        return await appDialog.confirm(`${saveErrorMessage.value}\n\n${t("projects.discardAfterSaveFailed")}`, {
+          destructive: true
+        });
+      }
     }
   }
   return true;

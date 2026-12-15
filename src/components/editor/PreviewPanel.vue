@@ -703,7 +703,7 @@ const skipForward = () => {
       <div
         v-if="previewErrors.length"
         role="alert"
-        class="absolute top-2 left-2 z-20 max-w-96 rounded-sm bg-destructive p-2 text-xs text-white"
+        class="absolute top-2 left-2 z-20 max-w-96 rounded-sm bg-destructive p-2 text-xs text-destructive-foreground"
       >
         {{ `Preview may be out of date: ${previewErrors.join("; ")}` }}
       </div>

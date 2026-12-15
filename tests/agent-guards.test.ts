@@ -286,10 +286,7 @@ test("all i18n namespace files are registered and all locales share identical ke
 });
 
 test("static t() calls and menu labelKeys resolve to valid i18n keys (ratchet)", () => {
-  // Known pre-existing bug recorded in LESSONS.md; remove once ResourcesPanel.vue switches to app.cancel.
-  const KNOWN_MISSING_I18N_CALLS = new Set([
-    "src/components/editor/ResourcesPanel.vue -> common.cancel"
-  ]);
+  const KNOWN_MISSING_I18N_CALLS = new Set<string>([]);
 
   const validKeys = new Set(flattenMessages(messages["zh-CN"] as unknown as Record<string, unknown>).keys());
   const namespaces = new Set(Object.keys(messages["zh-CN"]));
@@ -670,26 +667,11 @@ const assertRatchetSet = (found: Set<string>, known: Set<string>, unexpectedMsg:
 };
 
 test("UI components avoid non-essential native controls and raw modal overlays (ratchet)", () => {
-  // Legacy debt recorded by docs/ui-design-standards.md; shrink only as migrated to src/components/ui/ (shadcn-vue + Reka UI).
-  const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set([
-    "src/components/editor/ResourcesPanel.vue",
-    "src/components/editor/properties/CameraClipProperties.vue",
-    "src/components/editor/properties/PropertiesIdentityTab.vue",
-    "src/views/SettingsView.vue"
-  ]);
-  const KNOWN_LEGACY_NATIVE_INPUT_FILES = new Set([
-    "src/components/editor/properties/CameraClipProperties.vue",
-    "src/views/ProjectsView.vue"
-  ]);
-  const KNOWN_LEGACY_NATIVE_OVERLAY_FILES = new Set([
-    "src/components/AppUpdatePanel.vue",
-    "src/components/editor/ResourcesPanel.vue"
-  ]);
-  const KNOWN_LEGACY_WINDOW_DIALOG_FILES = new Set([
-    "src/components/editor/EditorLayout.vue",
-    "src/components/editor/ResourcesPanel.vue",
-    "src/views/ProjectsView.vue"
-  ]);
+  // All legacy native controls & raw overlays have been migrated to src/components/ui/ (shadcn-vue + Reka UI).
+  const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set<string>([]);
+  const KNOWN_LEGACY_NATIVE_INPUT_FILES = new Set<string>([]);
+  const KNOWN_LEGACY_NATIVE_OVERLAY_FILES = new Set<string>([]);
+  const KNOWN_LEGACY_WINDOW_DIALOG_FILES = new Set<string>([]);
 
   const nativeSelectFound = new Set<string>();
   const nativeInputFound = new Set<string>();
@@ -742,15 +724,8 @@ test("UI components avoid non-essential native controls and raw modal overlays (
 });
 
 test("UI Vue components use semantic CSS tokens instead of hardcoded Tailwind palette colors (ratchet)", () => {
-  // Legacy palette color usages; replace with semantic tokens from src/assets/main.css (e.g. text-caution, text-constructive).
-  const KNOWN_LEGACY_PALETTE_COLORS = new Set([
-    "src/components/dialogs/ClipDetailsDialog.vue -> text-green-500",
-    "src/components/editor/TimelinePanel.vue -> bg-green-400",
-    "src/components/editor/TimelinePanel.vue -> border-green-400",
-    "src/components/editor/TimelinePanel.vue -> ring-green-400",
-    "src/components/editor/TimelinePanel.vue -> text-green-900",
-    "src/components/editor/properties/CameraClipProperties.vue -> text-amber-500"
-  ]);
+  // All legacy hardcoded Tailwind palette colors have been migrated to semantic tokens from src/assets/main.css.
+  const KNOWN_LEGACY_PALETTE_COLORS = new Set<string>([]);
 
   const paletteColorPattern =
     /\b(?:bg|text|border|ring|fill|stroke)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}\b/g;

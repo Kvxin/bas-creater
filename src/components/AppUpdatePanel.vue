@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import { ChevronDown } from "lucide-vue-next";
 import { useAppUpdateStore } from "@/stores/appUpdate";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Switch } from "@/components/ui/switch";
 import { isDesktopApp, openExternalUrl, RELEASES_URL } from "@/utils/desktop";
 
@@ -25,9 +28,9 @@ const percent = computed(() =>
           {{ t("updates.currentVersion", { version: updates.status.currentVersion }) }}
         </p>
       </div>
-      <button v-if="compact" type="button" class="ui-button" :disabled="updates.isBusy" @click="updates.dismiss">
+      <Button v-if="compact" type="button" variant="outline" size="sm" :disabled="updates.isBusy" @click="updates.dismiss">
         {{ t("updates.later") }}
-      </button>
+      </Button>
     </div>
     <p v-if="updates.status?.availableVersion" class="text-sm">
       {{ t("updates.available", { version: updates.status.availableVersion }) }}
@@ -59,38 +62,50 @@ const percent = computed(() =>
       {{ t("updates.downloading") }}{{ percent === null ? "" : ` ${percent}%` }}
     </p>
     <p v-if="updates.error" role="alert" class="text-sm text-destructive">{{ t(updates.error) }}</p>
-    <details v-if="updates.error && updates.errorDetail && !compact" class="text-xs text-muted-foreground">
-      <summary>{{ t("updates.errorDetails") }}</summary>
-      <p class="mt-2 break-words">{{ updates.errorDetail }}</p>
-    </details>
+    <Collapsible v-if="updates.error && updates.errorDetail && !compact" class="text-xs text-muted-foreground">
+      <CollapsibleTrigger
+        class="group inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <ChevronDown class="size-3.5 transition-transform group-data-[state=open]:rotate-180" />
+        <span>{{ t("updates.errorDetails") }}</span>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <p class="mt-2 break-words rounded-sm border border-border bg-surface p-2 font-mono text-[11px]">
+          {{ updates.errorDetail }}
+        </p>
+      </CollapsibleContent>
+    </Collapsible>
     <div class="flex flex-wrap gap-2">
-      <button
+      <Button
         v-if="isDesktop && !compact"
         type="button"
-        class="ui-button"
+        variant="outline"
+        size="sm"
         :disabled="updates.isBusy"
         @click="updates.check"
       >
         {{ t(updates.isChecking ? "updates.checking" : "updates.check") }}
-      </button>
-      <button
+      </Button>
+      <Button
         v-if="updates.status?.supported && updates.status.availableVersion"
         type="button"
-        class="ui-button"
+        variant="default"
+        size="sm"
         :disabled="updates.isBusy"
         @click="updates.status.ready ? updates.install() : updates.download()"
       >
         {{ t(updates.status.ready ? "updates.install" : "updates.download") }}
-      </button>
-      <button
+      </Button>
+      <Button
         v-if="!compact || !updates.status?.supported"
         type="button"
-        class="ui-button"
+        variant="outline"
+        size="sm"
         :disabled="updates.isInstalling"
         @click="openExternalUrl(RELEASES_URL)"
       >
         {{ t("updates.downloadPage") }}
-      </button>
+      </Button>
     </div>
   </section>
 </template>

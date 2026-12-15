@@ -113,13 +113,17 @@ test.describe("DanmakuCut Web E2E", () => {
     await pauseForVideo();
 
     // 三语切换验证（含 <html lang> 同步）
-    const langSelect = settingsPage.locator("#settings-language");
-    await langSelect.selectOption("en");
+    const selectLanguage = async (lang: string) => {
+      await page.locator("#settings-language").click();
+      await page.locator(`[role="option"][data-value="${lang}"]`).click();
+    };
+
+    await selectLanguage("en");
     await expect(html).toHaveAttribute("lang", "en");
     await expect(settingsPage.locator("h2")).toHaveText("Settings");
     await pauseForVideo();
 
-    await langSelect.selectOption("ja");
+    await selectLanguage("ja");
     await expect(html).toHaveAttribute("lang", "ja");
     await expect(settingsPage.locator("h2")).toHaveText("設定");
     await pauseForVideo();
@@ -131,7 +135,7 @@ test.describe("DanmakuCut Web E2E", () => {
     await expect(page.locator('[data-ui="settings-page"] h2')).toHaveText("設定");
 
     // 恢复为 zh-CN
-    await page.locator("#settings-language").selectOption("zh-CN");
+    await selectLanguage("zh-CN");
     await expect(html).toHaveAttribute("lang", "zh-CN");
     await holdEndFrame();
     expect(pageErrors).toEqual([]);

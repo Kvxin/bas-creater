@@ -1373,7 +1373,7 @@ function handleVolumeSelect(clipId: string) {
                 class="absolute top-1 bottom-1 rounded-sm border text-xs flex items-center px-2 text-white overflow-hidden pointer-events-none opacity-80 shadow-md"
                 :class="{
                   'ring-1 ring-primary/80': canDropDraggedClipOnTrack(track) && !isAltDragCopy,
-                  'ring-1 ring-green-400/80 border-green-400': canDropDraggedClipOnTrack(track) && isAltDragCopy,
+                  'ring-1 ring-constructive/80 border-constructive': canDropDraggedClipOnTrack(track) && isAltDragCopy,
                   'ring-1 ring-destructive/80 saturate-50': isInvalidDragTargetTrack(track)
                 }"
                 :style="{ ...getDragGhostClipStyle(draggedClip), ...getClipThemeStyle(draggedClip) }"
@@ -1381,7 +1381,7 @@ function handleVolumeSelect(clipId: string) {
                 <span class="truncate text-white/90 font-medium">{{ getClipName(draggedClip) }}</span>
                 <span
                   v-if="isAltDragCopy && canDropDraggedClipOnTrack(track)"
-                  class="ml-1 px-1 text-[11px] font-bold bg-green-400 text-green-900 rounded-sm shrink-0"
+                  class="ml-1 px-1 text-[11px] font-bold bg-constructive text-constructive-foreground rounded-sm shrink-0"
                   >+</span
                 >
               </div>

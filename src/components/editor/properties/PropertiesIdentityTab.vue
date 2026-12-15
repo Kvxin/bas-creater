@@ -2,6 +2,7 @@
 import { useI18n } from "vue-i18n";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import type { AnyDanmu } from "@/types/danmu";
 import type { ResolvedDanmu } from "@/core/danmuDefaults";
@@ -23,9 +24,11 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-const onParentChange = (event: Event) => {
-  const value = (event.target as HTMLSelectElement).value;
-  emit("update-parent-clip", value || undefined);
+const NO_PARENT_VALUE = "__none__";
+
+const onParentChange = (value: unknown) => {
+  const next = typeof value === "string" && value !== NO_PARENT_VALUE ? value : undefined;
+  emit("update-parent-clip", next);
 };
 
 const getButtonAV = (item: AnyDanmu): number | undefined => {
@@ -60,22 +63,25 @@ const updateButtonAV = (val: string | number) => {
           :model-value="props.selected.name"
           @update:model-value="v => emit('update-field', 'name', v)"
           :placeholder="t('properties.identity.namePlaceholder')"
-          class="h-8 text-xs"
+          class="h-7 text-xs"
         />
       </div>
       <div v-if="props.selectedClip?.kind === 'resource'" class="space-y-1">
         <label class="text-xs text-muted-foreground font-medium" for="parent-clip">{{ t("properties.parentClip") }}</label>
-        <select
-          id="parent-clip"
-          class="w-full h-8 rounded border border-input bg-background px-2 text-xs"
-          :value="props.selectedClip.parentClipId ?? ''"
-          @change="onParentChange"
+        <Select
+          :model-value="props.selectedClip.parentClipId ?? NO_PARENT_VALUE"
+          @update:model-value="onParentChange"
         >
-          <option value="">{{ t("properties.noParent") }}</option>
-          <option v-for="clip in props.parentCandidates" :key="clip.id" :value="clip.id">
-            {{ clip.name || clip.id }}
-          </option>
-        </select>
+          <SelectTrigger id="parent-clip" size="sm">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem :value="NO_PARENT_VALUE">{{ t("properties.noParent") }}</SelectItem>
+            <SelectItem v-for="clip in props.parentCandidates" :key="clip.id" :value="clip.id">
+              {{ clip.name || clip.id }}
+            </SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       <!-- 文本特有：内容 -->
@@ -96,7 +102,7 @@ const updateButtonAV = (val: string | number) => {
           <Input
             :model-value="(props.resolvedSelected as any)?.text"
             @update:model-value="v => emit('update-field', 'text', v)"
-            class="h-8 text-xs"
+            class="h-7 text-xs"
             :placeholder="t('properties.identity.buttonTextPlaceholder')"
           />
         </div>
@@ -106,7 +112,7 @@ const updateButtonAV = (val: string | number) => {
             type="number"
             :model-value="getButtonAV(props.selected)"
             @update:model-value="updateButtonAV"
-            class="h-8 text-xs font-mono"
+            class="h-7 text-xs font-mono tabular-nums"
             :placeholder="t('properties.identity.targetAvPlaceholder')"
           />
         </div>
@@ -128,7 +134,7 @@ const updateButtonAV = (val: string | number) => {
           <Input
             :model-value="(props.resolvedSelected as any)?.viewBox"
             @update:model-value="v => emit('update-field', 'viewBox', v)"
-            class="h-8 text-xs font-mono"
+            class="h-7 text-xs font-mono tabular-nums"
             placeholder="0 0 100 100"
           />
         </div>

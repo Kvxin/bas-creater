@@ -75,11 +75,10 @@
 
 **不能仅依赖 `vue-tsc` 检查 `t("...")` 是否存在，也不能假设 `typeof zhCN` 能防住占位符漂移。**
 - **原因与证据**：`vue-i18n` 的 `t()` 存在宽松 `string` 重载，导致 `src/components/editor/ResourcesPanel.vue` 中的 `t("common.cancel")`（正确键为 `app.cancel`）逃过 `pnpm type-check`，运行时按钮直接显示字面量 `"common.cancel"`；此外 `typeof zhCN` 只检查键名不检查 `{param}` 占位符一致性。
-- **防护方式**：已在 `tests/agent-guards.test.ts` 中建立全量 i18n 守卫（三语键/空串/占位符一致性 + 全仓源码静态 `t()`/`labelKey` 存在性校验；现存 `ResourcesPanel.vue` 的 `common.cancel` 暂记入棘轮白名单，待业务修复后同步清空）。
+- **防护方式**：已在 `tests/agent-guards.test.ts` 中建立全量 i18n 守卫（三语键/空串/占位符一致性 + 全仓源码静态 `t()`/`labelKey` 存在性校验；原 `ResourcesPanel.vue` 的 `common.cancel` 已修复并清空棘轮白名单）。
 - **Seen**: 1×（2026-12-14）
 
 **待后续专项清理的存量技术债清单（仅记录，不随无关任务顺手修改）**
-- `src/components/editor/ResourcesPanel.vue`：删除确认对话框调用了不存在的 `t("common.cancel")`（应改为 `t("app.cancel")`）。
 - `src-tauri/src/project_files.rs` vs `src/core/errors.ts`：`INVALID_ASSET_DIRECTORY` 与 `BACKUP_TIMESTAMP_OVERFLOW` 尚未加入 `APP_ERROR_CODES` 与三语 `errors` 译文。
 - `src/core/basImport.ts`：`FALLBACK_INITIAL_VALUES` 漏了 `color`（应与 `BAS_TEXT_DEFAULTS.color` 对齐）。
 - `src/stores/counter.ts`（`useCounterStore`）与 `src/stores/danmu.ts` 中的 `viewport` 相关方法：全仓零引用，属于早期重构遗留代码。

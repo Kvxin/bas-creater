@@ -200,7 +200,10 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await pauseForVideo();
     const langSelect = await $("#settings-language");
     for (const targetLang of ["ja", "en", "zh-CN"] as const) {
-      await langSelect.selectByAttribute("value", targetLang);
+      await langSelect.click();
+      const optionSelector = `[role="option"][data-value="${targetLang}"]`;
+      await waitForVisible(optionSelector, 10_000);
+      await (await $(optionSelector)).click();
       await browser.waitUntil(
         async () => (await browser.execute(() => document.documentElement.getAttribute("lang"))) === targetLang,
         { timeout: 10_000, interval: 200, timeoutMsg: `Expected <html lang="${targetLang}">` }
