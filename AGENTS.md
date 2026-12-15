@@ -40,6 +40,7 @@ DanmakuCut 是基于 Vue 3 + TypeScript + Vite + Pinia + Tailwind CSS v4 + Tauri
 - **禁止修改 `public/bas.js`**，只允许阅读和分析。
 - **保留既有可观察行为（Preserve Existing Behavior）**：业务行为优先于架构美观。除非当前任务明确要求，不擅自改变编辑器交互、快捷键、工程打开/保存/迁移、导入导出、撤销重做、资源处理、Web/Tauri 分支行为或公共 API 契约。发现无关缺陷先记入 [LESSONS.md](LESSONS.md) 或向用户汇报，不顺手夹带修改。
 - **KISS & YAGNI**：优先复用现有 Vue/Pinia/浏览器/Tauri/Rust 能力，不造无调用方的通用框架或假设性兼容层；只在复用、边界隔离或明显降复杂度时抽取抽象。
+- **克制的界面信息密度**：Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）
 - **双基路径兼容**：修改 `vite.config.ts`、路由或静态资源路径时，同时保证 Tauri 根路径 `/` 与 GitHub Pages 子路径 `/bas-creater/` 可用。
 - **工作区与生成物纪律**：修改前先看 `git status`，保留用户已有修改，严禁批量丢弃无关改动；不提交 `dist/`、`src-tauri/target/`、`node_modules/`、用户媒体或密钥；修改依赖时保留并更新 `pnpm-lock.yaml`，仓库无 Changesets 流程，不添加 `.changeset/`。
 

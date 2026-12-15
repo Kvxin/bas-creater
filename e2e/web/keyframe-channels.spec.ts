@@ -92,10 +92,12 @@ test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () 
     ).toHaveCount(1);
     await pauseForVideo();
 
-    // 5. 按 S 切换到「缩放 (S)」单通道，在 1000ms 添加缩放关键帧（与位置关键帧同时间戳）
+    // 5. 按 S 切换到「缩放 (S)」单通道，验证不显示多余按键徽标，在 1000ms 添加缩放关键帧（与位置关键帧同时间戳）
     await page.keyboard.press("KeyS");
     const scaleLane = page.locator('[data-timeline-channel="scale"]');
     await expect(scaleLane).toBeVisible();
+    await expect(page.locator('[data-channel-header="scale"] kbd')).toHaveCount(0);
+    await expect(page.locator('[data-ui="animation-channel-filter"] kbd')).toHaveCount(0);
     await expect(page.locator('[data-timeline-channel="position"]')).toHaveCount(0);
 
     await page.locator('[data-ui="animation-add-keyframe"]').click();
@@ -187,6 +189,111 @@ test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () 
 
     const parsed = parseBas(exportedBas);
     expect(parsed.defs.length).toBeGreaterThanOrEqual(1);
+    await holdEndFrame();
+
+    expect(pageErrors, "Page must not throw uncaught runtime errors").toEqual([]);
+    expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();
+  });
+
+  test("applies abstract keyframe channels consistently to Path danmaku and Camera clips", async ({
+    page
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const workspaceName = `e2e-ae-abstract-${Date.now()}`;
+    await installWebDirectoryPickerBridge(page, workspaceName);
+
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err));
+
+    await page.goto("./");
+    await expect(page.locator('[data-ui="projects-shell"]')).toBeVisible();
+
+    // 1. 新建项目进入编辑器
+    await page.getByRole("button", { name: "新建项目" }).first().click();
+    await page.locator("#project-name").fill("抽象关键帧通道验证");
+    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await expect(page.getByText(workspaceName)).toBeVisible();
+    await page.getByRole("button", { name: "创建项目" }).click();
+    await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
+
+    // 2. 添加路径弹幕（Path）并上轨：按 P 展开位置通道，验证仅展示 Path 支持的通道，按 S 不会错误展开缩放通道
+    await page.locator('[data-ui="resources-header"] button[title="添加路径弹幕"]').click();
+    const pathRow = page.locator('[data-ui="resources-list"] .resource-item').first();
+    await expect(pathRow).toBeVisible();
+    await pathRow.hover();
+    await pathRow.locator('button[aria-label="添加到新轨道"]').click();
+
+    const pathClip = page.locator('[data-ui="timeline-tracks"] [data-clip-kind="resource"]').first();
+    await expect(pathClip).toBeVisible();
+    await pathClip.click();
+    await page.keyboard.press("KeyP");
+    await expect(page.locator('[data-timeline-channel="position"]')).toBeVisible();
+    await expect(page.locator('[data-channel-pill="position"]')).toBeVisible();
+    await expect(page.locator('[data-channel-pill="scale"]')).toHaveCount(0);
+    // 尝试按不支持的 S 快捷键：Path 轨道保持原通道不异常展开缩放行
+    await page.keyboard.press("KeyS");
+    await expect(page.locator('[data-timeline-channel="scale"]')).toHaveCount(0);
+    await page.locator('[data-ui="animation-add-keyframe"]').click();
+    await expect(page.locator('[data-timeline-channel="position"] [data-keyframe-base="false"]')).toHaveCount(1);
+    await pauseForVideo();
+
+    // 3. 新建摄像机片段（Camera）：验证同一套 P / Shift+S(FOV) 快捷键、共享筛选条与独立拖拽拆分
+    await page.locator('[data-ui="add-camera"]').click();
+    const cameraClip = page.locator('[data-ui="timeline-tracks"] [data-clip-kind="camera"]').first();
+    await expect(cameraClip).toBeVisible();
+    await cameraClip.click();
+
+    await page.keyboard.press("KeyP");
+    const camPosLane = page.locator('[data-timeline-channel="position"]').last();
+    await expect(camPosLane).toBeVisible();
+    await expect(page.locator('[data-ui="camera-properties"] [data-channel-pill="position"]')).toBeVisible();
+    await expect(page.locator('[data-ui="camera-properties"] [data-channel-pill="scale"]')).toContainText("FOV");
+    await expect(page.locator('[data-ui="camera-properties"] [data-kf-input="camX"]')).toBeVisible();
+    await expect(page.locator('[data-ui="camera-properties"] [data-kf-input="fov"]')).toHaveCount(0);
+
+    await page.locator('[data-ui="camera-add-keyframe"]').click();
+    const camXInput = page.locator('[data-ui="camera-properties"] [data-kf-input="camX"]');
+    await camXInput.fill("120");
+    await camXInput.press("Enter");
+    await camXInput.blur();
+    await expect(camPosLane.locator('[data-keyframe-base="false"]')).toHaveCount(1);
+
+    // 选中摄像机位置关键帧同步游标到 1000ms，按 Shift+S 叠加视场角 (FOV) 通道并在同时间戳打 FOV 关键帧
+    await page
+      .locator(`[data-ui="camera-properties"] [data-keyframe-row]:not([data-keyframe-row="${BASE_KEYFRAME_ID}"])`)
+      .first()
+      .click();
+    await page.keyboard.press("Shift+KeyS");
+    const camFovLane = page.locator('[data-timeline-channel="scale"]').last();
+    await expect(camFovLane).toBeVisible();
+    await page.locator('[data-channel-header="scale"] [data-ui="channel-kf-toggle"]').last().click();
+    const fovInput = page.locator('[data-ui="camera-properties"] [data-kf-input="fov"]');
+    await expect(fovInput).toBeVisible();
+    await fovInput.fill("70");
+    await fovInput.press("Enter");
+    await fovInput.blur();
+    await expect(camFovLane.locator('[data-keyframe-base="false"]')).toHaveCount(1);
+    await pauseForVideo();
+
+    // 独立拖拽摄像机 FOV 菱形：验证摄像机位置菱形原地不动，FOV 关键帧拆分到新时刻
+    const camPosDiamond = camPosLane.locator('[data-keyframe-base="false"]').first();
+    const camFovDiamond = camFovLane.locator('[data-keyframe-base="false"]').first();
+    const posBefore = await camPosDiamond.boundingBox();
+    const fovBefore = await camFovDiamond.boundingBox();
+    expect(posBefore && fovBefore).toBeTruthy();
+
+    await page.mouse.move(fovBefore!.x + fovBefore!.width / 2, fovBefore!.y + fovBefore!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(fovBefore!.x + fovBefore!.width / 2 + 140, fovBefore!.y + fovBefore!.height / 2, {
+      steps: 5
+    });
+    await page.mouse.up();
+
+    const posAfter = await camPosDiamond.boundingBox();
+    const fovAfter = await camFovDiamond.boundingBox();
+    expect(posAfter && fovAfter).toBeTruthy();
+    expect(Math.abs(posAfter!.x - posBefore!.x)).toBeLessThan(2);
+    expect(fovAfter!.x - fovBefore!.x).toBeGreaterThan(90);
     await holdEndFrame();
 
     expect(pageErrors, "Page must not throw uncaught runtime errors").toEqual([]);

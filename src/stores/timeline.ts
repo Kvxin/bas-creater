@@ -978,6 +978,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedClipIds.value = id ? [id] : [];
     if (selectedClipId.value !== id) {
       selectedKeyframeId.value = null;
+      selectedKeyframeChannel.value = null;
       editingEffectId.value = null;
     }
     selectedClipId.value = id;
@@ -1000,6 +1001,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedTrackId.value = clip?.trackId ?? null;
     if (changed || selectionCountChanged || validIds.length > 1) {
       selectedKeyframeId.value = null;
+      selectedKeyframeChannel.value = null;
       editingEffectId.value = null;
       useDanmuStore().select(validIds.length === 1 && clip?.kind === "resource" ? clip.resourceId : null);
     }

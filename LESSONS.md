@@ -35,6 +35,11 @@
 
 ## 编辑器交互与渲染性能
 
+**Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
+- **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
+- **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。
+- **Seen**: 1×（2026-12-15）
+
 **时间轴 60fps 拖拽、缩放与音量线编辑禁止每帧直写全局 Pinia Store，也禁止在拖拽元素上加 `transition-all`。**
 - **原因与证据**：`mousemove` 直接调用 `timelineStore.updateClip` 会每帧触发整棵 `tracks` 响应式 Diff、片段排序、历史监听与自动保存防抖；叠加 CSS `transition-all` 会引发合成线程严重抖动卡顿。（见 `docs/subsystems/timeline-model.md`、`src/stores/timeline/preview.ts`、`src/composables/useTimelineInteractions.ts`）
 - **防护方式**：拖拽过程中只写组件本地瞬态状态或 `timelineStore.previewOverlay`，`pointerup` 结束时一次性提交；同时在 `onScopeDispose` 中清理全局事件防止卸载后误提交。

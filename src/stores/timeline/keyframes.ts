@@ -25,6 +25,8 @@ import {
 import {
   findAdjacentChannelKeyframe,
   getClipChannelKeyframes,
+  getClipKeyframeAdapter,
+  isClipKeyframeable,
   moveClipChannelKeyframe,
   removeClipChannelKeyframe,
   snapshotChannelPropertiesAtTime
@@ -292,7 +294,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     }
   };
 
-  /** 在单一属性通道中移动关键帧（多通道共存时自动拆分，不影响其他通道的关键帧）。 */
+  /** 在单一属性通道中移动关键帧（经抽象适配器统一处理资源/摄像机等所有可关键帧片段）。 */
   const moveChannelKeyframe = (
     clipId: string,
     keyframeId: string,
@@ -300,22 +302,13 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     nextTimeMs: number
   ) => {
     const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group" || location.track.locked) return null;
+    if (!location || !isClipKeyframeable(location.clip) || location.track.locked) return null;
 
     const toleranceMs = getKeyframeToleranceMs(fps.value);
-    if (location.clip.kind === "camera") {
-      const moved = moveClipChannelKeyframe(location.clip, keyframeId, channel, nextTimeMs, toleranceMs);
-      if (!moved) return null;
-      location.clip.keyframes = moved.keyframes;
-      selectedClipId.value = clipId;
-      selectedKeyframeId.value = moved.selectedKeyframeId;
-      selectedKeyframeChannel.value = channel;
-      return moved.selectedKeyframeId;
-    }
-
     const moved = moveClipChannelKeyframe(location.clip, keyframeId, channel, nextTimeMs, toleranceMs);
     if (!moved) return null;
-    location.clip.keyframes = moved.keyframes;
+
+    (location.clip as { keyframes?: unknown[] }).keyframes = moved.keyframes;
     selectedClipId.value = clipId;
     selectedKeyframeId.value = moved.selectedKeyframeId;
     selectedKeyframeChannel.value = channel;
@@ -329,21 +322,12 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     channel: PropertyKeyframeChannelId
   ) => {
     const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group" || location.track.locked) return false;
-
-    if (location.clip.kind === "camera") {
-      const removed = removeClipChannelKeyframe(location.clip, keyframeId, channel);
-      if (!removed) return false;
-      location.clip.keyframes = removed.keyframes;
-      if (selectedKeyframeId.value === keyframeId && (removed.removedWholeKeyframe || selectedKeyframeChannel.value === channel)) {
-        selectedKeyframeId.value = BASE_KEYFRAME_ID;
-      }
-      return true;
-    }
+    if (!location || !isClipKeyframeable(location.clip) || location.track.locked) return false;
 
     const removed = removeClipChannelKeyframe(location.clip, keyframeId, channel);
     if (!removed) return false;
-    location.clip.keyframes = removed.keyframes;
+
+    (location.clip as { keyframes?: unknown[] }).keyframes = removed.keyframes;
     if (selectedKeyframeId.value === keyframeId && (removed.removedWholeKeyframe || selectedKeyframeChannel.value === channel)) {
       selectedKeyframeId.value = BASE_KEYFRAME_ID;
     }
@@ -358,12 +342,13 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     resourceOverride?: AnyDanmu
   ) => {
     const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group" || location.track.locked) return null;
+    const adapter = location ? getClipKeyframeAdapter(location.clip) : null;
+    if (!location || !adapter || location.track.locked) return null;
 
     const clip = location.clip;
     const rawLocal = localTimeMs ?? currentTime.value - clip.startTime;
     const targetTime = clampKeyframeTime(rawLocal, clip.duration);
-    const baseTimeMs = clip.kind === "camera" ? getCameraBaseKeyframeTimeMs(clip) : getBaseKeyframeTimeMs(clip);
+    const baseTimeMs = adapter.getBaseTimeMs(clip);
     if (targetTime === baseTimeMs || (baseTimeMs === 0 && targetTime <= 0)) {
       selectedClipId.value = clipId;
       selectedKeyframeId.value = BASE_KEYFRAME_ID;
@@ -404,7 +389,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     direction: -1 | 1
   ): boolean => {
     const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group") return false;
+    if (!location || !isClipKeyframeable(location.clip)) return false;
     const clip = location.clip;
     const localTime = currentTime.value - clip.startTime;
     const found = findAdjacentChannelKeyframe(clip, channel, localTime, direction, getKeyframeToleranceMs(fps.value));

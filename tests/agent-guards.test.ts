@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { APP_ERROR_CODES, AppError } from "../src/core/errors";
 import {
   CAMERA_BASE_KEYFRAME_ID,
+  CAMERA_PROPERTY_CHANNEL_MAP,
   CAMERA_TRANSFORM_KEYS,
   DEFAULT_CAMERA_FOV,
   DEFAULT_CAMERA_TRANSFORM
@@ -15,7 +16,9 @@ import { compileClipToBas } from "../src/core/compiler";
 import { getBasDanmuDefaults } from "../src/core/danmuDefaults";
 import { createDanmuByKey } from "../src/core/danmuFactory";
 import {
+  ANIMATABLE_KEYS,
   ANIMATABLE_KEYS_BY_TYPE,
+  DANMU_PROPERTY_CHANNEL_MAP,
   DEFINITION_FIELDS_BY_TYPE,
   toBasPropertyKey
 } from "../src/core/danmuProperties";
@@ -26,6 +29,11 @@ import {
   sampleEffectPreview
 } from "../src/core/effects";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
+import {
+  KEYFRAME_CHANNEL_IDS,
+  KEYFRAME_CHANNEL_SPECS,
+  PROPERTY_KEYFRAME_CHANNEL_IDS
+} from "../src/core/keyframeChannels";
 import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
 import { discoverEffects } from "../src/effects/registry";
 import { SUPPORTED_LOCALES, type Locale } from "../src/i18n";
@@ -580,6 +588,7 @@ test("E2E system config stays aligned with Vite dev server and removes obsolete 
 
   for (const requiredFile of [
     "e2e/web/editor.spec.ts",
+    "e2e/web/keyframe-channels.spec.ts",
     "e2e/web/helpers/fsaBridge.ts",
     "e2e/tauri/wdio.conf.ts",
     "e2e/tauri/editor.spec.ts",
@@ -589,5 +598,48 @@ test("E2E system config stays aligned with Vite dev server and removes obsolete 
     "e2e/shared/tauriRunner.ts"
   ]) {
     assert.ok(fs.existsSync(path.join(rootDir, requiredFile)), `Missing required E2E file: ${requiredFile}`);
+  }
+});
+
+test("every animatable danmu/camera property maps to a valid abstract keyframe channel with i18n labels", () => {
+  const validPropertyChannels = new Set<string>(PROPERTY_KEYFRAME_CHANNEL_IDS);
+
+  // Every animatable property on text/button/path danmaku must declare a keyframeChannel in DANMU_PROPERTY_LIST
+  for (const key of ANIMATABLE_KEYS) {
+    const channel = DANMU_PROPERTY_CHANNEL_MAP[key];
+    assert.ok(
+      channel && validPropertyChannels.has(channel),
+      `Animatable danmu property "${key}" must declare a valid keyframeChannel in DANMU_PROPERTY_LIST`
+    );
+  }
+
+  // Every camera transform key must map to a valid abstract property channel
+  for (const key of CAMERA_TRANSFORM_KEYS) {
+    const channel = CAMERA_PROPERTY_CHANNEL_MAP[key];
+    assert.ok(
+      channel && validPropertyChannels.has(channel),
+      `Camera property "${key}" must map to a valid keyframeChannel in CAMERA_PROPERTY_CHANNEL_MAP`
+    );
+  }
+
+  // Every abstract channel spec must resolve to a valid i18n key across all locales
+  assert.deepEqual(
+    KEYFRAME_CHANNEL_SPECS.map((spec) => spec.id),
+    [...KEYFRAME_CHANNEL_IDS]
+  );
+  for (const spec of KEYFRAME_CHANNEL_SPECS) {
+    for (const { value: locale } of SUPPORTED_LOCALES) {
+      const value = spec.labelKey
+        .split(".")
+        .reduce<unknown>(
+          (acc, part) => (acc && typeof acc === "object" ? (acc as Record<string, unknown>)[part] : undefined),
+          messages[locale]
+        );
+      assert.equal(
+        typeof value,
+        "string",
+        `Missing i18n label "${spec.labelKey}" in locale "${locale}" for channel "${spec.id}"`
+      );
+    }
   }
 });

@@ -270,7 +270,8 @@ watch(
   channel => {
     if (!channel || selectedClip.value?.kind !== "resource") return;
     activeTab.value = channel === "effects" ? "effects" : "animation";
-  }
+  },
+  { immediate: true }
 );
 
 const handleSelectChannel = (channel: PropertyKeyframeChannelId | null) => {
@@ -586,7 +587,6 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           @remove-channel-keyframe="handleRemoveChannelKeyframe"
           @update-keyframe="handleUpdateKeyframe"
           @update-resource-field="updateResourceField"
-          @open-effects="activeTab = 'effects'"
         />
       </div>
 

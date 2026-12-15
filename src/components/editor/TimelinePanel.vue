@@ -28,15 +28,17 @@ import { useAudioStore } from "@/stores/audio";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useTimelinePlayhead } from "@/composables/useTimelinePlayhead";
 import { useTimelineInteractions } from "@/composables/useTimelineInteractions";
-import { getCameraBaseKeyframeTimeMs } from "@/core/camera";
-import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs } from "@/core/keyframes";
+import { BASE_KEYFRAME_ID } from "@/core/keyframes";
 import {
   findAdjacentChannelKeyframe,
   formatChannelKeyframeSummary,
   getClipChannelKeyframes,
+  getClipKeyframeAdapter,
+  isClipKeyframeable,
   isPropertyKeyframeChannel,
   SHORTCUT_CODE_TO_CHANNEL
 } from "@/core/keyframeChannels";
+import { getChannelDiamondClass, getTrackChannelLabel } from "@/utils/keyframeChannelUi";
 import { getVisibleTrackLanes } from "@/core/timelineTracks";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
@@ -676,37 +678,22 @@ const getCameraScopeBadge = (clip: TimelineClip) => {
   return t("camera.scope.badgeComposition");
 };
 
-const CHANNEL_DIAMOND_CLASS: Record<PropertyKeyframeChannelId, string> = {
-  position: "border-sky-400 bg-sky-400",
-  scale: "border-emerald-400 bg-emerald-400",
-  rotation: "border-amber-400 bg-amber-400",
-  opacity: "border-violet-400 bg-violet-400",
-  style: "border-pink-400 bg-pink-400"
-};
-
-const getChannelLabel = (track: TimelineTrack, channel: KeyframeChannelId) => {
-  if (track.kind === "camera" && channel === "scale") return t("timeline.channels.cameraFov");
-  if (channel === "position") return t("timeline.channels.position");
-  if (channel === "scale") return t("timeline.channels.scale");
-  if (channel === "rotation") return t("timeline.channels.rotation");
-  if (channel === "opacity") return t("timeline.channels.opacity");
-  if (channel === "style") return t("timeline.channels.style");
-  return t("timeline.channels.effects");
-};
+const getChannelLabel = (track: TimelineTrack, channel: KeyframeChannelId) =>
+  getTrackChannelLabel(track, channel, t);
 
 const getActiveClipForTrack = (track: TimelineTrack): TimelineClip | null => {
   if (timelineStore.selectedClipId) {
-    const selected = track.clips.find(clip => clip.id === timelineStore.selectedClipId && clip.kind !== "group");
+    const selected = track.clips.find(clip => clip.id === timelineStore.selectedClipId && isClipKeyframeable(clip));
     if (selected) return selected;
   }
   const atPlayhead = track.clips.find(
     clip =>
-      clip.kind !== "group" &&
+      isClipKeyframeable(clip) &&
       timelineStore.currentTime >= clip.startTime &&
       timelineStore.currentTime <= clip.startTime + clip.duration
   );
   if (atPlayhead) return atPlayhead;
-  return track.clips.find(clip => clip.kind !== "group") ?? null;
+  return track.clips.find(clip => isClipKeyframeable(clip)) ?? null;
 };
 
 const canEditTrackChannel = (track: TimelineTrack) =>
@@ -714,10 +701,11 @@ const canEditTrackChannel = (track: TimelineTrack) =>
 
 const isChannelKeyframeActiveAtPlayhead = (track: TimelineTrack, channel: PropertyKeyframeChannelId) => {
   const clip = getActiveClipForTrack(track);
-  if (!clip || clip.kind === "group") return false;
+  const adapter = clip ? getClipKeyframeAdapter(clip) : null;
+  if (!clip || !adapter) return false;
   const localTime = timelineStore.currentTime - clip.startTime;
   const tolerance = getKeyframeToleranceMs(timelineStore.fps);
-  const baseTime = clip.kind === "camera" ? getCameraBaseKeyframeTimeMs(clip) : getBaseKeyframeTimeMs(clip);
+  const baseTime = adapter.getBaseTimeMs(clip);
   if (Math.abs(localTime - baseTime) <= tolerance) return true;
   return getClipChannelKeyframes(clip, channel).some(keyframe => Math.abs(keyframe.timeMs - localTime) <= tolerance);
 };
@@ -764,10 +752,10 @@ const handleSeekChannelKeyframe = (trackId: string, channel: PropertyKeyframeCha
 };
 
 const getClipChannelKeyframeMarkers = (clip: TimelineClip, channel: PropertyKeyframeChannelId) => {
-  if (clip.kind === "group") return [];
-  const baseTimeMs = clip.kind === "camera" ? getCameraBaseKeyframeTimeMs(clip) : getBaseKeyframeTimeMs(clip);
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter) return [];
+  const baseTimeMs = adapter.getBaseTimeMs(clip);
   const channelKeyframes = getClipChannelKeyframes(clip, channel);
-  const clipKind = clip.kind === "camera" ? "camera" : "resource";
   const rawMarkers = [
     {
       id: BASE_KEYFRAME_ID,
@@ -783,7 +771,7 @@ const getClipChannelKeyframeMarkers = (clip: TimelineClip, channel: PropertyKeyf
       isBase: false,
       isOutOfBounds: keyframe.timeMs < 0 || keyframe.timeMs > clip.duration,
       label: t("common.keyframeLabel", { n: index + 2 }),
-      summary: formatChannelKeyframeSummary(keyframe.properties, clipKind, channel)
+      summary: formatChannelKeyframeSummary(keyframe.properties, clip, channel)
     }))
   ];
   return rawMarkers.filter(marker => clip.startTime + marker.timeMs >= 0);
@@ -1422,7 +1410,7 @@ function handleVolumeSelect(clipId: string) {
               <!-- Property Keyframe Channel Lane -->
               <template v-if="isPropertyKeyframeChannel(channel)">
                 <div
-                  v-for="clip in track.clips.filter(item => item.kind !== 'group')"
+                  v-for="clip in track.clips.filter(isClipKeyframeable)"
                   :key="`${clip.id}-${channel}`"
                   class="absolute top-0 bottom-0 pointer-events-none"
                   :style="{ left: getClipStyle(clip).left, width: getClipStyle(clip).width }"
@@ -1437,7 +1425,7 @@ function handleVolumeSelect(clipId: string) {
                       :class="[
                         marker.isBase
                           ? 'border-muted-foreground/60 bg-muted-foreground/65'
-                          : CHANNEL_DIAMOND_CLASS[channel],
+                          : getChannelDiamondClass(channel),
                         marker.isOutOfBounds ? 'opacity-40' : '',
                         isChannelKeyframeSelected(clip, marker.id, channel)
                           ? 'ring-2 ring-primary/55 ring-offset-1 ring-offset-background z-40'

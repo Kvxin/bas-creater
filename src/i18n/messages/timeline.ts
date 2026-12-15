@@ -26,7 +26,6 @@ const zhCN = {
     addKeyframe: '在游标处添加{channel}关键帧',
     removeKeyframe: '移除游标处的{channel}关键帧',
     noEffects: '暂无附加特效',
-    shortcutHint: '快捷键：{key}（按住 Shift 叠加，按 U 展开已设动画通道）',
   },
   track: {
     expand: '展开轨道动画',
@@ -115,7 +114,6 @@ const en: typeof zhCN = {
     addKeyframe: 'Add {channel} keyframe at playhead',
     removeKeyframe: 'Remove {channel} keyframe at playhead',
     noEffects: 'No attached effects',
-    shortcutHint: 'Shortcut: {key} (hold Shift to stack, press U to reveal animated channels)',
   },
   track: {
     expand: 'Expand track animation',
@@ -199,7 +197,6 @@ const ja: typeof zhCN = {
     addKeyframe: '再生ヘッド位置に{channel}キーフレームを追加',
     removeKeyframe: '再生ヘッド位置の{channel}キーフレームを削除',
     noEffects: '適用中のエフェクトはありません',
-    shortcutHint: 'ショートカット：{key}（Shift で重ねて表示、U でアニメーション済みチャンネルを展開）',
   },
   track: {
     expand: 'トラックのアニメーションを展開',

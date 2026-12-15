@@ -24,7 +24,8 @@ import type {
   TimelineTrack,
   TimelineTrackType
 } from "@/types/timeline";
-import { KEYFRAME_CHANNEL_SHORTCUTS, isPropertyKeyframeChannel } from "@/core/keyframeChannels";
+import { isPropertyKeyframeChannel } from "@/core/keyframeChannels";
+import { getChannelDiamondClass, getChannelDotClass, getTrackChannelLabel } from "@/utils/keyframeChannelUi";
 import { areSubTracksExpanded } from "@/core/timelineTracks";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import TimelineTrackResizeHandle from "./TimelineTrackResizeHandle.vue";
@@ -83,38 +84,8 @@ defineExpose({ setScrollTop });
 const SUB_TRACK_ICONS = { camera: Camera } as const;
 const getSubTrackIcon = (subTrack: TimelineSubTrack) => SUB_TRACK_ICONS[subTrack.kind];
 
-const CHANNEL_DOT_CLASS: Record<KeyframeChannelId, string> = {
-  position: "bg-sky-400",
-  scale: "bg-emerald-400",
-  rotation: "bg-amber-400",
-  opacity: "bg-violet-400",
-  style: "bg-pink-400",
-  effects: "bg-primary"
-};
-
-const CHANNEL_DIAMOND_ACTIVE_CLASS: Record<PropertyKeyframeChannelId, string> = {
-  position: "border-sky-400 bg-sky-400",
-  scale: "border-emerald-400 bg-emerald-400",
-  rotation: "border-amber-400 bg-amber-400",
-  opacity: "border-violet-400 bg-violet-400",
-  style: "border-pink-400 bg-pink-400"
-};
-
-const getChannelLabel = (track: TimelineTrack, channel: KeyframeChannelId) => {
-  if (track.kind === "camera" && channel === "scale") return t("timeline.channels.cameraFov");
-  if (channel === "position") return t("timeline.channels.position");
-  if (channel === "scale") return t("timeline.channels.scale");
-  if (channel === "rotation") return t("timeline.channels.rotation");
-  if (channel === "opacity") return t("timeline.channels.opacity");
-  if (channel === "style") return t("timeline.channels.style");
-  return t("timeline.channels.effects");
-};
-
-const getChannelTooltip = (track: TimelineTrack, channel: KeyframeChannelId) => {
-  const label = getChannelLabel(track, channel);
-  const shortcut = KEYFRAME_CHANNEL_SHORTCUTS[channel];
-  return shortcut ? `${label} · ${t("timeline.channels.shortcutHint", { key: shortcut })}` : label;
-};
+const getChannelLabel = (track: TimelineTrack, channel: KeyframeChannelId) =>
+  getTrackChannelLabel(track, channel, t);
 
 const getTrackTypeLabel = (track: TimelineTrack) => {
   const type = props.getTrackType(track);
@@ -283,18 +254,12 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
           }"
           :data-channel-header="channel"
           :data-channel-track-id="track.id"
-          :title="getChannelTooltip(track, channel)"
+          :title="getChannelLabel(track, channel)"
           @click="emit('focus-channel', track.id, channel)"
         >
           <div class="min-w-0 flex items-center gap-1.5">
-            <span class="size-1.5 rounded-full shrink-0" :class="CHANNEL_DOT_CLASS[channel]" aria-hidden="true"></span>
+            <span class="size-1.5 rounded-full shrink-0" :class="getChannelDotClass(channel)" aria-hidden="true"></span>
             <span class="truncate text-[11px] font-medium">{{ getChannelLabel(track, channel) }}</span>
-            <kbd
-              v-if="KEYFRAME_CHANNEL_SHORTCUTS[channel]"
-              class="rounded-[2px] border border-border/70 bg-background/70 px-1 py-0 text-[9px] font-mono leading-tight text-muted-foreground shrink-0"
-            >
-              {{ KEYFRAME_CHANNEL_SHORTCUTS[channel] }}
-            </kbd>
           </div>
           <div v-if="isPropertyKeyframeChannel(channel)" class="flex items-center gap-0.5 shrink-0" @click.stop>
             <button
@@ -331,7 +296,7 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
                 class="size-2 rotate-45 rounded-[1px] border transition-colors"
                 :class="
                   props.isChannelKeyframeActiveAtPlayhead(track, channel)
-                    ? CHANNEL_DIAMOND_ACTIVE_CLASS[channel]
+                    ? getChannelDiamondClass(channel)
                     : 'border-muted-foreground/70 bg-transparent'
                 "
               ></span>
@@ -430,18 +395,12 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
             }"
             :data-channel-header="channel"
             :data-channel-track-id="subTrack.id"
-            :title="getChannelTooltip(subTrack, channel)"
+            :title="getChannelLabel(subTrack, channel)"
             @click="emit('focus-channel', subTrack.id, channel)"
           >
             <div class="min-w-0 flex items-center gap-1.5">
-              <span class="size-1.5 rounded-full shrink-0" :class="CHANNEL_DOT_CLASS[channel]" aria-hidden="true"></span>
+              <span class="size-1.5 rounded-full shrink-0" :class="getChannelDotClass(channel)" aria-hidden="true"></span>
               <span class="truncate text-[11px] font-medium">{{ getChannelLabel(subTrack, channel) }}</span>
-              <kbd
-                v-if="KEYFRAME_CHANNEL_SHORTCUTS[channel]"
-                class="rounded-[2px] border border-border/70 bg-background/70 px-1 py-0 text-[9px] font-mono leading-tight text-muted-foreground shrink-0"
-              >
-                {{ KEYFRAME_CHANNEL_SHORTCUTS[channel] }}
-              </kbd>
             </div>
             <div v-if="isPropertyKeyframeChannel(channel)" class="flex items-center gap-0.5 shrink-0" @click.stop>
               <button
@@ -478,7 +437,7 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
                   class="size-2 rotate-45 rounded-[1px] border transition-colors"
                   :class="
                     props.isChannelKeyframeActiveAtPlayhead(subTrack, channel)
-                      ? CHANNEL_DIAMOND_ACTIVE_CLASS[channel]
+                      ? getChannelDiamondClass(channel)
                       : 'border-muted-foreground/70 bg-transparent'
                   "
                 ></span>

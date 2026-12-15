@@ -12,14 +12,20 @@ import {
   findAdjacentChannelKeyframe,
   formatChannelKeyframeSummary,
   getAnimatedChannelsForTrack,
+  getChannelLabelKeyForClip,
   getClipChannelKeyframes,
+  getSupportedChannelsForClip,
   getSupportedChannelsForResourceType,
   getSupportedChannelsForTrack,
+  isClipKeyframeable,
+  moveChannelKeyframeWithAdapter,
   moveClipChannelKeyframe,
+  removeChannelKeyframeWithAdapter,
   removeClipChannelKeyframe,
   resolveRevealAnimatedChannels,
   resolveTrackExpandedChannels,
-  snapshotChannelPropertiesAtTime
+  snapshotChannelPropertiesAtTime,
+  type ClipKeyframeAdapter
 } from "../src/core/keyframeChannels";
 import fadeInPlugin from "../src/effects/plugins/fade-in";
 import { useAssetsStore } from "../src/stores/assets";
@@ -376,4 +382,77 @@ test("timeline store AE channel actions coordinate expansion, channel edits, loc
   timeline.loadTimeline([createTrack("fresh_track")]);
   assert.deepEqual(timeline.expandedTrackChannels, {});
   assert.equal(timeline.selectedKeyframeChannel, null);
+});
+
+test("abstract ClipKeyframeAdapter handles path/camera capabilities and plugs in future clip types cleanly", () => {
+  const pathClip = createResourceClip("clip_path", "track_p", { resourceId: "path_1" });
+  const twoNodeCamera = createCameraClip("cam_two", "cam_track", {
+    cameraModel: "two-node",
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 10, poiX: 60, rotateZ: 15, fov: 50 }
+  });
+  const groupClip = {
+    kind: "group" as const,
+    id: "grp_1",
+    trackId: "track_g",
+    startTime: 0,
+    duration: 2000,
+    tracks: []
+  };
+
+  assert.equal(isClipKeyframeable(pathClip), true);
+  assert.equal(isClipKeyframeable(twoNodeCamera), true);
+  assert.equal(isClipKeyframeable(groupClip), false);
+
+  assert.deepEqual(getSupportedChannelsForClip(pathClip, { resourceType: "path" }), ["position", "effects"]);
+  assert.equal(getChannelLabelKeyForClip(pathClip, "scale"), "timeline.channels.scale");
+  assert.equal(getChannelLabelKeyForClip(twoNodeCamera, "scale"), "timeline.channels.cameraFov");
+
+  // Two-node camera snapshots include POI coordinates in position and only rotateZ in rotation
+  const twoNodePos = snapshotChannelPropertiesAtTime(twoNodeCamera, "position", 1000);
+  assert.deepEqual(twoNodePos, { camX: 10, camY: 0, camZ: 0, poiX: 60, poiY: 50, poiZ: 0 });
+  const twoNodeRot = snapshotChannelPropertiesAtTime(twoNodeCamera, "rotation", 1000);
+  assert.deepEqual(twoNodeRot, { rotateZ: 15 });
+
+  // Custom adapter proves any future timeline clip kind reuses the exact same generic split/remove engine
+  type FutureProps = { posX?: number; gain?: number };
+  type FutureKeyframe = { id: string; timeMs: number; interpolation?: "linear" | "step"; properties: FutureProps };
+  const fakeClip = {
+    ...createResourceClip("future_1", "track_f"),
+    keyframes: [{ id: "fkf_1", timeMs: 1000, properties: { posX: 25, gain: -6 } }]
+  } as unknown as TimelineResourceClip;
+
+  const customAdapter: ClipKeyframeAdapter<TimelineResourceClip, FutureKeyframe, FutureProps> = {
+    kind: "resource",
+    getSupportedChannels: () => ["position", "opacity"],
+    getChannelPropertyKeys: (ch) => (ch === "position" ? ["posX"] : ch === "opacity" ? ["gain"] : []),
+    getBaseTimeMs: () => 0,
+    getKeyframes: (c) => (c.keyframes as unknown as FutureKeyframe[]) ?? [],
+    normalizeKeyframes: (list) => [...list].sort((a, b) => a.timeMs - b.timeMs),
+    pickProperties: (props) => ({
+      ...(props.posX !== undefined ? { posX: props.posX } : {}),
+      ...(props.gain !== undefined ? { gain: props.gain } : {})
+    }),
+    createKeyframeId: () => "fkf_split",
+    createKeyframe: ({ id, timeMs, interpolation, properties }) => ({ id, timeMs, interpolation, properties }),
+    snapshotChannelAtTime: (_c, ch) => (ch === "position" ? { posX: 0 } : { gain: 0 }),
+    getDefaultExpandedChannels: () => ["position", "opacity"]
+  };
+
+  const moved = moveChannelKeyframeWithAdapter(customAdapter, fakeClip, "fkf_1", "opacity", 2400, 16);
+  assert.ok(moved);
+  assert.equal(moved.keyframes.length, 2);
+  assert.deepEqual(moved.keyframes[0], { id: "fkf_1", timeMs: 1000, properties: { posX: 25 } });
+  assert.deepEqual(moved.keyframes[1], {
+    id: "fkf_split",
+    timeMs: 2400,
+    interpolation: "linear",
+    properties: { gain: -6 }
+  });
+
+  (fakeClip as unknown as { keyframes: FutureKeyframe[] }).keyframes = moved.keyframes;
+  const removed = removeChannelKeyframeWithAdapter(customAdapter, fakeClip, "fkf_split", "opacity");
+  assert.ok(removed);
+  assert.equal(removed.removedWholeKeyframe, true);
+  assert.equal(removed.keyframes.length, 1);
+  assert.deepEqual(removed.keyframes[0]!.properties, { posX: 25 });
 });

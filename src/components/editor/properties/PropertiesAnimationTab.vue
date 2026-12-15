@@ -19,12 +19,15 @@ import {
 } from "@/core/keyframes";
 import {
   formatChannelKeyframeSummary,
+  getKeyframeChannelSpec,
+  getSupportedPropertyChannelsForClip,
   getSupportedPropertyChannelsForResourceType,
   isPropertyKeyframeChannel,
-  KEYFRAME_CHANNEL_SHORTCUTS,
   keyframeHasChannel,
   snapshotChannelPropertiesAtTime
 } from "@/core/keyframeChannels";
+import { getClipChannelLabel, translateChannelLabelKey } from "@/utils/keyframeChannelUi";
+import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
 import type { AnyDanmu } from "@/types/danmu";
@@ -66,7 +69,6 @@ const emit = defineEmits<{
   (e: "remove-channel-keyframe", clipId: string, keyframeId: string, channel: PropertyKeyframeChannelId): void;
   (e: "update-keyframe", clipId: string, keyframeId: string, patch: { timeMs?: number; properties?: TimelineKeyframeProperties }): void;
   (e: "update-resource-field", key: string, value: unknown): void;
-  (e: "open-effects"): void;
 }>();
 
 const { t } = useI18n();
@@ -89,7 +91,11 @@ const keyframeTimeStep = computed(() =>
 
 const keyframePercentageModeOverrides = ref<Record<string, boolean>>({});
 
-const supportedChannels = computed(() => getSupportedPropertyChannelsForResourceType(props.selected.type));
+const supportedChannels = computed(() =>
+  props.selectedClip
+    ? getSupportedPropertyChannelsForClip(props.selectedClip, { resource: props.selected })
+    : getSupportedPropertyChannelsForResourceType(props.selected.type)
+);
 
 const activeChannel = computed<PropertyKeyframeChannelId | null>(() => {
   if (!props.selectedChannel || !isPropertyKeyframeChannel(props.selectedChannel)) return null;
@@ -99,17 +105,10 @@ const activeChannel = computed<PropertyKeyframeChannelId | null>(() => {
 const isChannelVisible = (channel: PropertyKeyframeChannelId) =>
   activeChannel.value === null || activeChannel.value === channel;
 
-const getChannelLabel = (channel: PropertyKeyframeChannelId) => {
-  if (channel === "position") return t("timeline.channels.position");
-  if (channel === "scale") return t("timeline.channels.scale");
-  if (channel === "rotation") return t("timeline.channels.rotation");
-  if (channel === "opacity") return t("timeline.channels.opacity");
-  return t("timeline.channels.style");
-};
-
-const clipHasEffects = computed(
-  () => props.selectedClip?.kind === "resource" && (props.selectedClip.effects?.length ?? 0) > 0
-);
+const getChannelLabel = (channel: PropertyKeyframeChannelId) =>
+  props.selectedClip
+    ? getClipChannelLabel(props.selectedClip, channel, t)
+    : translateChannelLabelKey(getKeyframeChannelSpec(channel).labelKey, t);
 
 const clipKeyframes = computed(() => {
   const clip = props.selectedClip;
@@ -360,46 +359,13 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
     </div>
 
     <div v-if="props.selectedClip" class="space-y-4 pt-1">
-      <!-- AE 属性通道快速筛选条 -->
-      <div class="space-y-1.5" data-ui="animation-channel-filter">
-        <span class="text-xs text-muted-foreground font-medium">{{ t("properties.animation.channelFilter") }}</span>
-        <div class="flex flex-wrap gap-1">
-          <button
-            type="button"
-            class="h-6 rounded-sm border px-2 text-[11px] font-medium transition-colors"
-            :class="
-              activeChannel === null
-                ? 'border-primary/60 bg-primary/15 text-primary'
-                : 'border-border bg-accent/40 text-muted-foreground hover:bg-accent hover:text-foreground'
-            "
-            data-channel-pill="all"
-            @click="emit('select-channel', null)"
-          >
-            {{ t("properties.animation.channelAll") }}
-          </button>
-          <button
-            v-for="channel in supportedChannels"
-            :key="channel"
-            type="button"
-            class="h-6 inline-flex items-center gap-1 rounded-sm border px-2 text-[11px] font-medium transition-colors"
-            :class="
-              activeChannel === channel
-                ? 'border-primary/60 bg-primary/15 text-primary'
-                : 'border-border bg-accent/40 text-muted-foreground hover:bg-accent hover:text-foreground'
-            "
-            :data-channel-pill="channel"
-            @click="emit('select-channel', channel)"
-          >
-            <span>{{ getChannelLabel(channel) }}</span>
-            <kbd
-              v-if="KEYFRAME_CHANNEL_SHORTCUTS[channel]"
-              class="rounded-[2px] border border-current/30 px-1 text-[9px] font-mono leading-tight opacity-80"
-            >
-              {{ KEYFRAME_CHANNEL_SHORTCUTS[channel] }}
-            </kbd>
-          </button>
-        </div>
-      </div>
+      <!-- AE 抽象属性通道快速筛选条 -->
+      <KeyframeChannelFilterBar
+        :channels="supportedChannels"
+        :active-channel="activeChannel"
+        :get-channel-label="getChannelLabel"
+        @select="emit('select-channel', $event)"
+      />
 
       <div class="grid grid-cols-[1fr_auto] gap-2">
         <div class="rounded-sm border border-border bg-accent/40 px-2.5 py-2">
@@ -524,20 +490,6 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
               class="h-8 text-xs font-mono"
             />
           </div>
-        </div>
-
-        <div
-          v-if="activeChannel === 'opacity' && clipHasEffects"
-          class="rounded-sm border border-primary/35 bg-primary/10 px-2.5 py-2 text-xs space-y-1.5"
-        >
-          <p class="text-foreground/90 leading-relaxed">{{ t("properties.animation.opacityEffectHint") }}</p>
-          <button
-            type="button"
-            class="text-xs font-medium text-primary underline underline-offset-2 hover:opacity-85"
-            @click="emit('open-effects')"
-          >
-            {{ t("properties.animation.openEffectsTab") }}
-          </button>
         </div>
 
         <div
