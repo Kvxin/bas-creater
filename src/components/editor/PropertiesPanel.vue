@@ -8,11 +8,12 @@ import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
 import EffectProperties from "./effects/EffectProperties.vue";
 import { loadEffects } from "@/effects/registry";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { AnyDanmu } from "@/types/danmu";
-import type { TimelineKeyframe, TimelineKeyframeProperties } from "@/types/timeline";
+import type { PropertyKeyframeChannelId, TimelineKeyframe, TimelineKeyframeProperties } from "@/types/timeline";
 import { VOLUME_STEP } from "@/utils/audio/constants";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { flattenTimelineClips } from "@/core/timelineGroups";
@@ -265,6 +266,23 @@ watch(selectedClip, clip => {
   }
 });
 
+watch(
+  () => timelineStore.selectedKeyframeChannel,
+  channel => {
+    if (!channel || selectedClip.value?.kind !== "resource") return;
+    activeTab.value = channel === "effects" ? "effects" : "animation";
+  },
+  { immediate: true }
+);
+
+const handleSelectChannel = (channel: PropertyKeyframeChannelId | null) => {
+  timelineStore.setSelectedKeyframeChannel(channel);
+};
+
+const handleRemoveChannelKeyframe = (clipId: string, keyframeId: string, channel: PropertyKeyframeChannelId) => {
+  timelineStore.removeChannelKeyframe(clipId, keyframeId, channel);
+};
+
 const handleSelectKeyframe = (keyframeId: string, absoluteTimeMs?: number) => {
   if (selectedClip.value) {
     timelineStore.setSelectedClip(selectedClip.value.id);
@@ -410,14 +428,15 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
     <div v-if="timelineStore.selectedClipIds.length > 1" class="flex-1 overflow-y-auto p-3 space-y-3">
       <p class="font-medium">{{ t("groups.selection", { n: timelineStore.selectedClipIds.length }) }}</p>
       <p class="text-xs text-muted-foreground">{{ t("groups.selectionHint") }}</p>
-      <button
+      <Button
         type="button"
-        class="rounded-sm border border-border px-3 py-2 hover:bg-accent disabled:opacity-40"
+        variant="outline"
+        size="sm"
         :disabled="!timelineStore.canCreateGroup()"
         @click="timelineStore.createGroup()"
       >
         {{ t("groups.create") }}
-      </button>
+      </Button>
     </div>
 
     <!-- 分组属性模式 -->
@@ -459,13 +478,9 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           @update:model-value="v => timelineStore.updateClip(selectedGroup!.id, { cameraPassthrough: Boolean(v) })"
         />
       </div>
-      <button
-        type="button"
-        class="rounded-sm border border-border px-3 py-2 hover:bg-accent"
-        @click="timelineStore.enterGroup(selectedGroup.id)"
-      >
+      <Button type="button" variant="outline" size="sm" @click="timelineStore.enterGroup(selectedGroup.id)">
         {{ t("groups.enter") }}
-      </button>
+      </Button>
     </div>
 
     <!-- 摄像机片段属性模式 -->
@@ -558,13 +573,16 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :resolved-selected="resolvedSelected"
           :selected-clip="selectedClip"
           :selected-keyframe-id="timelineStore.selectedKeyframeId"
+          :selected-channel="timelineStore.selectedKeyframeChannel"
           :current-time-ms="timelineStore.currentTime"
           :auto-keyframe="timelineStore.autoKeyframe"
           :canvas-reference-size="timelineStore.canvasReferenceSize"
           @set-auto-keyframe="timelineStore.setAutoKeyframe"
           @select-keyframe="handleSelectKeyframe"
+          @select-channel="handleSelectChannel"
           @add-keyframe="handleAddKeyframe"
           @remove-keyframe="handleRemoveKeyframe"
+          @remove-channel-keyframe="handleRemoveChannelKeyframe"
           @update-keyframe="handleUpdateKeyframe"
           @update-resource-field="updateResourceField"
         />

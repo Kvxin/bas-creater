@@ -2,8 +2,10 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Camera, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-vue-next";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   CAMERA_BASE_KEYFRAME_ID,
@@ -19,6 +21,15 @@ import {
   resolveCameraTransformDefaults,
   type CameraTransformKey
 } from "@/core/camera";
+import {
+  formatChannelKeyframeSummary,
+  getSupportedPropertyChannelsForClip,
+  isPropertyKeyframeChannel,
+  keyframeHasChannel,
+  snapshotChannelPropertiesAtTime
+} from "@/core/keyframeChannels";
+import { getClipChannelLabel } from "@/utils/keyframeChannelUi";
+import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
 import { clampKeyframeTime } from "@/core/keyframes";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
@@ -27,6 +38,7 @@ import type {
   CameraScopeMode,
   CameraTransformProperties,
   KeyframeInterpolation,
+  PropertyKeyframeChannelId,
   TimelineCameraClip
 } from "@/types/timeline";
 import {
@@ -60,10 +72,44 @@ watch(
   }
 );
 
-const activeKeyframeId = computed(() => props.selectedKeyframeId ?? CAMERA_BASE_KEYFRAME_ID);
+watch(
+  () => timelineStore.selectedKeyframeChannel,
+  channel => {
+    if (channel && isPropertyKeyframeChannel(channel)) {
+      activeTab.value = "animation";
+    }
+  },
+  { immediate: true }
+);
+
+const supportedChannels = computed(() => getSupportedPropertyChannelsForClip(props.clip));
+
+const activeChannel = computed<PropertyKeyframeChannelId | null>(() => {
+  const selected = timelineStore.selectedKeyframeChannel;
+  if (!selected || !isPropertyKeyframeChannel(selected)) return null;
+  return supportedChannels.value.includes(selected) ? selected : null;
+});
+
+const isChannelVisible = (channel: PropertyKeyframeChannelId) =>
+  activeChannel.value === null || activeChannel.value === channel;
+
+const getChannelLabel = (channel: PropertyKeyframeChannelId) => getClipChannelLabel(props.clip, channel, t);
+
 const cameraModel = computed<CameraModel>(() => props.clip.cameraModel ?? "one-node");
 const cameraScope = computed<CameraScopeMode>(() => props.clip.scope ?? "track");
 const normalizedKeyframes = computed(() => normalizeCameraKeyframes(props.clip.keyframes));
+
+const visibleKeyframes = computed(() => {
+  const channel = activeChannel.value;
+  if (!channel) return normalizedKeyframes.value;
+  return normalizedKeyframes.value.filter(kf => keyframeHasChannel(kf.properties, props.clip, channel));
+});
+
+const activeKeyframeId = computed(() => {
+  const requested = props.selectedKeyframeId ?? CAMERA_BASE_KEYFRAME_ID;
+  if (requested === CAMERA_BASE_KEYFRAME_ID) return CAMERA_BASE_KEYFRAME_ID;
+  return visibleKeyframes.value.some(kf => kf.id === requested) ? requested : CAMERA_BASE_KEYFRAME_ID;
+});
 
 const currentClipLocalTime = computed(() =>
   clampKeyframeTime(props.currentTimeMs - props.clip.startTime, props.clip.duration)
@@ -117,6 +163,8 @@ const formatLocalTimeDisplay = (localTimeMs: number) => {
 
 const keyframeRows = computed(() => {
   const baseTimeMs = getCameraBaseKeyframeTimeMs(props.clip);
+  const channel = activeChannel.value;
+  const baseProps = resolveCameraTransformDefaults(props.clip.camera);
   return [
     {
       id: CAMERA_BASE_KEYFRAME_ID,
@@ -124,15 +172,19 @@ const keyframeRows = computed(() => {
       timeMs: baseTimeMs,
       isBase: true,
       isOutOfBounds: baseTimeMs < 0 || baseTimeMs > props.clip.duration,
-      properties: resolveCameraTransformDefaults(props.clip.camera)
+      properties: baseProps,
+      summary: channel ? formatChannelKeyframeSummary(baseProps, props.clip, channel) : ""
     },
-    ...normalizedKeyframes.value.map((kf, index) => ({
+    ...visibleKeyframes.value.map((kf, index) => ({
       id: kf.id,
       label: t("common.keyframeLabel", { n: index + 2 }),
       timeMs: kf.timeMs,
       isBase: false,
       isOutOfBounds: kf.timeMs < 0 || kf.timeMs > props.clip.duration,
-      properties: kf.properties
+      properties: kf.properties,
+      summary: channel
+        ? formatChannelKeyframeSummary(kf.properties, props.clip, channel)
+        : Object.keys(kf.properties).join(", ")
     }))
   ];
 });
@@ -202,11 +254,19 @@ const selectKeyframe = (keyframeId: string) => {
 
 const addKeyframe = () => {
   if (props.locked) return;
-  const lastTime = normalizedKeyframes.value[normalizedKeyframes.value.length - 1]?.timeMs ?? 0;
+  const list = visibleKeyframes.value;
+  const lastTime = list[list.length - 1]?.timeMs ?? 0;
   const nextTime = clampKeyframeTime(
     currentClipLocalTime.value > 0 ? currentClipLocalTime.value : lastTime + 1000,
     props.clip.duration
   );
+  if (activeChannel.value) {
+    const snapshot = snapshotChannelPropertiesAtTime(props.clip, activeChannel.value, nextTime);
+    if (Object.keys(snapshot).length === 0) return;
+    const created = timelineStore.upsertClipKeyframeAtTime(props.clip.id, nextTime, snapshot);
+    if (created) activeTab.value = "animation";
+    return;
+  }
   const created = timelineStore.addClipKeyframe(props.clip.id, {
     id: createCameraKeyframeId(),
     timeMs: nextTime,
@@ -218,6 +278,10 @@ const addKeyframe = () => {
 
 const removeSelectedKeyframe = () => {
   if (props.locked || activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return;
+  if (activeChannel.value) {
+    timelineStore.removeChannelKeyframe(props.clip.id, activeKeyframeId.value, activeChannel.value);
+    return;
+  }
   timelineStore.removeClipKeyframe(props.clip.id, activeKeyframeId.value);
 };
 
@@ -225,6 +289,10 @@ const updateKeyframeTime = (value: string | number) => {
   if (props.locked || activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return;
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return;
+  if (activeChannel.value) {
+    timelineStore.moveChannelKeyframe(props.clip.id, activeKeyframeId.value, activeChannel.value, parsed);
+    return;
+  }
   timelineStore.updateClipKeyframe(props.clip.id, activeKeyframeId.value, { timeMs: parsed });
 };
 
@@ -264,40 +332,44 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
           <Input
             :model-value="props.clip.name ?? ''"
             :disabled="props.locked"
-            class="h-8 text-xs"
+            class="h-7 text-xs"
             @update:model-value="v => timelineStore.updateClip(props.clip.id, { name: String(v) })"
           />
         </div>
 
         <div class="space-y-1">
           <label class="text-xs text-muted-foreground" for="camera-model-select">{{ t("camera.model.label") }}</label>
-          <select
-            id="camera-model-select"
-            class="w-full h-8 rounded border border-input bg-background px-2 text-xs"
+          <Select
             :disabled="props.locked"
-            :value="cameraModel"
-            data-ui="camera-model-select"
-            @change="updateCameraModel(($event.target as HTMLSelectElement).value as CameraModel)"
+            :model-value="cameraModel"
+            @update:model-value="v => { if (v === 'one-node' || v === 'two-node') updateCameraModel(v); }"
           >
-            <option value="one-node">{{ t("camera.model.oneNode") }}</option>
-            <option value="two-node">{{ t("camera.model.twoNode") }}</option>
-          </select>
+            <SelectTrigger id="camera-model-select" size="sm" data-ui="camera-model-select">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="one-node">{{ t("camera.model.oneNode") }}</SelectItem>
+              <SelectItem value="two-node">{{ t("camera.model.twoNode") }}</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
 
         <div class="space-y-1.5">
           <label class="text-xs text-muted-foreground" for="camera-scope-select">{{ t("camera.scope.label") }}</label>
-          <select
-            id="camera-scope-select"
-            class="w-full h-8 rounded border border-input bg-background px-2 text-xs"
+          <Select
             :disabled="props.locked"
-            :value="cameraScope"
-            data-ui="camera-scope-select"
-            @change="updateCameraScope(($event.target as HTMLSelectElement).value as CameraScopeMode)"
+            :model-value="cameraScope"
+            @update:model-value="v => { if (v === 'track' || v === 'composition' || v === 'targets') updateCameraScope(v); }"
           >
-            <option value="track">{{ t("camera.scope.track") }}</option>
-            <option value="composition">{{ t("camera.scope.composition") }}</option>
-            <option value="targets">{{ t("camera.scope.targets") }}</option>
-          </select>
+            <SelectTrigger id="camera-scope-select" size="sm" data-ui="camera-scope-select">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="track">{{ t("camera.scope.track") }}</SelectItem>
+              <SelectItem value="composition">{{ t("camera.scope.composition") }}</SelectItem>
+              <SelectItem value="targets">{{ t("camera.scope.targets") }}</SelectItem>
+            </SelectContent>
+          </Select>
 
           <div
             v-if="cameraScope === 'targets'"
@@ -315,11 +387,10 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               :key="candidate.id"
               class="flex items-center gap-2 text-xs cursor-pointer hover:text-foreground"
             >
-              <input
-                type="checkbox"
+              <Checkbox
                 :disabled="props.locked"
-                :checked="Boolean(props.clip.targetClipIds?.includes(candidate.id))"
-                @change="toggleTargetClip(candidate.id)"
+                :model-value="Boolean(props.clip.targetClipIds?.includes(candidate.id))"
+                @update:model-value="() => toggleTargetClip(candidate.id)"
               />
               <span class="truncate">{{ candidate.label }}</span>
             </label>
@@ -470,7 +541,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             class="h-7 text-xs font-mono"
           />
           <p class="text-[11px] text-muted-foreground/80">{{ t("camera.params.fovHint") }}</p>
-          <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-amber-500" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
+          <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-caution" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
         </div>
       </div>
 
@@ -486,6 +557,13 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
           </label>
         </div>
 
+        <KeyframeChannelFilterBar
+          :channels="supportedChannels"
+          :active-channel="activeChannel"
+          :get-channel-label="getChannelLabel"
+          @select="channel => timelineStore.setSelectedKeyframeChannel(channel)"
+        />
+
         <div class="grid grid-cols-[1fr_auto] gap-2">
           <div class="rounded-sm border border-border bg-accent/40 px-2.5 py-2">
             <div class="text-xs text-muted-foreground">{{ t("properties.animation.localTime") }}</div>
@@ -496,8 +574,17 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
           <button
             type="button"
             :disabled="props.locked"
-            class="h-full min-w-9 rounded-sm border border-border bg-accent hover:bg-primary/10 hover:text-primary transition-colors inline-flex items-center justify-center"
-            :title="t('properties.animation.addKeyframe')"
+            class="h-full min-w-9 rounded-sm border border-border bg-accent hover:bg-primary/10 hover:text-primary transition-colors inline-flex items-center justify-center disabled:opacity-40"
+            :title="
+              activeChannel
+                ? t('properties.animation.addChannelKeyframe', { channel: getChannelLabel(activeChannel) })
+                : t('properties.animation.addKeyframe')
+            "
+            :aria-label="
+              activeChannel
+                ? t('properties.animation.addChannelKeyframe', { channel: getChannelLabel(activeChannel) })
+                : t('properties.animation.addKeyframe')
+            "
             data-ui="camera-add-keyframe"
             @click="addKeyframe"
           >
@@ -521,6 +608,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
                 : 'border-border bg-accent/40 hover:border-border/80 hover:bg-accent text-muted-foreground',
               row.isOutOfBounds ? 'opacity-60' : ''
             ]"
+            :data-keyframe-row="row.id"
             @click="selectKeyframe(row.id)"
           >
             <div class="flex min-w-0 items-center justify-between gap-2">
@@ -536,7 +624,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               </span>
             </div>
             <div class="mt-1 truncate text-xs text-muted-foreground">
-              {{ Object.keys(row.properties).join(", ") || t("properties.animation.baseState") }}
+              {{ row.summary || t("properties.animation.baseState") }}
             </div>
           </button>
         </div>
@@ -555,7 +643,12 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               type="button"
               :disabled="props.locked"
               class="text-destructive hover:bg-destructive/10 size-7 rounded-sm inline-flex items-center justify-center transition-colors"
-              :title="t('properties.animation.removeKeyframe')"
+              data-ui="camera-remove-keyframe"
+              :title="
+                activeChannel
+                  ? t('properties.animation.removeChannelKeyframe', { channel: getChannelLabel(activeChannel) })
+                  : t('properties.animation.removeKeyframe')
+              "
               @click="removeSelectedKeyframe"
             >
               <Trash2 class="size-4" />
@@ -580,19 +673,23 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             </div>
             <div class="space-y-1">
               <Label class="text-xs text-muted-foreground">Interpolation</Label>
-              <select
-                class="w-full h-7 rounded border border-input bg-background px-2 text-xs"
+              <Select
                 :disabled="props.locked || activeKeyframeId === CAMERA_BASE_KEYFRAME_ID"
-                :value="activeKeyframeInterpolation"
-                @change="updateKeyframeInterpolation(($event.target as HTMLSelectElement).value as KeyframeInterpolation)"
+                :model-value="activeKeyframeInterpolation"
+                @update:model-value="v => { if (v === 'linear' || v === 'step') updateKeyframeInterpolation(v); }"
               >
-                <option value="linear">linear</option>
-                <option value="step">step</option>
-              </select>
+                <SelectTrigger size="sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="linear">linear</SelectItem>
+                  <SelectItem value="step">step</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 
-          <div class="grid grid-cols-3 gap-2">
+          <div v-if="isChannelVisible('position')" class="grid grid-cols-3 gap-2">
             <div class="space-y-1">
               <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camX") }}</span>
               <Input
@@ -600,6 +697,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
                 step="1"
                 :disabled="props.locked"
                 :model-value="displayValues.camX"
+                data-kf-input="camX"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
                 @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camX', v))"
@@ -613,6 +711,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
                 step="1"
                 :disabled="props.locked"
                 :model-value="displayValues.camY"
+                data-kf-input="camY"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
                 @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camY', v))"
@@ -626,6 +725,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
                 step="1"
                 :disabled="props.locked"
                 :model-value="displayValues.camZ"
+                data-kf-input="camZ"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
                 @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camZ', v))"
@@ -634,7 +734,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             </div>
           </div>
 
-          <div v-if="cameraModel === 'one-node'" class="grid grid-cols-3 gap-2">
+          <div v-if="cameraModel === 'one-node' && isChannelVisible('rotation')" class="grid grid-cols-3 gap-2">
             <div class="space-y-1">
               <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateX") }}</span>
               <Input
@@ -642,6 +742,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
                 step="1"
                 :disabled="props.locked"
                 :model-value="displayValues.rotateX"
+                data-kf-input="rotateX"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
                 @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateX', v))"
@@ -655,6 +756,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
                 step="1"
                 :disabled="props.locked"
                 :model-value="displayValues.rotateY"
+                data-kf-input="rotateY"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
                 @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateY', v))"
@@ -668,6 +770,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
                 step="1"
                 :disabled="props.locked"
                 :model-value="displayValues.rotateZ"
+                data-kf-input="rotateZ"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
                 @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateZ', v))"
@@ -676,40 +779,47 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             </div>
           </div>
 
-          <div v-else class="grid grid-cols-3 gap-2">
-            <div class="space-y-1">
+          <div
+            v-if="cameraModel === 'two-node' && (isChannelVisible('position') || isChannelVisible('rotation'))"
+            class="grid gap-2"
+            :class="isChannelVisible('position') && isChannelVisible('rotation') ? 'grid-cols-3' : isChannelVisible('position') ? 'grid-cols-2' : 'grid-cols-1'"
+          >
+            <div v-if="isChannelVisible('position')" class="space-y-1">
               <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiX") }}</span>
               <Input
                 type="number"
                 step="1"
                 :disabled="props.locked"
                 :model-value="displayValues.poiX"
+                data-kf-input="poiX"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
                 @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiX', v))"
                 class="h-7 text-xs font-mono"
               />
             </div>
-            <div class="space-y-1">
+            <div v-if="isChannelVisible('position')" class="space-y-1">
               <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiY") }}</span>
               <Input
                 type="number"
                 step="1"
                 :disabled="props.locked"
                 :model-value="displayValues.poiY"
+                data-kf-input="poiY"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
                 @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiY', v))"
                 class="h-7 text-xs font-mono"
               />
             </div>
-            <div class="space-y-1">
+            <div v-if="isChannelVisible('rotation')" class="space-y-1">
               <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateZ") }}</span>
               <Input
                 type="number"
                 step="1"
                 :disabled="props.locked"
                 :model-value="displayValues.rotateZ"
+                data-kf-input="rotateZ"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
                 @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateZ', v))"
@@ -718,7 +828,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             </div>
           </div>
 
-          <div class="space-y-1">
+          <div v-if="isChannelVisible('scale')" class="space-y-1">
             <span class="text-[11px] text-muted-foreground">{{ t("camera.params.fov") }}</span>
             <Input
               type="number"
@@ -727,12 +837,13 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               :max="MAX_CAMERA_FOV"
               :disabled="props.locked"
               :model-value="displayValues.fov"
+              data-kf-input="fov"
               @focus="handleNumericInputFocus"
               @keydown="handleNumericInputKeydown"
               @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('fov', v))"
               class="h-7 text-xs font-mono"
             />
-            <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-amber-500" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
+            <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-caution" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
           </div>
         </div>
       </div>

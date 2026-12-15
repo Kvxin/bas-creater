@@ -101,6 +101,9 @@ const zhCN = {
     fontSizePercentHint: '按画布宽度的百分比设置关键帧字号',
     textColor: '文本颜色',
     noClipHint: '将资源添加到时间轴后可以编辑动画',
+    channelAll: '全部',
+    addChannelKeyframe: '在游标处添加{channel}关键帧',
+    removeChannelKeyframe: '仅移除此关键帧的{channel}属性',
   },
   empty: {
     title: '未选中',
@@ -191,6 +194,9 @@ const en: typeof zhCN = {
     fontSizePercentHint: 'Set the keyframe font size as a percentage of the canvas width',
     textColor: 'Text color',
     noClipHint: 'Add the resource to the timeline to animate it',
+    channelAll: 'All',
+    addChannelKeyframe: 'Add {channel} keyframe at playhead',
+    removeChannelKeyframe: 'Remove only {channel} from this keyframe',
   },
   empty: {
     title: 'Nothing selected',
@@ -280,6 +286,9 @@ const ja: typeof zhCN = {
     fontSizePercentHint: 'キャンバス幅に対する割合でキーフレームのフォントサイズを設定',
     textColor: 'テキストの色',
     noClipHint: 'リソースをタイムラインに追加するとアニメーションを編集できます',
+    channelAll: 'すべて',
+    addChannelKeyframe: '再生ヘッドに{channel}キーフレームを追加',
+    removeChannelKeyframe: 'このキーフレームから{channel}のみ削除',
   },
   empty: {
     title: '未選択',

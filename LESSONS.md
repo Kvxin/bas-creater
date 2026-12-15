@@ -35,6 +35,11 @@
 
 ## 编辑器交互与渲染性能
 
+**Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
+- **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
+- **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。
+- **Seen**: 1×（2026-12-15）
+
 **时间轴 60fps 拖拽、缩放与音量线编辑禁止每帧直写全局 Pinia Store，也禁止在拖拽元素上加 `transition-all`。**
 - **原因与证据**：`mousemove` 直接调用 `timelineStore.updateClip` 会每帧触发整棵 `tracks` 响应式 Diff、片段排序、历史监听与自动保存防抖；叠加 CSS `transition-all` 会引发合成线程严重抖动卡顿。（见 `docs/subsystems/timeline-model.md`、`src/stores/timeline/preview.ts`、`src/composables/useTimelineInteractions.ts`）
 - **防护方式**：拖拽过程中只写组件本地瞬态状态或 `timelineStore.previewOverlay`，`pointerup` 结束时一次性提交；同时在 `onScopeDispose` 中清理全局事件防止卸载后误提交。
@@ -70,11 +75,10 @@
 
 **不能仅依赖 `vue-tsc` 检查 `t("...")` 是否存在，也不能假设 `typeof zhCN` 能防住占位符漂移。**
 - **原因与证据**：`vue-i18n` 的 `t()` 存在宽松 `string` 重载，导致 `src/components/editor/ResourcesPanel.vue` 中的 `t("common.cancel")`（正确键为 `app.cancel`）逃过 `pnpm type-check`，运行时按钮直接显示字面量 `"common.cancel"`；此外 `typeof zhCN` 只检查键名不检查 `{param}` 占位符一致性。
-- **防护方式**：已在 `tests/agent-guards.test.ts` 中建立全量 i18n 守卫（三语键/空串/占位符一致性 + 全仓源码静态 `t()`/`labelKey` 存在性校验；现存 `ResourcesPanel.vue` 的 `common.cancel` 暂记入棘轮白名单，待业务修复后同步清空）。
+- **防护方式**：已在 `tests/agent-guards.test.ts` 中建立全量 i18n 守卫（三语键/空串/占位符一致性 + 全仓源码静态 `t()`/`labelKey` 存在性校验；原 `ResourcesPanel.vue` 的 `common.cancel` 已修复并清空棘轮白名单）。
 - **Seen**: 1×（2026-12-14）
 
 **待后续专项清理的存量技术债清单（仅记录，不随无关任务顺手修改）**
-- `src/components/editor/ResourcesPanel.vue`：删除确认对话框调用了不存在的 `t("common.cancel")`（应改为 `t("app.cancel")`）。
 - `src-tauri/src/project_files.rs` vs `src/core/errors.ts`：`INVALID_ASSET_DIRECTORY` 与 `BACKUP_TIMESTAMP_OVERFLOW` 尚未加入 `APP_ERROR_CODES` 与三语 `errors` 译文。
 - `src/core/basImport.ts`：`FALLBACK_INITIAL_VALUES` 漏了 `color`（应与 `BAS_TEXT_DEFAULTS.color` 对齐）。
 - `src/stores/counter.ts`（`useCounterStore`）与 `src/stores/danmu.ts` 中的 `viewport` 相关方法：全仓零引用，属于早期重构遗留代码。

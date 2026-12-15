@@ -4,6 +4,7 @@ import type {
   CameraModel,
   CameraScopeMode,
   CameraTransformProperties,
+  KeyframeChannelId,
   TimelineCameraClip,
   TimelineTrack,
   TimelineClip,
@@ -40,6 +41,14 @@ import { findEffectTimingConflict } from "@/core/compiler";
 import { splitCameraClip, splitClipAnimation } from "@/core/splitClip";
 import { getTimelineDuration, getTrackLanes, updateGroupDurations, visitTimelineClips } from "@/core/timelineGroups";
 import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, roundKeyframeTime } from "@/core/keyframes";
+import {
+  DEFAULT_EXPANDED_CAMERA_CHANNELS,
+  DEFAULT_EXPANDED_DANMU_CHANNELS,
+  getAnimatedChannelsForTrack,
+  getSupportedChannelsForTrack,
+  resolveRevealAnimatedChannels,
+  resolveTrackExpandedChannels
+} from "@/core/keyframeChannels";
 import {
   clampTimelineFps,
   DEFAULT_TIMELINE_FPS,
@@ -137,6 +146,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   });
   const selectedKeyframeId = ref<string | null>(null);
+  const selectedKeyframeChannel = ref<KeyframeChannelId | null>(null);
+  // 运行时 UI 展开态（按轨道记录展开的 AE 属性通道，不写入 .basproj Schema）
+  const expandedTrackChannels = ref<Record<string, KeyframeChannelId[]>>({});
   const autoKeyframe = ref(true);
   const cameraPreviewEnabled = ref(true);
   const setCameraPreviewEnabled = (enabled: boolean) => {
@@ -157,11 +169,15 @@ export const useTimelineStore = defineStore("timeline", () => {
     tracks,
     activeGroupPath,
     fps,
+    currentTime,
+    canvasReferenceSize,
     selectedClipIds,
     selectedClipId,
     selectedKeyframeId,
+    selectedKeyframeChannel,
     findClipLocation,
     recalculateDuration: () => recalculateDuration(),
+    setCurrentTime: (time) => setCurrentTime(time),
     setSelectedClip: (id) => setSelectedClip(id),
     setSelectedClips: (ids, primaryId) => setSelectedClips(ids, primaryId),
     addTrack: (name, type) => addTrack(name, type) ?? null,
@@ -962,6 +978,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedClipIds.value = id ? [id] : [];
     if (selectedClipId.value !== id) {
       selectedKeyframeId.value = null;
+      selectedKeyframeChannel.value = null;
       editingEffectId.value = null;
     }
     selectedClipId.value = id;
@@ -969,6 +986,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     useDanmuStore().select(clip?.kind === "resource" ? clip.resourceId : null);
     if (id === null) {
       selectedKeyframeId.value = null;
+      selectedKeyframeChannel.value = null;
     }
   };
 
@@ -983,6 +1001,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedTrackId.value = clip?.trackId ?? null;
     if (changed || selectionCountChanged || validIds.length > 1) {
       selectedKeyframeId.value = null;
+      selectedKeyframeChannel.value = null;
       editingEffectId.value = null;
       useDanmuStore().select(validIds.length === 1 && clip?.kind === "resource" ? clip.resourceId : null);
     }
@@ -1075,6 +1094,8 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const loadTimeline = (nextTracks: TimelineTrack[], settings?: TimelineSettings & { zoomScale?: number }) => {
     clearEditingState();
+    expandedTrackChannels.value = {};
+    selectedKeyframeChannel.value = null;
     activeGroupPath.value = [];
     rootTracks.value = nextTracks;
     currentTime.value = 0;
@@ -1178,15 +1199,99 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedKeyframeId.value = id;
   };
 
+  const setSelectedKeyframeChannel = (channel: KeyframeChannelId | null) => {
+    selectedKeyframeChannel.value = channel;
+  };
+
   const setAutoKeyframe = (enabled: boolean) => {
     autoKeyframe.value = enabled;
   };
 
+  const resolveResourceType = (resourceId: string) =>
+    useDanmuStore().danmus.find((item) => item.id === resourceId)?.type;
+
+  const getTrackSupportedChannels = (track: TimelineTrack): KeyframeChannelId[] =>
+    getSupportedChannelsForTrack(track, resolveResourceType);
+
+  const getTrackExpandedChannels = (trackId: string): KeyframeChannelId[] => {
+    const track = findTrackLocation(tracks.value, trackId)?.track;
+    if (!track || !track.expanded) return [];
+    const supported = getTrackSupportedChannels(track);
+    if (supported.length === 0) return [];
+    const explicit = expandedTrackChannels.value[trackId];
+    if (explicit?.length) {
+      const filtered = explicit.filter((channel) => supported.includes(channel));
+      if (filtered.length > 0) return filtered;
+    }
+    const animated = getAnimatedChannelsForTrack(track).filter((channel) => supported.includes(channel));
+    if (animated.length > 0) return animated;
+    const defaults = track.kind === "camera" ? DEFAULT_EXPANDED_CAMERA_CHANNELS : DEFAULT_EXPANDED_DANMU_CHANNELS;
+    return defaults.filter((channel) => supported.includes(channel));
+  };
+
+  const setTrackExpandedChannels = (trackId: string, channels: KeyframeChannelId[]) => {
+    const track = findTrackLocation(tracks.value, trackId)?.track;
+    if (!track) return;
+    const supported = getTrackSupportedChannels(track);
+    const filtered = channels.filter((channel) => supported.includes(channel));
+    if (filtered.length === 0) {
+      const nextMap = { ...expandedTrackChannels.value };
+      delete nextMap[trackId];
+      expandedTrackChannels.value = nextMap;
+      track.expanded = false;
+      return;
+    }
+    expandedTrackChannels.value = {
+      ...expandedTrackChannels.value,
+      [trackId]: filtered
+    };
+    track.expanded = true;
+  };
+
+  const toggleTrackChannel = (
+    trackId: string,
+    channel: KeyframeChannelId,
+    options: { additive?: boolean } = {}
+  ): KeyframeChannelId[] => {
+    const track = findTrackLocation(tracks.value, trackId)?.track;
+    if (!track) return [];
+    const supported = getTrackSupportedChannels(track);
+    const current = getTrackExpandedChannels(trackId);
+    const next = resolveTrackExpandedChannels(current, channel, Boolean(options.additive), supported);
+    setTrackExpandedChannels(trackId, next);
+    if (next.includes(channel)) {
+      selectedKeyframeChannel.value = channel;
+    } else if (selectedKeyframeChannel.value === channel) {
+      selectedKeyframeChannel.value = next[0] ?? null;
+    }
+    return next;
+  };
+
+  const revealTrackAnimatedChannels = (trackId: string): KeyframeChannelId[] => {
+    const track = findTrackLocation(tracks.value, trackId)?.track;
+    if (!track) return [];
+    const supported = getTrackSupportedChannels(track);
+    const current = getTrackExpandedChannels(trackId);
+    const next = resolveRevealAnimatedChannels(current, track, supported);
+    setTrackExpandedChannels(trackId, next);
+    if (next.length === 0) {
+      selectedKeyframeChannel.value = null;
+    } else if (!selectedKeyframeChannel.value || !next.includes(selectedKeyframeChannel.value)) {
+      selectedKeyframeChannel.value = next[0] ?? null;
+    }
+    return next;
+  };
+
   const toggleTrackExpand = (trackId: string) => {
     const track = findTrackLocation(tracks.value, trackId)?.track;
-    if (track) {
-      track.expanded = !track.expanded;
+    if (!track) return;
+    if (track.expanded) {
+      setTrackExpandedChannels(trackId, []);
+      return;
     }
+    const supported = getTrackSupportedChannels(track);
+    const next = resolveRevealAnimatedChannels([], track, supported);
+    setTrackExpandedChannels(trackId, next);
   };
 
   const toggleTrackVisibility = (trackId: string) => {
@@ -1271,6 +1376,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     seekToAdjacentMarker,
     selectedClipId,
     selectedKeyframeId,
+    selectedKeyframeChannel,
+    expandedTrackChannels,
     autoKeyframe,
     cameraPreviewEnabled,
     setCameraPreviewEnabled,
@@ -1299,7 +1406,12 @@ export const useTimelineStore = defineStore("timeline", () => {
     setCurrentTime,
     setSelectedClip,
     setSelectedKeyframe,
+    setSelectedKeyframeChannel,
     setAutoKeyframe,
+    getTrackExpandedChannels,
+    setTrackExpandedChannels,
+    toggleTrackChannel,
+    revealTrackAnimatedChannels,
     toggleTrackExpand,
     toggleTrackVisibility,
     toggleTrackMute,

@@ -5,6 +5,8 @@ import { useI18n } from "vue-i18n";
 import { ArrowDown, Grid2X2, List, MessageSquareText, Plus, Search, Settings } from "lucide-vue-next";
 import WindowControls from "@/components/editor/WindowControls.vue";
 import SettingsView from "@/views/SettingsView.vue";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -15,6 +17,8 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { useAppDialogStore } from "@/stores/appDialog";
 import { useTitleBarDrag } from "@/composables/useTitleBarDrag";
 import {
   createFolderProject,
@@ -42,6 +46,7 @@ const isDark = useDark({ initialValue: "dark" });
 const isDesktop = isDesktopApp();
 const isDevSandbox = import.meta.env.DEV;
 const windowPreferences = useWindowPreferencesStore();
+const appDialog = useAppDialogStore();
 const hasControls = computed(() => windowPreferences.hasCustomControls);
 const titleBarListeners = useTitleBarDrag(() => windowPreferences.usesCustomTitleBar);
 const projects = ref<RecentProject[]>([]);
@@ -111,7 +116,7 @@ const selectDirectory = async () => {
   } catch (cause) {
     if (!isAbortError(cause)) {
       console.error("[Projects] Failed to select directory", { structured: toStructuredError(cause), cause });
-      window.alert(formatErrorMessage(cause, { fallbackKey: "projects.folderFailed" }));
+      await appDialog.alert(formatErrorMessage(cause, { fallbackKey: "projects.folderFailed" }));
     }
   }
 };
@@ -133,7 +138,7 @@ const openExisting = async () => {
         errorMessage: cause instanceof Error ? cause.message : String(cause),
         cause
       });
-      window.alert(formatErrorMessage(structured, { fallbackKey: "projects.openFailed" }));
+      await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.openFailed" }));
     }
   }
 };
@@ -154,7 +159,7 @@ const open = async (id: string) => {
         errorMessage: cause instanceof Error ? cause.message : String(cause),
         cause
       });
-      window.alert(formatErrorMessage(structured, { fallbackKey: "projects.openFailed" }));
+      await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.openFailed" }));
     }
   }
 };
@@ -173,7 +178,7 @@ const create = async () => {
   } catch (cause) {
     const structured = toStructuredError(cause);
     console.error("[Projects] Failed to create", { structured, cause });
-    window.alert(formatErrorMessage(structured, { fallbackKey: "projects.createFailed" }));
+    await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.createFailed" }));
   } finally {
     isCreating.value = false;
   }
@@ -186,11 +191,11 @@ const showBackups = async (id: string) => {
   } catch (cause) {
     const structured = toStructuredError(cause);
     console.error("[Projects] Failed to list backups", { id, structured, cause });
-    window.alert(formatErrorMessage(structured, { fallbackKey: "projects.backupFailed" }));
+    await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.backupFailed" }));
   }
 };
 const restoreBackup = async (name: string) => {
-  if (!window.confirm(t("projects.confirmRestore"))) return;
+  if (!(await appDialog.confirm(t("projects.confirmRestore"), { destructive: true }))) return;
   try {
     await restoreProjectBackup(backupProjectId.value, name);
     isBackupOpen.value = false;
@@ -198,7 +203,7 @@ const restoreBackup = async (name: string) => {
   } catch (cause) {
     const structured = toStructuredError(cause);
     console.error("[Projects] Failed to restore backup", { id: backupProjectId.value, name, structured, cause });
-    window.alert(formatErrorMessage(structured, { fallbackKey: "projects.backupFailed" }));
+    await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.backupFailed" }));
   }
 };
 const toggleAll = () => {
@@ -206,6 +211,13 @@ const toggleAll = () => {
   selected.value = allSelected.value
     ? selected.value.filter(id => !ids.has(id))
     : Array.from(new Set([...selected.value, ...ids]));
+};
+const toggleProjectSelected = (id: string, checked: boolean | "indeterminate") => {
+  if (checked === true) {
+    if (!selected.value.includes(id)) selected.value = [...selected.value, id];
+  } else {
+    selected.value = selected.value.filter(item => item !== id);
+  }
 };
 const removeSelected = async () => {
   if (!selected.value.length) return;
@@ -215,7 +227,7 @@ const removeSelected = async () => {
   isRemoveOpen.value = true;
 };
 const confirmRemove = async () => {
-  if (deleteDiskFiles.value && !window.confirm(t("projects.confirmFileDelete"))) return;
+  if (deleteDiskFiles.value && !(await appDialog.confirm(t("projects.confirmFileDelete"), { destructive: true }))) return;
   try {
     const ids = !isDesktop && deleteDiskFiles.value ? selected.value.slice(0, 1) : [...selected.value];
     for (const id of ids) {
@@ -228,7 +240,7 @@ const confirmRemove = async () => {
   } catch (cause) {
     const structured = toStructuredError(cause);
     console.error("[Projects] Failed to delete", { structured, cause });
-    window.alert(formatErrorMessage(structured, { fallbackKey: "projects.deleteFailed" }));
+    await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.deleteFailed" }));
     await refresh();
   }
 };
@@ -323,8 +335,8 @@ const confirmRemove = async () => {
       </div>
       <div class="h-12 flex items-center justify-between border-b border-border text-muted-foreground text-xs">
         <div class="flex items-center gap-4">
-          <label class="flex items-center gap-2"
-            ><input type="checkbox" :checked="allSelected" :disabled="!filtered.length" @change="toggleAll" />{{
+          <label class="flex items-center gap-2 cursor-pointer"
+            ><Checkbox :model-value="allSelected" :disabled="!filtered.length" @update:model-value="toggleAll" />{{
               t("projects.selectAll")
             }}</label
           ><span class="h-4 border-l border-border"></span
@@ -373,13 +385,12 @@ const confirmRemove = async () => {
             class="relative bg-surface flex justify-center items-center text-muted-foreground"
             :class="view === 'grid' ? 'h-36' : 'w-24 h-16 my-2 rounded-md shrink-0'"
           >
-            <input
-              v-model="selected"
-              type="checkbox"
-              :value="project.id"
+            <Checkbox
+              :model-value="selected.includes(project.id)"
               :aria-label="`${t('projects.selectAll')}: ${project.name}`"
               class="absolute top-3 left-3"
               @click.stop
+              @update:model-value="checked => toggleProjectSelected(project.id, checked)"
             /><MessageSquareText class="size-6 opacity-60" />
           </div>
           <button
@@ -426,21 +437,28 @@ const confirmRemove = async () => {
             }}</span>
           </li>
         </ul>
-        <label class="flex gap-2 text-sm"
-          ><input v-model="deleteDiskFiles" type="radio" :value="false" />{{ t("projects.listOnly") }}</label
+        <RadioGroup
+          :model-value="deleteDiskFiles ? 'files' : 'list'"
+          @update:model-value="value => { deleteDiskFiles = value === 'files'; }"
         >
-        <label class="flex gap-2 text-sm"
-          ><input v-model="deleteDiskFiles" type="radio" :value="true" />{{ t("projects.deleteFiles") }}</label
-        >
+          <label for="remove-list-only" class="flex items-center gap-2 text-sm cursor-pointer">
+            <RadioGroupItem id="remove-list-only" value="list" />
+            <span>{{ t("projects.listOnly") }}</span>
+          </label>
+          <label for="remove-delete-files" class="flex items-center gap-2 text-sm cursor-pointer">
+            <RadioGroupItem id="remove-delete-files" value="files" />
+            <span>{{ t("projects.deleteFiles") }}</span>
+          </label>
+        </RadioGroup>
         <p v-if="!isDesktop && deleteDiskFiles && selected.length > 1" class="text-sm text-muted-foreground">
           {{ t("projects.deleteOneAtATime") }}
         </p>
-        <DialogFooter
-          ><button type="button" class="ui-button" @click="isRemoveOpen = false">{{ t("app.cancel") }}</button
-          ><button type="button" class="ui-button bg-destructive text-destructive-foreground" @click="confirmRemove">
+        <DialogFooter>
+          <Button type="button" variant="outline" @click="isRemoveOpen = false">{{ t("app.cancel") }}</Button>
+          <Button type="button" variant="destructive" @click="confirmRemove">
             {{ t("projects.remove") }}
-          </button></DialogFooter
-        >
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
     <Dialog :open="isCreateOpen" @update:open="isCreateOpen = $event"

@@ -3,6 +3,12 @@ import type { EffectInstance } from "./effects";
 
 export type KeyframeInterpolation = "linear" | "step";
 
+/** AE 风格时间轴动画属性通道（仅包含可设关键帧的属性通道）。 */
+export type PropertyKeyframeChannelId = "position" | "scale" | "rotation" | "opacity" | "style";
+
+/** AE 风格时间轴展开通道（属性关键帧通道 + 特效时间跨度通道）。 */
+export type KeyframeChannelId = PropertyKeyframeChannelId | "effects";
+
 export interface TimelineKeyframeProperties {
   x?: number | string;
   y?: number | string;

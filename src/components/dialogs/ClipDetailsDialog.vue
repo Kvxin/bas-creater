@@ -119,7 +119,7 @@ const updateResourceColor = (val: string | number) => {
                     class="p-1 hover:bg-muted-foreground/10 rounded-md transition-colors cursor-pointer"
                     :title="t('dialogs.copyCode')"
                 >
-                    <Check v-if="copied" class="w-4 h-4 text-green-500" />
+                    <Check v-if="copied" class="w-4 h-4 text-constructive" />
                     <Copy v-else class="w-4 h-4 text-muted-foreground" />
                 </button>
             </div>

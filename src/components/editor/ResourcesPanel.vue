@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, watch } from "vue";
+import { ref, computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
 import { useAssetsStore } from "@/stores/assets";
+import { useAppDialogStore } from "@/stores/appDialog";
 import type { TimelineTrack } from "@/types/timeline";
 import type { DanmuType, AnyDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
@@ -21,6 +22,7 @@ import {
   projectSessionDirectory
 } from "@/services/storage/projectStorage";
 import { writeProjectAudio } from "@/services/storage/projectAssets";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -31,6 +33,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 import EffectsLibrary from "./effects/EffectsLibrary.vue";
 import ResourcesSidebar from "./resources/ResourcesSidebar.vue";
@@ -44,6 +47,8 @@ const danmuStore = useDanmuStore();
 const timelineStore = useTimelineStore();
 const audioStore = useAudioStore();
 const assetsStore = useAssetsStore();
+const appDialog = useAppDialogStore();
+const ROOT_BIN_VALUE = "__root__";
 const currentBin = ref<string | null>(null);
 const binDialogMode = ref<"create" | "rename" | "delete" | null>(null);
 const binDialogName = ref("");
@@ -129,13 +134,15 @@ const confirmBinDialog = () => {
   }
   binDialogOpen.value = false;
 };
-const moveCurrentBin = (event: Event) => {
-  const target = (event.target as HTMLSelectElement).value || null;
-  if (currentBin.value) assetsStore.moveBin(currentBin.value, target);
-  (event.target as HTMLSelectElement).value = "__select__";
+const moveCurrentBin = (value: unknown) => {
+  if (typeof value !== "string" || !currentBin.value) return;
+  const target = value === ROOT_BIN_VALUE ? null : value;
+  assetsStore.moveBin(currentBin.value, target);
 };
-const moveSelectedAsset = (event: Event) => {
-  if (selectedResourceId.value) assetsStore.moveAsset(selectedResourceId.value, (event.target as HTMLSelectElement).value || null);
+const moveSelectedAsset = (value: unknown) => {
+  if (typeof value !== "string" || !selectedResourceId.value) return;
+  const target = value === ROOT_BIN_VALUE ? null : value;
+  assetsStore.moveAsset(selectedResourceId.value, target);
   selectedResourceId.value = null;
 };
 const countReferences = (tracks: TimelineTrack[], id: string): number => tracks.reduce(
@@ -144,11 +151,10 @@ const countReferences = (tracks: TimelineTrack[], id: string): number => tracks.
   ), 0
 );
 const pendingDelete = ref<{ id: string; name: string; count: number; offline: boolean } | null>(null);
-const cancelDeleteButton = ref<HTMLButtonElement | null>(null);
-watch(pendingDelete, async pending => {
-  if (pending) {
-    await nextTick();
-    cancelDeleteButton.value?.focus();
+const pendingDeleteOpen = computed({
+  get: () => pendingDelete.value !== null,
+  set: (open: boolean) => {
+    if (!open) pendingDelete.value = null;
   }
 });
 const deleteOffline = (audio: SerializedAudioMetadata) => {
@@ -303,7 +309,7 @@ const handleAudioUpload = async (file: File, sourcePath?: string) => {
   } catch (error) {
     const structured = toStructuredError(error);
     console.error("Failed to import audio", { structured, error });
-    window.alert(formatErrorMessage(structured, { fallbackKey: "projects.copyAudioFailed" }));
+    await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.copyAudioFailed" }));
   }
 };
 
@@ -322,9 +328,9 @@ const relinkAudio = async (meta: SerializedAudioMetadata) => {
       if (!selection) return;
       file = await selection.getFile();
     }
-    if (!window.confirm(t("projects.relinkConfirm", { name: file.name, size: file.size }))) return;
+    if (!(await appDialog.confirm(t("projects.relinkConfirm", { name: file.name, size: file.size })))) return;
     if ((meta.size !== undefined && meta.size !== file.size) || (meta.type && file.type && meta.type !== file.type)) {
-      if (!window.confirm(t("resources.relinkMismatch", { name: meta.name, oldSize: meta.size ?? "?", newSize: file.size }))) return;
+      if (!(await appDialog.confirm(t("resources.relinkMismatch", { name: meta.name, oldSize: meta.size ?? "?", newSize: file.size })))) return;
     }
     if (!sourcePath) {
       const directory = projectSessionDirectory(props.projectId);
@@ -355,7 +361,7 @@ const relinkAudio = async (meta: SerializedAudioMetadata) => {
     if (!isAbortError(error)) {
       const structured = toStructuredError(error);
       console.error("Failed to relink audio", { structured, error });
-      window.alert(formatErrorMessage(structured, { fallbackKey: "projects.relinkFailed" }));
+      await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.relinkFailed" }));
     }
   }
 };
@@ -390,7 +396,7 @@ const handleDrop = (event: DragEvent) => {
   if (!hasFiles(event)) return;
 
   if (hasDesktopProjectSession(props.projectId)) {
-    window.alert(t("projects.selectAudioInstead"));
+    void appDialog.alert(t("projects.selectAudioInstead"));
     return;
   }
   const audioFile = Array.from(event.dataTransfer?.files ?? []).find(isAudioFile);
@@ -460,23 +466,39 @@ const toggleResourceLayout = () => {
         @upload-audio="handleAudioUpload"
       />
       <div class="flex flex-wrap items-center gap-1 px-2 py-1 border-b border-border text-xs">
-        <select v-model="currentBin" class="min-w-0 flex-1 bg-input" :aria-label="t('resources.bins')">
-          <option :value="null">{{ t("resources.rootBin") }}</option>
-          <option v-for="bin in binOptions" :key="bin.id" :value="bin.id">{{ bin.label }}</option>
-        </select>
-        <button class="px-1 hover:bg-accent" @click="openCreateBin">{{ t("resources.newBin") }}</button>
-        <button v-if="currentBin" class="px-1 hover:bg-accent" @click="openRenameBin">{{ t("common.rename") }}</button>
-        <button v-if="currentBin" class="px-1 hover:bg-accent" @click="openDeleteBin">{{ t("common.delete") }}</button>
-        <select v-if="currentBin" class="max-w-28 bg-input" :aria-label="t('resources.moveBin')" @change="moveCurrentBin">
-          <option value="__select__" disabled selected>{{ t("resources.moveBin") }}</option>
-          <option value="">{{ t("resources.rootBin") }}</option>
-          <option v-for="bin in binMoveOptions" :key="bin.id" :value="bin.id">{{ bin.label }}</option>
-        </select>
-        <select v-if="selectedResourceId" class="max-w-32 bg-input" :aria-label="t('resources.moveAsset')" @change="moveSelectedAsset">
-          <option value="__select__" disabled selected>{{ t("resources.moveAsset") }}</option>
-          <option value="">{{ t("resources.rootBin") }}</option>
-          <option v-for="bin in binOptions" :key="bin.id" :value="bin.id">{{ bin.label }}</option>
-        </select>
+        <Select
+          :model-value="currentBin ?? ROOT_BIN_VALUE"
+          @update:model-value="value => { currentBin = value === ROOT_BIN_VALUE ? null : String(value); }"
+        >
+          <SelectTrigger size="sm" class="min-w-0 flex-1" :aria-label="t('resources.bins')">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem :value="ROOT_BIN_VALUE">{{ t("resources.rootBin") }}</SelectItem>
+            <SelectItem v-for="bin in binOptions" :key="bin.id" :value="bin.id">{{ bin.label }}</SelectItem>
+          </SelectContent>
+        </Select>
+        <Button type="button" variant="ghost" size="sm" class="h-7 px-1.5" @click="openCreateBin">{{ t("resources.newBin") }}</Button>
+        <Button v-if="currentBin" type="button" variant="ghost" size="sm" class="h-7 px-1.5" @click="openRenameBin">{{ t("common.rename") }}</Button>
+        <Button v-if="currentBin" type="button" variant="ghost" size="sm" class="h-7 px-1.5" @click="openDeleteBin">{{ t("common.delete") }}</Button>
+        <Select v-if="currentBin" :model-value="undefined" @update:model-value="moveCurrentBin">
+          <SelectTrigger size="sm" class="w-auto max-w-28" :aria-label="t('resources.moveBin')">
+            <SelectValue :placeholder="t('resources.moveBin')" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem :value="ROOT_BIN_VALUE">{{ t("resources.rootBin") }}</SelectItem>
+            <SelectItem v-for="bin in binMoveOptions" :key="bin.id" :value="bin.id">{{ bin.label }}</SelectItem>
+          </SelectContent>
+        </Select>
+        <Select v-if="selectedResourceId" :model-value="undefined" @update:model-value="moveSelectedAsset">
+          <SelectTrigger size="sm" class="w-auto max-w-32" :aria-label="t('resources.moveAsset')">
+            <SelectValue :placeholder="t('resources.moveAsset')" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem :value="ROOT_BIN_VALUE">{{ t("resources.rootBin") }}</SelectItem>
+            <SelectItem v-for="bin in binOptions" :key="bin.id" :value="bin.id">{{ bin.label }}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       <div v-if="offlineAudio?.length" class="px-3 py-2 border-b border-border text-xs space-y-2">
@@ -525,17 +547,20 @@ const toggleResourceLayout = () => {
         </button>
       </div>
     </div>
-    <Teleport to="body">
-      <div v-if="pendingDelete" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" @keydown.esc="pendingDelete = null">
-        <div role="alertdialog" aria-modal="true" aria-labelledby="delete-asset-message" class="w-full max-w-md rounded border border-border bg-background p-4 shadow-lg">
-          <p id="delete-asset-message">{{ t("resources.deleteConfirm", pendingDelete) }}</p>
-          <div class="mt-4 flex justify-end gap-2">
-            <button ref="cancelDeleteButton" class="rounded border border-border px-3 py-1" @click="pendingDelete = null">{{ t("common.cancel") }}</button>
-            <button class="rounded bg-destructive px-3 py-1 text-white" @click="executeDelete">{{ t("common.delete") }}</button>
-          </div>
-        </div>
-      </div>
-    </Teleport>
+    <Dialog v-model:open="pendingDeleteOpen">
+      <DialogContent v-if="pendingDelete" class="sm:max-w-[420px]" data-ui="delete-asset-dialog">
+        <DialogHeader>
+          <DialogTitle>{{ t("common.delete") }}</DialogTitle>
+          <DialogDescription id="delete-asset-message">
+            {{ t("resources.deleteConfirm", pendingDelete) }}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="outline" @click="pendingDelete = null">{{ t("app.cancel") }}</Button>
+          <Button type="button" variant="destructive" @click="executeDelete">{{ t("common.delete") }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <Dialog v-model:open="binDialogOpen">
       <DialogContent class="sm:max-w-[420px]">
         <DialogHeader>
@@ -557,14 +582,14 @@ const toggleResourceLayout = () => {
           <p v-if="binDialogError" role="alert" class="text-sm text-destructive">{{ binDialogError }}</p>
         </div>
         <DialogFooter>
-          <button type="button" class="ui-button" @click="binDialogOpen = false">{{ t("app.cancel") }}</button>
-          <button
+          <Button type="button" variant="outline" @click="binDialogOpen = false">{{ t("app.cancel") }}</Button>
+          <Button
             type="button"
-            :class="binDialogMode === 'delete' ? 'ui-button bg-destructive text-destructive-foreground' : 'ui-button ui-button-primary'"
+            :variant="binDialogMode === 'delete' ? 'destructive' : 'default'"
             @click="confirmBinDialog"
           >
             {{ binDialogMode === "delete" ? t("common.delete") : t("app.save") }}
-          </button>
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

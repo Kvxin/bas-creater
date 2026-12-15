@@ -1,4 +1,5 @@
 import type { DanmuType } from "@/types/danmu";
+import type { PropertyKeyframeChannelId } from "@/types/timeline";
 
 /** 属性值在 BAS 序列化与解析中的分类。 */
 export type DanmuPropertyValueType = "numeric" | "color" | "string" | "target";
@@ -17,6 +18,8 @@ export type DanmuPropertySpec = {
   readonly interpolatesNumerically?: boolean;
   /** 支持关键帧动画的弹幕类型列表。 */
   readonly animatableOn?: readonly DanmuType[];
+  /** 该属性在抽象关键帧通道模型中的归属通道（由注册表统一驱动时间轴与属性面板分轨）。 */
+  readonly keyframeChannel?: PropertyKeyframeChannelId;
 };
 
 const ALL_DANMU_TYPES = ["text", "button", "path"] as const satisfies readonly DanmuType[];
@@ -35,69 +38,80 @@ export const DANMU_PROPERTY_LIST = [
     valueType: "numeric",
     supportsPercent: true,
     interpolatesNumerically: true,
-    animatableOn: ALL_DANMU_TYPES
+    animatableOn: ALL_DANMU_TYPES,
+    keyframeChannel: "position"
   },
   {
     key: "y",
     valueType: "numeric",
     supportsPercent: true,
     interpolatesNumerically: true,
-    animatableOn: ALL_DANMU_TYPES
+    animatableOn: ALL_DANMU_TYPES,
+    keyframeChannel: "position"
   },
   {
     key: "content",
     valueType: "string",
     instant: true,
-    animatableOn: TEXT_ONLY
+    animatableOn: TEXT_ONLY,
+    keyframeChannel: "style"
   },
   {
     key: "text",
     valueType: "string",
     instant: true,
-    animatableOn: BUTTON_ONLY
+    animatableOn: BUTTON_ONLY,
+    keyframeChannel: "style"
   },
   {
     key: "scale",
     valueType: "numeric",
     interpolatesNumerically: true,
-    animatableOn: TEXT_ONLY
+    animatableOn: TEXT_ONLY,
+    keyframeChannel: "scale"
   },
   {
     key: "rotateX",
     valueType: "numeric",
     interpolatesNumerically: true,
-    animatableOn: TEXT_ONLY
+    animatableOn: TEXT_ONLY,
+    keyframeChannel: "rotation"
   },
   {
     key: "rotateY",
     valueType: "numeric",
     interpolatesNumerically: true,
-    animatableOn: TEXT_ONLY
+    animatableOn: TEXT_ONLY,
+    keyframeChannel: "rotation"
   },
   {
     key: "rotateZ",
     valueType: "numeric",
     interpolatesNumerically: true,
-    animatableOn: TEXT_ONLY
+    animatableOn: TEXT_ONLY,
+    keyframeChannel: "rotation"
   },
   {
     key: "opacity",
     basKey: "alpha",
     valueType: "numeric",
     interpolatesNumerically: true,
-    animatableOn: TEXT_ONLY
+    animatableOn: TEXT_ONLY,
+    keyframeChannel: "opacity"
   },
   {
     key: "color",
     valueType: "color",
-    animatableOn: TEXT_ONLY
+    animatableOn: TEXT_ONLY,
+    keyframeChannel: "style"
   },
   {
     key: "fontSize",
     valueType: "numeric",
     supportsPercent: true,
     instant: true,
-    animatableOn: TEXT_AND_BUTTON
+    animatableOn: TEXT_AND_BUTTON,
+    keyframeChannel: "style"
   },
   { key: "zIndex", valueType: "numeric" },
   { key: "durationMs", basKey: "duration", valueType: "numeric" },
@@ -275,3 +289,9 @@ export const ANIMATABLE_KEYS_BY_TYPE: Record<DanmuType, readonly AnimatableKey[]
 export const NUMERIC_INTERPOLATION_KEYS: ReadonlySet<AnimatableKey> = new Set(
   ANIMATABLE_SPECS.filter((spec) => Boolean(spec.interpolatesNumerically)).map((spec) => spec.key)
 );
+
+/** 从弹幕属性注册表自动派生的「属性键 → 抽象关键帧通道」映射表。 */
+export const DANMU_PROPERTY_CHANNEL_MAP: Readonly<Partial<Record<AnimatableKey, PropertyKeyframeChannelId>>> =
+  Object.fromEntries(
+    ANIMATABLE_SPECS.filter((spec) => Boolean(spec.keyframeChannel)).map((spec) => [spec.key, spec.keyframeChannel])
+  );

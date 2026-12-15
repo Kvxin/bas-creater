@@ -69,7 +69,7 @@ const updateAnchorValue = (axis: AnchorAxis, value: string | number) => {
               @focus="handleNumericInputFocus"
               @keydown="handleNumericInputKeydown"
               @change="(e: Event) => handleNumericInputChange(e, v => emit('update-percentage-value', 'x', v))"
-              class="h-7 min-w-0 flex-1 text-xs font-mono bg-accent"
+              class="h-7 min-w-0 flex-1 text-xs font-mono tabular-nums"
             />
           </div>
         </div>
@@ -81,7 +81,7 @@ const updateAnchorValue = (axis: AnchorAxis, value: string | number) => {
               @focus="handleNumericInputFocus"
               @keydown="handleNumericInputKeydown"
               @change="(e: Event) => handleNumericInputChange(e, v => emit('update-percentage-value', 'y', v))"
-              class="h-7 min-w-0 flex-1 text-xs font-mono bg-accent"
+              class="h-7 min-w-0 flex-1 text-xs font-mono tabular-nums"
             />
           </div>
         </div>

@@ -4,6 +4,7 @@ import type {
   CameraModel,
   CameraScopeMode,
   CameraTransformProperties,
+  PropertyKeyframeChannelId,
   TimelineCameraClip,
   TimelineCameraKeyframe,
   TimelineClip,
@@ -34,6 +35,20 @@ export const CAMERA_TRANSFORM_KEYS = [
 ] as const satisfies readonly (keyof CameraTransformProperties)[];
 
 export type CameraTransformKey = (typeof CAMERA_TRANSFORM_KEYS)[number];
+
+/** 摄像机变换属性到抽象关键帧通道的映射，与 `CAMERA_TRANSFORM_KEYS` 严格一一对应。 */
+export const CAMERA_PROPERTY_CHANNEL_MAP: Readonly<Record<CameraTransformKey, PropertyKeyframeChannelId>> = {
+  camX: "position",
+  camY: "position",
+  camZ: "position",
+  poiX: "position",
+  poiY: "position",
+  poiZ: "position",
+  rotateX: "rotation",
+  rotateY: "rotation",
+  rotateZ: "rotation",
+  fov: "scale"
+};
 
 export const DEFAULT_CAMERA_TRANSFORM: Required<CameraTransformProperties> = {
   camX: 0,

@@ -1,5 +1,5 @@
 import type { ComputedRef, Ref, WritableComputedRef } from "vue";
-import type { TimelineClip, TimelineTrack, TimelineTrackType } from "@/types/timeline";
+import type { KeyframeChannelId, TimelineClip, TimelineTrack, TimelineTrackType } from "@/types/timeline";
 import type { TimelineClipLocation } from "@/core/timelineTracks";
 
 /** timeline store 拆分出的各功能模块共享的状态与操作。 */
@@ -9,11 +9,15 @@ export interface TimelineStoreContext {
   tracks: ComputedRef<TimelineTrack[]>;
   activeGroupPath: Ref<string[]>;
   fps: Ref<number>;
+  currentTime: Ref<number>;
+  canvasReferenceSize: Ref<{ width: number; height: number } | null>;
   selectedClipIds: Ref<string[]>;
   selectedClipId: WritableComputedRef<string | null>;
   selectedKeyframeId: Ref<string | null>;
+  selectedKeyframeChannel: Ref<KeyframeChannelId | null>;
   findClipLocation: (clipId: string) => TimelineClipLocation | null;
   recalculateDuration: () => void;
+  setCurrentTime: (time: number) => void;
   setSelectedClip: (id: string | null) => void;
   setSelectedClips: (ids: string[], primaryId?: string | null) => void;
   addTrack: (name?: string, type?: TimelineTrackType) => string | null;

@@ -157,6 +157,37 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     );
     await pauseForVideo();
 
+    // 4b. 验证时间轴 AE 风格独立关键帧通道快捷键（P / Shift+S / Shift+R / U）
+    console.log("[e2e-tauri] Step 4b: exercising AE keyframe channel shortcuts (P / Shift+S / Shift+R / U)");
+    const clipSelector = '[data-ui="timeline-tracks"] [data-clip-id]';
+    await waitForVisible(clipSelector, 10_000);
+    const clipEl = await $(clipSelector);
+    await clipEl.click();
+    await browser.execute(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP", bubbles: true, cancelable: true }));
+    });
+    await waitForVisible('[data-timeline-channel="position"]', 10_000);
+    await pauseForVideo();
+
+    await browser.execute(() => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "S", code: "KeyS", shiftKey: true, bubbles: true, cancelable: true })
+      );
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "R", code: "KeyR", shiftKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    await waitForVisible('[data-timeline-channel="scale"]', 10_000);
+    await waitForVisible('[data-timeline-channel="rotation"]', 10_000);
+    await pauseForVideo();
+
+    await browser.execute(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "u", code: "KeyU", bubbles: true, cancelable: true }));
+    });
+    await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
+    await pauseForVideo();
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';
@@ -169,7 +200,10 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await pauseForVideo();
     const langSelect = await $("#settings-language");
     for (const targetLang of ["ja", "en", "zh-CN"] as const) {
-      await langSelect.selectByAttribute("value", targetLang);
+      await langSelect.click();
+      const optionSelector = `[role="option"][data-value="${targetLang}"]`;
+      await waitForVisible(optionSelector, 10_000);
+      await (await $(optionSelector)).click();
       await browser.waitUntil(
         async () => (await browser.execute(() => document.documentElement.getAttribute("lang"))) === targetLang,
         { timeout: 10_000, interval: 200, timeoutMsg: `Expected <html lang="${targetLang}">` }

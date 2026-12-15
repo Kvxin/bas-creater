@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { APP_ERROR_CODES, AppError } from "../src/core/errors";
 import {
   CAMERA_BASE_KEYFRAME_ID,
+  CAMERA_PROPERTY_CHANNEL_MAP,
   CAMERA_TRANSFORM_KEYS,
   DEFAULT_CAMERA_FOV,
   DEFAULT_CAMERA_TRANSFORM
@@ -15,7 +16,9 @@ import { compileClipToBas } from "../src/core/compiler";
 import { getBasDanmuDefaults } from "../src/core/danmuDefaults";
 import { createDanmuByKey } from "../src/core/danmuFactory";
 import {
+  ANIMATABLE_KEYS,
   ANIMATABLE_KEYS_BY_TYPE,
+  DANMU_PROPERTY_CHANNEL_MAP,
   DEFINITION_FIELDS_BY_TYPE,
   toBasPropertyKey
 } from "../src/core/danmuProperties";
@@ -26,6 +29,11 @@ import {
   sampleEffectPreview
 } from "../src/core/effects";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
+import {
+  KEYFRAME_CHANNEL_IDS,
+  KEYFRAME_CHANNEL_SPECS,
+  PROPERTY_KEYFRAME_CHANNEL_IDS
+} from "../src/core/keyframeChannels";
 import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
 import { discoverEffects } from "../src/effects/registry";
 import { SUPPORTED_LOCALES, type Locale } from "../src/i18n";
@@ -278,10 +286,7 @@ test("all i18n namespace files are registered and all locales share identical ke
 });
 
 test("static t() calls and menu labelKeys resolve to valid i18n keys (ratchet)", () => {
-  // Known pre-existing bug recorded in LESSONS.md; remove once ResourcesPanel.vue switches to app.cancel.
-  const KNOWN_MISSING_I18N_CALLS = new Set([
-    "src/components/editor/ResourcesPanel.vue -> common.cancel"
-  ]);
+  const KNOWN_MISSING_I18N_CALLS = new Set<string>([]);
 
   const validKeys = new Set(flattenMessages(messages["zh-CN"] as unknown as Record<string, unknown>).keys());
   const namespaces = new Set(Object.keys(messages["zh-CN"]));
@@ -521,6 +526,7 @@ test("agent control-plane docs, subsystem index, links, and code references stay
     "LESSONS.md",
     "rule/vue3.md",
     "docs/code-standards.md",
+    "docs/ui-design-standards.md",
     "docs/subsystems/README.md",
     ...subsystemFiles.map((name) => `docs/subsystems/${name}`)
   ];
@@ -580,6 +586,7 @@ test("E2E system config stays aligned with Vite dev server and removes obsolete 
 
   for (const requiredFile of [
     "e2e/web/editor.spec.ts",
+    "e2e/web/keyframe-channels.spec.ts",
     "e2e/web/helpers/fsaBridge.ts",
     "e2e/tauri/wdio.conf.ts",
     "e2e/tauri/editor.spec.ts",
@@ -590,4 +597,151 @@ test("E2E system config stays aligned with Vite dev server and removes obsolete 
   ]) {
     assert.ok(fs.existsSync(path.join(rootDir, requiredFile)), `Missing required E2E file: ${requiredFile}`);
   }
+});
+
+test("every animatable danmu/camera property maps to a valid abstract keyframe channel with i18n labels", () => {
+  const validPropertyChannels = new Set<string>(PROPERTY_KEYFRAME_CHANNEL_IDS);
+
+  // Every animatable property on text/button/path danmaku must declare a keyframeChannel in DANMU_PROPERTY_LIST
+  for (const key of ANIMATABLE_KEYS) {
+    const channel = DANMU_PROPERTY_CHANNEL_MAP[key];
+    assert.ok(
+      channel && validPropertyChannels.has(channel),
+      `Animatable danmu property "${key}" must declare a valid keyframeChannel in DANMU_PROPERTY_LIST`
+    );
+  }
+
+  // Every camera transform key must map to a valid abstract property channel
+  for (const key of CAMERA_TRANSFORM_KEYS) {
+    const channel = CAMERA_PROPERTY_CHANNEL_MAP[key];
+    assert.ok(
+      channel && validPropertyChannels.has(channel),
+      `Camera property "${key}" must map to a valid keyframeChannel in CAMERA_PROPERTY_CHANNEL_MAP`
+    );
+  }
+
+  // Every abstract channel spec must resolve to a valid i18n key across all locales
+  assert.deepEqual(
+    KEYFRAME_CHANNEL_SPECS.map((spec) => spec.id),
+    [...KEYFRAME_CHANNEL_IDS]
+  );
+  for (const spec of KEYFRAME_CHANNEL_SPECS) {
+    for (const { value: locale } of SUPPORTED_LOCALES) {
+      const value = spec.labelKey
+        .split(".")
+        .reduce<unknown>(
+          (acc, part) => (acc && typeof acc === "object" ? (acc as Record<string, unknown>)[part] : undefined),
+          messages[locale]
+        );
+      assert.equal(
+        typeof value,
+        "string",
+        `Missing i18n label "${spec.labelKey}" in locale "${locale}" for channel "${spec.id}"`
+      );
+    }
+  }
+});
+
+// ============================================================================
+// 6. UI design standards guards (ratchet: shadcn-vue / Reka UI convergence)
+// ============================================================================
+
+const listUiVueFiles = (): Array<{ rel: string; content: string }> => {
+  const dirs = [path.join(srcDir, "components"), path.join(srcDir, "views")];
+  return dirs
+    .flatMap((dir) => walkFiles(dir, (name) => name.endsWith(".vue")))
+    .sort()
+    .map((full) => ({
+      rel: toPosix(path.relative(rootDir, full)),
+      content: fs.readFileSync(full, "utf8")
+    }));
+};
+
+const stripHtmlComments = (text: string): string => text.replace(/<!--[\s\S]*?-->/g, " ");
+
+const assertRatchetSet = (found: Set<string>, known: Set<string>, unexpectedMsg: string, staleMsg: string) => {
+  const unexpected = [...found].filter((entry) => !known.has(entry)).sort();
+  assert.deepEqual(unexpected, [], unexpectedMsg);
+  const stale = [...known].filter((entry) => !found.has(entry)).sort();
+  assert.deepEqual(stale, [], staleMsg);
+};
+
+test("UI components avoid non-essential native controls and raw modal overlays (ratchet)", () => {
+  // All legacy native controls & raw overlays have been migrated to src/components/ui/ (shadcn-vue + Reka UI).
+  const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set<string>([]);
+  const KNOWN_LEGACY_NATIVE_INPUT_FILES = new Set<string>([]);
+  const KNOWN_LEGACY_NATIVE_OVERLAY_FILES = new Set<string>([]);
+  const KNOWN_LEGACY_WINDOW_DIALOG_FILES = new Set<string>([]);
+
+  const nativeSelectFound = new Set<string>();
+  const nativeInputFound = new Set<string>();
+  const nativeOverlayFound = new Set<string>();
+  const windowDialogFound = new Set<string>();
+
+  for (const { rel, content } of listUiVueFiles()) {
+    const clean = stripHtmlComments(content);
+
+    if (/<select\b/.test(clean)) {
+      nativeSelectFound.add(rel);
+    }
+    if (/<input\b[^>]*\btype\s*=\s*["'](?:checkbox|radio|range|color)["']/.test(clean)) {
+      nativeInputFound.add(rel);
+    }
+    const hasNativeDisclosureOrDialog = /<(?:dialog|details)\b/.test(clean);
+    const hasRawFixedOverlay = !rel.startsWith("src/components/ui/dialog/") && /\bfixed\s+inset-0\b/.test(clean);
+    if (hasNativeDisclosureOrDialog || hasRawFixedOverlay) {
+      nativeOverlayFound.add(rel);
+    }
+    if (/\bwindow\.(?:alert|confirm|prompt)\s*\(/.test(clean)) {
+      windowDialogFound.add(rel);
+    }
+  }
+
+  assertRatchetSet(
+    nativeSelectFound,
+    KNOWN_LEGACY_NATIVE_SELECT_FILES,
+    "New native <select> elements are forbidden; use/add a Reka UI Select in src/components/ui/",
+    "Remove migrated entries from KNOWN_LEGACY_NATIVE_SELECT_FILES"
+  );
+  assertRatchetSet(
+    nativeInputFound,
+    KNOWN_LEGACY_NATIVE_INPUT_FILES,
+    "New visible native checkbox/radio/range/color <input> elements are forbidden; use src/components/ui/",
+    "Remove migrated entries from KNOWN_LEGACY_NATIVE_INPUT_FILES"
+  );
+  assertRatchetSet(
+    nativeOverlayFound,
+    KNOWN_LEGACY_NATIVE_OVERLAY_FILES,
+    "New <dialog>/<details> or raw `fixed inset-0` overlays are forbidden; use src/components/ui/dialog/ or collapsible/",
+    "Remove migrated entries from KNOWN_LEGACY_NATIVE_OVERLAY_FILES"
+  );
+  assertRatchetSet(
+    windowDialogFound,
+    KNOWN_LEGACY_WINDOW_DIALOG_FILES,
+    "New window.alert/confirm/prompt calls are forbidden; use src/components/ui/dialog/",
+    "Remove migrated entries from KNOWN_LEGACY_WINDOW_DIALOG_FILES"
+  );
+});
+
+test("UI Vue components use semantic CSS tokens instead of hardcoded Tailwind palette colors (ratchet)", () => {
+  // All legacy hardcoded Tailwind palette colors have been migrated to semantic tokens from src/assets/main.css.
+  const KNOWN_LEGACY_PALETTE_COLORS = new Set<string>([]);
+
+  const paletteColorPattern =
+    /\b(?:bg|text|border|ring|fill|stroke)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}\b/g;
+
+  const found = new Set<string>();
+  for (const { rel, content } of listUiVueFiles()) {
+    const clean = stripHtmlComments(content);
+    for (const match of clean.matchAll(paletteColorPattern)) {
+      found.add(`${rel} -> ${match[0]}`);
+    }
+  }
+
+  assertRatchetSet(
+    found,
+    KNOWN_LEGACY_PALETTE_COLORS,
+    "Hardcoded Tailwind palette colors are forbidden in Vue components; use semantic tokens from src/assets/main.css",
+    "Remove cleaned entries from KNOWN_LEGACY_PALETTE_COLORS"
+  );
 });

@@ -3,6 +3,7 @@ import { RouterView } from "vue-router";
 import GlobalContextMenu from "@/components/GlobalContextMenu.vue";
 import ClipDetailsDialog from "@/components/dialogs/ClipDetailsDialog.vue";
 import BasImportDialog from "@/components/dialogs/BasImportDialog.vue";
+import AppDialogHost from "@/components/dialogs/AppDialogHost.vue";
 import { onBeforeUnmount } from "vue";
 import { useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
@@ -31,6 +32,7 @@ useEventListener(
     <GlobalContextMenu />
     <ClipDetailsDialog />
     <BasImportDialog />
+    <AppDialogHost />
   </div>
   <AppUpdatePanel
     v-if="updates.showPrompt && !updates.isInstalling"
