@@ -5,8 +5,13 @@ import type { TimelineResourceClip, TimelineTrack } from "../src/types/timeline"
 import { convertParsedBas } from "../src/core/basImport";
 import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import {
+  BEZIER_QUICK_CURVES,
+  bezierPointToCanvas,
+  buildCubicBezierSvgPath,
   canonicalizeEasing,
+  canvasPointToBezier,
   evaluateEasing,
+  getCubicBezierViewport,
   isValidEasing,
   parseCubicBezier,
   sliceEasingRange,
@@ -415,4 +420,38 @@ test("easing compiler: composeOpacity preserves disjoint eased opacity and sampl
   };
   const overlapBas = compileClipToBas(overlapClip, resource);
   assert.doesNotThrow(() => parseBas(overlapBas));
+});
+
+test("cubic-bezier editor geometry: viewport bounds, canvas round-trip, clamping, snapping and SVG path", () => {
+  // 默认视口范围容纳标准与经典弹性过冲（1.56），更极端过冲自动扩展
+  assert.deepEqual(getCubicBezierViewport([0.22, 1, 0.36, 1]), { minY: -0.6, maxY: 1.6 });
+  assert.deepEqual(getCubicBezierViewport([0.34, 1.56, 0.64, 1]), { minY: -0.6, maxY: 1.6 });
+  const expanded = getCubicBezierViewport([0.3, -1.2, 0.7, 2.4]);
+  assert.ok(expanded.minY <= -1.2 && expanded.maxY >= 2.4, `Expected expanded viewport, got ${JSON.stringify(expanded)}`);
+
+  const layout = { left: 20, right: 200, top: 12, bottom: 168, minY: -0.6, maxY: 1.6 };
+  const p = bezierPointToCanvas(0.22, 1.25, layout);
+  const back = canvasPointToBezier(p.x, p.y, layout);
+  assert.equal(back.x, 0.22);
+  assert.equal(back.y, 1.25);
+
+  // 超界拖拽：x 严格钳制在 [0, 1]，y 钳制在 [minY, maxY]
+  const clampedLow = canvasPointToBezier(-50, 999, layout);
+  assert.deepEqual(clampedLow, { x: 0, y: -0.6 });
+  const clampedHigh = canvasPointToBezier(500, -50, layout);
+  assert.deepEqual(clampedHigh, { x: 1, y: 1.6 });
+
+  // Shift 步进吸附（0.05）且不出现 -0
+  const nearZero = bezierPointToCanvas(0.24, -0.01, layout);
+  const snapped = canvasPointToBezier(nearZero.x, nearZero.y, layout, { snapStep: 0.05 });
+  assert.equal(snapped.x, 0.25);
+  assert.equal(snapped.y, 0);
+  assert.equal(Object.is(snapped.y, -0), false);
+
+  // SVG 路径字符串与快速曲线预设合法性
+  const path = buildCubicBezierSvgPath([0.25, 0.1, 0.25, 1], layout);
+  assert.match(path, /^M \d+(\.\d+)? \d+(\.\d+)? C /);
+  for (const curve of BEZIER_QUICK_CURVES) {
+    assert.equal(isValidEasing(curve.easing), true, `Quick curve ${curve.id} easing must be valid`);
+  }
 });

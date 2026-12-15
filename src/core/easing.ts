@@ -269,3 +269,99 @@ export const splitEasingAtTime = (
   left: sliceEasingRange(easing, 0, tSplit),
   right: sliceEasingRange(easing, tSplit, 1)
 });
+
+export const BEZIER_EDITOR_DEFAULT_MIN_Y = -0.6;
+export const BEZIER_EDITOR_DEFAULT_MAX_Y = 1.6;
+const BEZIER_EDITOR_ABS_Y_LIMIT = 10;
+
+export interface CubicBezierCanvasLayout {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  minY: number;
+  maxY: number;
+}
+
+export interface BezierQuickCurve {
+  id: "ease" | "ease-in" | "ease-out" | "ease-in-out" | "back-out";
+  easing: string;
+  points: CubicBezierPoints;
+}
+
+export const BEZIER_QUICK_CURVES: readonly BezierQuickCurve[] = [
+  { id: "ease", easing: "ease", points: PRESET_CUBIC_BEZIERS.ease },
+  { id: "ease-in", easing: "ease-in", points: PRESET_CUBIC_BEZIERS["ease-in"] },
+  { id: "ease-out", easing: "ease-out", points: PRESET_CUBIC_BEZIERS["ease-out"] },
+  { id: "ease-in-out", easing: "ease-in-out", points: PRESET_CUBIC_BEZIERS["ease-in-out"] },
+  { id: "back-out", easing: "cubic-bezier(0.34, 1.56, 0.64, 1)", points: [0.34, 1.56, 0.64, 1] }
+];
+
+const roundFixed = (value: number, precision: number): number => {
+  const factor = 10 ** precision;
+  const rounded = Math.round(value * factor) / factor;
+  return Object.is(rounded, -0) ? 0 : rounded;
+};
+
+/** 计算可视化贝塞尔画布的纵轴视口范围：默认 [-0.6, 1.6]，若既有曲线过冲更极端则自动扩展。 */
+export const getCubicBezierViewport = (points: CubicBezierPoints): { minY: number; maxY: number } => {
+  const rawMin = Math.min(points[1], points[3]);
+  const rawMax = Math.max(points[1], points[3]);
+  const minY =
+    rawMin < BEZIER_EDITOR_DEFAULT_MIN_Y
+      ? Math.max(-BEZIER_EDITOR_ABS_Y_LIMIT, Math.floor((rawMin - 0.15) * 10) / 10)
+      : BEZIER_EDITOR_DEFAULT_MIN_Y;
+  const maxY =
+    rawMax > BEZIER_EDITOR_DEFAULT_MAX_Y
+      ? Math.min(BEZIER_EDITOR_ABS_Y_LIMIT, Math.ceil((rawMax + 0.15) * 10) / 10)
+      : BEZIER_EDITOR_DEFAULT_MAX_Y;
+  return { minY, maxY };
+};
+
+export const bezierPointToCanvas = (
+  x: number,
+  y: number,
+  layout: CubicBezierCanvasLayout
+): { x: number; y: number } => {
+  const spanX = layout.right - layout.left;
+  const spanY = layout.bottom - layout.top;
+  const rangeY = layout.maxY - layout.minY || 1;
+  return {
+    x: roundFixed(layout.left + x * spanX, 2),
+    y: roundFixed(layout.bottom - ((y - layout.minY) / rangeY) * spanY, 2)
+  };
+};
+
+export const canvasPointToBezier = (
+  cx: number,
+  cy: number,
+  layout: CubicBezierCanvasLayout,
+  options?: { snapStep?: number; precision?: number }
+): { x: number; y: number } => {
+  const spanX = layout.right - layout.left || 1;
+  const spanY = layout.bottom - layout.top || 1;
+  const rangeY = layout.maxY - layout.minY || 1;
+  const precision = options?.precision ?? 2;
+  const snapStep = options?.snapStep;
+
+  let x = clamp01((cx - layout.left) / spanX);
+  let y = Math.min(layout.maxY, Math.max(layout.minY, layout.minY + ((layout.bottom - cy) / spanY) * rangeY));
+
+  if (snapStep && snapStep > 0) {
+    x = clamp01(Math.round(x / snapStep) * snapStep);
+    y = Math.min(layout.maxY, Math.max(layout.minY, Math.round(y / snapStep) * snapStep));
+  }
+
+  return {
+    x: roundFixed(x, precision),
+    y: roundFixed(y, precision)
+  };
+};
+
+export const buildCubicBezierSvgPath = (points: CubicBezierPoints, layout: CubicBezierCanvasLayout): string => {
+  const p0 = bezierPointToCanvas(0, 0, layout);
+  const p1 = bezierPointToCanvas(points[0], points[1], layout);
+  const p2 = bezierPointToCanvas(points[2], points[3], layout);
+  const p3 = bezierPointToCanvas(1, 1, layout);
+  return `M ${p0.x} ${p0.y} C ${p1.x} ${p1.y}, ${p2.x} ${p2.y}, ${p3.x} ${p3.y}`;
+};

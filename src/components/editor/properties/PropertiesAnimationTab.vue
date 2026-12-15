@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import ColorPicker from "@/components/ui/color-picker/ColorPicker.vue";
 import { isCoordinateField, type CoordinateReferenceSize } from "@/core/coordinates";
 import {
+  BEZIER_QUICK_CURVES,
   EASING_PRESETS,
   easingToCubicBezier,
   formatCubicBezier,
@@ -36,6 +37,7 @@ import {
   snapshotChannelPropertiesAtTime
 } from "@/core/keyframeChannels";
 import { getClipChannelLabel, translateChannelLabelKey } from "@/utils/keyframeChannelUi";
+import CubicBezierEditor from "./CubicBezierEditor.vue";
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
@@ -234,15 +236,26 @@ const onEasingModeChange = (value: unknown) => {
   });
 };
 
-const updateCustomBezierPoint = (index: 0 | 1 | 2 | 3, raw: string | number) => {
+const activeQuickCurveId = computed<string | null>(() => {
+  if (activeEasingMode.value === "step") return null;
+  const canonical = activeKeyframeRecord.value?.easing?.trim().toLowerCase();
+  if (!canonical) return null;
+  return BEZIER_QUICK_CURVES.find(curve => curve.easing === canonical)?.id ?? null;
+});
+
+const commitCustomBezier = (points: CubicBezierPoints) => {
   if (!props.selectedClip || activeKeyframeId.value === BASE_KEYFRAME_ID) return;
-  const parsed = Number.parseFloat(String(raw));
-  if (!Number.isFinite(parsed)) return;
-  const next: [number, number, number, number] = [...activeCubicBezier.value] as [number, number, number, number];
-  next[index] = index === 0 || index === 2 ? Math.min(1, Math.max(0, parsed)) : parsed;
   emit("update-keyframe", props.selectedClip.id, activeKeyframeId.value, {
     interpolation: "linear",
-    easing: formatCubicBezier(next)
+    easing: formatCubicBezier(points)
+  });
+};
+
+const applyQuickEasing = (easing: string) => {
+  if (!props.selectedClip || activeKeyframeId.value === BASE_KEYFRAME_ID) return;
+  emit("update-keyframe", props.selectedClip.id, activeKeyframeId.value, {
+    interpolation: "linear",
+    easing: easing === "linear" ? undefined : easing
   });
 };
 
@@ -623,64 +636,13 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
               </SelectContent>
             </Select>
           </div>
-          <div v-if="activeEasingMode === 'custom'" class="grid grid-cols-4 gap-1.5" data-ui="keyframe-bezier-inputs">
-            <div class="space-y-1">
-              <span class="text-[11px] font-mono text-muted-foreground">x1</span>
-              <Input
-                type="number"
-                step="0.05"
-                min="0"
-                max="1"
-                data-bezier-input="x1"
-                :model-value="activeCubicBezier[0]"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCustomBezierPoint(0, v))"
-                class="h-7 px-1.5 text-xs font-mono tabular-nums"
-              />
-            </div>
-            <div class="space-y-1">
-              <span class="text-[11px] font-mono text-muted-foreground">y1</span>
-              <Input
-                type="number"
-                step="0.05"
-                data-bezier-input="y1"
-                :model-value="activeCubicBezier[1]"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCustomBezierPoint(1, v))"
-                class="h-7 px-1.5 text-xs font-mono tabular-nums"
-              />
-            </div>
-            <div class="space-y-1">
-              <span class="text-[11px] font-mono text-muted-foreground">x2</span>
-              <Input
-                type="number"
-                step="0.05"
-                min="0"
-                max="1"
-                data-bezier-input="x2"
-                :model-value="activeCubicBezier[2]"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCustomBezierPoint(2, v))"
-                class="h-7 px-1.5 text-xs font-mono tabular-nums"
-              />
-            </div>
-            <div class="space-y-1">
-              <span class="text-[11px] font-mono text-muted-foreground">y2</span>
-              <Input
-                type="number"
-                step="0.05"
-                data-bezier-input="y2"
-                :model-value="activeCubicBezier[3]"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCustomBezierPoint(3, v))"
-                class="h-7 px-1.5 text-xs font-mono tabular-nums"
-              />
-            </div>
-          </div>
+          <CubicBezierEditor
+            v-if="activeEasingMode !== 'step'"
+            :points="activeCubicBezier"
+            :active-preset-id="activeQuickCurveId"
+            @commit="commitCustomBezier"
+            @select-preset="applyQuickEasing"
+          />
         </div>
 
         <div

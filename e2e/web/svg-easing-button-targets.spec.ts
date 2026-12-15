@@ -152,29 +152,50 @@ test.describe("DanmakuCut SVG Path (#24), Native Easing (#25), and Button Target
     await page.locator('[data-ui="keyframe-easing-select"]').click();
     await page.getByRole("option", { name: /ease-out/ }).click();
     await expect(page.locator('[data-ui="keyframe-easing-badge"]').first()).toHaveText("ease-out");
+    const bezierEditor = page.locator('[data-ui="cubic-bezier-editor"]');
+    await expect(bezierEditor).toBeVisible();
+    await expect(page.locator('[data-ui="keyframe-bezier-inputs"]')).toHaveCount(0);
+    await expect(page.locator('[data-ui="bezier-readout"]')).toHaveText("0, 0, 0.58, 1");
+    await expect(page.locator('[data-bezier-quick="ease-out"]')).toHaveAttribute("aria-pressed", "true");
     await pauseForVideo();
 
-    // 3. 添加第 3 个关键帧（2000ms），设置 x = 85% 并配置自定义 cubic-bezier(0.22, 1, 0.36, 1)
+    // 3. 添加第 3 个关键帧（2000ms），设置 x = 85%，先体验快捷弹性回弹曲线，再在可视化贝塞尔画布上实时拖拽 P1/P2 手柄
     await page.locator('[data-ui="animation-add-keyframe"]').click();
     await xInput.fill("85%");
     await xInput.press("Enter");
     await xInput.blur();
 
-    await page.locator('[data-ui="keyframe-easing-select"]').click();
-    await page.getByRole("option", { name: /cubic-bezier/ }).click();
-    await expect(page.locator('[data-ui="keyframe-bezier-inputs"]')).toBeVisible();
-
-    const setBezier = async (axis: "x1" | "y1" | "x2" | "y2", val: string) => {
-      const input = page.locator(`[data-bezier-input="${axis}"]`);
-      await input.fill(val);
-      await input.press("Enter");
-      await input.blur();
-    };
-    await setBezier("x1", "0.22");
-    await setBezier("y1", "1");
-    await setBezier("x2", "0.36");
-    await setBezier("y2", "1");
+    await page.locator('[data-bezier-quick="back-out"]').click();
+    await expect(page.locator('[data-ui="bezier-readout"]')).toHaveText("0.34, 1.56, 0.64, 1");
     await expect(page.locator('[data-ui="keyframe-easing-badge"]').last()).toHaveText("bezier");
+    await bezierEditor.scrollIntoViewIfNeeded();
+    await pauseForVideo();
+
+    // 真实鼠标拖动 P1 与 P2 控制柄（模拟 Chrome DevTools / AE Flow 曲线拖拽交互）
+    const canvasBox = await page.locator('[data-ui="bezier-canvas"]').boundingBox();
+    expect(canvasBox, "Cubic Bezier SVG canvas should have bounding box").toBeTruthy();
+    const dragHandleToNormalized = async (handle: "p1" | "p2", targetX: number, targetY: number) => {
+      const handleBox = await page.locator(`[data-bezier-handle="${handle}"]`).boundingBox();
+      expect(handleBox, `Bezier handle ${handle} should be visible`).toBeTruthy();
+      const startX = handleBox!.x + handleBox!.width / 2;
+      const startY = handleBox!.y + handleBox!.height / 2;
+      // 对应 CubicBezierEditor.vue 的 SVG 布局：viewBox 220x176, plot X [20..200], plot Y [12..164], default minY=-0.6 maxY=1.6
+      const svgX = 20 + targetX * 180;
+      const svgY = 164 - ((targetY - -0.6) / 2.2) * 152;
+      const endX = canvasBox!.x + (svgX / 220) * canvasBox!.width;
+      const endY = canvasBox!.y + (svgY / 176) * canvasBox!.height;
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      await page.mouse.move(endX, endY, { steps: 14 });
+      await page.mouse.up();
+    };
+
+    await dragHandleToNormalized("p1", 0.2, 1.25);
+    await pauseForVideo();
+    await dragHandleToNormalized("p2", 0.35, 1.0);
+    await expect(page.locator('[data-ui="keyframe-easing-badge"]').last()).toHaveText("bezier");
+    const draggedReadout = (await page.locator('[data-ui="bezier-readout"]').textContent())?.trim() ?? "";
+    expect(draggedReadout).not.toBe("0.34, 1.56, 0.64, 1");
     await pauseForVideo();
 
     // 3.5 在预览画布中实际播放一段，视频直观看见原生缓动曲线动画
@@ -183,10 +204,10 @@ test.describe("DanmakuCut SVG Path (#24), Native Easing (#25), and Button Target
     await page.locator('[data-ui="preview-panel"] button[title="暂停"]').click();
     await pauseForVideo();
 
-    // 4. 导出 BAS 并用真实 public/bas.js 校验原生缓动语法
+    // 4. 导出 BAS 并用真实 public/bas.js 校验原生缓动语法（包含拖拽生成的自定义 cubic-bezier）
     const exportedBas = await exportBasFromEditor(page, "easing-check");
     expect(exportedBas).toContain(', "ease-out"');
-    expect(exportedBas).toContain(', "cubic-bezier(0.22, 1, 0.36, 1)"');
+    expect(exportedBas).toMatch(/, "cubic-bezier\([^)]+\)"/);
     const parsed = parseBas(exportedBas);
     expect(parsed.defs.length).toBe(1);
 
