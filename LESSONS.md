@@ -31,6 +31,11 @@
 - **防护方式**：同一通道的宿主关键帧、特效曲线与摄像机烘焙必须在编译期合流为唯一串联 `set ... then set ...` 链，且所有新增编译器输出必须经 `tests/helpers/basParser.ts` 的真实 `parseBas` 校验。
 - **Seen**: 1×（3D 摄像机与特效合流沉淀）
 
+**编译 `def button` 的 `seek` 目标不要输出 `time = 0s`，编译 `def path` 的 `viewBox` 必须输出单空格 4 数且宽度 `>= 1`。**
+- **原因与证据**：① `public/bas.js` 解析 `seek { time = 0s }` 时以 falsy 丢弃 `time` 属性，点击播放时 `player.seek(time / 1e3)` 会收到 `NaN`；同时点击 `av`/`bangumi` 按钮会直接调用 `window.open`。② `public/bas.js` 的 `DefPath` 用 `viewBox.split(" ")[2]` 经 `parseInt(..., 10)` 计算未显式设宽时的基础尺寸，逗号/多空格会产生 `NaN`，`width < 1` 会被截断为 `0` 导致路径不可见；且 `viewBox` 为空时 `width`/`height` 不生效。（见 `src/core/compiler.ts`、`src/core/svgPath.ts`、`src/components/editor/PreviewPanel.vue`、`docs/subsystems/bas-compiler-import.md`）
+- **防护方式**：`seek` 零秒目标在编译期下限钳制为 `0.001s`（编辑器模型保持 `0`），预览容器通过捕获阶段事件守卫拦截非 `seek` 按钮与暂停态点击；`viewBox` 统一经 `normalizeViewBoxString` / `computeAutoPathViewBox` 规范化并在 `width < 1` 时等比放大 `d` 与 `viewBox`。
+- **Seen**: 1×（2026-12-15，Issue #24 / #26 实测）
+
 ---
 
 ## 编辑器交互与渲染性能

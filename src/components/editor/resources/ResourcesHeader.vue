@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Search, MessageSquareText, SquareMousePointer, Waypoints, AudioLines } from "lucide-vue-next";
+import { Search, MessageSquareText, SquareMousePointer, Waypoints, AudioLines, FileCode2 } from "lucide-vue-next";
 import type { DanmuType } from "@/types/danmu";
 import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 
@@ -14,9 +14,11 @@ const emit = defineEmits<{
   (e: "update:searchQuery", value: string): void;
   (e: "add-danmu", type: DanmuType): void;
   (e: "upload-audio", file: File, path?: string): void;
+  (e: "import-svg", file: File): void;
 }>();
 
 const audioInputRef = ref<HTMLInputElement | null>(null);
+const svgInputRef = ref<HTMLInputElement | null>(null);
 
 const { t } = useI18n();
 
@@ -40,6 +42,18 @@ const handleAudioUpload = async (event: Event) => {
     emit("upload-audio", file);
 
     // 重置 input 以便重复上传同一文件
+    input.value = "";
+  }
+};
+
+const triggerSvgImport = () => {
+  svgInputRef.value?.click();
+};
+
+const handleSvgUpload = (event: Event) => {
+  const input = event.target as HTMLInputElement;
+  if (input.files && input.files[0]) {
+    emit("import-svg", input.files[0]);
     input.value = "";
   }
 };
@@ -73,14 +87,31 @@ const handleAudioUpload = async (event: Event) => {
           <Waypoints class="size-3.5" />
         </button>
         <button
+          @click="triggerSvgImport"
+          data-ui="import-svg-btn"
+          class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
+          :title="t('resources.importSvg')"
+          :aria-label="t('resources.importSvg')"
+        >
+          <FileCode2 class="size-3.5" />
+        </button>
+        <button
           @click="triggerAudioUpload"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
           :title="t('resources.uploadAudio')"
         >
           <AudioLines class="size-3.5" />
         </button>
-        <!-- 隐藏的音频输入框 -->
+        <!-- 隐藏的音频与 SVG 文件输入框 -->
         <input type="file" ref="audioInputRef" accept="audio/*" class="hidden" @change="handleAudioUpload" />
+        <input
+          type="file"
+          ref="svgInputRef"
+          accept=".svg,image/svg+xml"
+          data-ui="import-svg-input"
+          class="hidden"
+          @change="handleSvgUpload"
+        />
       </div>
     </div>
     <div class="relative mx-2 my-1.5">

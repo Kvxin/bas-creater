@@ -1,11 +1,17 @@
 /* Bas 工具库：封装 BasDanmaku 使用（依赖 index.html 全局引入的 BasDanmaku 与 jQuery） */
 
+export type BasPlayerAdapter = {
+  seek?: (sec: number) => void;
+  pause?: () => void;
+};
+
 export type BasInitOptions = {
   container: HTMLElement;
   easing?: string;
   visible?: boolean;
   fontFamily?: string;
   timeSyncFunc?: () => number; // 返回毫秒
+  player?: BasPlayerAdapter;
 };
 
 export type BasDanmakuObj = {
@@ -74,13 +80,16 @@ class BasService {
     this.clock.pause();
     this.clock.seek(0);
 
-    this.bas = new BasDanmaku({
-      container: opts.container,
-      easing: opts.easing ?? "linear",
-      visible: opts.visible ?? true,
-      fontFamily: opts.fontFamily ?? "",
-      timeSyncFunc: () => this.clock.nowMs(),
-    });
+    this.bas = new BasDanmaku(
+      {
+        container: opts.container,
+        easing: opts.easing ?? "linear",
+        visible: opts.visible ?? true,
+        fontFamily: opts.fontFamily ?? "",
+        timeSyncFunc: () => this.clock.nowMs(),
+      },
+      opts.player
+    );
     this.bas.workerDisabled = true;
     this.bas.init?.();
     this.bas.pause();

@@ -32,6 +32,7 @@ const zhCN = {
   addText: '添加文本弹幕',
   addButton: '添加按钮弹幕',
   addPath: '添加路径弹幕',
+  importSvg: '导入 SVG 文件',
   uploadAudio: '上传音频文件',
   search: '搜索...',
   /** Sidebar tabs (danmaku kinds reuse danmu.type.*). */
@@ -39,9 +40,9 @@ const zhCN = {
   tabAudio: '音频资源',
   /** Empty list placeholder. */
   empty: '暂无资源',
-  emptyHint: '拖放音频文件到这里，或点击上方按钮上传',
-  /** Overlay shown while an audio file is dragged over the panel. */
-  dropOverlay: '释放以上传音频文件',
+  emptyHint: '拖放音频或 SVG 文件到这里，或点击上方按钮导入',
+  /** Overlay shown while a file is dragged over the panel. */
+  dropOverlay: '释放以导入音频或 SVG 文件',
   /** Footer counters. */
   itemCount: '共 {n} 个项目',
   selected: '已选中: {name}',
@@ -75,6 +76,16 @@ const zhCN = {
   deleteConfirm: '删除素材“{name}”？将同时移除时间轴及所有嵌套片段中的 {count} 处引用。磁盘文件不会删除。',
   relinkMismatch: '所选文件与“{name}”不匹配（原大小 {oldSize} 字节，现为 {newSize} 字节，或文件类型不同）。仍要重链接吗？',
   historyAudioUnavailable: '无法读取或恢复音频“{name}”，撤销或重做已取消。请检查源文件及访问权限后重试。',
+  svgImportFailed: '导入 SVG 失败：{message}',
+  svgImportPartialNotice: 'SVG 已导入，但部分特性不受 BAS 支持已跳过：\n{details}',
+  svgWarnings: {
+    invalidSvg: '无法解析 SVG 文件，请检查 XML 语法是否正确。',
+    emptySvg: 'SVG 中未找到可导入的矢量图形。',
+    unsupportedElement: '已跳过不受支持的 SVG 元素 {element}。',
+    unsupportedTransform: '已跳过包含旋转、错切或非均匀缩放的复杂 transform，请先在矢量软件中展平变换。',
+    unsupportedPaint: 'BAS 不支持渐变或图案填充（url(...)），已回退为纯色。',
+    pathLimitExceeded: 'SVG 包含 {total} 条路径，已截断保留前 {max} 条。',
+  },
 }
 
 const en: typeof zhCN = {
@@ -82,13 +93,14 @@ const en: typeof zhCN = {
   addText: 'Add text danmaku',
   addButton: 'Add button danmaku',
   addPath: 'Add path danmaku',
+  importSvg: 'Import SVG file',
   uploadAudio: 'Upload audio file',
   search: 'Search...',
   tabAll: 'All',
   tabAudio: 'Audio',
   empty: 'No resources yet',
-  emptyHint: 'Drop audio files here, or use the upload button above',
-  dropOverlay: 'Drop to upload audio file',
+  emptyHint: 'Drop audio or SVG files here, or use the buttons above',
+  dropOverlay: 'Drop to import audio or SVG file',
   itemCount: '{n} items',
   selected: 'Selected: {name}',
   viewGrid: 'Switch to grid layout',
@@ -116,6 +128,16 @@ const en: typeof zhCN = {
   deleteConfirm: 'Delete “{name}” and its {count} references in the timeline and nested groups? Files on disk will not be deleted.',
   relinkMismatch: 'The selected file differs from “{name}” (original size {oldSize} bytes, new size {newSize} bytes, or a different file type). Relink anyway?',
   historyAudioUnavailable: 'Audio “{name}” cannot be read or restored. Undo or redo was cancelled. Check the source file and permissions, then retry.',
+  svgImportFailed: 'Failed to import SVG: {message}',
+  svgImportPartialNotice: 'SVG imported with unsupported features skipped:\n{details}',
+  svgWarnings: {
+    invalidSvg: 'Could not parse the SVG file. Check that the XML syntax is valid.',
+    emptySvg: 'No importable vector shapes were found in the SVG.',
+    unsupportedElement: 'Skipped unsupported SVG element {element}.',
+    unsupportedTransform: 'Skipped complex transform (rotate, skew, or non-uniform scale). Flatten transforms in your vector editor first.',
+    unsupportedPaint: 'BAS does not support gradients or patterns (url(...)); fell back to solid color.',
+    pathLimitExceeded: 'The SVG contains {total} paths; imported the first {max}.',
+  },
 }
 
 const ja: typeof zhCN = {
@@ -123,13 +145,14 @@ const ja: typeof zhCN = {
   addText: 'テキスト弾幕を追加',
   addButton: 'ボタン弾幕を追加',
   addPath: 'パス弾幕を追加',
+  importSvg: 'SVG ファイルをインポート',
   uploadAudio: '音声ファイルをアップロード',
   search: '検索...',
   tabAll: 'すべて',
   tabAudio: '音声',
   empty: 'リソースがありません',
-  emptyHint: 'ここに音声ファイルをドロップするか、上のボタンからアップロードしてください',
-  dropOverlay: 'ドロップして音声ファイルをアップロード',
+  emptyHint: 'ここに音声または SVG ファイルをドロップするか、上のボタンから追加してください',
+  dropOverlay: 'ドロップして音声または SVG ファイルをインポート',
   itemCount: '全 {n} 件',
   selected: '選択中: {name}',
   viewGrid: 'グリッド表示に切り替え',
@@ -157,5 +180,15 @@ const ja: typeof zhCN = {
   binNameRequired: '素材箱の名前を入力してください。',
   relinkMismatch: '選択したファイルは「{name}」と異なります（元のサイズ {oldSize} バイト、新しいサイズ {newSize} バイト、または種類が異なります）。再リンクしますか？',
   historyAudioUnavailable: '音声「{name}」を読み込むか復元できないため、元に戻す・やり直しを中止しました。元のファイルとアクセス権を確認して再試行してください。',
+  svgImportFailed: 'SVG のインポートに失敗しました: {message}',
+  svgImportPartialNotice: 'SVG をインポートしましたが、BAS 非対応の一部機能はスキップされました:\n{details}',
+  svgWarnings: {
+    invalidSvg: 'SVG ファイルを解析できませんでした。XML 構文を確認してください。',
+    emptySvg: 'インポート可能なベクター図形が SVG 内に見つかりませんでした。',
+    unsupportedElement: '未対応の SVG 要素 {element} をスキップしました。',
+    unsupportedTransform: '回転・傾斜・非均一拡大縮小などの複雑な transform をスキップしました。ベクター編集ソフトで変換をフラット化してください。',
+    unsupportedPaint: 'BAS はグラデーションやパターン（url(...)）に非対応のため単色にフォールバックしました。',
+    pathLimitExceeded: 'SVG に {total} 個のパスが含まれていたため、先頭 {max} 個のみインポートしました。',
+  },
 }
 export default { 'zh-CN': zhCN, en, ja }

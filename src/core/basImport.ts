@@ -12,6 +12,12 @@ import {
   STRING_PROPERTY_KEYS,
   toEditorPropertyKey
 } from "@/core/danmuProperties";
+import {
+  canonicalizeEasing,
+  evaluateEasing,
+  isDefaultLinearEasing,
+  sliceEasingRange
+} from "@/core/easing";
 import { createKeyframeId } from "@/core/keyframes";
 
 /**
@@ -223,7 +229,7 @@ const convertAttributeValue = (key: string, raw: unknown): unknown => {
 
 const toObjectKey = toEditorPropertyKey;
 
-/** BAS button 的 target 是平铺结构，编辑器需要 `{ av }` / `{ bangumi }` 包装。 */
+/** BAS button 的 target 是平铺结构，编辑器需要 `{ seek }` / `{ av }` / `{ bangumi }` 包装。 */
 const convertTargetValue = (
   raw: unknown,
   objectName: string,
@@ -235,6 +241,12 @@ const convertTargetValue = (
   const readNumber = (value: unknown) => readBasNumericValue(value)?.value;
   const objType = typeof target.objType === "string" ? target.objType : null;
   const time = readNumber(target.time);
+
+  if (objType === "seek") {
+    // bas.js 解析 `seek { time = 0s }` 会因 0 为 falsy 丢弃 time 字段，安全还原为 0ms。
+    const timeMs = time !== undefined && time >= 0 ? time : 0;
+    return { seek: { timeMs } };
+  }
 
   if (objType === "av") {
     const av = readNumber(target.av);
@@ -341,48 +353,6 @@ const expandSetNode = (
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 
-/** CSS 标准缓动曲线（与 bas.js 传给 animation-timing-function 的取值一致）。 */
-const CUBIC_BEZIERS: Record<string, readonly [number, number, number, number]> = {
-  ease: [0.25, 0.1, 0.25, 1],
-  "ease-in": [0.42, 0, 1, 1],
-  "ease-out": [0, 0, 0.58, 1],
-  "ease-in-out": [0.42, 0, 0.58, 1]
-};
-
-/** 按贝塞尔曲线求某一时刻的进度（x 轴二分求解后取 y）。 */
-const cubicBezierProgress = (
-  points: readonly [number, number, number, number],
-  progress: number
-): number => {
-  const [x1, y1, x2, y2] = points;
-  const sample = (t: number) => {
-    const inverse = 1 - t;
-    return {
-      x: 3 * inverse * inverse * t * x1 + 3 * inverse * t * t * x2 + t * t * t,
-      y: 3 * inverse * inverse * t * y1 + 3 * inverse * t * t * y2 + t * t * t
-    };
-  };
-
-  let low = 0;
-  let high = 1;
-  let t = progress;
-  for (let iteration = 0; iteration < 20; iteration += 1) {
-    const x = sample(t).x;
-    if (Math.abs(x - progress) < 1e-4) break;
-    if (x < progress) low = t;
-    else high = t;
-    t = (low + high) / 2;
-  }
-
-  return sample(t).y;
-};
-
-const easeProgress = (easing: string | undefined, progress: number): number => {
-  if (!easing || easing === "linear") return progress;
-  const points = CUBIC_BEZIERS[easing];
-  return points ? clamp01(cubicBezierProgress(points, progress)) : progress;
-};
-
 const roundNumber = (value: number) => Number(value.toFixed(3));
 
 const isPercentValue = (value: unknown) =>
@@ -395,17 +365,24 @@ const toPercentValue = (value: unknown) => {
 };
 
 const interpolateColor = (from: number, to: number, progress: number) => {
+  const clamped = clamp01(progress);
   const channel = (shift: number) => {
     const start = (from >> shift) & 0xff;
     const end = (to >> shift) & 0xff;
-    return Math.round(start + (end - start) * progress) & 0xff;
+    return Math.min(255, Math.max(0, Math.round(start + (end - start) * clamped))) & 0xff;
   };
   return (channel(16) << 16) + (channel(8) << 8) + channel(0);
 };
 
-const interpolatePropertyValue = (key: string, from: unknown, to: unknown, progress: number) => {
-  if (progress <= 0) return from;
-  if (progress >= 1) return to;
+const interpolatePropertyValue = (
+  key: string,
+  from: unknown,
+  to: unknown,
+  progress: number,
+  rawProgress = progress
+) => {
+  if (rawProgress <= 0) return from;
+  if (rawProgress >= 1) return to;
 
   const start = readBasNumericValue(from);
   const end = readBasNumericValue(to);
@@ -413,7 +390,8 @@ const interpolatePropertyValue = (key: string, from: unknown, to: unknown, progr
 
   if (key === "color") return interpolateColor(start.value, end.value, progress);
 
-  const value = start.value + (end.value - start.value) * progress;
+  const rawValue = start.value + (end.value - start.value) * progress;
+  const value = key === "opacity" ? clamp01(rawValue) : rawValue;
   return end.percent ? `${roundNumber(value)}%` : roundNumber(value);
 };
 
@@ -441,32 +419,105 @@ const resolvePropertyValue = (
       continue;
     }
     const span = segment.endMs - segment.startMs;
-    const progress = easeProgress(segment.easing, clamp01((timeMs - segment.startMs) / span));
-    result = interpolatePropertyValue(key, segment.from, segment.to, progress);
+    const rawProgress = clamp01((timeMs - segment.startMs) / span);
+    const progress = evaluateEasing(segment.easing, rawProgress);
+    result = interpolatePropertyValue(key, segment.from, segment.to, progress, rawProgress);
   }
 
   return result;
 };
 
-/** 关键帧时间点：所有段的开始/结束，非 linear 缓动额外按固定间隔采样。 */
-const collectKeyframeTimes = (segments: ResolvedSegment[]): number[] => {
-  const times = new Set<number>();
-
+/**
+ * 分析各原子时间区间内的并行缓动一致性：
+ * - 若区间内所有连续动画共用同一合法缓动（含单链或同缓动多属性），无损保留原生 easing（不展开、不告警）；
+ * - 仅当并行属性在同一区间混用不同缓动，或存在不支持的缓动字符串/退化过冲切分时，才回退 100ms 采样并告警。
+ */
+const planKeyframeSamplingAndEasings = (
+  segments: ResolvedSegment[],
+  untilMs: number | undefined
+): {
+  sampleTimes: number[];
+  losslessEasingByEndTime: Map<number, string>;
+  approximatedSegments: ResolvedSegment[];
+} => {
+  const baseTimesSet = new Set<number>();
   for (const segment of segments) {
-    times.add(Math.round(segment.startMs));
-    times.add(Math.round(segment.endMs));
-    if (!segment.easing || segment.easing === "linear") continue;
-    if (segment.endMs <= segment.startMs) continue;
-    for (
-      let time = segment.startMs + EASING_SAMPLE_INTERVAL_MS;
-      time < segment.endMs;
-      time += EASING_SAMPLE_INTERVAL_MS
-    ) {
-      times.add(Math.round(time));
+    baseTimesSet.add(Math.round(segment.startMs));
+    baseTimesSet.add(Math.round(segment.endMs));
+  }
+  let baseTimes = [...baseTimesSet].sort((left, right) => left - right);
+  if (untilMs !== undefined && baseTimes.some(time => time > untilMs)) {
+    baseTimes = [...baseTimes.filter(time => time < untilMs), untilMs];
+  }
+
+  const allTimes = new Set<number>(baseTimes);
+  const losslessEasingByEndTime = new Map<number, string>();
+  const approximatedSegments: ResolvedSegment[] = [];
+
+  for (let index = 0; index + 1 < baseTimes.length; index += 1) {
+    const t0 = baseTimes[index]!;
+    const t1 = baseTimes[index + 1]!;
+    if (t1 <= t0) continue;
+
+    const active = segments.filter(
+      segment => !segment.instant && segment.endMs > segment.startMs && segment.startMs < t1 && segment.endMs > t0
+    );
+    if (active.length === 0) continue;
+
+    const distinctEasings = new Set<string>();
+    let hasUnsupportedOrFallback = false;
+
+    for (const segment of active) {
+      const canonical = canonicalizeEasing(segment.easing);
+      if (canonical === null) {
+        hasUnsupportedOrFallback = true;
+        continue;
+      }
+      if (canonical === "linear") {
+        distinctEasings.add("linear");
+        continue;
+      }
+      if (Math.round(segment.startMs) === t0 && Math.round(segment.endMs) === t1) {
+        distinctEasings.add(canonical);
+        continue;
+      }
+      const segSpan = segment.endMs - segment.startMs;
+      const sliced = sliceEasingRange(
+        canonical,
+        (t0 - segment.startMs) / segSpan,
+        (t1 - segment.startMs) / segSpan
+      );
+      if (sliced.fallbackLinear) {
+        hasUnsupportedOrFallback = true;
+      } else {
+        distinctEasings.add(sliced.easing ?? "linear");
+      }
+    }
+
+    if (!hasUnsupportedOrFallback && distinctEasings.size <= 1) {
+      const [onlyEasing] = distinctEasings;
+      if (onlyEasing && onlyEasing !== "linear") {
+        losslessEasingByEndTime.set(t1, onlyEasing);
+      }
+      continue;
+    }
+
+    // 跨属性并行不同缓动冲突或非法缓动：按 100ms 步长线性采样近似。
+    for (let time = t0 + EASING_SAMPLE_INTERVAL_MS; time < t1; time += EASING_SAMPLE_INTERVAL_MS) {
+      allTimes.add(Math.round(time));
+    }
+    for (const segment of active) {
+      if (!isDefaultLinearEasing(segment.easing)) {
+        approximatedSegments.push(segment);
+      }
     }
   }
 
-  return [...times].sort((left, right) => left - right);
+  return {
+    sampleTimes: [...allTimes].sort((left, right) => left - right),
+    losslessEasingByEndTime,
+    approximatedSegments
+  };
 };
 
 const isStepBoundary = (timeMs: number, segments: ResolvedSegment[]): boolean => {
@@ -580,9 +631,14 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
     if (initial && !initial.percent) resource[key] = `${roundNumber(initial.value)}%`;
   }
 
+  const { sampleTimes, losslessEasingByEndTime, approximatedSegments } = planKeyframeSamplingAndEasings(
+    flat,
+    params.untilMs
+  );
+
   const reportedEasing = new Set<string>();
-  for (const segment of flat) {
-    if (!segment.easing || segment.easing === "linear") continue;
+  for (const segment of approximatedSegments) {
+    if (!segment.easing || isDefaultLinearEasing(segment.easing)) continue;
     if (reportedEasing.has(segment.basKey)) continue;
     reportedEasing.add(segment.basKey);
     warnings.push({
@@ -591,24 +647,21 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
     });
   }
 
-  const allTimes = collectKeyframeTimes(flat);
-  const { untilMs } = params;
-  const sampleTimes =
-    untilMs !== undefined && allTimes.some(time => time > untilMs)
-      ? [...allTimes.filter(time => time < untilMs), untilMs]
-      : allTimes;
   const keyframes: TimelineKeyframe[] = sampleTimes.map(timeMs => {
     const properties: TimelineKeyframeProperties = {};
     for (const [key, list] of grouped) {
       const value = resolvePropertyValue(list, key, timeMs, initialValue(key));
       (properties as Record<string, unknown>)[key] = percentKeys.has(key) ? toPercentValue(value) : value;
     }
+    const step = isStepBoundary(timeMs, flat);
+    const easing = step ? undefined : losslessEasingByEndTime.get(timeMs);
 
     return {
       id: createKeyframeId(),
       timeMs,
       properties,
-      interpolation: isStepBoundary(timeMs, flat) ? "step" : "linear"
+      interpolation: step ? "step" : "linear",
+      ...(easing ? { easing } : {})
     };
   });
 
@@ -715,7 +768,7 @@ export const convertParsedBas = (
 };
 
 /**
- * 解析开始时间输入：`5`（秒）、`5.5s`、`500ms`、`00:05.500`、`01:00:05.000`。
+ * 解析时间输入：`5`（秒）、`5.5s`、`500ms`、`1m30s`、`1h2m3s500ms`、`00:05.500`、`01:00:05.000`。
  *
  * @returns 毫秒；空串或无法解析时返回 null
  */
@@ -733,12 +786,26 @@ export const parseStartTimeInput = (input: string): number | null => {
     return hoursMs + minutesMs + secondsMs + fractionMs;
   }
 
-  const withUnit = text.match(/^(\d+(?:\.\d+)?)(?:\s*(ms|s))?$/i);
-  if (!withUnit) return null;
+  const plainSeconds = text.match(/^(\d+(?:\.\d+)?)$/);
+  if (plainSeconds) {
+    const value = Number(plainSeconds[1]);
+    return Number.isFinite(value) && value >= 0 ? Math.round(value * 1000) : null;
+  }
 
-  const value = Number(withUnit[1]);
-  if (!Number.isFinite(value) || value < 0) return null;
-  return Math.round(withUnit[2]?.toLowerCase() === "ms" ? value : value * 1000);
+  const compoundPattern = /^(?:\d+(?:\.\d+)?\s*(?:ms|s|m|h)\s*)+$/i;
+  if (!compoundPattern.test(text)) return null;
+
+  let totalMs = 0;
+  for (const match of text.matchAll(/(\d+(?:\.\d+)?)\s*(ms|s|m|h)/gi)) {
+    const value = Number(match[1]);
+    if (!Number.isFinite(value) || value < 0) return null;
+    const unit = match[2]!.toLowerCase();
+    if (unit === "h") totalMs += value * 3600000;
+    else if (unit === "m") totalMs += value * 60000;
+    else if (unit === "s") totalMs += value * 1000;
+    else totalMs += value;
+  }
+  return Math.round(totalMs);
 };
 
 /** 把毫秒格式化成可回填到开始时间输入框的文本（`mm:ss.mmm` / `hh:mm:ss.mmm`）。 */

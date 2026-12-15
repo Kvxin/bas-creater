@@ -43,6 +43,7 @@ const containerRef = ref<HTMLElement | null>(null);
 const danmakuRef = ref<HTMLElement | null>(null);
 let canvasObserver: ResizeObserver | null = null;
 let measuredDefinitions: Array<{ name: string; type: string; attrs: Record<string, unknown> }> = [];
+let seekButtonNames = new Set<string>();
 
 const {
   scale,
@@ -385,6 +386,34 @@ function seekTimeline(timeMs: number) {
   }
 }
 
+const handleBasPlayerSeek = (sec: number) => {
+  if (!timelineStore.isPlaying || !basInitialized.value || !Number.isFinite(sec)) return;
+  const clampedMs = Math.max(0, Math.min(sec * 1000, timelineStore.duration));
+  if (isAtTimelineEnd(clampedMs)) {
+    finishPlaybackAtEnd();
+    return;
+  }
+  seekTimeline(clampedMs);
+};
+
+const handleDanmakuClickCapture = (event: MouseEvent) => {
+  const target = event.target as HTMLElement | null;
+  const buttonEl = target?.closest<HTMLElement>(".bas-danmaku-item-button");
+  if (!buttonEl) return;
+  if (!timelineStore.isPlaying) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  const nameClass = Array.from(buttonEl.classList).find(cls => cls.startsWith("bas-danmaku-item--"));
+  const defName = nameClass ? nameClass.slice("bas-danmaku-item--".length) : "";
+  if (!defName || !seekButtonNames.has(defName)) {
+    // 播放态拦截 av / bangumi 按钮点击，防止 public/bas.js 调用 window.open 弹出外部页面或异常窗口。
+    event.preventDefault();
+    event.stopPropagation();
+  }
+};
+
 const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
   if (previewFrame !== null) {
     cancelAnimationFrame(previewFrame);
@@ -439,6 +468,17 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
         type: definition.type as string,
         attrs: { ...definition.attrs }
       }));
+    const nextSeekButtonNames = new Set(
+      parsed.defs
+        .filter(
+          definition =>
+            definition.type === "DefButton" &&
+            definition.attrs?.target &&
+            typeof definition.attrs.target === "object" &&
+            definition.attrs.target.objType === "seek"
+        )
+        .map(definition => String(definition.name))
+    );
     const loadStart = measurement ? performance.now() : 0;
     loadedCode = undefined;
     try {
@@ -452,6 +492,7 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
       return false;
     }
     measuredDefinitions = definitions;
+    seekButtonNames = nextSeekButtonNames;
     refreshParentReferenceSizes();
     if (seekToCurrent) basService.seek(timelineStore.currentTime / 1000, true);
     loadedCode = code;
@@ -591,7 +632,13 @@ onMounted(() => {
       try {
         basService.pause();
         basService.clear();
-        basService.init({ container: danmakuEl });
+        basService.init({
+          container: danmakuEl,
+          player: {
+            seek: handleBasPlayerSeek,
+            pause: () => stopPlayback()
+          }
+        });
         basInitialized.value = true;
         console.log("[PreviewPanel] BAS initialized");
       } catch (err) {
@@ -766,6 +813,7 @@ const skipForward = () => {
           id="danmaku"
           class="preview-canvas group relative flex items-center justify-center border bg-black select-none"
           :style="{ width: canvasWidth + 'px', height: canvasHeight + 'px' }"
+          @click.capture="handleDanmakuClickCapture"
         >
           <!-- BAS renders danmaku items here -->
 

@@ -13,6 +13,8 @@ import type { SerializedAudioMetadata } from "@/types/storage";
 import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 import { pickBrowserAudio } from "@/services/storage/browserMediaFile";
 import { getItemName } from "@/utils/resourceUtils";
+import { parseSvgMarkup } from "@/utils/svgImport";
+import type { SvgImportWarning } from "@/core/svgPath";
 import { isAbortError, toStructuredError } from "@/core/errors";
 import { formatErrorMessage } from "@/utils/errorMessage";
 import { extractAudioCover } from "@/utils/audio/audio-cover";
@@ -368,6 +370,57 @@ const relinkAudio = async (meta: SerializedAudioMetadata) => {
 
 const isAudioFile = (file: File) => file.type.startsWith("audio/");
 
+const isSvgFile = (file: File) =>
+  file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg");
+
+const formatSvgWarning = (warning: SvgImportWarning): string => {
+  switch (warning.code) {
+    case "invalidSvg":
+      return t("resources.svgWarnings.invalidSvg");
+    case "emptySvg":
+      return t("resources.svgWarnings.emptySvg");
+    case "unsupportedElement":
+      return t("resources.svgWarnings.unsupportedElement", warning.params ?? {});
+    case "unsupportedTransform":
+      return t("resources.svgWarnings.unsupportedTransform");
+    case "unsupportedPaint":
+      return t("resources.svgWarnings.unsupportedPaint");
+    case "pathLimitExceeded":
+      return t("resources.svgWarnings.pathLimitExceeded", warning.params ?? {});
+  }
+};
+
+const handleSvgImport = async (file: File) => {
+  try {
+    const svgText = await file.text();
+    const baseName = file.name.replace(/\.svg$/i, "").trim() || "svg";
+    const parsed = parseSvgMarkup(svgText, {
+      baseName,
+      referenceSize: timelineStore.canvasReferenceSize ?? undefined
+    });
+    if (parsed.paths.length === 0) {
+      const detail = parsed.warnings.map(formatSvgWarning).join("\n") || t("resources.svgWarnings.emptySvg");
+      await appDialog.alert(detail);
+      return;
+    }
+
+    // 同步批量提交全部路径与分组，确保单次 Ctrl/Cmd+Z 完整回滚。
+    timelineStore.importSvgPaths(parsed.paths, {
+      name: baseName,
+      binId: currentBin.value
+    });
+
+    if (parsed.warnings.length > 0) {
+      const detail = parsed.warnings.map(formatSvgWarning).join("\n");
+      await appDialog.alert(t("resources.svgImportPartialNotice", { details: detail }));
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("Failed to import SVG", error);
+    await appDialog.alert(t("resources.svgImportFailed", { message }));
+  }
+};
+
 const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
 
 const handleDragEnter = (event: DragEvent) => {
@@ -395,11 +448,18 @@ const handleDrop = (event: DragEvent) => {
   isAudioFileDrag.value = false;
   if (!hasFiles(event)) return;
 
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  const svgFile = files.find(isSvgFile);
+  if (svgFile) {
+    void handleSvgImport(svgFile);
+    return;
+  }
+
   if (hasDesktopProjectSession(props.projectId)) {
     void appDialog.alert(t("projects.selectAudioInstead"));
     return;
   }
-  const audioFile = Array.from(event.dataTransfer?.files ?? []).find(isAudioFile);
+  const audioFile = files.find(isAudioFile);
   if (audioFile) {
     void handleAudioUpload(audioFile);
   }
@@ -464,6 +524,7 @@ const toggleResourceLayout = () => {
         v-model:searchQuery="searchQuery"
         @add-danmu="handleAddDanmu"
         @upload-audio="handleAudioUpload"
+        @import-svg="handleSvgImport"
       />
       <div class="flex flex-wrap items-center gap-1 px-2 py-1 border-b border-border text-xs">
         <Select

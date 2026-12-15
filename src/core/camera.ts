@@ -14,6 +14,7 @@ import type {
   TimelineTrack
 } from "@/types/timeline";
 import { DEFAULT_COORDINATE_REFERENCE, type CoordinateReferenceSize } from "@/core/coordinates";
+import { isDefaultLinearEasing } from "@/core/easing";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 
 export const DEFAULT_CAMERA_FOV = 55;
@@ -952,6 +953,7 @@ interface BakedSamplePoint {
   color?: number | string;
   opacity?: number;
   forceBreak?: boolean;
+  easing?: string;
 }
 
 const parsePercentNumeric = (value: number | string | undefined, axis: "x" | "y", ref: CoordinateReferenceSize): number =>
@@ -1022,6 +1024,10 @@ const segmentPerpError = (a: BakedSamplePoint, b: BakedSamplePoint, p: BakedSamp
   const scaleTol = 0.008;
   const rotTol = 0.5;
   const visTol = 0.01;
+  const opacityErr =
+    a.opacity !== undefined || b.opacity !== undefined || p.opacity !== undefined
+      ? Math.abs((p.opacity ?? 1) - lerp(a.opacity ?? 1, b.opacity ?? 1)) / visTol
+      : 0;
 
   return Math.max(
     Math.abs(p.xPct - lerp(a.xPct, b.xPct)) / posTol,
@@ -1030,7 +1036,8 @@ const segmentPerpError = (a: BakedSamplePoint, b: BakedSamplePoint, p: BakedSamp
     Math.abs(p.rotateX - lerp(a.rotateX, b.rotateX)) / rotTol,
     Math.abs(p.rotateY - lerp(a.rotateY, b.rotateY)) / rotTol,
     Math.abs(p.rotateZ - lerp(a.rotateZ, b.rotateZ)) / rotTol,
-    Math.abs(p.visibility - lerp(a.visibility, b.visibility)) / visTol
+    Math.abs(p.visibility - lerp(a.visibility, b.visibility)) / visTol,
+    opacityErr
   );
 };
 
@@ -1238,12 +1245,16 @@ export const bakeClipWithCamera = (params: {
       Math.abs((danmuStart.rotateY ?? 0) - (danmuEnd.rotateY ?? 0)) > 1e-6 ||
       Math.abs((danmuStart.rotateZ ?? 0) - (danmuEnd.rotateZ ?? 0)) > 1e-6;
     const isCameraStatic = !camChanged && isIdentityCamera(camStart.model, camStart.transform) && !zChanged;
+    const endKf = keyframeByTime.get(tA);
+    const segmentEasing =
+      !isHardBreak && endKf && !isDefaultLinearEasing(endKf.easing) ? endKf.easing : undefined;
 
     const needsDenseSampling =
       !isCameraStatic &&
       (camChanged ||
         zChanged ||
         danmuRotChanged ||
+        Boolean(segmentEasing) ||
         danmuStart.x !== danmuEnd.x ||
         danmuStart.y !== danmuEnd.y ||
         danmuStart.scale !== danmuEnd.scale ||
@@ -1291,6 +1302,7 @@ export const bakeClipWithCamera = (params: {
         const endSample = sampleAt(tA, isHardBreak ? undefined : rollingEuler);
         rollingEuler = { rotateX: endSample.rotateX, rotateY: endSample.rotateY, rotateZ: endSample.rotateZ };
         if (isHardBreak) endSample.forceBreak = true;
+        else if (isCameraStatic && segmentEasing) endSample.easing = segmentEasing;
         simplifiedPoints.push(endSample);
       }
     }
@@ -1335,7 +1347,8 @@ export const bakeClipWithCamera = (params: {
       id: `__cam_bake_${i}`,
       timeMs: pt.timeMs,
       properties: props,
-      interpolation: pt.forceBreak ? "step" : "linear"
+      interpolation: pt.forceBreak ? "step" : "linear",
+      ...(pt.easing ? { easing: pt.easing } : {})
     });
     prevPoint = pt;
   }

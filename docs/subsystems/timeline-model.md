@@ -34,7 +34,7 @@
 ### 3. 非破坏性裁剪与拆分
 - **右边缘裁剪**：`applyClipUpdates` 更新 `duration` 时保留窗口外关键帧不删除（拉回即可无损恢复），仅 `clip.effects` 经 `sliceEffects(effects, 0, duration)` 裁掉超界区间。
 - **左边缘裁剪**：`trimClip` 将 `baseKeyframeTimeMs` 与全部 `keyframes[].timeMs` 平移 `-deltaStart` 使关键帧锚定绝对时间原位（`baseKeyframeTimeMs === 0` 时自动删键）；音频片段则同步推进 `sourceInMs` 并受音频源文件时长约束。
-- **片段拆分**：`splitClipAnimation` 在切点求值写入右段 `overrides`（不修改共享 `resource`），按需在左段末尾补关键帧保斜率，并平移右段关键帧与 `baseKeyframeTimeMs`；Store 层同步更新音频 `sourceInMs`、摄像机 `targetClipIds`/`inheritedTargets` 与特效切片。
+- **片段拆分**：`splitClipAnimation` 在切点求值写入右段 `overrides`（不修改共享 `resource`），按需在左段末尾补关键帧保斜率，遇到切点落在非默认缓动段中间时经 `splitEasingAtTime`（De Casteljau 细分）拆分为左右两段 `cubic-bezier(...)`，并平移右段关键帧与 `baseKeyframeTimeMs`；Store 层同步更新音频 `sourceInMs`、摄像机 `targetClipIds`/`inheritedTargets` 与特效切片。
 
 ### 4. AE 风格抽象关键帧通道、特效通道与交互性能边界
 - **抽象能力注册与可扩展边界**：所有可动画属性在各自数据源声明抽象通道归属（`src/core/danmuProperties.ts` 的 `DANMU_PROPERTY_LIST[].keyframeChannel` 与 `src/core/camera.ts` 的 `CAMERA_PROPERTY_CHANNEL_MAP`，由 `tests/agent-guards.test.ts` 守卫 100% 覆盖）；时间轴与属性面板（`PropertiesAnimationTab.vue`、`CameraClipProperties.vue` 共用 `KeyframeChannelFilterBar.vue`）均经 `ClipKeyframeAdapter` 消费抽象通道，支持文本/按钮/路径弹幕、摄像机，以及未来任何新增的可关键帧片段。

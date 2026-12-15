@@ -41,8 +41,9 @@ export interface ButtonDanmu extends DanmuBase {
   fillColor?: number
   fillAlpha?: number // 0~1
   target?:
-  | { av: { av: number; page?: number; timeMs?: number } }
-  | { bangumi: { seasonId: number; episodeId?: number; timeMs?: number } }
+    | { seek: { timeMs: number } }
+    | { av: { av: number; page?: number; timeMs?: number } }
+    | { bangumi: { seasonId: number; episodeId?: number; timeMs?: number } }
 }
 
 export interface PathDanmu extends DanmuBase {

@@ -1,0 +1,39 @@
+{
+  "danmus": [
+    {
+      "id": "p_star",
+      "type": "path",
+      "d": "M50 4 L63.5 34.4 L96.6 38 L71.8 60.4 L78.8 93 L50 76.5 L21.2 93 L28.2 60.4 L3.4 38 L36.5 34.4 Z",
+      "viewBox": "0, 0,  100, 100",
+      "x": "30%",
+      "y": "25%",
+      "width": "20%",
+      "fillColor": 16766720,
+      "borderColor": 16777215,
+      "borderWidth": 2
+    },
+    {
+      "id": "p_circle",
+      "type": "path",
+      "d": "M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z",
+      "viewBox": "0 0 100 100",
+      "x": "55%",
+      "y": "25%",
+      "width": "15%",
+      "fillColor": 41430,
+      "fillAlpha": 0.8
+    }
+  ],
+  "tracks": [
+    {
+      "id": "track_1",
+      "name": "SVG Shapes",
+      "visible": true,
+      "locked": false,
+      "clips": [
+        { "id": "c_star", "kind": "resource", "resourceId": "p_star", "trackId": "track_1", "startTime": 0, "duration": 3000 },
+        { "id": "c_circle", "kind": "resource", "resourceId": "p_circle", "trackId": "track_1", "startTime": 500, "duration": 2500 }
+      ]
+    }
+  ]
+}

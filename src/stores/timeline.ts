@@ -74,6 +74,7 @@ import { createTimelineClipboard } from "@/stores/timeline/clipboard";
 import { createTimelinePreview } from "@/stores/timeline/preview";
 import { createTimelineGroups } from "@/stores/timeline/groups";
 import { createTimelineBasImport } from "@/stores/timeline/basImport";
+import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
 import { createTimelineKeyframes } from "@/stores/timeline/keyframes";
 
 export const useTimelineStore = defineStore("timeline", () => {
@@ -197,6 +198,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const preview = createTimelinePreview(context);
   const groups = createTimelineGroups(context);
   const basImport = createTimelineBasImport(context);
+  const svgImport = createTimelineSvgImport(context);
   const keyframes = createTimelineKeyframes(context);
   const { clearClipboard } = clipboard;
   const { discardPreview } = preview;
@@ -1322,6 +1324,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     ...preview,
     ...groups,
     ...basImport,
+    ...svgImport,
     ...keyframes,
     rootTracks,
     rootDuration,

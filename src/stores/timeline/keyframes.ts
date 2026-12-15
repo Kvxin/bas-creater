@@ -247,8 +247,9 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       if (updates.interpolation !== undefined) {
         keyframe.interpolation = updates.interpolation;
       }
-      if (updates.easing !== undefined) {
-        keyframe.easing = updates.easing;
+      if ("easing" in updates) {
+        if (!updates.easing || updates.easing === "linear") delete keyframe.easing;
+        else keyframe.easing = updates.easing;
       }
       location.clip.keyframes = normalizeCameraKeyframes(location.clip.keyframes);
       return;
@@ -274,8 +275,9 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     if (updates.interpolation !== undefined) {
       keyframe.interpolation = updates.interpolation;
     }
-    if (updates.easing !== undefined) {
-      keyframe.easing = updates.easing;
+    if ("easing" in updates) {
+      if (!updates.easing || updates.easing === "linear") delete keyframe.easing;
+      else keyframe.easing = updates.easing;
     }
 
     location.clip.keyframes = normalizeKeyframes(location.clip.keyframes);

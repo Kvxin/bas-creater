@@ -1,0 +1,1144 @@
+import { DEFAULT_COORDINATE_REFERENCE, toPercentCoordinate, type CoordinateReferenceSize } from "@/core/coordinates";
+import type { PathDanmu } from "@/types/danmu";
+
+/** 单次 SVG 导入允许生成的最大 Path 数量，避免上百路径卡死时间轴与 BAS 预览。 */
+export const MAX_SVG_IMPORT_PATHS = 64;
+
+export type SvgPathPresetId = "rect" | "circle" | "triangle" | "star" | "arrow";
+
+export interface SvgPathPreset {
+  readonly id: SvgPathPresetId;
+  readonly d: string;
+  readonly viewBox: string;
+}
+
+export const SVG_PATH_PRESETS: readonly SvgPathPreset[] = [
+  {
+    id: "rect",
+    d: "M0 0 H100 V100 H0 Z",
+    viewBox: "0 0 100 100"
+  },
+  {
+    id: "circle",
+    d: "M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z",
+    viewBox: "0 0 100 100"
+  },
+  {
+    id: "triangle",
+    d: "M50 5 L95 95 H5 Z",
+    viewBox: "0 0 100 100"
+  },
+  {
+    id: "star",
+    d: "M50 4 L63.5 34.4 L96.6 38 L71.8 60.4 L78.8 93 L50 76.5 L21.2 93 L28.2 60.4 L3.4 38 L36.5 34.4 Z",
+    viewBox: "0 0 100 100"
+  },
+  {
+    id: "arrow",
+    d: "M5 35 H58 V15 L95 50 L58 85 V65 H5 Z",
+    viewBox: "0 0 100 100"
+  }
+];
+
+export const getSvgPathPreset = (id: SvgPathPresetId): SvgPathPreset | undefined =>
+  SVG_PATH_PRESETS.find((preset) => preset.id === id);
+
+const formatNum = (value: number): string => {
+  if (!Number.isFinite(value)) return "0";
+  const rounded = Number(value.toFixed(3));
+  return String(Object.is(rounded, -0) ? 0 : rounded);
+};
+
+const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
+
+export interface PathBoundingBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+}
+
+export interface SimpleSvgTransform {
+  scale: number;
+  tx: number;
+  ty: number;
+}
+
+export const IDENTITY_SIMPLE_TRANSFORM: SimpleSvgTransform = { scale: 1, tx: 0, ty: 0 };
+
+export const composeSimpleTransforms = (
+  outer: SimpleSvgTransform,
+  inner: SimpleSvgTransform
+): SimpleSvgTransform => ({
+  scale: outer.scale * inner.scale,
+  tx: outer.scale * inner.tx + outer.tx,
+  ty: outer.scale * inner.ty + outer.ty
+});
+
+// ============================================================================
+// 基础 SVG 几何图元 -> d 路径转换
+// ============================================================================
+
+export const rectToPathD = (params: {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  rx?: number;
+  ry?: number;
+}): string | null => {
+  const x = Number.isFinite(params.x) ? params.x! : 0;
+  const y = Number.isFinite(params.y) ? params.y! : 0;
+  const { width, height } = params;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+
+  let rx = params.rx !== undefined && Number.isFinite(params.rx) && params.rx > 0 ? params.rx : undefined;
+  let ry = params.ry !== undefined && Number.isFinite(params.ry) && params.ry > 0 ? params.ry : undefined;
+  if (rx !== undefined && ry === undefined) ry = rx;
+  if (ry !== undefined && rx === undefined) rx = ry;
+
+  if (!rx || !ry) {
+    return `M${formatNum(x)} ${formatNum(y)} H${formatNum(x + width)} V${formatNum(y + height)} H${formatNum(x)} Z`;
+  }
+
+  const crx = Math.min(rx, width / 2);
+  const cry = Math.min(ry, height / 2);
+  const x1 = x + width;
+  const y1 = y + height;
+  return [
+    `M${formatNum(x + crx)} ${formatNum(y)}`,
+    `H${formatNum(x1 - crx)}`,
+    `A${formatNum(crx)} ${formatNum(cry)} 0 0 1 ${formatNum(x1)} ${formatNum(y + cry)}`,
+    `V${formatNum(y1 - cry)}`,
+    `A${formatNum(crx)} ${formatNum(cry)} 0 0 1 ${formatNum(x1 - crx)} ${formatNum(y1)}`,
+    `H${formatNum(x + crx)}`,
+    `A${formatNum(crx)} ${formatNum(cry)} 0 0 1 ${formatNum(x)} ${formatNum(y1 - cry)}`,
+    `V${formatNum(y + cry)}`,
+    `A${formatNum(crx)} ${formatNum(cry)} 0 0 1 ${formatNum(x + crx)} ${formatNum(y)}`,
+    "Z"
+  ].join(" ");
+};
+
+export const circleToPathD = (params: { cx?: number; cy?: number; r: number }): string | null => {
+  const cx = Number.isFinite(params.cx) ? params.cx! : 0;
+  const cy = Number.isFinite(params.cy) ? params.cy! : 0;
+  const { r } = params;
+  if (!Number.isFinite(r) || r <= 0) return null;
+  const rs = formatNum(r);
+  const cyStr = formatNum(cy);
+  return `M${formatNum(cx - r)} ${cyStr} A${rs} ${rs} 0 1 0 ${formatNum(cx + r)} ${cyStr} A${rs} ${rs} 0 1 0 ${formatNum(cx - r)} ${cyStr} Z`;
+};
+
+export const ellipseToPathD = (params: { cx?: number; cy?: number; rx: number; ry: number }): string | null => {
+  const cx = Number.isFinite(params.cx) ? params.cx! : 0;
+  const cy = Number.isFinite(params.cy) ? params.cy! : 0;
+  const { rx, ry } = params;
+  if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx <= 0 || ry <= 0) return null;
+  const rxs = formatNum(rx);
+  const rys = formatNum(ry);
+  const cyStr = formatNum(cy);
+  return `M${formatNum(cx - rx)} ${cyStr} A${rxs} ${rys} 0 1 0 ${formatNum(cx + rx)} ${cyStr} A${rxs} ${rys} 0 1 0 ${formatNum(cx - rx)} ${cyStr} Z`;
+};
+
+export const lineToPathD = (params: { x1?: number; y1?: number; x2?: number; y2?: number }): string | null => {
+  const x1 = Number.isFinite(params.x1) ? params.x1! : 0;
+  const y1 = Number.isFinite(params.y1) ? params.y1! : 0;
+  const x2 = Number.isFinite(params.x2) ? params.x2! : 0;
+  const y2 = Number.isFinite(params.y2) ? params.y2! : 0;
+  return `M${formatNum(x1)} ${formatNum(y1)} L${formatNum(x2)} ${formatNum(y2)}`;
+};
+
+const parsePointNumbers = (pointsStr: string): number[] => {
+  const nums: number[] = [];
+  const re = /[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi;
+  for (const match of pointsStr.matchAll(re)) {
+    const val = Number(match[0]);
+    if (Number.isFinite(val)) nums.push(val);
+  }
+  return nums;
+};
+
+export const polylineToPathD = (pointsStr: string): string | null => {
+  const nums = parsePointNumbers(pointsStr);
+  const pairCount = Math.floor(nums.length / 2);
+  if (pairCount < 2) return null;
+  const parts: string[] = [`M${formatNum(nums[0]!)} ${formatNum(nums[1]!)}`];
+  for (let i = 1; i < pairCount; i += 1) {
+    parts.push(`L${formatNum(nums[i * 2]!)} ${formatNum(nums[i * 2 + 1]!)}`);
+  }
+  return parts.join(" ");
+};
+
+export const polygonToPathD = (pointsStr: string): string | null => {
+  const poly = polylineToPathD(pointsStr);
+  return poly ? `${poly} Z` : null;
+};
+
+// ============================================================================
+// SVG Path d 解析、简单变换与包围盒计算
+// ============================================================================
+
+export interface ParsedSvgPathCommand {
+  code: string;
+  args: number[];
+}
+
+const COMMAND_ARG_COUNT: Record<string, number> = {
+  M: 2,
+  m: 2,
+  L: 2,
+  l: 2,
+  H: 1,
+  h: 1,
+  V: 1,
+  v: 1,
+  C: 6,
+  c: 6,
+  S: 4,
+  s: 4,
+  Q: 4,
+  q: 4,
+  T: 2,
+  t: 2,
+  A: 7,
+  a: 7,
+  Z: 0,
+  z: 0
+};
+
+export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
+  const result: ParsedSvgPathCommand[] = [];
+  const len = d.length;
+  let pos = 0;
+
+  const skipSeparators = () => {
+    while (pos < len) {
+      const ch = d.charCodeAt(pos);
+      if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 44) pos += 1;
+      else break;
+    }
+  };
+
+  const readNumber = (): number | null => {
+    skipSeparators();
+    if (pos >= len) return null;
+    const slice = d.slice(pos);
+    const match = slice.match(/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i);
+    if (!match) return null;
+    pos += match[0].length;
+    const val = Number(match[0]);
+    return Number.isFinite(val) ? val : null;
+  };
+
+  const readFlag = (): number | null => {
+    skipSeparators();
+    if (pos >= len) return null;
+    const ch = d[pos];
+    if (ch === "0" || ch === "1") {
+      pos += 1;
+      return ch === "1" ? 1 : 0;
+    }
+    return null;
+  };
+
+  let currentCmd = "";
+  while (pos < len) {
+    skipSeparators();
+    if (pos >= len) break;
+
+    const ch = d[pos]!;
+    if (ch in COMMAND_ARG_COUNT) {
+      currentCmd = ch;
+      pos += 1;
+    } else if (!currentCmd) {
+      break;
+    }
+
+    const expected = COMMAND_ARG_COUNT[currentCmd];
+    if (expected === undefined) break;
+
+    if (expected === 0) {
+      result.push({ code: currentCmd, args: [] });
+      currentCmd = "";
+      continue;
+    }
+
+    const args: number[] = [];
+    let valid = true;
+    for (let i = 0; i < expected; i += 1) {
+      const isArcFlag = (currentCmd === "A" || currentCmd === "a") && (i === 3 || i === 4);
+      const val = isArcFlag ? readFlag() : readNumber();
+      if (val === null) {
+        valid = false;
+        break;
+      }
+      args.push(val);
+    }
+    if (!valid) break;
+    result.push({ code: currentCmd, args });
+
+    // SVG 规范：M/m 后续隐式坐标对按 L/l 处理。
+    if (currentCmd === "M") currentCmd = "L";
+    else if (currentCmd === "m") currentCmd = "l";
+  }
+
+  return result;
+};
+
+/** 仅支持平移与正均匀缩放（含等价 matrix）；遇到旋转、错切、非均匀或负缩放返回 supported: false。 */
+export const parseSimpleSvgTransform = (
+  raw: string | undefined
+): { supported: true; transform: SimpleSvgTransform } | { supported: false } => {
+  if (!raw || !raw.trim()) return { supported: true, transform: IDENTITY_SIMPLE_TRANSFORM };
+
+  let current: SimpleSvgTransform = IDENTITY_SIMPLE_TRANSFORM;
+  const trimmed = raw.trim();
+  const fnRe = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
+  let consumedLength = 0;
+
+  for (const match of trimmed.matchAll(fnRe)) {
+    const gap = trimmed.slice(consumedLength, match.index).trim();
+    if (gap && gap !== ",") return { supported: false };
+    consumedLength = (match.index ?? 0) + match[0].length;
+
+    const fnName = match[1]!.toLowerCase();
+    const nums = parsePointNumbers(match[2]!);
+
+    if (fnName === "translate") {
+      if (nums.length < 1 || nums.length > 2) return { supported: false };
+      current = composeSimpleTransforms(current, { scale: 1, tx: nums[0]!, ty: nums[1] ?? 0 });
+    } else if (fnName === "scale") {
+      if (nums.length < 1 || nums.length > 2) return { supported: false };
+      const sx = nums[0]!;
+      const sy = nums[1] ?? sx;
+      if (sx <= 0 || Math.abs(sx - sy) > 1e-6) return { supported: false };
+      current = composeSimpleTransforms(current, { scale: sx, tx: 0, ty: 0 });
+    } else if (fnName === "matrix") {
+      if (nums.length !== 6) return { supported: false };
+      const [a, b, c, dVal, e, f] = nums;
+      if (Math.abs(b!) > 1e-6 || Math.abs(c!) > 1e-6 || a! <= 0 || Math.abs(a! - dVal!) > 1e-6) {
+        return { supported: false };
+      }
+      current = composeSimpleTransforms(current, { scale: a!, tx: e!, ty: f! });
+    } else {
+      return { supported: false };
+    }
+  }
+
+  if (trimmed.slice(consumedLength).trim().length > 0) return { supported: false };
+  return { supported: true, transform: current };
+};
+
+export const applySimpleTransformToPathD = (d: string, transform: SimpleSvgTransform): string => {
+  const { scale, tx, ty } = transform;
+  if (Math.abs(scale - 1) < 1e-9 && Math.abs(tx) < 1e-9 && Math.abs(ty) < 1e-9) {
+    return d.trim();
+  }
+  const commands = parseSvgPathCommands(d);
+  if (commands.length === 0) return d.trim();
+
+  const txAbs = (v: number) => formatNum(v * scale + tx);
+  const tyAbs = (v: number) => formatNum(v * scale + ty);
+  const tRel = (v: number) => formatNum(v * scale);
+
+  const out: string[] = [];
+  for (const { code, args } of commands) {
+    switch (code) {
+      case "M":
+      case "L":
+      case "T":
+        out.push(`${code}${txAbs(args[0]!)} ${tyAbs(args[1]!)}`);
+        break;
+      case "m":
+      case "l":
+      case "t":
+        out.push(`${code}${tRel(args[0]!)} ${tRel(args[1]!)}`);
+        break;
+      case "H":
+        out.push(`H${txAbs(args[0]!)}`);
+        break;
+      case "h":
+        out.push(`h${tRel(args[0]!)}`);
+        break;
+      case "V":
+        out.push(`V${tyAbs(args[0]!)}`);
+        break;
+      case "v":
+        out.push(`v${tRel(args[0]!)}`);
+        break;
+      case "Q":
+      case "S":
+        out.push(`${code}${txAbs(args[0]!)} ${tyAbs(args[1]!)} ${txAbs(args[2]!)} ${tyAbs(args[3]!)}`);
+        break;
+      case "q":
+      case "s":
+        out.push(`${code}${tRel(args[0]!)} ${tRel(args[1]!)} ${tRel(args[2]!)} ${tRel(args[3]!)}`);
+        break;
+      case "C":
+        out.push(
+          `C${txAbs(args[0]!)} ${tyAbs(args[1]!)} ${txAbs(args[2]!)} ${tyAbs(args[3]!)} ${txAbs(args[4]!)} ${tyAbs(args[5]!)}`
+        );
+        break;
+      case "c":
+        out.push(
+          `c${tRel(args[0]!)} ${tRel(args[1]!)} ${tRel(args[2]!)} ${tRel(args[3]!)} ${tRel(args[4]!)} ${tRel(args[5]!)}`
+        );
+        break;
+      case "A":
+        out.push(
+          `A${tRel(args[0]!)} ${tRel(args[1]!)} ${formatNum(args[2]!)} ${args[3]} ${args[4]} ${txAbs(args[5]!)} ${tyAbs(args[6]!)}`
+        );
+        break;
+      case "a":
+        out.push(
+          `a${tRel(args[0]!)} ${tRel(args[1]!)} ${formatNum(args[2]!)} ${args[3]} ${args[4]} ${tRel(args[5]!)} ${tRel(args[6]!)}`
+        );
+        break;
+      case "Z":
+      case "z":
+        out.push("Z");
+        break;
+    }
+  }
+  return out.join(" ");
+};
+
+const addQuadraticExtrema = (
+  p0: number,
+  p1: number,
+  p2: number,
+  include: (val: number) => void
+) => {
+  include(p0);
+  include(p2);
+  const denom = p0 - 2 * p1 + p2;
+  if (Math.abs(denom) > 1e-12) {
+    const t = (p0 - p1) / denom;
+    if (t > 0 && t < 1) {
+      const mt = 1 - t;
+      include(mt * mt * p0 + 2 * mt * t * p1 + t * t * p2);
+    }
+  }
+};
+
+const addCubicExtrema = (
+  p0: number,
+  p1: number,
+  p2: number,
+  p3: number,
+  include: (val: number) => void
+) => {
+  include(p0);
+  include(p3);
+  const a = -p0 + 3 * p1 - 3 * p2 + p3;
+  const b = 2 * (p0 - 2 * p1 + p2);
+  const c = p1 - p0;
+
+  const evalAt = (t: number) => {
+    if (t <= 0 || t >= 1) return;
+    const mt = 1 - t;
+    include(mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 + t * t * t * p3);
+  };
+
+  if (Math.abs(a) < 1e-12) {
+    if (Math.abs(b) > 1e-12) evalAt(-c / b);
+    return;
+  }
+  const disc = b * b - 4 * a * c;
+  if (disc < 0) return;
+  const root = Math.sqrt(disc);
+  evalAt((-b + root) / (2 * a));
+  evalAt((-b - root) / (2 * a));
+};
+
+const addArcBounds = (
+  x0: number,
+  y0: number,
+  rxIn: number,
+  ryIn: number,
+  xAxisRotDeg: number,
+  largeArc: number,
+  sweep: number,
+  x1: number,
+  y1: number,
+  includePoint: (x: number, y: number) => void
+) => {
+  includePoint(x0, y0);
+  includePoint(x1, y1);
+  let rx = Math.abs(rxIn);
+  let ry = Math.abs(ryIn);
+  if (rx < 1e-9 || ry < 1e-9 || (Math.abs(x0 - x1) < 1e-9 && Math.abs(y0 - y1) < 1e-9)) return;
+
+  const phi = (xAxisRotDeg * Math.PI) / 180;
+  const cosPhi = Math.cos(phi);
+  const sinPhi = Math.sin(phi);
+  const dx2 = (x0 - x1) / 2;
+  const dy2 = (y0 - y1) / 2;
+  const x1p = cosPhi * dx2 + sinPhi * dy2;
+  const y1p = -sinPhi * dx2 + cosPhi * dy2;
+
+  const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+  if (lambda > 1) {
+    const scale = Math.sqrt(lambda);
+    rx *= scale;
+    ry *= scale;
+  }
+
+  const rxSq = rx * rx;
+  const rySq = ry * ry;
+  const x1pSq = x1p * x1p;
+  const y1pSq = y1p * y1p;
+  const num = Math.max(0, rxSq * rySq - rxSq * y1pSq - rySq * x1pSq);
+  const den = rxSq * y1pSq + rySq * x1pSq;
+  const coef = (largeArc === sweep ? -1 : 1) * (den > 1e-12 ? Math.sqrt(num / den) : 0);
+  const cxp = (coef * rx * y1p) / ry;
+  const cyp = (-coef * ry * x1p) / rx;
+
+  const cx = cosPhi * cxp - sinPhi * cyp + (x0 + x1) / 2;
+  const cy = sinPhi * cxp + cosPhi * cyp + (y0 + y1) / 2;
+
+  const vecAngle = (ux: number, uy: number, vx: number, vy: number) => {
+    const dot = ux * vx + uy * vy;
+    const mag = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    const ratio = mag > 1e-12 ? Math.min(1, Math.max(-1, dot / mag)) : 1;
+    const sign = ux * vy - uy * vx < 0 ? -1 : 1;
+    return sign * Math.acos(ratio);
+  };
+
+  const ux = (x1p - cxp) / rx;
+  const uy = (y1p - cyp) / ry;
+  const vx = (-x1p - cxp) / rx;
+  const vy = (-y1p - cyp) / ry;
+
+  const theta1 = vecAngle(1, 0, ux, uy);
+  let deltaTheta = vecAngle(ux, uy, vx, vy);
+  if (!sweep && deltaTheta > 0) deltaTheta -= 2 * Math.PI;
+  if (sweep && deltaTheta < 0) deltaTheta += 2 * Math.PI;
+
+  const steps = Math.max(16, Math.ceil((Math.abs(deltaTheta) / (Math.PI * 2)) * 64));
+  for (let i = 1; i < steps; i += 1) {
+    const angle = theta1 + (deltaTheta * i) / steps;
+    const ex = rx * Math.cos(angle);
+    const ey = ry * Math.sin(angle);
+    includePoint(cx + cosPhi * ex - sinPhi * ey, cy + sinPhi * ex + cosPhi * ey);
+  }
+};
+
+export const computePathBoundingBox = (d: string): PathBoundingBox | null => {
+  const commands = parseSvgPathCommands(d);
+  if (commands.length === 0) return null;
+
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+
+  const includeX = (x: number) => {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+  };
+  const includeY = (y: number) => {
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  };
+  const includePoint = (x: number, y: number) => {
+    includeX(x);
+    includeY(y);
+  };
+
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let lastControlX = 0;
+  let lastControlY = 0;
+  let prevCmd = "";
+
+  for (const { code, args } of commands) {
+    const isRel = code === code.toLowerCase();
+    const upper = code.toUpperCase();
+    switch (upper) {
+      case "M": {
+        cx = isRel ? cx + args[0]! : args[0]!;
+        cy = isRel ? cy + args[1]! : args[1]!;
+        sx = cx;
+        sy = cy;
+        includePoint(cx, cy);
+        break;
+      }
+      case "L": {
+        const nx = isRel ? cx + args[0]! : args[0]!;
+        const ny = isRel ? cy + args[1]! : args[1]!;
+        includePoint(cx, cy);
+        includePoint(nx, ny);
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "H": {
+        const nx = isRel ? cx + args[0]! : args[0]!;
+        includePoint(cx, cy);
+        includePoint(nx, cy);
+        cx = nx;
+        break;
+      }
+      case "V": {
+        const ny = isRel ? cy + args[0]! : args[0]!;
+        includePoint(cx, cy);
+        includePoint(cx, ny);
+        cy = ny;
+        break;
+      }
+      case "C": {
+        const x1 = isRel ? cx + args[0]! : args[0]!;
+        const y1 = isRel ? cy + args[1]! : args[1]!;
+        const x2 = isRel ? cx + args[2]! : args[2]!;
+        const y2 = isRel ? cy + args[3]! : args[3]!;
+        const nx = isRel ? cx + args[4]! : args[4]!;
+        const ny = isRel ? cy + args[5]! : args[5]!;
+        addCubicExtrema(cx, x1, x2, nx, includeX);
+        addCubicExtrema(cy, y1, y2, ny, includeY);
+        lastControlX = x2;
+        lastControlY = y2;
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "S": {
+        const x1 = prevCmd === "C" || prevCmd === "S" ? 2 * cx - lastControlX : cx;
+        const y1 = prevCmd === "C" || prevCmd === "S" ? 2 * cy - lastControlY : cy;
+        const x2 = isRel ? cx + args[0]! : args[0]!;
+        const y2 = isRel ? cy + args[1]! : args[1]!;
+        const nx = isRel ? cx + args[2]! : args[2]!;
+        const ny = isRel ? cy + args[3]! : args[3]!;
+        addCubicExtrema(cx, x1, x2, nx, includeX);
+        addCubicExtrema(cy, y1, y2, ny, includeY);
+        lastControlX = x2;
+        lastControlY = y2;
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "Q": {
+        const x1 = isRel ? cx + args[0]! : args[0]!;
+        const y1 = isRel ? cy + args[1]! : args[1]!;
+        const nx = isRel ? cx + args[2]! : args[2]!;
+        const ny = isRel ? cy + args[3]! : args[3]!;
+        addQuadraticExtrema(cx, x1, nx, includeX);
+        addQuadraticExtrema(cy, y1, ny, includeY);
+        lastControlX = x1;
+        lastControlY = y1;
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "T": {
+        const x1 = prevCmd === "Q" || prevCmd === "T" ? 2 * cx - lastControlX : cx;
+        const y1 = prevCmd === "Q" || prevCmd === "T" ? 2 * cy - lastControlY : cy;
+        const nx = isRel ? cx + args[0]! : args[0]!;
+        const ny = isRel ? cy + args[1]! : args[1]!;
+        addQuadraticExtrema(cx, x1, nx, includeX);
+        addQuadraticExtrema(cy, y1, ny, includeY);
+        lastControlX = x1;
+        lastControlY = y1;
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "A": {
+        const nx = isRel ? cx + args[5]! : args[5]!;
+        const ny = isRel ? cy + args[6]! : args[6]!;
+        addArcBounds(cx, cy, args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, nx, ny, includePoint);
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "Z": {
+        cx = sx;
+        cy = sy;
+        break;
+      }
+    }
+    prevCmd = upper;
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: Math.max(0, maxX - minX),
+    height: Math.max(0, maxY - minY)
+  };
+};
+
+// ============================================================================
+// viewBox 规范化与 public/bas.js width < 1 截断防护
+// ============================================================================
+
+export type ViewBoxTuple = readonly [number, number, number, number];
+
+export const parseViewBox = (raw: string | undefined): ViewBoxTuple | null => {
+  if (!raw) return null;
+  const nums = parsePointNumbers(raw);
+  if (nums.length !== 4) return null;
+  const [minX, minY, width, height] = nums;
+  if (width! <= 0 || height! <= 0) return null;
+  return [minX!, minY!, width!, height!];
+};
+
+export const formatViewBox = (minX: number, minY: number, width: number, height: number): string =>
+  `${formatNum(minX)} ${formatNum(minY)} ${formatNum(width)} ${formatNum(height)}`;
+
+/** 将含逗号或多余空白的 viewBox 规范化为单空格 4 数值，规避 bas.js `viewBox.split(" ")[2]` 错位成 NaN。 */
+export const normalizeViewBoxString = (raw: string | undefined): string | null => {
+  const parsed = parseViewBox(raw);
+  if (!parsed) return null;
+  return formatViewBox(parsed[0], parsed[1], parsed[2], parsed[3]);
+};
+
+export interface AutoViewBoxResult {
+  viewBox: string;
+  d: string;
+  scaled: boolean;
+  scaleFactor: number;
+}
+
+/**
+ * 计算路径的紧凑单空格 viewBox。
+ * 若计算出的宽度 < 1，同步等比放大路径与 viewBox 使宽度 >= 100，规避 public/bas.js `parseInt(w, 10)` 截断为 0 导致图形消失。
+ */
+export const computeAutoPathViewBox = (d: string, strokeWidth = 0): AutoViewBoxResult | null => {
+  const box = computePathBoundingBox(d);
+  if (!box) return null;
+  const pad = Number.isFinite(strokeWidth) && strokeWidth > 0 ? strokeWidth / 2 : 0;
+  let minX = box.minX - pad;
+  let minY = box.minY - pad;
+  let width = box.width + pad * 2;
+  let height = box.height + pad * 2;
+
+  // 水平/垂直线段单维为 0 时补最小可见厚度
+  if (width <= 1e-6 && height <= 1e-6) {
+    width = 1;
+    height = 1;
+  } else if (width <= 1e-6) {
+    const thickness = Math.max(1, height * 0.02);
+    minX -= thickness / 2;
+    width = thickness;
+  } else if (height <= 1e-6) {
+    const thickness = Math.max(1, width * 0.02);
+    minY -= thickness / 2;
+    height = thickness;
+  }
+
+  let scaleFactor = 1;
+  let nextD = d.trim();
+  if (width < 1) {
+    scaleFactor = Math.ceil(100 / width);
+    minX *= scaleFactor;
+    minY *= scaleFactor;
+    width *= scaleFactor;
+    height *= scaleFactor;
+    nextD = applySimpleTransformToPathD(nextD, { scale: scaleFactor, tx: 0, ty: 0 });
+  }
+
+  return {
+    viewBox: formatViewBox(minX, minY, width, height),
+    d: nextD,
+    scaled: scaleFactor !== 1,
+    scaleFactor
+  };
+};
+
+// ============================================================================
+// CSS 颜色与透明度提取
+// ============================================================================
+
+const BASIC_NAMED_COLORS: Readonly<Record<string, number>> = {
+  black: 0x000000,
+  white: 0xffffff,
+  red: 0xff0000,
+  green: 0x008000,
+  lime: 0x00ff00,
+  blue: 0x0000ff,
+  yellow: 0xffff00,
+  cyan: 0x00ffff,
+  aqua: 0x00ffff,
+  magenta: 0xff00ff,
+  fuchsia: 0xff00ff,
+  gray: 0x808080,
+  grey: 0x808080,
+  silver: 0xc0c0c0,
+  maroon: 0x800000,
+  olive: 0x808000,
+  purple: 0x800080,
+  teal: 0x008080,
+  navy: 0x000080,
+  orange: 0xffa500,
+  pink: 0xffc0cb,
+  gold: 0xffd700,
+  coral: 0xff7f50,
+  tomato: 0xff6347,
+  skyblue: 0x87ceeb,
+  steelblue: 0x4682b4,
+  indigo: 0x4b0082,
+  violet: 0xee82ee,
+  brown: 0xa52a2a,
+  beige: 0xf5f5dc,
+  ivory: 0xfffff0,
+  khaki: 0xf0e68c,
+  salmon: 0xfa8072,
+  turquoise: 0x40e0d0,
+  crimson: 0xdc143c,
+  chocolate: 0xd2691e,
+  darkgray: 0xa9a9a9,
+  darkgrey: 0xa9a9a9,
+  lightgray: 0xd3d3d3,
+  lightgrey: 0xd3d3d3
+};
+
+export type ParsedSvgPaint =
+  | { kind: "color"; color: number; alpha: number }
+  | { kind: "none" }
+  | { kind: "url" };
+
+const parseRgbChannel = (token: string): number | null => {
+  const trimmed = token.trim();
+  if (trimmed.endsWith("%")) {
+    const pct = Number.parseFloat(trimmed.slice(0, -1));
+    if (!Number.isFinite(pct)) return null;
+    return Math.round(clamp01(pct / 100) * 255);
+  }
+  const num = Number.parseFloat(trimmed);
+  if (!Number.isFinite(num)) return null;
+  return Math.min(255, Math.max(0, Math.round(num)));
+};
+
+export const parseSvgAlpha = (raw: string | undefined, fallback = 1): number => {
+  if (raw === undefined || !raw.trim()) return fallback;
+  const trimmed = raw.trim();
+  if (trimmed.endsWith("%")) {
+    const pct = Number.parseFloat(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? clamp01(pct / 100) : fallback;
+  }
+  const num = Number.parseFloat(trimmed);
+  return Number.isFinite(num) ? clamp01(num) : fallback;
+};
+
+export const parseSvgColor = (raw: string | undefined): ParsedSvgPaint | null => {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+
+  if (lower === "none" || lower === "transparent") return { kind: "none" };
+  if (lower.startsWith("url(")) return { kind: "url" };
+  if (lower in BASIC_NAMED_COLORS) {
+    return { kind: "color", color: BASIC_NAMED_COLORS[lower]!, alpha: 1 };
+  }
+
+  const hex = lower.match(/^#([\da-f]+)$/)?.[1];
+  if (hex) {
+    if (hex.length === 3 || hex.length === 4) {
+      const r = Number.parseInt(hex[0]! + hex[0]!, 16);
+      const g = Number.parseInt(hex[1]! + hex[1]!, 16);
+      const b = Number.parseInt(hex[2]! + hex[2]!, 16);
+      const a = hex.length === 4 ? Number.parseInt(hex[3]! + hex[3]!, 16) / 255 : 1;
+      return { kind: "color", color: (r << 16) + (g << 8) + b, alpha: Number(a.toFixed(4)) };
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const color = Number.parseInt(hex.slice(0, 6), 16);
+      const a = hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) / 255 : 1;
+      return { kind: "color", color, alpha: Number(a.toFixed(4)) };
+    }
+    return null;
+  }
+
+  const rgbMatch = lower.match(/^rgba?\(\s*([^)]+)\s*\)$/);
+  if (rgbMatch) {
+    const inner = rgbMatch[1]!.replace(/\s*\/\s*/g, ",");
+    const parts = inner.includes(",") ? inner.split(",") : inner.split(/\s+/);
+    if (parts.length < 3 || parts.length > 4) return null;
+    const r = parseRgbChannel(parts[0]!);
+    const g = parseRgbChannel(parts[1]!);
+    const b = parseRgbChannel(parts[2]!);
+    if (r === null || g === null || b === null) return null;
+    const alpha = parts.length === 4 ? parseSvgAlpha(parts[3], 1) : 1;
+    return { kind: "color", color: (r << 16) + (g << 8) + b, alpha };
+  }
+
+  return null;
+};
+
+// ============================================================================
+// 多图元规范化与 SVG 导入数据结构
+// ============================================================================
+
+export type SvgImportWarningCode =
+  | "invalidSvg"
+  | "emptySvg"
+  | "unsupportedElement"
+  | "unsupportedTransform"
+  | "unsupportedPaint"
+  | "pathLimitExceeded";
+
+export interface SvgImportWarning {
+  code: SvgImportWarningCode;
+  params?: Record<string, string | number>;
+}
+
+export interface RawSvgShapeDescriptor {
+  tag: "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon";
+  name?: string;
+  attrs: Record<string, string>;
+  fill?: string;
+  fillOpacity?: string;
+  stroke?: string;
+  strokeOpacity?: string;
+  strokeWidth?: string;
+  opacity?: string;
+  transform?: SimpleSvgTransform;
+}
+
+export interface SvgImportedPathItem {
+  name: string;
+  resource: Omit<PathDanmu, "id">;
+}
+
+export interface SvgImportResult {
+  paths: SvgImportedPathItem[];
+  warnings: SvgImportWarning[];
+}
+
+const parseOptionalNumber = (raw: string | undefined): number | undefined => {
+  if (raw === undefined || !raw.trim()) return undefined;
+  const num = Number.parseFloat(raw);
+  return Number.isFinite(num) ? num : undefined;
+};
+
+const convertRawShapeToD = (shape: RawSvgShapeDescriptor): string | null => {
+  const { tag, attrs } = shape;
+  switch (tag) {
+    case "path": {
+      const d = attrs.d?.trim();
+      return d && parseSvgPathCommands(d).length > 0 ? d : null;
+    }
+    case "rect":
+      return rectToPathD({
+        x: parseOptionalNumber(attrs.x),
+        y: parseOptionalNumber(attrs.y),
+        width: parseOptionalNumber(attrs.width) ?? 0,
+        height: parseOptionalNumber(attrs.height) ?? 0,
+        rx: parseOptionalNumber(attrs.rx),
+        ry: parseOptionalNumber(attrs.ry)
+      });
+    case "circle":
+      return circleToPathD({
+        cx: parseOptionalNumber(attrs.cx),
+        cy: parseOptionalNumber(attrs.cy),
+        r: parseOptionalNumber(attrs.r) ?? 0
+      });
+    case "ellipse":
+      return ellipseToPathD({
+        cx: parseOptionalNumber(attrs.cx),
+        cy: parseOptionalNumber(attrs.cy),
+        rx: parseOptionalNumber(attrs.rx) ?? 0,
+        ry: parseOptionalNumber(attrs.ry) ?? 0
+      });
+    case "line":
+      return lineToPathD({
+        x1: parseOptionalNumber(attrs.x1),
+        y1: parseOptionalNumber(attrs.y1),
+        x2: parseOptionalNumber(attrs.x2),
+        y2: parseOptionalNumber(attrs.y2)
+      });
+    case "polyline":
+      return attrs.points ? polylineToPathD(attrs.points) : null;
+    case "polygon":
+      return attrs.points ? polygonToPathD(attrs.points) : null;
+  }
+};
+
+export const normalizeSvgImportElements = (input: {
+  shapes: RawSvgShapeDescriptor[];
+  rootViewBox?: string;
+  rootWidth?: number;
+  rootHeight?: number;
+  baseName?: string;
+  referenceSize?: CoordinateReferenceSize;
+  maxPaths?: number;
+  initialWarnings?: SvgImportWarning[];
+}): SvgImportResult => {
+  const reference = input.referenceSize ?? DEFAULT_COORDINATE_REFERENCE;
+  const maxPaths = input.maxPaths ?? MAX_SVG_IMPORT_PATHS;
+  const baseName = input.baseName?.trim() || "svg";
+  const warnings: SvgImportWarning[] = [...(input.initialWarnings ?? [])];
+
+  type PreparedShape = {
+    name: string;
+    d: string;
+    fillColor: number;
+    fillAlpha: number;
+    borderColor: number;
+    borderAlpha: number;
+    borderWidth: number;
+  };
+
+  const prepared: PreparedShape[] = [];
+  let reportedUrlPaint = false;
+
+  for (let i = 0; i < input.shapes.length; i += 1) {
+    const shape = input.shapes[i]!;
+    const rawD = convertRawShapeToD(shape);
+    if (!rawD) continue;
+
+    const transform = shape.transform ?? IDENTITY_SIMPLE_TRANSFORM;
+    const transformedD = applySimpleTransformToPathD(rawD, transform);
+    const baseOpacity = parseSvgAlpha(shape.opacity, 1);
+
+    // SVG 规范：未显式声明 fill 时默认为黑色 #000000；line 默认无填充。
+    const defaultFill = shape.tag === "line" ? "none" : "#000000";
+    const fillParsed = parseSvgColor(shape.fill ?? defaultFill);
+    let fillColor = 0x000000;
+    let fillAlpha = 0;
+    if (fillParsed?.kind === "url") {
+      if (!reportedUrlPaint) {
+        reportedUrlPaint = true;
+        warnings.push({ code: "unsupportedPaint" });
+      }
+      fillColor = 0x000000;
+      fillAlpha = Number(clamp01(baseOpacity * parseSvgAlpha(shape.fillOpacity, 1)).toFixed(4));
+    } else if (fillParsed?.kind === "color") {
+      fillColor = fillParsed.color;
+      fillAlpha = Number(clamp01(fillParsed.alpha * baseOpacity * parseSvgAlpha(shape.fillOpacity, 1)).toFixed(4));
+    } else {
+      fillAlpha = 0;
+    }
+
+    const strokeParsed = parseSvgColor(shape.stroke);
+    let borderColor = 0x000000;
+    let borderAlpha = 1;
+    let borderWidth = 0;
+    if (strokeParsed?.kind === "url") {
+      if (!reportedUrlPaint) {
+        reportedUrlPaint = true;
+        warnings.push({ code: "unsupportedPaint" });
+      }
+      borderWidth = Number(((parseOptionalNumber(shape.strokeWidth) ?? 1) * transform.scale).toFixed(4));
+      borderAlpha = Number(clamp01(baseOpacity * parseSvgAlpha(shape.strokeOpacity, 1)).toFixed(4));
+    } else if (strokeParsed?.kind === "color") {
+      borderColor = strokeParsed.color;
+      const rawStrokeW = parseOptionalNumber(shape.strokeWidth) ?? 1;
+      borderWidth = rawStrokeW > 0 ? Number((rawStrokeW * transform.scale).toFixed(4)) : 0;
+      borderAlpha = Number(
+        clamp01(strokeParsed.alpha * baseOpacity * parseSvgAlpha(shape.strokeOpacity, 1)).toFixed(4)
+      );
+    }
+
+    prepared.push({
+      name: shape.name?.trim() || `${baseName}_${prepared.length + 1}`,
+      d: transformedD,
+      fillColor,
+      fillAlpha,
+      borderColor,
+      borderAlpha,
+      borderWidth
+    });
+  }
+
+  if (prepared.length === 0) {
+    warnings.push({ code: "emptySvg" });
+    return { paths: [], warnings };
+  }
+
+  const totalCount = prepared.length;
+  const limited = totalCount > maxPaths ? prepared.slice(0, maxPaths) : prepared;
+  if (totalCount > maxPaths) {
+    warnings.push({ code: "pathLimitExceeded", params: { max: maxPaths, total: totalCount } });
+  }
+
+  // 解析或自动推导共享 viewBox，保证多路径严格对齐且满足 bas.js 约束。
+  let vb = parseViewBox(input.rootViewBox);
+  if (!vb && input.rootWidth && input.rootHeight && input.rootWidth > 0 && input.rootHeight > 0) {
+    vb = [0, 0, input.rootWidth, input.rootHeight];
+  }
+  if (!vb) {
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const item of limited) {
+      const box = computePathBoundingBox(item.d);
+      if (!box) continue;
+      const pad = item.borderWidth / 2;
+      minX = Math.min(minX, box.minX - pad);
+      minY = Math.min(minY, box.minY - pad);
+      maxX = Math.max(maxX, box.maxX + pad);
+      maxY = Math.max(maxY, box.maxY + pad);
+    }
+    if (Number.isFinite(minX) && Number.isFinite(minY)) {
+      const w = Math.max(1e-3, maxX - minX);
+      const h = Math.max(1e-3, maxY - minY);
+      vb = [minX, minY, w, h];
+    } else {
+      vb = [0, 0, 100, 100];
+    }
+  }
+
+  let [vbMinX, vbMinY, vbWidth, vbHeight] = vb;
+  let scaleFactor = 1;
+  if (vbWidth < 1) {
+    scaleFactor = Math.ceil(100 / vbWidth);
+    vbMinX *= scaleFactor;
+    vbMinY *= scaleFactor;
+    vbWidth *= scaleFactor;
+    vbHeight *= scaleFactor;
+  }
+
+  const normalizedViewBox = formatViewBox(vbMinX, vbMinY, vbWidth, vbHeight);
+
+  // 按画布尺寸合理缩放并居中换算为百分比坐标（遵循全局 x/y 仅存 % 红线）。
+  const maxFitW = reference.width * 0.4;
+  const maxFitH = reference.height * 0.6;
+  const fitRatio = Math.min(maxFitW / vbWidth, maxFitH / vbHeight, 1);
+  const displayWidthPx = Math.max(24, vbWidth * fitRatio);
+  const displayHeightPx = displayWidthPx * (vbHeight / vbWidth);
+  const widthPct = `${Number(((displayWidthPx / reference.width) * 100).toFixed(4))}%`;
+  const xPct = toPercentCoordinate((reference.width - displayWidthPx) / 2, "x", reference) ?? "0%";
+  const yPct = toPercentCoordinate((reference.height - displayHeightPx) / 2, "y", reference) ?? "0%";
+
+  const paths: SvgImportedPathItem[] = limited.map((item) => {
+    const finalD =
+      scaleFactor !== 1
+        ? applySimpleTransformToPathD(item.d, { scale: scaleFactor, tx: 0, ty: 0 })
+        : item.d;
+    const finalBorderWidth =
+      scaleFactor !== 1 && item.borderWidth > 0
+        ? Number((item.borderWidth * scaleFactor).toFixed(4))
+        : item.borderWidth;
+
+    return {
+      name: item.name,
+      resource: {
+        type: "path",
+        name: item.name,
+        d: finalD,
+        viewBox: normalizedViewBox,
+        x: xPct,
+        y: yPct,
+        width: widthPct,
+        durationMs: 3000,
+        fillColor: item.fillColor,
+        fillAlpha: item.fillAlpha,
+        borderColor: item.borderColor,
+        borderAlpha: item.borderAlpha,
+        borderWidth: finalBorderWidth
+      }
+    };
+  });
+
+  return { paths, warnings };
+};

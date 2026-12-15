@@ -13,7 +13,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { AnyDanmu } from "@/types/danmu";
-import type { PropertyKeyframeChannelId, TimelineKeyframe, TimelineKeyframeProperties } from "@/types/timeline";
+import type {
+  KeyframeInterpolation,
+  PropertyKeyframeChannelId,
+  TimelineKeyframe,
+  TimelineKeyframeProperties
+} from "@/types/timeline";
 import { VOLUME_STEP } from "@/utils/audio/constants";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { flattenTimelineClips } from "@/core/timelineGroups";
@@ -308,7 +313,12 @@ const handleRemoveKeyframe = (clipId: string, keyframeId: string) => {
 const handleUpdateKeyframe = (
   clipId: string,
   keyframeId: string,
-  patch: { timeMs?: number; properties?: TimelineKeyframeProperties }
+  patch: {
+    timeMs?: number;
+    properties?: TimelineKeyframeProperties;
+    interpolation?: KeyframeInterpolation;
+    easing?: string;
+  }
 ) => {
   timelineStore.updateClipKeyframe(clipId, keyframeId, patch);
 };
@@ -316,7 +326,21 @@ const handleUpdateKeyframe = (
 const updateResourceField = (key: string, value: unknown) => {
   const clip = selectedClip.value;
   if (clip?.kind === "resource" && clip.resourceId === selected.value?.id) {
-    timelineStore.updateClip(clip.id, { overrides: { ...clip.overrides, [key]: value } as Partial<AnyDanmu> });
+    const nextOverrides = { ...clip.overrides } as Record<string, unknown>;
+    if (value === undefined) {
+      delete nextOverrides[key];
+      const resourceRefCount = flattenTimelineClips(timelineStore.rootTracks).filter(
+        item => item.resourceId === clip.resourceId
+      ).length;
+      if (resourceRefCount <= 1) {
+        danmuStore.updateDanmu(clip.resourceId, { [key]: undefined } as Partial<AnyDanmu>);
+      }
+    } else {
+      nextOverrides[key] = value;
+    }
+    timelineStore.updateClip(clip.id, {
+      overrides: Object.keys(nextOverrides).length > 0 ? (nextOverrides as Partial<AnyDanmu>) : undefined
+    });
   } else {
     danmuStore.updateSelected({ [key]: value } as Partial<AnyDanmu>);
   }
@@ -529,6 +553,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :resolved-selected="resolvedSelected"
           :selected-clip="selectedClip"
           :parent-candidates="parentCandidates"
+          :current-time-ms="timelineStore.currentTime"
           :inert="effectiveSelection.error"
           @update-field="updateField"
           @update-resource-field="updateResourceField"
