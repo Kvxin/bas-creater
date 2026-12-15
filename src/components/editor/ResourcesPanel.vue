@@ -6,7 +6,6 @@ import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
 import { useAssetsStore } from "@/stores/assets";
 import { useAppDialogStore } from "@/stores/appDialog";
-import type { TimelineTrack } from "@/types/timeline";
 import type { DanmuType, AnyDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import type { SerializedAudioMetadata } from "@/types/storage";
@@ -147,24 +146,10 @@ const moveSelectedAsset = (value: unknown) => {
   assetsStore.moveAsset(selectedResourceId.value, target);
   selectedResourceId.value = null;
 };
-const countReferences = (tracks: TimelineTrack[], id: string): number => tracks.reduce(
-  (count, track) => count + track.clips.reduce(
-    (n, clip) => n + (clip.kind === "group" ? countReferences(clip.tracks, id) : Number(clip.resourceId === id)), 0
-  ), 0
-);
-const pendingDelete = ref<{ id: string; name: string; count: number; offline: boolean } | null>(null);
-const pendingDeleteOpen = computed({
-  get: () => pendingDelete.value !== null,
-  set: (open: boolean) => {
-    if (!open) pendingDelete.value = null;
-  }
-});
 const deleteOffline = (audio: SerializedAudioMetadata) => {
-  pendingDelete.value = { id: audio.id, name: audio.name, count: countReferences(timelineStore.rootTracks, audio.id), offline: true };
-};
-const confirmOfflineDelete = (audio: { id: string }) => {
   timelineStore.removeClipsByResourceId(audio.id);
   if (assetsStore.assets.some(asset => asset.id === audio.id)) assetsStore.removeAsset(audio.id);
+  if (selectedResourceId.value === audio.id) selectedResourceId.value = null;
 };
 const contextMenu = useContextMenuStore();
 const { t } = useI18n();
@@ -241,21 +226,8 @@ const duplicateAsset = (item: AnyDanmu | AudioResource) => {
 };
 
 
-// 处理删除
+// 处理删除（直接移除资产及其时间轴引用，支持 Ctrl+Z 撤销）
 const handleDelete = (item: AnyDanmu | AudioResource) => {
-  pendingDelete.value = { id: item.id, name: getItemName(item), count: countReferences(timelineStore.rootTracks, item.id), offline: false };
-};
-const executeDelete = () => {
-  const pending = pendingDelete.value;
-  pendingDelete.value = null;
-  if (!pending) return;
-  if (pending.offline) {
-    confirmOfflineDelete(pending);
-    return;
-  }
-  const item = danmuStore.danmus.find(resource => resource.id === pending.id)
-    ?? audioStore.audioResources.find(resource => resource.id === pending.id);
-  if (!item) return;
   timelineStore.removeClipsByResourceId(item.id);
   if (assetsStore.assets.some(asset => asset.id === item.id)) assetsStore.removeAsset(item.id);
   if (item.type === "audio-file") audioStore.remove(item.id);
@@ -608,20 +580,6 @@ const toggleResourceLayout = () => {
         </button>
       </div>
     </div>
-    <Dialog v-model:open="pendingDeleteOpen">
-      <DialogContent v-if="pendingDelete" class="sm:max-w-[420px]" data-ui="delete-asset-dialog">
-        <DialogHeader>
-          <DialogTitle>{{ t("common.delete") }}</DialogTitle>
-          <DialogDescription id="delete-asset-message">
-            {{ t("resources.deleteConfirm", pendingDelete) }}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button type="button" variant="outline" @click="pendingDelete = null">{{ t("app.cancel") }}</Button>
-          <Button type="button" variant="destructive" @click="executeDelete">{{ t("common.delete") }}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
     <Dialog v-model:open="binDialogOpen">
       <DialogContent class="sm:max-w-[420px]">
         <DialogHeader>
