@@ -417,8 +417,16 @@ const appendKeyframeSets = (clip: TimelineClip, resource: AnyDanmu, write: Write
   });
 };
 
+const LEGACY_CLIP_UUID_RE = /^clip_([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/;
+
 export const basNameForClip = (id: string) => {
-  if (/^[A-Za-z0-9_]+$/.test(id) && !id.startsWith("encoded_")) return `obj_${id}`;
+  if (/^[A-Za-z0-9_]+$/.test(id) && !id.startsWith("encoded_") && !id.startsWith("u_")) {
+    return `obj_${id}`;
+  }
+  const uuidMatch = id.match(LEGACY_CLIP_UUID_RE);
+  if (uuidMatch) {
+    return `obj_u_${uuidMatch[1]}${uuidMatch[2]}${uuidMatch[3]}${uuidMatch[4]}${uuidMatch[5]}`;
+  }
   // 保留编码前缀，避免特殊字符 ID 与普通 ID 生成同名对象。
   return `obj_encoded_${Array.from(id, character => character.codePointAt(0)!.toString(16)).join("_") || "empty"}`;
 };

@@ -40,6 +40,7 @@ import { useDanmuStore } from "@/stores/danmu";
 import { findEffectTimingConflict } from "@/core/compiler";
 import { splitCameraClip, splitClipAnimation } from "@/core/splitClip";
 import {
+  createTimelineId,
   findClipGroupPath,
   getTimelineDuration,
   getTrackLanes,
@@ -348,7 +349,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   // 添加新轨道
   const addTrack = (name?: string, type?: TimelineTrackType) => {
     if (activeGroupPath.value.length && type === "audio") return null;
-    const id = `track_${Math.random().toString(36).slice(2, 9)}`;
+    const id = createTimelineId("track");
     tracks.value.push({
       id,
       name: name || i18n.global.t("timeline.defaultTrackName", { n: tracks.value.length + 1 }),
@@ -404,7 +405,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
     const newClip: TimelineClip = {
       kind: "resource",
-      id: `clip_${Math.random().toString(36).slice(2, 9)}`,
+      id: createTimelineId("clip"),
       resourceId: resource.id,
       name: getItemName(resource),
       startTime: time,
@@ -470,7 +471,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (!parent.type) applyTrackType(parent, "danmu");
     const count = (parent.subTracks?.length ?? 0) + 1;
     const subTrack: TimelineSubTrack = {
-      id: `track_${Math.random().toString(36).slice(2, 9)}`,
+      id: createTimelineId("track"),
       kind: "camera",
       name: i18n.global.t("camera.defaultTrackName", { n: count }),
       type: "danmu",
@@ -554,7 +555,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     const count = getTrackLanes(tracks.value).flatMap((t) => t.clips).filter((c) => c.kind === "camera").length + 1;
     const newClip: TimelineCameraClip = {
       kind: "camera",
-      id: `clip_${Math.random().toString(36).slice(2, 9)}`,
+      id: createTimelineId("clip"),
       name: options.name || i18n.global.t("camera.defaultClipName", { n: count }),
       startTime,
       duration: clipDuration,
@@ -917,7 +918,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       const remainingMs = roundTimelineMs(clip.duration - offsetMs);
       const rightClip: TimelineCameraClip = {
         ...source,
-        id: `clip_${crypto.randomUUID()}`,
+        id: createTimelineId("clip"),
         startTime: roundTimelineMs(clip.startTime + offsetMs),
         duration: remainingMs,
         camera: split.rightCamera,
@@ -944,7 +945,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
     const rightClip: TimelineClip = {
       ...source,
-      id: `clip_${crypto.randomUUID()}`,
+      id: createTimelineId("clip"),
       startTime: roundTimelineMs(clip.startTime + offsetMs),
       duration: remainingMs,
       sourceInMs: resource ? source.sourceInMs : roundTimelineMs((source.sourceInMs ?? 0) + offsetMs),
@@ -1122,7 +1123,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     rootMarkers.value = (settings?.markers ?? [])
       .filter((marker) => Number.isFinite(marker.timeMs) && marker.timeMs >= 0)
       .map((marker) => ({
-        id: marker.id || `marker_${crypto.randomUUID()}`,
+        id: marker.id || createTimelineId("marker"),
         timeMs: roundTimelineMs(marker.timeMs),
         ...(marker.label?.trim() ? { label: marker.label.trim() } : {})
       }))
@@ -1195,7 +1196,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       return existing;
     }
     const created: TimelineMarker = {
-      id: `marker_${Math.random().toString(36).slice(2, 9)}`,
+      id: createTimelineId("marker"),
       timeMs: rootTimeMs,
       ...(label?.trim() ? { label: label.trim() } : {})
     };

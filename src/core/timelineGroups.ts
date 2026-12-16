@@ -1,6 +1,26 @@
 import type { TimelineClip, TimelineResourceClip, TimelineTrack } from "@/types/timeline";
 
-export const createTimelineId = (prefix: string) => `${prefix}_${crypto.randomUUID()}`;
+const TIMELINE_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
+const TIMELINE_ID_UNBIASED_MAX = 252; // 36 * 7 = 252 <= 256，消除取模偏差
+
+/**
+ * 生成紧凑的无连字符纯字母数字时间轴 ID（如 `clip_972utgp`），
+ * 确保 `basNameForClip` 直接输出短名称 `obj_clip_972utgp`，绝不触发含 `-` UUID 的 143 字符十六进制转义膨胀。
+ */
+export const createTimelineId = (prefix: string, length = 7): string => {
+  let suffix = "";
+  const buf = new Uint8Array(length * 2);
+  while (suffix.length < length) {
+    crypto.getRandomValues(buf);
+    for (let i = 0; i < buf.length && suffix.length < length; i += 1) {
+      const byte = buf[i]!;
+      if (byte < TIMELINE_ID_UNBIASED_MAX) {
+        suffix += TIMELINE_ID_ALPHABET[byte % 36];
+      }
+    }
+  }
+  return `${prefix}_${suffix}`;
+};
 
 /** 按显示顺序展开普通轨道与其子轨道。 */
 export const getTrackLanes = (tracks: TimelineTrack[]): TimelineTrack[] =>

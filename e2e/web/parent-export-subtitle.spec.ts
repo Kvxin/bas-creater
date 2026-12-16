@@ -189,6 +189,7 @@ test.describe("DanmakuCut Parent Hierarchy (#28), BAS Export/Diagnostics (#29), 
     await expect(exportDialog.locator('[data-ui="bas-export-copy"]')).toContainText("已复制");
     const clipboardCode = await page.evaluate(() => navigator.clipboard.readText());
     expect(clipboardCode).toContain("主标题弹幕");
+    expect(clipboardCode).not.toContain("obj_encoded_");
     await pauseForVideo();
 
     await exportDialog.locator("#export-file-name").fill("export-demo");
@@ -279,6 +280,7 @@ test.describe("DanmakuCut Parent Hierarchy (#28), BAS Export/Diagnostics (#29), 
     const previewBas = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
     expect(previewBas).toContain("你好世界");
     expect(previewBas).toContain("君の名は\\n你的名字");
+    expect(previewBas).not.toContain("obj_encoded_");
     expect(parseBas(previewBas).defs.length).toBe(5);
     await pauseForVideo();
     await exportDialog.getByRole("button", { name: "取消" }).click();

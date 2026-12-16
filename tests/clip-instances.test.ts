@@ -2,11 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { createPinia, setActivePinia } from "pinia";
 import type { TextDanmu } from "../src/types/danmu";
 import type { TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import { basNameForClip, compileTimelineToBas } from "../src/core/compiler";
 import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import { splitClipAnimation } from "../src/core/splitClip";
+import { createTimelineId } from "../src/core/timelineGroups";
+import { cloneClip } from "../src/core/timelineTracks";
+import { useDanmuStore } from "../src/stores/danmu";
+import { useTimelineStore } from "../src/stores/timeline";
 
 const resource: TextDanmu = { id: "asset", type: "text", content: "shared", x: 0 };
 const clip = (id: string, overrides: Partial<TextDanmu> = {}): TimelineResourceClip => ({
@@ -111,4 +116,48 @@ test("BAS schedules discrete text at its keyframe while position animates before
   assert.equal(contentAt(2.9), "shared");
   assert.equal(contentAt(3.1), "new");
   assert.equal(contentAt(4.1), "");
+});
+
+test("all clip creation, cloning, splitting, and import paths emit compact BAS object names without obj_encoded_ bloat", () => {
+  setActivePinia(createPinia());
+  const danmuStore = useDanmuStore();
+  const timelineStore = useTimelineStore();
+
+  const textRes = danmuStore.add("text", { content: "短名检查" });
+  const trackId = timelineStore.tracks[0]!.id;
+  const added = timelineStore.addClip(textRes, trackId, 0)!;
+  const splitRight = timelineStore.splitClip(added.id, 1000)!;
+  const cloned = cloneClip(added, trackId);
+  const basImported = timelineStore.importBasObjects(
+    [{ name: "imp", resource: { type: "text", content: "hi" }, durationMs: 2000, keyframes: [] }],
+    { createTrack: true }
+  );
+  const svgImported = timelineStore.importSvgPaths([
+    { name: "shape", resource: { d: "M0 0 H10 V10 Z", viewBox: "0 0 10 10" } }
+  ]);
+  const subImported = timelineStore.importSubtitleCues([{ startTimeMs: 0, durationMs: 1500, text: "台词" }]);
+
+  const generatedClipIds = [
+    createTimelineId("clip"),
+    added.id,
+    splitRight.id,
+    cloned.id,
+    ...basImported.clipIds,
+    ...svgImported.clipIds,
+    ...subImported.clipIds
+  ];
+
+  for (const id of generatedClipIds) {
+    assert.match(id, /^clip_[a-z0-9]{7,10}$/, `Expected short alphanumeric clip ID, got ${id}`);
+    const basName = basNameForClip(id);
+    assert.equal(basName.startsWith("obj_encoded_"), false, `Unexpected hex-encoded BAS name: ${basName}`);
+    assert.ok(basName.length <= 24, `Expected compact BAS name <= 24 chars, got ${basName} (${basName.length})`);
+  }
+
+  // 历史已落盘的旧工程若含有 clip_<uuid>，也应压缩为无碰撞短名而非 143 字符 obj_encoded_...
+  const legacyUuidClipId = "clip_d67acc62-9652-4917-8d88-1bec85dd4b08";
+  const legacyBasName = basNameForClip(legacyUuidClipId);
+  assert.equal(legacyBasName.startsWith("obj_encoded_"), false);
+  assert.ok(legacyBasName.length <= 42, `Expected compacted legacy UUID BAS name, got ${legacyBasName}`);
+  assert.notEqual(legacyBasName, basNameForClip("u_d67acc62965249178d881bec85dd4b08"));
 });

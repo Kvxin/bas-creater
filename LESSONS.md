@@ -1,3 +1,4 @@
+<!-- reviewed-through: 8db8026 (2026-12-16 02:23 +0800) -->
 # Lessons Learned（AI 错题本与架构审计记忆）
 
 本文件记录 DanmakuCut（`bas-creater`）在真实研发、排障与架构审计中发现的返工模式、外部引擎陷阱与存量隐患。所有 Coding Agent 动手改代码前必须先读本文件。
@@ -36,6 +37,11 @@
 - **防护方式**：`seek` 零秒目标在编译期下限钳制为 `0.001s`（编辑器模型保持 `0`），预览容器通过捕获阶段事件守卫拦截非 `seek` 按钮与暂停态点击；`viewBox` 统一经 `normalizeViewBoxString` / `computeAutoPathViewBox` 规范化并在 `width < 1` 时等比放大 `d` 与 `viewBox`。
 - **Seen**: 1×（2026-12-15，Issue #24 / #26 实测）
 
+**时间轴片段与轨道 ID 必须统一使用无连字符短字母数字 `createTimelineId`（`[a-z0-9]+`），严禁拼接 `crypto.randomUUID()`。**
+- **原因与证据**：`src/core/compiler.ts` 的 `basNameForClip` 仅对纯 `[A-Za-z0-9_]+` 输出短名 `obj_<id>`；此前 `createTimelineId`（克隆、BAS/SVG/字幕导入）及 `splitClip` 直接拼接含 `-` 的 `crypto.randomUUID()`，导致编译出的 BAS 对象名退化为 143 字符的十六进制转义串 `obj_encoded_63_6c_69_70_5f_...`，在每条 `def` 与 `set` 语句中重复膨胀代码体积。
+- **防护方式**：`src/core/timelineGroups.ts` 的 `createTimelineId` 统一基于 `crypto.getRandomValues` 生成 7 位 `[0-9a-z]` 短后缀（如 `clip_972utgp` → `obj_clip_972utgp`），全仓所有新建/克隆/拆分/导入片段一律调用 `createTimelineId("clip")`；同时 `basNameForClip` 对历史已落盘的 `clip_<uuid>` 做无碰撞短名压缩，并在 `tests/clip-instances.test.ts` 中由回归单测锁死所有创建路径。
+- **Seen**: 2×（历史曾发生，2026-12-16 再次由 `createTimelineId` / `splitClip` 暴露并根治）
+
 ---
 
 ## 编辑器交互与渲染性能
@@ -49,6 +55,11 @@
 - **原因与证据**：`mousemove` 直接调用 `timelineStore.updateClip` 会每帧触发整棵 `tracks` 响应式 Diff、片段排序、历史监听与自动保存防抖；叠加 CSS `transition-all` 会引发合成线程严重抖动卡顿。（见 `docs/subsystems/timeline-model.md`、`src/stores/timeline/preview.ts`、`src/composables/useTimelineInteractions.ts`）
 - **防护方式**：拖拽过程中只写组件本地瞬态状态或 `timelineStore.previewOverlay`，`pointerup` 结束时一次性提交；同时在 `onScopeDispose` 中清理全局事件防止卸载后误提交。
 - **Seen**: 1×（历史排障沉淀）
+
+**涉及片段删除或 `parentClipId` 父子关系时，必须跨嵌套分组按全局时间与全部祖先轨道可见性求值，并在所有删片段/删资源/删轨路径同步级联清理引用。**
+- **原因与证据**：`8db8026`（Issue #28）暴露出早期删除逻辑仅清理摄像机目标（`cleanupCameraTargets`），遗漏了子片段对已删父片段/轨道/资源的 `parentClipId` 悬空引用；同时父子可跨嵌套分组存在且父轨道可能被隐藏，若只看直接轨道可见性或局部时间会导致生命周期诊断失准、候选下拉框丢失已绑定的隐藏父级，以及 `src/components/editor/controls/TransformControls.vue` 对含 3D 旋转（`!is2D`）父级套用 2D `DOMMatrix` 局部参照框时失真。
+- **防护方式**：`src/stores/timeline.ts` 的 `removeClip`、`removeClipsByResourceId`、`removeTrack` 统一通过 `src/core/timelineTracks.ts` 的 `collectResourceClipIdsFromClip` / `collectResourceClipIdsFromTrack` 递归收集并调用 `cleanupRemovedClipReferences`；诊断与候选收集走 `diagnoseParentClipLink` 与 `collectParentClipCandidates`（保留已绑定的隐藏父级），画布参照框经 `childDragGeometry` 仅在纯 2D 父级时渲染。
+- **Seen**: 1×（2026-12-16，`8db8026` / Issue #28）
 
 ---
 
@@ -68,6 +79,11 @@
 - **原因与证据**：初始架构审计发现，Rust `src-tauri/src/project_files.rs` 返回了 `"INVALID_ASSET_DIRECTORY"` 和 `"BACKUP_TIMESTAMP_OVERFLOW"`，但未同步登记到 `src/core/errors.ts` 的 `APP_ERROR_CODES`，导致前端退化为 `UNKNOWN_ERROR` 提示。
 - **防护方式**：已在 `tests/agent-guards.test.ts` 中建立 Tauri IPC 双向对齐守卫、Capabilities 权限守卫与 Rust 错误码棘轮守卫（存量 2 项记入待清理白名单，禁止新增）。
 - **Seen**: 1×（2026-12-14 初始 Agent 架构审计）
+
+**在 `ResourcesPanel.vue` 新增非音频拖放导入类型时，必须将其识别逻辑置于 `hasDesktopProjectSession` 音频拦截之前。**
+- **原因与证据**：桌面端音频导入要求原生磁盘绝对路径（`sourcePath`），因此 `src/components/editor/ResourcesPanel.vue` 的 `handleDrop` 会在 `hasDesktopProjectSession` 分支直接拦截浏览器 `DragEvent` 文件并弹窗提示 `projects.selectAudioInstead`；若将 `.svg`、`.srt`、`.lrc` 等纯矢量/文本文件识别写在其后，桌面工程拖放导入会直接被误拦截（见 `8db8026` 中 `isSubtitleFile` 与 `isSvgFile` 的前置处理）。
+- **防护方式**：凡无需原生路径即可在前端解析的资源类型，统一在 `handleDrop` 的 `hasDesktopProjectSession` 检查前分流返回，并在桌面与 Web 双端分别验证拖放路径。
+- **Seen**: 1×（2026-12-16，`8db8026` / Issue #30）
 
 ---
 
