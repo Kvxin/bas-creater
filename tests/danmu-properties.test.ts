@@ -65,3 +65,23 @@ test("derived property sets match expected BAS semantics", () => {
   assert.deepEqual([...INSTANT_PROPERTY_KEYS], ["content", "text", "fontSize"]);
   assert.deepEqual([...NUMERIC_INTERPOLATION_KEYS], ["x", "y", "scale", "rotateX", "rotateY", "rotateZ", "opacity"]);
 });
+
+test("button and path definitions exclude unsupported BAS rotation fields (Issue #31)", () => {
+  for (const type of ["button", "path"] as const) {
+    for (const rotKey of ["rotateX", "rotateY", "rotateZ"] as const) {
+      assert.equal(
+        DEFINITION_FIELDS_BY_TYPE[type].includes(rotKey),
+        false,
+        `${type} DEFINITION_FIELDS_BY_TYPE must not include ${rotKey}`
+      );
+      assert.equal(
+        IMPORTABLE_FIELDS_BY_TYPE[type].includes(rotKey),
+        false,
+        `${type} IMPORTABLE_FIELDS_BY_TYPE must not include ${rotKey}`
+      );
+    }
+  }
+  for (const rotKey of ["rotateX", "rotateY", "rotateZ"] as const) {
+    assert.equal(DEFINITION_FIELDS_BY_TYPE.text.includes(rotKey), true);
+  }
+});

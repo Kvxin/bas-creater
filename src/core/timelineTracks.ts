@@ -157,10 +157,16 @@ export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineCl
   if (clip.effects && !clip.effects.length) delete clip.effects;
 };
 
-export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip => {
-  const cloned: TimelineClip = JSON.parse(JSON.stringify(source));
+/**
+ * 批量深拷贝片段并跨片段重映射全部内部 ID、父子引用（`parentClipId`）与摄像机目标（`targetClipIds`/`inheritedTargets`）。
+ */
+export const cloneClipsWithRemap = (
+  entries: ReadonlyArray<{ clip: TimelineClip; trackId: string }>
+): TimelineClip[] => {
   const clipIdMap = new Map<string, string>();
   const trackIdMap = new Map<string, string>();
+  const clonedList: TimelineClip[] = [];
+
   const regenerate = (clip: TimelineClip, ownerTrackId: string) => {
     const originalId = clip.id;
     clip.id = createTimelineId("clip");
@@ -180,7 +186,13 @@ export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =
       for (const keyframe of clip.keyframes ?? []) keyframe.id = createTimelineId("kf");
     }
   };
-  regenerate(cloned, trackId);
+
+  for (const entry of entries) {
+    const cloned: TimelineClip = JSON.parse(JSON.stringify(entry.clip));
+    regenerate(cloned, entry.trackId);
+    clonedList.push(cloned);
+  }
+
   const remapReferences = (clip: TimelineClip) => {
     if (clip.kind === "group") {
       for (const track of clip.tracks.flatMap((item) => [item, ...(item.subTracks ?? [])])) {
@@ -201,9 +213,15 @@ export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =
       clip.parentClipId = clipIdMap.get(clip.parentClipId);
     }
   };
-  remapReferences(cloned);
-  return cloned;
+
+  for (const cloned of clonedList) {
+    remapReferences(cloned);
+  }
+  return clonedList;
 };
+
+export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =>
+  cloneClipsWithRemap([{ clip: source, trackId }])[0]!;
 
 /** 递归收集单个片段（含嵌套分组内）全部 resource 片段 ID，供级联清理父级与摄像机引用。 */
 export const collectResourceClipIdsFromClip = (clip: TimelineClip, out: string[] = []): string[] => {

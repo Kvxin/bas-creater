@@ -38,6 +38,7 @@ import { i18n } from "@/i18n";
 import { getItemName } from "@/utils/resourceUtils";
 import { useDanmuStore } from "@/stores/danmu";
 import { findEffectTimingConflict } from "@/core/compiler";
+import type { CanvasAlignAction } from "@/core/canvasAlign";
 import { splitCameraClip, splitClipAnimation } from "@/core/splitClip";
 import {
   createTimelineId,
@@ -127,6 +128,18 @@ export const useTimelineStore = defineStore("timeline", () => {
   const canvasReferenceSize = ref<{ width: number; height: number } | null>(null);
   // BAS 在生成父子动画时按父文本定义基态计算局部尺寸，而非 DOM 的实时尺寸。
   const parentReferenceSizes = ref<Record<string, { width: number; height: number }>>({});
+  // 运行时画布多选对齐桥接（由 TransformControls 注册，不写入工程文件）。
+  const canvasAlignTargetIds = ref<string[]>([]);
+  let canvasAlignHandler: ((action: CanvasAlignAction) => boolean) | null = null;
+  const setCanvasAlignTargetIds = (ids: string[]) => {
+    canvasAlignTargetIds.value = ids;
+  };
+  const registerCanvasAlignHandler = (handler: ((action: CanvasAlignAction) => boolean) | null) => {
+    canvasAlignHandler = handler;
+  };
+  const alignCanvasSelection = (action: CanvasAlignAction): boolean => {
+    return canvasAlignHandler ? canvasAlignHandler(action) : false;
+  };
   const isPlaying = ref(false);
   const zoomScale = ref(50);
   const fps = ref(DEFAULT_TIMELINE_FPS);
@@ -184,14 +197,20 @@ export const useTimelineStore = defineStore("timeline", () => {
     canvasReferenceSize,
     selectedClipIds,
     selectedClipId,
+    selectedTrackId,
     selectedKeyframeId,
     selectedKeyframeChannel,
     findClipLocation,
+    isTrackLocked: (trackId) => isTrackLocked(trackId),
     recalculateDuration: () => recalculateDuration(),
     setCurrentTime: (time) => setCurrentTime(time),
     setSelectedClip: (id) => setSelectedClip(id),
     setSelectedClips: (ids, primaryId) => setSelectedClips(ids, primaryId),
     addTrack: (name, type) => addTrack(name, type) ?? null,
+    removeClip: (clipId) => removeClip(clipId),
+    upsertClipKeyframeAtTime: (clipId, timeMs, properties, options) =>
+      keyframes.upsertClipKeyframeAtTime(clipId, timeMs, properties, options),
+    removeClipKeyframe: (clipId, keyframeId) => keyframes.removeClipKeyframe(clipId, keyframeId),
     resolveClipTargetTrack: (clip, trackId, startTime) => resolveClipTargetTrack(clip, trackId, startTime),
     removeEmptySubTracks: (parent) => removeEmptySubTracks(parent)
   };
@@ -1408,6 +1427,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     currentTime,
     canvasReferenceSize,
     parentReferenceSizes,
+    canvasAlignTargetIds,
+    setCanvasAlignTargetIds,
+    registerCanvasAlignHandler,
+    alignCanvasSelection,
     isPlaying,
     duration,
     zoomScale,

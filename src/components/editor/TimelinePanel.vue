@@ -838,25 +838,94 @@ const resolveShortcutTargetTrackId = (): string | null => {
   return null;
 };
 
+const isEditableElement = (element: HTMLElement | null): boolean =>
+  Boolean(
+    element &&
+      (element.matches("input, textarea, select") ||
+        element.isContentEditable ||
+        element.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])"))
+  );
+
+const hasSelectedNonBaseKeyframe = (): boolean =>
+  timelineStore.selectedClipIds.length === 1 &&
+  Boolean(timelineStore.selectedClipId) &&
+  Boolean(timelineStore.selectedKeyframeId) &&
+  timelineStore.selectedKeyframeId !== BASE_KEYFRAME_ID;
+
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
   const activeElement = document.activeElement as HTMLElement | null;
-  if (activeElement?.matches("input, textarea, select") || activeElement?.isContentEditable) return;
-  if ((e.ctrlKey || e.metaKey) && e.code === "KeyG" && !e.altKey) {
-    e.preventDefault();
-    if (!e.repeat) {
-      if (e.shiftKey) timelineStore.ungroupClip();
-      else timelineStore.createGroup();
-    }
-    return;
-  }
-  // AE 风格拆分片段快捷键：Ctrl/Cmd + Shift + D（释放单键 S 给 AE 缩放关键帧通道）
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyD" && !e.altKey && !e.repeat) {
-    if (timelineStore.canSplitClip(timelineStore.selectedClipId)) {
+  const targetElement = e.target as HTMLElement | null;
+  if (isEditableElement(activeElement) || isEditableElement(targetElement)) return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    // 编组 / 解组：Ctrl/Cmd+G / Ctrl/Cmd+Shift+G
+    if (e.code === "KeyG") {
       e.preventDefault();
-      runSplitAction(() => timelineStore.splitClip(timelineStore.selectedClipId));
+      if (!e.repeat) {
+        if (e.shiftKey) timelineStore.ungroupClip();
+        else timelineStore.createGroup();
+      }
+      return;
     }
-    return;
+    // AE 风格拆分片段快捷键：Ctrl/Cmd + Shift + D（释放单键 S 给 AE 缩放关键帧通道）
+    if (e.shiftKey && e.code === "KeyD" && !e.repeat) {
+      if (timelineStore.canSplitClip(timelineStore.selectedClipId)) {
+        e.preventDefault();
+        runSplitAction(() => timelineStore.splitClip(timelineStore.selectedClipId));
+      }
+      return;
+    }
+    // 复刻选中片段：Ctrl/Cmd + D（拦截浏览器添加书签弹窗）
+    if (!e.shiftKey && e.code === "KeyD") {
+      e.preventDefault();
+      if (!e.repeat && timelineStore.selectedClipIds.length > 0) {
+        timelineStore.duplicateSelectedClips();
+      }
+      return;
+    }
+    // 复制：优先复制选中的非基态关键帧，否则复制选中片段（有文本选区时放行原生复制）
+    if (!e.shiftKey && e.code === "KeyC" && !e.repeat) {
+      if (window.getSelection?.()?.toString()) return;
+      if (hasSelectedNonBaseKeyframe() && timelineStore.copySelectedKeyframeToClipboard()) {
+        e.preventDefault();
+        return;
+      }
+      if (timelineStore.selectedClipIds.length > 0 && timelineStore.copyClipsToClipboard()) {
+        e.preventDefault();
+        return;
+      }
+      return;
+    }
+    // 剪切：优先剪切选中的非基态关键帧，否则剪切选中片段
+    if (!e.shiftKey && e.code === "KeyX" && !e.repeat) {
+      if (hasSelectedNonBaseKeyframe()) {
+        e.preventDefault();
+        timelineStore.cutSelectedKeyframeToClipboard();
+        return;
+      }
+      if (timelineStore.selectedClipIds.length > 0) {
+        e.preventDefault();
+        timelineStore.cutClips();
+        return;
+      }
+      return;
+    }
+    // 粘贴：根据最近剪贴板类型粘贴关键帧到播放头，或粘贴片段到匹配轨道的播放头时刻
+    if (!e.shiftKey && e.code === "KeyV" && !e.repeat) {
+      if (timelineStore.clipboardKind === "keyframe" && timelineStore.hasClipboardKeyframe()) {
+        if (timelineStore.selectedClipIds.length === 1 && timelineStore.selectedClipId) {
+          e.preventDefault();
+          timelineStore.pasteKeyframeFromClipboard();
+        }
+        return;
+      }
+      if (timelineStore.hasClipboardClip()) {
+        e.preventDefault();
+        timelineStore.pasteClipsFromClipboard();
+        return;
+      }
+      return;
+    }
   }
   if (e.code === "KeyM" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
     e.preventDefault();

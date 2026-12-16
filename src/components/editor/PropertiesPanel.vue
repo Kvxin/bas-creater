@@ -2,7 +2,23 @@
 import { isCoordinateField } from "@/core/coordinates";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Settings, FileText, Move, Palette, Sparkles, Layers2 } from "lucide-vue-next";
+import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalSpaceBetween,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalSpaceBetween,
+  Settings,
+  FileText,
+  Move,
+  Palette,
+  Sparkles,
+  Layers2
+} from "lucide-vue-next";
+import { getMinCanvasAlignItems, type CanvasAlignAction } from "@/core/canvasAlign";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
@@ -137,6 +153,28 @@ const updateAudioVolume = (db: number) => {
 const toggleAudioClipMuted = () => {
   if (!selectedAudioClip.value) return;
   timelineStore.toggleClipMuted(selectedAudioClip.value.id);
+};
+
+const canvasAlignableCount = computed(() =>
+  timelineStore.isPlaying ? 0 : timelineStore.canvasAlignTargetIds.length
+);
+
+const canvasAlignButtons = computed(() => [
+  { action: "align-left" as const, icon: AlignStartVertical, label: t("properties.align.left") },
+  { action: "align-center-x" as const, icon: AlignCenterVertical, label: t("properties.align.centerX") },
+  { action: "align-right" as const, icon: AlignEndVertical, label: t("properties.align.right") },
+  { action: "align-top" as const, icon: AlignStartHorizontal, label: t("properties.align.top") },
+  { action: "align-center-y" as const, icon: AlignCenterHorizontal, label: t("properties.align.centerY") },
+  { action: "align-bottom" as const, icon: AlignEndHorizontal, label: t("properties.align.bottom") }
+]);
+
+const canvasDistributeButtons = computed(() => [
+  { action: "distribute-x" as const, icon: AlignHorizontalSpaceBetween, label: t("properties.align.distributeX") },
+  { action: "distribute-y" as const, icon: AlignVerticalSpaceBetween, label: t("properties.align.distributeY") }
+]);
+
+const handleCanvasAlign = (action: CanvasAlignAction) => {
+  timelineStore.alignCanvasSelection(action);
 };
 
 const selectedGroup = computed(() => (selectedClip.value?.kind === "group" ? selectedClip.value : null));
@@ -457,16 +495,56 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
     <!-- 多选分组模式 -->
     <div v-if="timelineStore.selectedClipIds.length > 1" class="flex-1 overflow-y-auto p-3 space-y-3">
       <p class="font-medium">{{ t("groups.selection", { n: timelineStore.selectedClipIds.length }) }}</p>
-      <p class="text-xs text-muted-foreground">{{ t("groups.selectionHint") }}</p>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        :disabled="!timelineStore.canCreateGroup()"
-        @click="timelineStore.createGroup()"
-      >
-        {{ t("groups.create") }}
-      </Button>
+
+      <div class="space-y-2 border-t border-border/70 pt-3" data-ui="canvas-align-controls">
+        <Label class="text-xs font-medium text-muted-foreground">{{ t("properties.align.title") }}</Label>
+        <div class="grid grid-cols-6 gap-1">
+          <Button
+            v-for="item in canvasAlignButtons"
+            :key="item.action"
+            type="button"
+            variant="outline"
+            size="icon"
+            class="h-7 w-full"
+            :data-ui="`canvas-${item.action}`"
+            :title="item.label"
+            :aria-label="item.label"
+            :disabled="canvasAlignableCount < getMinCanvasAlignItems(item.action)"
+            @click="handleCanvasAlign(item.action)"
+          >
+            <component :is="item.icon" class="size-3.5" />
+          </Button>
+        </div>
+        <div class="grid grid-cols-2 gap-1">
+          <Button
+            v-for="item in canvasDistributeButtons"
+            :key="item.action"
+            type="button"
+            variant="outline"
+            size="icon"
+            class="h-7 w-full"
+            :data-ui="`canvas-${item.action}`"
+            :title="item.label"
+            :aria-label="item.label"
+            :disabled="canvasAlignableCount < getMinCanvasAlignItems(item.action)"
+            @click="handleCanvasAlign(item.action)"
+          >
+            <component :is="item.icon" class="size-3.5" />
+          </Button>
+        </div>
+      </div>
+
+      <div class="space-y-2 border-t border-border/70 pt-3">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          :disabled="!timelineStore.canCreateGroup()"
+          @click="timelineStore.createGroup()"
+        >
+          {{ t("groups.create") }}
+        </Button>
+      </div>
     </div>
 
     <!-- 分组属性模式 -->

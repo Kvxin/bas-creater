@@ -123,10 +123,15 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     clipId: string,
     timeMs: number,
     properties: TimelineKeyframeProperties | CameraTransformProperties,
-    options: { select?: boolean; toleranceMs?: number } = {}
+    options: {
+      select?: boolean;
+      toleranceMs?: number;
+      interpolation?: KeyframeInterpolation;
+      easing?: string;
+    } = {}
   ) => {
     const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group" || location.track.locked) return null;
+    if (!location || location.clip.kind === "group" || location.track.locked || location.parentTrack?.locked) return null;
 
     if (location.clip.kind === "camera") {
       const baseTimeMs = getCameraBaseKeyframeTimeMs(location.clip);
@@ -151,6 +156,13 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
           ...existing.properties,
           ...(properties as CameraTransformProperties)
         });
+        if (options.interpolation !== undefined) {
+          existing.interpolation = options.interpolation;
+        }
+        if ("easing" in options) {
+          if (!options.easing || options.easing === "linear") delete existing.easing;
+          else existing.easing = options.easing;
+        }
         location.clip.keyframes = normalizeCameraKeyframes(location.clip.keyframes);
 
         if (options.select !== false) {
@@ -165,7 +177,8 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
         {
           timeMs: targetTime,
           properties,
-          interpolation: "linear"
+          interpolation: options.interpolation ?? "linear",
+          ...(options.easing && options.easing !== "linear" ? { easing: options.easing } : {})
         },
         options
       );
@@ -193,6 +206,13 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
         ...existing.properties,
         ...(properties as TimelineKeyframeProperties)
       });
+      if (options.interpolation !== undefined) {
+        existing.interpolation = options.interpolation;
+      }
+      if ("easing" in options) {
+        if (!options.easing || options.easing === "linear") delete existing.easing;
+        else existing.easing = options.easing;
+      }
       location.clip.keyframes = normalizeKeyframes(location.clip.keyframes);
 
       if (options.select !== false) {
@@ -208,7 +228,8 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       {
         timeMs: targetTime,
         properties,
-        interpolation: "linear"
+        interpolation: options.interpolation ?? "linear",
+        ...(options.easing && options.easing !== "linear" ? { easing: options.easing } : {})
       },
       options
     );
@@ -285,7 +306,15 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
 
   const removeClipKeyframe = (clipId: string, keyframeId: string) => {
     const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group" || !location.clip.keyframes || keyframeId === BASE_KEYFRAME_ID) return;
+    if (
+      !location ||
+      location.clip.kind === "group" ||
+      location.track.locked ||
+      location.parentTrack?.locked ||
+      !location.clip.keyframes ||
+      keyframeId === BASE_KEYFRAME_ID
+    )
+      return;
 
     const index = location.clip.keyframes.findIndex((item) => item.id === keyframeId);
     if (index === -1) return;

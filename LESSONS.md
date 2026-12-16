@@ -37,6 +37,11 @@
 - **防护方式**：`seek` 零秒目标在编译期下限钳制为 `0.001s`（编辑器模型保持 `0`），预览容器通过捕获阶段事件守卫拦截非 `seek` 按钮与暂停态点击；`viewBox` 统一经 `normalizeViewBoxString` / `computeAutoPathViewBox` 规范化并在 `width < 1` 时等比放大 `d` 与 `viewBox`。
 - **Seen**: 1×（2026-12-15，Issue #24 / #26 实测）
 
+**画布选框测量与手势预览必须区分 `public/bas.js` 对带 `viewBox` `DefPath` 的直接属性缩放，禁止对 `.bas-danmaku-item-path` 再叠加绝对 `scale()`，也不要把 `rotateX/Y/Z` 泄漏给非文本弹幕。**
+- **原因与证据**：`public/bas.js` 的 `DefPath` 在 `viewBox` 非空时直接把 `<svg width/height>` 乘以 `o.scale || 1`（因此 `.bas-danmaku-item-inner` 的 `offsetWidth`/`offsetHeight` 已包含一次 `scale`），无 `viewBox` 时则由 `<svg style="transform:scale(...)">` 承载基础缩放，且外层 `.bas-danmaku-item-path` 仅输出 `translate(x, y)` 不支持旋转；`TransformControls.vue` 此前直接把已缩放布局尺寸当基态尺寸、在拖拽手势中再次往外层写入 `scale(draft.scale)`，导致 `scale != 1` 时选框出现 `scale²` 错位与拖拽瞬时跳变。（见 `src/core/canvasTransform.ts`、`src/core/danmuProperties.ts`、`src/components/editor/controls/TransformControls.vue`）
+- **防护方式**：统一经 `src/core/canvasTransform.ts` 的 `normalizeMeasuredDanmuRect` / `buildActualElementTransform` / `resolveCanvasDraftTransformFields` / `isDanmuCanvasTransformUnsupported` 归一化基态尺寸与手势相对缩放，并由 `tests/canvas-transform.test.ts` 与 `tests/danmu-properties.test.ts` 锁死。
+- **Seen**: 1×（2026-12-16，Issue #31）
+
 **时间轴片段与轨道 ID 必须统一使用无连字符短字母数字 `createTimelineId`（`[a-z0-9]+`），严禁拼接 `crypto.randomUUID()`。**
 - **原因与证据**：`src/core/compiler.ts` 的 `basNameForClip` 仅对纯 `[A-Za-z0-9_]+` 输出短名 `obj_<id>`；此前 `createTimelineId`（克隆、BAS/SVG/字幕导入）及 `splitClip` 直接拼接含 `-` 的 `crypto.randomUUID()`，导致编译出的 BAS 对象名退化为 143 字符的十六进制转义串 `obj_encoded_63_6c_69_70_5f_...`，在每条 `def` 与 `set` 语句中重复膨胀代码体积。
 - **防护方式**：`src/core/timelineGroups.ts` 的 `createTimelineId` 统一基于 `crypto.getRandomValues` 生成 7 位 `[0-9a-z]` 短后缀（如 `clip_972utgp` → `obj_clip_972utgp`），全仓所有新建/克隆/拆分/导入片段一律调用 `createTimelineId("clip")`；同时 `basNameForClip` 对历史已落盘的 `clip_<uuid>` 做无碰撞短名压缩，并在 `tests/clip-instances.test.ts` 中由回归单测锁死所有创建路径。

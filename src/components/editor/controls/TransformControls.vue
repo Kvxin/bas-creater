@@ -5,6 +5,18 @@ import type { AnyDanmu } from '@/types/danmu'
 import { useI18n } from 'vue-i18n'
 import { RotateCw } from "lucide-vue-next";
 import { basNameForClip } from '@/core/compiler'
+import {
+  computeCanvasAlignment,
+  type CanvasAlignAction,
+  type CanvasBoundsItem
+} from '@/core/canvasAlign'
+import {
+  buildActualElementTransform,
+  isDanmuCanvasTransformUnsupported,
+  normalizeMeasuredDanmuRect,
+  resolveCanvasDraftTransformFields
+} from '@/core/canvasTransform'
+import { parseViewBox } from '@/core/svgPath'
 import { useTimelineStore } from '@/stores/timeline'
 
 const { t } = useI18n()
@@ -27,6 +39,10 @@ interface TransformOverlayItem {
   parentClipId?: string
   /** 导出时由隐藏 text 支架承载摄像机旋转的 button/path，选框只能按实际渲染矩形测量。 */
   cameraRig?: boolean
+  /** 片段在当前播放头时刻是否处于可见区间。 */
+  activeAtPlayhead?: boolean
+  /** 片段所在轨道是否锁定。 */
+  trackLocked?: boolean
 }
 
 interface ElementRect {
@@ -197,6 +213,54 @@ const selectedSupportsTextTransform = computed(() => {
   return clipId ? itemByClipId.value.get(clipId)?.danmu.type === 'text' : false
 })
 
+/** 当前多选中可参与画布对齐/分布的顶层可见未锁定元素列表。 */
+const alignableClipIds = computed(() =>
+  selectedClipIds.value.filter((clipId) => {
+    const item = itemByClipId.value.get(clipId)
+    if (!item || item.parentClipId || item.trackLocked || item.activeAtPlayhead === false) return false
+    if (unsupportedTransforms.value.has(clipId)) return false
+    return Boolean(getDraft(clipId))
+  })
+)
+
+function alignSelection(action: CanvasAlignAction): boolean {
+  const targetIds = alignableClipIds.value
+  const boundsItems: CanvasBoundsItem[] = []
+  const initialDrafts = new Map<string, DraftTransform>()
+  for (const clipId of targetIds) {
+    const draft = getDraft(clipId)
+    if (!draft) continue
+    const aabb = getDraftAabb(draft)
+    boundsItems.push({
+      clipId,
+      left: aabb.left,
+      top: aabb.top,
+      right: aabb.right,
+      bottom: aabb.bottom,
+    })
+    initialDrafts.set(clipId, cloneDraft(draft))
+  }
+
+  const deltas = computeCanvasAlignment(boundsItems, action)
+  if (!deltas.length) return false
+
+  const movedIds: string[] = []
+  for (const delta of deltas) {
+    const initial = initialDrafts.get(delta.clipId)
+    if (!initial) continue
+    applyGestureDraft(delta.clipId, {
+      ...initial,
+      x: initial.x + delta.deltaX,
+      y: initial.y + delta.deltaY,
+    })
+    movedIds.push(delta.clipId)
+  }
+
+  if (!movedIds.length) return false
+  commitDrafts(movedIds, ['x', 'y'], initialDrafts)
+  return true
+}
+
 const percentToPixels = (val: number | string | undefined, dimension: 'x' | 'y'): number => {
   const size = dimension === 'x' ? props.containerWidth : props.containerHeight
 
@@ -287,9 +351,10 @@ const estimateElementSize = (danmu: AnyDanmu): ElementRect => {
   }
 
   if (danmu.type === 'path') {
+    const vb = danmu.viewBox ? parseViewBox(danmu.viewBox) : null
     return {
-      width: Math.max(24, parseDimension(danmu.width, 'x', 120)),
-      height: Math.max(24, parseDimension(danmu.height, 'y', 80)),
+      width: Math.max(24, parseDimension(danmu.width, 'x', vb?.[2] ?? 120)),
+      height: Math.max(24, parseDimension(danmu.height, 'y', vb?.[3] ?? 80)),
     }
   }
 
@@ -335,7 +400,7 @@ const resolveElementRect = (
   currentDraft: DraftTransform | undefined
 ): ElementRect => {
   const measuredRect = measureElementRect(measurementTarget)
-  if (measuredRect) return measuredRect
+  if (measuredRect) return normalizeMeasuredDanmuRect(item.danmu, measuredRect)
 
   if (
     currentDraft &&
@@ -357,11 +422,7 @@ const createDraft = (danmu: AnyDanmu, rect: ElementRect): DraftTransform => ({
   width: rect.width,
   height: rect.height,
   scale: clampScale(danmu.scale ?? 1),
-  rotateX: danmu.type === 'button' ? 0 : (danmu.rotateX ?? 0),
-  rotateY: danmu.type === 'button' ? 0 : (danmu.rotateY ?? 0),
-  rotateZ: danmu.type === 'button' ? 0 : (danmu.rotateZ ?? 0),
-  anchorX: danmu.type === 'button' ? 0 : clamp(danmu.anchorX ?? 0, 0, 1),
-  anchorY: danmu.type === 'button' ? 0 : clamp(danmu.anchorY ?? 0, 0, 1),
+  ...resolveCanvasDraftTransformFields(danmu),
 })
 
 function getDraft(clipId: string) {
@@ -661,17 +722,12 @@ const buildInnerTransform = (anchorX: number, anchorY: number) => {
 
 const applyDraftToActualElement = (clipId: string) => {
   const draft = getDraft(clipId)
+  const item = itemByClipId.value.get(clipId)
   const actualElement = actualElements.get(clipId)
-  if (!draft || !actualElement) return
+  if (!draft || !item || !actualElement) return
 
   actualElement.style.transformOrigin = '0 0'
-  actualElement.style.transform = [
-    `translate(${round(draft.x)}px, ${round(draft.y)}px)`,
-    `rotateX(${round(draft.rotateX)}deg)`,
-    `rotateY(${round(draft.rotateY)}deg)`,
-    `rotate(${round(draft.rotateZ)}deg)`,
-    `scale(${round(draft.scale)})`,
-  ].join(' ')
+  actualElement.style.transform = buildActualElementTransform(item.danmu, draft)
 
   const innerElement = actualInnerElements.get(clipId)
   if (innerElement) {
@@ -730,12 +786,17 @@ const syncStageState = async () => {
     const rect = resolveElementRect(item, measurementTarget, currentDraft)
 
     const childGeometry = item.parentClipId ? childDragGeometry(item, actualElement) : null
-    const unsupported = (item.parentClipId ? !childGeometry : false) || !!item.cameraRig ||
-      !!item.danmu.rotateX || !!item.danmu.rotateY ||
-      !Number.isFinite(item.danmu.scale ?? 1) || (item.danmu.scale ?? 1) < MIN_SCALE
+    const unsupported = isDanmuCanvasTransformUnsupported(item.danmu, {
+      hasParentWithoutGeometry: Boolean(item.parentClipId && !childGeometry),
+      cameraRig: Boolean(item.cameraRig),
+      minScale: MIN_SCALE,
+    })
     if (unsupported || item.parentClipId) {
       if (unsupported) nextUnsupported.add(item.clipId)
-      const targetRect = measurementTarget?.getBoundingClientRect()
+      const visualTarget = item.danmu.type === 'path'
+        ? ((actualElement?.querySelector('svg') as Element | null) ?? measurementTarget)
+        : measurementTarget
+      const targetRect = visualTarget?.getBoundingClientRect()
       const scale = getCanvasScale()
       if (targetRect && overlayRect && scale > 0 && targetRect.width > 0 && targetRect.height > 0) {
         if (activeGesture.value?.type === 'child-drag' && activeGesture.value.snapshots.some((snapshot) => snapshot.clipId === item.clipId) && currentDraft) {
@@ -767,14 +828,15 @@ const syncStageState = async () => {
     }
 
     const shouldPreserveDraft = !!activeGesture.value && selectedClipIdSet.value.has(item.clipId)
+    const isText = item.danmu.type === 'text'
 
     nextDrafts[item.clipId] = shouldPreserveDraft && currentDraft
       ? {
           ...currentDraft,
           width: rect.width,
           height: rect.height,
-          rotateX: item.danmu.rotateX ?? currentDraft.rotateX,
-          rotateY: item.danmu.rotateY ?? currentDraft.rotateY,
+          rotateX: isText ? (item.danmu.rotateX ?? currentDraft.rotateX) : 0,
+          rotateY: isText ? (item.danmu.rotateY ?? currentDraft.rotateY) : 0,
         }
       : createDraft(item.danmu, rect)
   }
@@ -1513,6 +1575,7 @@ function observeStageMutations() {
 
 onMounted(() => {
   mounted = true
+  timelineStore.registerCanvasAlignHandler(alignSelection)
   observeStageMutations()
   scheduleStageSync()
   if (document.fonts) {
@@ -1526,6 +1589,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   mounted = false
+  timelineStore.registerCanvasAlignHandler(null)
+  timelineStore.setCanvasAlignTargetIds([])
   const gesture = activeGesture.value
   if (gesture?.type === 'child-drag') {
     for (const snapshot of gesture.snapshots) {
@@ -1571,6 +1636,14 @@ watch(
     scheduleStageSync()
   },
   { deep: true, immediate: true }
+)
+
+watch(
+  alignableClipIds,
+  (ids) => {
+    timelineStore.setCanvasAlignTargetIds(ids)
+  },
+  { immediate: true }
 )
 
 watch(

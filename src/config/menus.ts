@@ -128,7 +128,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
-      { id: "cut", labelKey: "common.cut", disabled: true, action: "clip.cut" },
+      {
+        id: "cut",
+        labelKey: "common.cut",
+        action: "clip.cut",
+        disabled: (clip) => !useTimelineStore().canCutClip(clip?.id)
+      },
       { id: "sep2", separator: true, labelKey: "" },
       {
         id: "del",
@@ -149,6 +154,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
+      {
+        id: "cut",
+        labelKey: "common.cut",
+        action: "clip.cut",
+        disabled: (clip) => !useTimelineStore().canCutClip(clip?.id)
+      },
       { id: "sep1", separator: true, labelKey: "" },
       {
         id: "del",
@@ -167,6 +178,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       { id: "ungroup", labelKey: "groups.ungroup", action: "group.ungroup", disabled: () => !useTimelineStore().canUngroupClip() },
       { id: "rename", labelKey: "common.rename", action: "group.rename" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
+      {
+        id: "cut",
+        labelKey: "common.cut",
+        action: "clip.cut",
+        disabled: (clip) => !useTimelineStore().canCutClip(clip?.id)
+      },
       { id: "del", labelKey: "common.delete", action: "clip.delete", class: "text-destructive" }
     ]
   },
@@ -174,7 +191,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
     labelKey: "menus.audioClipActions",
     items: [
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
-      { id: "cut", labelKey: "common.cut", disabled: true, action: "clip.cut" },
+      {
+        id: "cut",
+        labelKey: "common.cut",
+        action: "clip.cut",
+        disabled: (clip) => !useTimelineStore().canCutClip(clip?.id)
+      },
       { id: "sep2", separator: true, labelKey: "" },
       {
         id: "del",
@@ -190,7 +212,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
     items: [
       { id: "add", labelKey: "menus.addTrack", action: "track.add" },
       { id: "addCamera", labelKey: "menus.addCamera", action: "camera.add" },
-      { id: "paste", labelKey: "common.paste", action: "track.paste" },
+      {
+        id: "paste",
+        labelKey: "common.paste",
+        action: "track.paste",
+        disabled: (data) => !useTimelineStore().hasClipboardClip() || useTimelineStore().isTrackLocked(data?.trackId)
+      },
     ],
   },
   // 弹幕资源区域的弹幕列表的右键菜单区域
@@ -258,23 +285,27 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   },
   "clip.copy": (clip) => {
     const store = useTimelineStore();
-    store.copyClipToClipboard(clip);
-    console.log("[命令] 复制片段:", clip?.name || clip?.id);
+    if (clip?.id && store.selectedClipIds.includes(clip.id)) {
+      store.copyClipsToClipboard();
+    } else if (clip) {
+      store.copyClipToClipboard(clip);
+    }
+  },
+  "clip.cut": (clip) => {
+    const store = useTimelineStore();
+    if (clip?.id && store.selectedClipIds.includes(clip.id)) {
+      store.cutClips();
+    } else if (clip?.id) {
+      store.cutClips([clip.id]);
+    }
   },
 
   "track.paste": (data) => {
     const store = useTimelineStore();
     const trackId = data?.trackId;
     const time = data?.time ?? store.currentTime;
-    if (!trackId) {
-      console.warn("[命令] 粘贴失败：未指定目标轨道");
-      return;
-    }
-    if (!store.hasClipboardClip()) {
-      console.warn("[命令] 粘贴失败：剪贴板为空");
-      return;
-    }
-    store.pasteClipFromClipboard(trackId, time);
+    if (!trackId || !store.hasClipboardClip()) return;
+    store.pasteClipsFromClipboard({ trackId, startTime: time });
   },
 
   // 资源命令

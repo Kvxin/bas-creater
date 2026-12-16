@@ -211,9 +211,6 @@ export const DEFINITION_FIELDS_BY_TYPE: Record<DanmuType, readonly RegisteredPro
     "opacity",
     "anchorX",
     "anchorY",
-    "rotateX",
-    "rotateY",
-    "rotateZ",
     "parentId"
   ],
   path: [
@@ -232,9 +229,6 @@ export const DEFINITION_FIELDS_BY_TYPE: Record<DanmuType, readonly RegisteredPro
     "opacity",
     "anchorX",
     "anchorY",
-    "rotateX",
-    "rotateY",
-    "rotateZ",
     "parentId"
   ]
 };

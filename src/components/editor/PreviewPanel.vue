@@ -117,15 +117,19 @@ const previewTransformItems = computed(() => {
     parentClipId?: string;
     danmu: AnyDanmu;
     cameraRig?: boolean;
+    activeAtPlayhead?: boolean;
+    trackLocked?: boolean;
   }> = [];
 
-  const previewClips = timelineStore.trackLanes.flatMap(track =>
+  const previewEntries = timelineStore.trackLanes.flatMap(track =>
     track.visible
-      ? track.clips.filter((clip): clip is Extract<TimelineClip, { kind: "resource" }> => clip.kind === "resource")
+      ? track.clips
+          .filter((clip): clip is Extract<TimelineClip, { kind: "resource" }> => clip.kind === "resource")
+          .map(clip => ({ clip, trackLocked: Boolean(track.locked) }))
       : []
   );
 
-  for (const clip of previewClips) {
+  for (const { clip, trackLocked } of previewEntries) {
     const resource = danmuStore.danmus.find(item => item.id === clip.resourceId);
     if (!resource) continue;
     const danmu = { ...resource, ...clip.overrides } as AnyDanmu;
@@ -146,12 +150,18 @@ const previewTransformItems = computed(() => {
       continue;
     }
 
+    const activeAtPlayhead =
+      timelineStore.currentTime >= clip.startTime &&
+      timelineStore.currentTime <= clip.startTime + clip.duration;
+
     items.push({
       clipId: clip.id,
       parentClipId: clip.parentClipId,
       danmu: effectiveDanmu,
       cameraRig:
-        timelineStore.cameraPreviewEnabled && !!clip.threeD && !clip.parentClipId && resource.type !== "text"
+        timelineStore.cameraPreviewEnabled && !!clip.threeD && !clip.parentClipId && resource.type !== "text",
+      activeAtPlayhead,
+      trackLocked
     });
   }
 
@@ -227,7 +237,9 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
     const baseTimeMs = getBaseKeyframeTimeMs(clip);
 
     if (timelineStore.autoKeyframe && rawLocalTimeMs >= 0 && rawLocalTimeMs <= clip.duration && localTimeMs !== baseTimeMs) {
-      timelineStore.upsertClipKeyframeAtTime(clip.id, localTimeMs, keyframeProperties);
+      timelineStore.upsertClipKeyframeAtTime(clip.id, localTimeMs, keyframeProperties, {
+        select: updates.length === 1
+      });
       continue;
     }
 
