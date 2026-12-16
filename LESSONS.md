@@ -61,6 +61,11 @@
 - **防护方式**：拖拽过程中只写组件本地瞬态状态或 `timelineStore.previewOverlay`，`pointerup` 结束时一次性提交；同时在 `onScopeDispose` 中清理全局事件防止卸载后误提交。
 - **Seen**: 1×（历史排障沉淀）
 
+**全局 `window` 键盘监听器检查 `event.target` 是否为可编辑控件时，绝不可裸断言 `as HTMLElement` 后直接调 `.matches()` / `.closest()`。**
+- **原因与证据**：在 Tauri 桌面 E2E（`e2e/tauri/editor.spec.ts`）或脚本中通过 `window.dispatchEvent(new KeyboardEvent(...))` 直接向 `window` 派发事件时，`event.target` 是 `Window` 对象而非 `HTMLElement`，没有 `.matches()` / `.closest()` 方法；`TimelinePanel.vue` 在 `3c92ed6` 对 `e.target` 裸调 `.matches()` 直接抛出 `TypeError`，导致 Linux/Windows 双平台 Tauri E2E 在 `KeyP` 通道快捷键处超时失败（同类隐患亦存在于 `PreviewPanel.vue` 的 `handleGlobalPlaybackKeyDown`）。
+- **防护方式**：统一经 `src/utils/keyboard.ts` 的 `isEditableEventTarget` 做特征/类型守卫，并在 `tests/timeline-clipboard.test.ts` 与 `e2e/web/canvas-transform-align-shortcuts.spec.ts` 中覆盖 `window.dispatchEvent` 派发回归。
+- **Seen**: 1×（2026-12-16，PR #27 Tauri Desktop E2E 实测）
+
 **涉及片段删除或 `parentClipId` 父子关系时，必须跨嵌套分组按全局时间与全部祖先轨道可见性求值，并在所有删片段/删资源/删轨路径同步级联清理引用。**
 - **原因与证据**：`8db8026`（Issue #28）暴露出早期删除逻辑仅清理摄像机目标（`cleanupCameraTargets`），遗漏了子片段对已删父片段/轨道/资源的 `parentClipId` 悬空引用；同时父子可跨嵌套分组存在且父轨道可能被隐藏，若只看直接轨道可见性或局部时间会导致生命周期诊断失准、候选下拉框丢失已绑定的隐藏父级，以及 `src/components/editor/controls/TransformControls.vue` 对含 3D 旋转（`!is2D`）父级套用 2D `DOMMatrix` 局部参照框时失真。
 - **防护方式**：`src/stores/timeline.ts` 的 `removeClip`、`removeClipsByResourceId`、`removeTrack` 统一通过 `src/core/timelineTracks.ts` 的 `collectResourceClipIdsFromClip` / `collectResourceClipIdsFromTrack` 递归收集并调用 `cleanupRemovedClipReferences`；诊断与候选收集走 `diagnoseParentClipLink` 与 `collectParentClipCandidates`（保留已绑定的隐藏父级），画布参照框经 `childDragGeometry` 仅在纯 2D 父级时渲染。

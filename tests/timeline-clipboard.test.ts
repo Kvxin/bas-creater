@@ -11,6 +11,7 @@ import { compileTimelineToBas } from "../src/core/compiler";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
 import { DEFAULT_CAMERA_TRANSFORM } from "../src/core/camera";
 import { MENU_REGISTRY } from "../src/config/menus";
+import { isEditableEventTarget } from "../src/utils/keyboard";
 import { useAssetsStore } from "../src/stores/assets";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
@@ -339,4 +340,29 @@ test("Issue #36: multi-clip copy & paste remaps camera targetClipIds across sele
   const pastedTarget = pasted.find((c): c is TimelineResourceClip => c.kind === "resource")!;
   const pastedCam = pasted.find((c): c is TimelineCameraClip => c.kind === "camera")!;
   assert.deepEqual(pastedCam.targetClipIds, [pastedTarget.id]);
+});
+
+test("isEditableEventTarget safely ignores non-Element targets such as Window and detects editable controls", () => {
+  assert.equal(isEditableEventTarget(null), false);
+  assert.equal(isEditableEventTarget(undefined), false);
+  // 模拟 window.dispatchEvent(new KeyboardEvent(...)) 时 event.target === window（无 matches/closest）
+  assert.equal(isEditableEventTarget({} as unknown as EventTarget), false);
+  assert.equal(
+    isEditableEventTarget({ isContentEditable: true } as unknown as EventTarget),
+    true
+  );
+  assert.equal(
+    isEditableEventTarget({
+      matches: (sel: string) => sel.includes("textarea"),
+      closest: () => null
+    } as unknown as EventTarget),
+    true
+  );
+  assert.equal(
+    isEditableEventTarget({
+      matches: () => false,
+      closest: (sel: string) => (sel.includes("[role='slider']") ? {} : null)
+    } as unknown as EventTarget, "[role='slider']"),
+    true
+  );
 });

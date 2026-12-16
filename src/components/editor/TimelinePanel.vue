@@ -43,6 +43,7 @@ import { buildParentClipLabelMap, getVisibleTrackLanes } from "@/core/timelineTr
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
+import { isEditableEventTarget } from "@/utils/keyboard";
 import type {
   KeyframeChannelId,
   PropertyKeyframeChannelId,
@@ -838,14 +839,6 @@ const resolveShortcutTargetTrackId = (): string | null => {
   return null;
 };
 
-const isEditableElement = (element: HTMLElement | null): boolean =>
-  Boolean(
-    element &&
-      (element.matches("input, textarea, select") ||
-        element.isContentEditable ||
-        element.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])"))
-  );
-
 const hasSelectedNonBaseKeyframe = (): boolean =>
   timelineStore.selectedClipIds.length === 1 &&
   Boolean(timelineStore.selectedClipId) &&
@@ -854,9 +847,7 @@ const hasSelectedNonBaseKeyframe = (): boolean =>
 
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
-  const activeElement = document.activeElement as HTMLElement | null;
-  const targetElement = e.target as HTMLElement | null;
-  if (isEditableElement(activeElement) || isEditableElement(targetElement)) return;
+  if (isEditableEventTarget(document.activeElement) || isEditableEventTarget(e.target)) return;
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
     // 编组 / 解组：Ctrl/Cmd+G / Ctrl/Cmd+Shift+G
     if (e.code === "KeyG") {

@@ -301,8 +301,18 @@ test.describe("DanmakuCut Path Transform (#31), Canvas Align/Distribute (#35), a
     await textarea.blur();
     await pauseForVideo();
 
-    // 4. 时间轴选中片段按 Ctrl+D 就地复刻，再按 Ctrl+Z 单步撤销，再复刻一次
+    // 4. 时间轴选中片段：验证通过 window.dispatchEvent 直接派发快捷键（e.target === window，对齐 Tauri E2E）不报错且正常展开通道，再按 Ctrl+D 就地复刻并撤销
     await clips.first().click();
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP", bubbles: true, cancelable: true }));
+    });
+    await expect(page.locator('[data-timeline-channel="position"]')).toBeVisible();
+    await page.evaluate(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP", bubbles: true, cancelable: true }));
+    });
+    await expect(page.locator('[data-timeline-channel="position"]')).toHaveCount(0);
+
     await page.keyboard.press("Control+d");
     await expect(clips).toHaveCount(2);
     await pauseForVideo();

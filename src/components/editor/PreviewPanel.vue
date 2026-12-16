@@ -16,6 +16,7 @@ import {
 } from "@/core/compiler";
 import { getAudioEngine } from "@/utils/audio/audio-engine";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
+import { isEditableEventTarget } from "@/utils/keyboard";
 import TransformControls from "./controls/TransformControls.vue";
 import PreviewPlaybackBar from "./preview/PreviewPlaybackBar.vue";
 import { clampCanvasDimension, toPreviewTimecode } from "./preview/previewConstants";
@@ -619,10 +620,10 @@ const onVisibilityChange = () => {
 
 const handleGlobalPlaybackKeyDown = (event: KeyboardEvent) => {
   if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
-  const target = event.target as HTMLElement | null;
+  const target = event.target instanceof Element ? event.target : null;
   if (
-    target?.isContentEditable ||
-    target?.closest("input, textarea, select, [role='slider'], [role='dialog']") ||
+    isEditableEventTarget(event.target, "[role='slider'], [role='dialog']") ||
+    isEditableEventTarget(document.activeElement, "[role='slider'], [role='dialog']") ||
     document.querySelector("[role='dialog']")
   ) {
     return;
