@@ -51,6 +51,7 @@ export function useProjectAutoSave(projectId: string) {
   });
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let hydrationTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
    * 构造当前工程需要持久化的音频元数据。
@@ -127,13 +128,17 @@ export function useProjectAutoSave(projectId: string) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
+    if (hydrationTimer) {
+      clearTimeout(hydrationTimer);
+      hydrationTimer = null;
+    }
   };
 
   /**
    * 立即将当前状态保存到项目文件。
    */
   const saveNow = async (): Promise<boolean> => {
-    if (isHydrating.value || saveBlocked) return false;
+    if (isHydrating.value || saveBlocked || disposed) return false;
     clearTimer();
     const savedRevision = revision;
     saveStatus.value = "saving";
@@ -160,7 +165,7 @@ export function useProjectAutoSave(projectId: string) {
   };
 
   const queueSave = () => {
-    if (isHydrating.value) return;
+    if (isHydrating.value || disposed) return;
     isDirty.value = true;
     revision++;
     clearTimer();
@@ -190,8 +195,8 @@ export function useProjectAutoSave(projectId: string) {
         projectName.value = project.name;
       }
 
-      // 1. 恢复音频资源（已携带新生成的 Blob URL）
-      for (const resource of audioStore.audioResources) URL.revokeObjectURL(resource.url);
+      // 1. 清理旧工程缓存并恢复音频资源（已携带新生成的 Blob URL）
+      audioStore.clear();
       audioStore.audioResources = audioResources;
 
       // 2. 弹幕数据已随 assets 恢复，这里只恢复选中项
@@ -233,7 +238,7 @@ export function useProjectAutoSave(projectId: string) {
       assetsStore.setProject([], []);
       canvas.value = { width: 800, height: 450 };
       danmuStore.select(null);
-      audioStore.audioResources = [];
+      audioStore.clear();
       timelineStore.loadTimeline([
         {
           id: "track_1",
@@ -250,7 +255,10 @@ export function useProjectAutoSave(projectId: string) {
       lastError.value = null;
       lastSavedTime.value = null;
     } finally {
-      setTimeout(() => {
+      if (hydrationTimer) clearTimeout(hydrationTimer);
+      hydrationTimer = setTimeout(() => {
+        hydrationTimer = null;
+        if (disposed) return;
         isHydrating.value = false;
       }, 100);
     }
@@ -271,8 +279,7 @@ export function useProjectAutoSave(projectId: string) {
     isHydrating.value = true;
     try {
       const data = await parseProjectFile(file);
-      for (const resource of audioStore.audioResources) URL.revokeObjectURL(resource.url);
-      audioStore.audioResources = [];
+      audioStore.clear();
       assetsStore.setProject(data.assets, data.bins);
       createdAt.value = data.createdAt;
       canvas.value = data.canvas;
@@ -283,7 +290,10 @@ export function useProjectAutoSave(projectId: string) {
 
       // 导入后立即保存为当前活动草稿
       isDirty.value = true;
-      setTimeout(() => {
+      if (hydrationTimer) clearTimeout(hydrationTimer);
+      hydrationTimer = setTimeout(() => {
+        hydrationTimer = null;
+        if (disposed) return;
         isHydrating.value = false;
         void saveNow();
       }, 100);
@@ -309,7 +319,7 @@ export function useProjectAutoSave(projectId: string) {
   watch(
     () => audioStore.audioResources.map(({ id, name, duration, coverUrl, sourcePath, relativePath }) =>
       [id, name, duration, coverUrl, sourcePath, relativePath]),
-    () => { if (!isHydrating.value) { syncRuntimeAssets(); queueSave(); } },
+    () => { if (!isHydrating.value && !disposed) { syncRuntimeAssets(); queueSave(); } },
     { deep: true }
   );
   watch(() => [assetsStore.assets, assetsStore.bins], () => queueSave(), { deep: true });

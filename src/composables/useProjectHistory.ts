@@ -46,6 +46,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
   let scheduled = false;
   let loading = false;
   let revision = 0;
+  let disposed = false;
 
   const snapshot = () => JSON.stringify({
     tracks: timeline.rootTracks,
@@ -81,7 +82,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
   };
 
   const commit = () => {
-    if (!dirty || isHydrating.value || restoring) return;
+    if (!dirty || isHydrating.value || restoring || disposed) return;
     dirty = false;
     const after = snapshot();
     if (baseline && projectData(baseline) !== projectData(after)) {
@@ -106,7 +107,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
   };
 
   const markDirty = () => {
-    if (isHydrating.value || restoring) return;
+    if (isHydrating.value || restoring || disposed) return;
     revision++;
     dirty = true;
     scheduleCommit();
@@ -148,9 +149,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
       } else {
         timeline.setSelectedClips(state.selectedClipIds, state.selectedClipId);
       }
-      const keep = new Set(resources);
-      for (const resource of audio.audioResources) if (!keep.has(resource)) URL.revokeObjectURL(resource.url);
-      audio.audioResources = resources;
+      audio.replaceAll(resources);
       assets.setProject(state.assets, state.bins);
       timeline.selectedKeyframeId = state.selectedKeyframeId;
       danmu.select(state.selectedDanmuId);
@@ -269,6 +268,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
     window.addEventListener("focusout", onFocusOut);
   });
   onBeforeUnmount(() => {
+    disposed = true;
     revision++;
     window.removeEventListener("keydown", onKeyDown);
     window.removeEventListener("pointerdown", onPointerDown, true);
