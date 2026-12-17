@@ -7,7 +7,7 @@
 | 能力 | 唯一事实源（文件与符号） | 说明 |
 | --- | --- | --- |
 | **类型与判别联合** | `src/types/timeline.ts`（`TimelineTrack`、`TimelineSubTrack`、`TimelineClip`、`TimelineResourceClip`、`TimelineGroupClip`、`TimelineCameraClip`、`TimelineMarker`、`TimelineTimeDisplayMode`、`PropertyKeyframeChannelId`、`KeyframeChannelId`） | 三种片段通过 `kind` 与 `never` 字段在编译期互斥，运行时由 `src/core/projectSchema.ts` 镜像校验 |
-| **帧率、标尺、标记与磁吸** | `src/core/timeline.ts`（`roundTimelineMs`、`clampTimelineFps`、`getFrameDurationMs`、`getMinClipDurationMs`、`getKeyframeToleranceMs`、`formatFrameTimecode`、`stepFrameTimeMs`、`getRulerTicks`、`collectTimelineSnapCandidates`、`resolveTimelineSnap`） | 全链路时间量化精度 `0.1ms`，对齐 BAS 编译器 `toFixed(4)` 秒 |
+| **帧率、标尺、标记与磁吸** | `src/core/timeline.ts`（`roundTimelineMs`、`clampTimelineFps`、`getFrameDurationMs`、`getMinClipDurationMs`、`getKeyframeToleranceMs`、`formatFrameTimecode`、`stepFrameTimeMs`、`getRulerTicks`、`collectTimelineSnapCandidates`、`resolveTimelineSnap`、`resolveBatchClipDragDelta`） | 全链路时间量化精度 `0.1ms`，对齐 BAS 编译器 `toFixed(4)` 秒 |
 | **抽象关键帧通道与片段适配器** | `src/core/keyframeChannels.ts`（`KEYFRAME_CHANNEL_SPECS`、`ClipKeyframeAdapter`、`CLIP_KEYFRAME_ADAPTERS`、`getClipKeyframeAdapter`、`isClipKeyframeable`、`getSupportedChannelsForClip`、`getSupportedChannelsForTrack`、`getChannelLabelKeyForTrack`、`moveChannelKeyframeWithAdapter`、`removeChannelKeyframeWithAdapter`、`moveClipChannelKeyframe`、`removeClipChannelKeyframe`、`snapshotChannelPropertiesAtTime`、`findAdjacentChannelKeyframe`、`formatChannelKeyframeSummary`）、`src/utils/keyframeChannelUi.ts`、`src/components/editor/properties/KeyframeChannelFilterBar.vue` | 面向所有可入轨对象的抽象关键帧能力层：资源属性归属由 `src/core/danmuProperties.ts`（`DANMU_PROPERTY_CHANNEL_MAP`）自动派生，摄像机由 `src/core/camera.ts`（`CAMERA_PROPERTY_CHANNEL_MAP`）声明，未来任何新入轨片段只需注册适配器即可复用全套 AE 通道与单通道拆分/删除能力 |
 | **轨道树、子轨道、裁剪、父子诊断与克隆** | `src/core/timelineTracks.ts`（`areSubTracksExpanded`、`getVisibleTrackLanes`、`isTrackEmpty`、`clearTrackTypeIfEmpty`、`canTrackHoldClip`、`applyClipUpdates`、`collectResourceClipIdsFromClip`、`collectResourceClipIdsFromTrack`、`diagnoseParentClipLink`、`collectParentClipCandidates`、`buildParentClipLabelMap`、`cloneClipsWithRemap`、`cloneClip`） | 负责主/子轨道展开、类型隔离、非破坏性裁剪、级联引用收集、跨嵌套分组的父子全局生命周期/可见性诊断与单/多片段深拷贝 ID/引用重映射 |
 | **画布多选对齐与等距分布** | `src/core/canvasAlign.ts`（`CanvasAlignAction`、`CanvasBoundsItem`、`CanvasPositionDelta`、`isCanvasDistributeAction`、`getMinCanvasAlignItems`、`computeCanvasAlignment`）、`src/components/editor/PropertiesPanel.vue` | 纯函数计算 6 项视觉包围盒对齐（`>= 2` 项）与 2 项首尾固定等间隙分布（`>= 3` 项），经 `TransformControls` 与 `PreviewPanel.handleTransformCommit` 同步批量写入实现单步撤销，兼容 `anchorX/Y`、`scale`、`rotateZ`、`autoKeyframe` 与 3D 摄像机 |
@@ -31,7 +31,7 @@
 - 默认 `DEFAULT_TIMELINE_FPS = 30`，预设 `TIMELINE_FPS_PRESETS = [24, 25, 30, 60]`，钳制区间 `[1, 240]`。
 - 关键帧合并容差 `getKeyframeToleranceMs` 动态随帧率收缩（`min(15, max(1, floor(450 / fps)))`），防止 60fps 相邻单帧（`16.7ms`）被误合并。
 - `formatFrameTimecode` 含 `+1e-2` 帧补偿消除 `0.1ms` 量化截断漂移；`stepFrameTimeMs` 在偏离帧边界 `> 0.02` 帧时先落到紧邻帧边界。
-- 磁吸（`resolveTimelineSnap`）以屏幕像素阈值 `DEFAULT_SNAP_SCREEN_PX = 6` 计算，**语义候选（marker / playhead / clipStart / clipEnd / keyframe）优先于帧网格**；按住 Shift（`disableSnap`）或关闭 `snapEnabled` 直接跳过吸附。
+- 磁吸（`resolveTimelineSnap`）以屏幕像素阈值 `DEFAULT_SNAP_SCREEN_PX = 6` 计算，**语义候选（marker / playhead / clipStart / clipEnd / keyframe）优先于帧网格**；按住 Shift（`disableSnap`）或关闭 `snapEnabled` 直接跳过吸附。`collectTimelineSnapCandidates` 额外支持 `excludeClipIds`，`resolveBatchClipDragDelta` 用于多选同轨水平平移：按实际可移动片段的 `minStartMs` 钳制 `deltaMs >= -minStartMs`（保留锁定轨道片段作为吸附参考），若吸附越界则回退至 `-minStartMs` 保持相对间距不变。
 
 ### 3. 非破坏性裁剪与拆分
 - **右边缘裁剪**：`applyClipUpdates` 更新 `duration` 时保留窗口外关键帧不删除（拉回即可无损恢复），仅 `clip.effects` 经 `sliceEffects(effects, 0, duration)` 裁掉超界区间。
@@ -44,7 +44,7 @@
 - **零 Schema 变更的单通道拆分与删除**：`moveChannelKeyframeWithAdapter` / `moveClipChannelKeyframe` 在某时间戳同时存有多通道字段（如 `{ scale, rotateZ }` 或 `{ camX, fov }`）时，仅将拖拽通道的字段拆分到目标时刻（容差内自动并入目标帧），其余通道保持原时间戳与数值不变；`removeChannelKeyframeWithAdapter` 与 `Delete`/`Backspace` 仅剥离当前选中通道字段，所有字段清空后才移除整帧。
 - **左右行高严格对齐与游标层级**：`src/components/editor/timeline/TimelineTrackHeaders.vue` 与 `src/components/editor/TimelinePanel.vue` 均消费同一组 `getTrackExpandedChannels(track.id)`，按每通道固定 `32px`（`h-8`）渲染左侧 `< ◆ >` 关键帧控制条与右侧关键帧/特效行；关键帧菱形与特效条置于内容游标线之上，确保与游标重合时仍可直接点击拖拽。
 - **自适应胶片条与双入口特效时间条**：轨道高度超过 `CLIP_FILMSTRIP_HEIGHT_THRESHOLD`（`56px`）时展开胶片条与 `[data-effect-rail]`；同时按 `E` 或通过轨道 `FX` 菜单可在任意轨高（含默认紧凑轨高）下展开 `[data-timeline-channel="effects"]` 直接拖拽/缩放全部附加特效区间；工程含特效时在 `TimelinePanel.vue` 自动调用 `loadEffects()` 显示正式插件名。
-- 60fps 拖拽与音量线编辑必须经 `src/composables/useTimelineInteractions.ts`（含 `draggedKeyframeChannel` 单通道拖拽隔离）与 `src/stores/timeline/preview.ts` 的 `previewOverlay` / 本地瞬态状态，松手后一次性提交 Store；销毁作用域时取消进行中拖拽，防止 `mouseup` 漏提交。
+- 60fps 拖拽与音量线编辑必须经 `src/composables/useTimelineInteractions.ts`（含 `draggedKeyframeChannel` 单通道拖拽隔离、多选未锁定片段同轨水平平移与松手后 `consumeSuppressedClipClick` 选区保留）与 `src/stores/timeline/preview.ts` 的 `previewOverlay` / 本地瞬态状态，松手后一次性提交 Store；销毁作用域时取消进行中拖拽并清理点击抑制定时器，防止 `mouseup` 漏提交。
 
 ---
 

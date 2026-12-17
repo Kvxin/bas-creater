@@ -314,11 +314,14 @@ export function collectTimelineSnapCandidates(options: {
   markers?: TimelineMarker[];
   playheadTimeMs?: number;
   excludeClipId?: string | null;
+  excludeClipIds?: ReadonlySet<string>;
   excludeKeyframeId?: string | null;
   maxTimeMs?: number;
 }): TimelineSnapCandidate[] {
   const maxTime = options.maxTimeMs ?? Number.POSITIVE_INFINITY;
   const candidates = new Map<string, TimelineSnapCandidate>();
+  const isExcludedClip = (clipId: string) =>
+    clipId === options.excludeClipId || Boolean(options.excludeClipIds?.has(clipId));
   const addCandidate = (timeMs: number, kind: TimelineSnapCandidate["kind"]) => {
     const clamped = Math.min(Math.max(0, roundTimelineMs(timeMs)), maxTime);
     if (!Number.isFinite(clamped)) return;
@@ -334,11 +337,12 @@ export function collectTimelineSnapCandidates(options: {
   }
   for (const track of getTrackLanes(options.tracks)) {
     for (const clip of track.clips) {
-      if (clip.id !== options.excludeClipId) {
+      const excluded = isExcludedClip(clip.id);
+      if (!excluded) {
         addCandidate(clip.startTime, "clipStart");
         addCandidate(clip.startTime + clip.duration, "clipEnd");
       }
-      if (clip.id !== options.excludeClipId || options.excludeKeyframeId) {
+      if (!excluded || (clip.id === options.excludeClipId && Boolean(options.excludeKeyframeId))) {
         const baseTimeMs = getBaseKeyframeTimeMs(clip);
         if (baseTimeMs > 0 && baseTimeMs <= clip.duration) {
           addCandidate(clip.startTime + baseTimeMs, "keyframe");
@@ -454,6 +458,81 @@ export function resolveTimelineSnap(
     fps: options.fps,
     maxTimeMs: maxTime
   });
+}
+
+function roundSignedTimelineMs(deltaMs: number): number {
+  if (!Number.isFinite(deltaMs)) return 0;
+  const rounded = Math.round(deltaMs * 10) / 10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
+ * 计算多选片段同步水平平移的共享时间差：
+ * - 按 `minStartMs` 钳制 `deltaMs >= -minStartMs`，保证全部可移动片段保持相对间距且 `startTime >= 0`；
+ * - 启用磁吸时按主拖拽片段首尾对齐语义候选/帧网格，若吸附结果越界则回退到 `-minStartMs` 并清除 `kind`。
+ */
+export function resolveBatchClipDragDelta(options: {
+  rawDeltaMs: number;
+  anchorStartMs: number;
+  anchorDurationMs?: number;
+  minStartMs: number;
+  candidates?: TimelineSnapCandidate[];
+  pixelsPerSecond: number;
+  mode?: TimelineDisplayMode;
+  fps?: number;
+  snapEnabled?: boolean;
+  disableSnap?: boolean;
+  screenThresholdPx?: number;
+}): { deltaMs: number; anchorStartTimeMs: number; kind: TimelineSnapKind | null } {
+  const safeMinStart = Math.max(0, Number.isFinite(options.minStartMs) ? options.minStartMs : 0);
+  const safeAnchorStart = Math.max(safeMinStart, Number.isFinite(options.anchorStartMs) ? options.anchorStartMs : 0);
+  const minDeltaMs = roundSignedTimelineMs(-safeMinStart);
+  const rawDelta = Number.isFinite(options.rawDeltaMs) ? options.rawDeltaMs : 0;
+  const clampedRawDelta = Math.max(minDeltaMs, rawDelta);
+
+  if (options.disableSnap || options.snapEnabled === false || options.pixelsPerSecond <= 0) {
+    const deltaMs = Math.max(minDeltaMs, roundSignedTimelineMs(clampedRawDelta));
+    return {
+      deltaMs: Object.is(deltaMs, -0) ? 0 : deltaMs,
+      anchorStartTimeMs: roundTimelineMs(safeAnchorStart + deltaMs),
+      kind: null
+    };
+  }
+
+  const snapped = resolveTimelineSnap(safeAnchorStart + clampedRawDelta, {
+    candidates: options.candidates,
+    pixelsPerSecond: options.pixelsPerSecond,
+    mode: options.mode,
+    fps: options.fps,
+    snapEnabled: options.snapEnabled,
+    disableSnap: options.disableSnap,
+    screenThresholdPx: options.screenThresholdPx,
+    clipDurationMs: options.anchorDurationMs
+  });
+
+  // 向左拖至 0 边界且仅命中帧网格时，允许最早片段紧贴 0ms 而不被帧网格回弹。
+  if (rawDelta <= minDeltaMs && snapped.kind === "frame") {
+    return {
+      deltaMs: minDeltaMs,
+      anchorStartTimeMs: roundTimelineMs(safeAnchorStart + minDeltaMs),
+      kind: null
+    };
+  }
+
+  const snappedDelta = roundSignedTimelineMs(snapped.timeMs - safeAnchorStart);
+  if (snappedDelta < minDeltaMs) {
+    return {
+      deltaMs: minDeltaMs,
+      anchorStartTimeMs: roundTimelineMs(safeAnchorStart + minDeltaMs),
+      kind: null
+    };
+  }
+
+  return {
+    deltaMs: snappedDelta,
+    anchorStartTimeMs: roundTimelineMs(safeAnchorStart + snappedDelta),
+    kind: snapped.kind
+  };
 }
 
 /**
