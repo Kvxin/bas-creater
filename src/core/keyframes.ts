@@ -185,7 +185,7 @@ const interpolateColor = (from: unknown, to: unknown, progress: number) => {
   return (r << 16) + (g << 8) + b;
 };
 
-const interpolateValue = (
+export const interpolateValue = (
   key: AnimatableKey,
   from: unknown,
   to: unknown,

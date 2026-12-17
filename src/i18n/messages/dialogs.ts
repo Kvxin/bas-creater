@@ -89,6 +89,14 @@ const zhCN = {
     saveFile: '导出文件',
     locateClip: '定位片段',
     errorCount: '发现 {n} 处问题，修复后方可复制或保存：',
+    warningCount: '发现 {n} 处 BAS 兼容性提示（可正常导出）：',
+    warnings: {
+      emptyInstantText: '{clip}：关键帧将文案设为空串 ""，B 站 bas.js 运行时会跳过清空保留原文字',
+      parentContentChange: '{clip}：父级文本在关键帧切换 content 时，bas.js 会覆写 innerHTML 并清空全部子元素',
+      smallFontSizeWithAnchor: '{clip}：字号关键帧小于 12px 且存在非零锚点时，bas.js 会覆盖锚点偏移变换',
+      smallFontSizeScaleResidue: '{clip}：字号从 <12px 切回 ≥12px 时，bas.js 不会清除残留缩放',
+      concurrentTransienceOrder: '{clip}：存在无法重排的并发动画，瞬时属性切换时机可能受影响',
+    },
   },
   subtitleImport: {
     title: '导入字幕 / 歌词',
@@ -189,6 +197,14 @@ const en: typeof zhCN = {
     saveFile: 'Export file',
     locateClip: 'Locate clip',
     errorCount: '{n} issues found — fix them before copying or saving:',
+    warningCount: '{n} BAS compatibility warnings (export remains enabled):',
+    warnings: {
+      emptyInstantText: '{clip}: setting empty text ("") in keyframes is ignored by bas.js transience',
+      parentContentChange: '{clip}: animating content on a parent text clip clears child danmaku in bas.js',
+      smallFontSizeWithAnchor: '{clip}: keyframe fontSize < 12px with non-zero anchor overwrites anchor transform in bas.js',
+      smallFontSizeScaleResidue: '{clip}: switching fontSize from < 12px back to >= 12px leaves scale() residue in bas.js',
+      concurrentTransienceOrder: '{clip}: concurrent animations could not be deterministically ordered for instant transitions',
+    },
   },
   subtitleImport: {
     title: 'Import subtitles / lyrics',
@@ -289,6 +305,14 @@ const ja: typeof zhCN = {
     saveFile: 'ファイルに書き出す',
     locateClip: 'クリップへ移動',
     errorCount: '{n} 件の問題があります（修正後にコピー・保存できます）:',
+    warningCount: '{n} 件の BAS 互換性警告があります（書き出しは可能です）:',
+    warnings: {
+      emptyInstantText: '{clip}: キーフレームで空文字 ("") を設定すると bas.js では更新がスキップされます',
+      parentContentChange: '{clip}: 子要素を持つ親テキストの content をキーフレームで変更すると子弾幕が消えます',
+      smallFontSizeWithAnchor: '{clip}: 12px 未満の fontSize キーフレームはアンカー位置の transform を上書きします',
+      smallFontSizeScaleResidue: '{clip}: fontSize を 12px 未満から 12px 以上へ戻しても scale() が残ります',
+      concurrentTransienceOrder: '{clip}: 並行アニメーションの順序を確定できず瞬間切替のタイミングがずれる可能性があります',
+    },
   },
   subtitleImport: {
     title: '字幕 / 歌詞をインポート',
