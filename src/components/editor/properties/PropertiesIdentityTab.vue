@@ -8,6 +8,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { formatStartTimeInput, parseStartTimeInput } from "@/core/basImport";
 import {
+  formatVideoTargetId,
+  isSameVideoTargetId,
+  parseVideoTargetId,
+  replaceVideoTargetId,
+  type ButtonAvTarget
+} from "@/core/buttonTarget";
+import {
   computeAutoPathViewBox,
   normalizeViewBoxString,
   SVG_PATH_PRESETS,
@@ -74,23 +81,31 @@ const buttonTargetMode = computed<ButtonTargetMode>(() => {
 });
 
 const seekTimeText = ref("00:00.000");
+const videoIdText = ref("");
 const targetOptionalTimeText = ref("");
 
 watch(
-  currentButtonTarget,
-  target => {
+  [() => props.selected.id, currentButtonTarget],
+  ([selectedId, target], previous) => {
+    const selectionChanged = !previous || selectedId !== previous[0];
     if (target && "seek" in target) {
       seekTimeText.value = formatStartTimeInput(target.seek.timeMs);
     } else {
       seekTimeText.value = "00:00.000";
     }
     if (target && "av" in target) {
+      const nextVideoId = formatVideoTargetId(target.av);
+      if (selectionChanged || !isSameVideoTargetId(parseVideoTargetId(videoIdText.value), target.av)) {
+        videoIdText.value = nextVideoId;
+      }
       targetOptionalTimeText.value =
         target.av.timeMs && target.av.timeMs > 0 ? formatStartTimeInput(target.av.timeMs) : "";
     } else if (target && "bangumi" in target) {
+      videoIdText.value = "";
       targetOptionalTimeText.value =
         target.bangumi.timeMs && target.bangumi.timeMs > 0 ? formatStartTimeInput(target.bangumi.timeMs) : "";
     } else {
+      videoIdText.value = "";
       targetOptionalTimeText.value = "";
     }
   },
@@ -135,28 +150,54 @@ const pickCurrentPlayheadForSeek = () => {
   emit("update-resource-field", "target", { seek: { timeMs } });
 };
 
-const getAvTarget = () => {
+const getAvTarget = (): ButtonAvTarget | null => {
   const target = currentButtonTarget.value;
   return target && "av" in target ? target.av : null;
 };
 
-const updateAvField = (field: "av" | "page", val: string | number) => {
+const emitVideoTargetIfChanged = (current: ButtonAvTarget, next: ButtonAvTarget) => {
+  if (next.av !== current.av || next.bvid !== current.bvid) {
+    emit("update-resource-field", "target", { av: next });
+  }
+};
+
+const onVideoIdInput = (val: string | number) => {
+  videoIdText.value = String(val);
+  const parsed = parseVideoTargetId(videoIdText.value);
+  if (!parsed) return;
+  const current = getAvTarget() ?? { av: 0 };
+  emitVideoTargetIfChanged(current, replaceVideoTargetId(current, parsed));
+};
+
+const commitVideoId = (raw: string) => {
+  const current = getAvTarget() ?? { av: 0 };
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    videoIdText.value = "";
+    emitVideoTargetIfChanged(current, replaceVideoTargetId(current, { av: 0 }));
+    return;
+  }
+  const parsed = parseVideoTargetId(trimmed);
+  if (!parsed) {
+    videoIdText.value = formatVideoTargetId(current);
+    return;
+  }
+  const next = replaceVideoTargetId(current, parsed);
+  videoIdText.value = formatVideoTargetId(next);
+  emitVideoTargetIfChanged(current, next);
+};
+
+const updateAvPage = (val: string | number) => {
   const current = getAvTarget() ?? { av: 0 };
   const text = String(val).trim();
-  if (field === "page") {
-    if (!text) {
-      const { page: _page, ...rest } = current;
-      emit("update-resource-field", "target", { av: rest });
-      return;
-    }
-    const parsed = Number.parseInt(text, 10);
-    if (!Number.isFinite(parsed) || parsed < 1) return;
-    emit("update-resource-field", "target", { av: { ...current, page: parsed } });
+  if (!text) {
+    const { page: _page, ...rest } = current;
+    emit("update-resource-field", "target", { av: rest });
     return;
   }
   const parsed = Number.parseInt(text, 10);
-  if (!Number.isFinite(parsed) || parsed < 0) return;
-  emit("update-resource-field", "target", { av: { ...current, av: parsed } });
+  if (!Number.isFinite(parsed) || parsed < 1) return;
+  emit("update-resource-field", "target", { av: { ...current, page: parsed } });
 };
 
 const commitAvTime = (raw: string) => {
@@ -401,11 +442,11 @@ const normalizeManualViewBox = (raw: string | number | undefined) => {
           <div class="col-span-2 space-y-1">
             <span class="text-xs text-muted-foreground font-medium">{{ t("properties.identity.targetAv") }}</span>
             <Input
-              type="number"
-              min="0"
               data-ui="button-target-av-id"
-              :model-value="getAvTarget()?.av"
-              @update:model-value="v => updateAvField('av', v)"
+              :model-value="videoIdText"
+              @update:model-value="onVideoIdInput"
+              @blur="commitVideoId(videoIdText)"
+              @keydown.enter.prevent="commitVideoId(videoIdText)"
               class="h-7 text-xs font-mono tabular-nums"
               :placeholder="t('properties.identity.targetAvPlaceholder')"
             />
@@ -417,7 +458,7 @@ const normalizeManualViewBox = (raw: string | number | undefined) => {
               min="1"
               data-ui="button-target-av-page"
               :model-value="getAvTarget()?.page"
-              @update:model-value="v => updateAvField('page', v)"
+              @update:model-value="updateAvPage"
               class="h-7 text-xs font-mono tabular-nums"
               placeholder="1"
             />

@@ -182,7 +182,8 @@ test("stack order determines static property precedence and updates are atomic",
   const first = timeline.attachEffect("a", outline);
   const second = timeline.attachEffect("a", outline);
   timeline.updateEffect("a", second, outline, { width: 4, color: "#000000" });
-  assert.match(compile(), /strokeWidth = 4\n\s+strokeColor = 0x000000/);
+  // bas.js 在 strokeWidth > 0 时会把 0x000000 当 falsy 跳过描边，编译期输出 0x000001；特效模型保留 0。
+  assert.match(compile(), /strokeWidth = 4\n\s+strokeColor = 0x000001/);
   const snapshot = JSON.stringify(get("a"));
   assert.throws(() => timeline.updateEffect("a", second, outline, { width: 20, color: "#000000" }));
   assert.throws(() =>
@@ -200,7 +201,8 @@ test("stack order determines static property precedence and updates are atomic",
   assert.equal(numeric(graph.defs[0]!.attrs.strokeWidth), 2);
   assert.equal(graph.defs[0]!.attrs.strokeColor, 0x334155);
   timeline.removeEffect("a", first);
-  assert.equal((await render(compile())).defs[0]!.attrs.strokeColor, 0);
+  assert.equal(get("a").effects?.[0]?.patch.defStyle?.strokeColor, 0);
+  assert.equal((await render(compile())).defs[0]!.attrs.strokeColor, 1);
 });
 
 test("reject missing, locked, group, audio and incompatible targets before any write", async () => {

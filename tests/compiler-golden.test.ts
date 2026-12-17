@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import type { AnyDanmu } from "../src/types/danmu";
-import type { TimelineTrack } from "../src/types/timeline";
+import type { TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import { convertParsedBas } from "../src/core/basImport";
-import { compileTimelineToBas } from "../src/core/compiler";
+import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
+import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
 import { parseBas } from "./helpers/basParser";
 import { assertGolden, stabilizeImport, toGoldenJson } from "./helpers/golden";
 
@@ -55,4 +56,91 @@ test("compiler: onRange line numbers point at each clip's code", () => {
     ranges.map((range) => range.clipId),
     ["cb", "cp"]
   );
+});
+
+test("compiler: text strokeColor=0x000000 clamps to 0x000001 only when merged strokeWidth > 0, without mutating model", () => {
+  const baseClip = (id: string, resourceId: string, effects?: TimelineResourceClip["effects"]): TimelineResourceClip => ({
+    kind: "resource",
+    id,
+    resourceId,
+    trackId: "track_1",
+    startTime: 0,
+    duration: 3000,
+    keyframes: [],
+    ...(effects ? { effects } : {})
+  });
+
+  for (const rawColor of [0, "0", "#000000", "#000", "0x000000", "0X000000", "0x0"] as unknown[]) {
+    const text = {
+      id: "t_black",
+      type: "text",
+      content: "白字黑边",
+      strokeWidth: 2,
+      strokeColor: rawColor
+    } as AnyDanmu;
+    const bas = compileClipToBas(baseClip("c_black", text.id), text);
+    assert.match(bas, /\bstrokeWidth = 2\b/);
+    assert.match(bas, /\bstrokeColor = 0x000001\b/);
+    assert.equal(parseBas(bas).defs[0]!.attrs.strokeColor, 1);
+    assert.equal((text as { strokeColor?: unknown }).strokeColor, rawColor);
+  }
+
+  // strokeWidth = 0 或未设置时不强行改写纯黑描边。
+  const zeroWidth = { id: "t_sw0", type: "text", content: "无边", strokeWidth: 0, strokeColor: 0 } as AnyDanmu;
+  const zeroWidthBas = compileClipToBas(baseClip("c_sw0", zeroWidth.id), zeroWidth);
+  assert.match(zeroWidthBas, /\bstrokeColor = 0x000000\b/);
+
+  // 合并特效 defStyle 后再判断 strokeWidth：特效把 strokeWidth 从 0 提到 2 时应钳制为 0x000001。
+  const effectStrokeOn = {
+    id: "fx_sw2",
+    pluginId: "test-outline",
+    pluginVersion: "1.0.0",
+    apiVersion: 2 as const,
+    params: {},
+    patch: { defStyle: { strokeWidth: 2 } },
+    range: [0, 1] as [number, number],
+    span: [0, 3000] as [number, number]
+  };
+  const effectOnBas = compileClipToBas(baseClip("c_fx_on", zeroWidth.id, [effectStrokeOn]), zeroWidth);
+  assert.match(effectOnBas, /\bstrokeWidth = 2\b/);
+  assert.match(effectOnBas, /\bstrokeColor = 0x000001\b/);
+
+  // 反之，特效把 strokeWidth 压回 0 时保留 0x000000。
+  const withWidth = { id: "t_sw2", type: "text", content: "黑边", strokeWidth: 2, strokeColor: 0 } as AnyDanmu;
+  const effectOffBas = compileClipToBas(
+    baseClip("c_fx_off", withWidth.id, [{ ...effectStrokeOn, id: "fx_sw0", patch: { defStyle: { strokeWidth: 0 } } }]),
+    withWidth
+  );
+  assert.match(effectOffBas, /\bstrokeColor = 0x000000\b/);
+
+  // 空字符串不应被 Number("") 误当成 0x000000。
+  const emptyColor = { id: "t_empty", type: "text", content: "空色", strokeWidth: 2, strokeColor: "" } as unknown as AnyDanmu;
+  const emptyColorBas = compileClipToBas(baseClip("c_empty", emptyColor.id), emptyColor);
+  assert.doesNotMatch(emptyColorBas, /\bstrokeColor = 0x000001\b/);
+
+  // path 的 borderColor 走 rgbaFormat，不受影响（默认 0x000000 仍省略）。
+  const pathDanmu = {
+    id: "p_black",
+    type: "path",
+    d: "M0 0 L10 10",
+    viewBox: "0 0 10 10",
+    borderWidth: 2,
+    borderColor: 0
+  } as AnyDanmu;
+  const pathBas = compileClipToBas(baseClip("c_path", pathDanmu.id), pathDanmu);
+  assert.doesNotMatch(pathBas, /\bborderColor = 0x000001\b/);
+
+  // 工程保存与重新加载保留原始 strokeColor（0），仅编译输出为 0x000001。
+  const serialized = serializeProjectData({
+    version: PROJECT_VERSION,
+    id: "proj_stroke",
+    name: "Stroke",
+    assets: [{ id: "t_sw2", type: "text", binId: null, danmu: withWidth }],
+    bins: [],
+    tracks: [{ id: "track_1", name: "T1", type: "danmu", visible: true, muted: false, locked: false, clips: [baseClip("c1", "t_sw2")] }]
+  });
+  const reloaded = normalizeProjectData(JSON.parse(JSON.stringify(serialized)));
+  const reloadedAsset = reloaded.assets[0]!;
+  assert.equal(reloadedAsset.type, "text");
+  assert.equal(reloadedAsset.danmu.strokeColor, 0);
 });

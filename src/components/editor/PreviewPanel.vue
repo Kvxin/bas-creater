@@ -9,6 +9,7 @@ import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
 import { useAudioStore } from "@/stores/audio";
 import { usePreviewViewport } from "@/composables/usePreviewViewport";
+import { isSafeSeekParsedTarget } from "@/core/buttonTarget";
 import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
 import {
   basNameForClip,
@@ -530,13 +531,7 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
       }));
     const nextSeekButtonNames = new Set(
       parsed.defs
-        .filter(
-          definition =>
-            definition.type === "DefButton" &&
-            definition.attrs?.target &&
-            typeof definition.attrs.target === "object" &&
-            definition.attrs.target.objType === "seek"
-        )
+        .filter(definition => definition.type === "DefButton" && isSafeSeekParsedTarget(definition.attrs?.target))
         .map(definition => String(definition.name))
     );
     const loadStart = measurement ? performance.now() : 0;
