@@ -25,6 +25,7 @@ const props = defineProps<{
   currentVolume: number;
   /** 元素容器的 DOMRect */
   elementRect?: DOMRect | null;
+  locked?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -110,7 +111,7 @@ function updateFromPointer(clientX: number, clientY: number) {
 // ---- 事件处理 ----
 
 function onPointerDown(event: PointerEvent) {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || props.locked) return;
 
   event.preventDefault();
   event.stopPropagation();
@@ -168,9 +169,10 @@ function onLostPointerCapture() {
 
       <!-- 可拖拽命中区域 -->
       <div
-        class="absolute inset-x-0 -translate-y-1/2 touch-none cursor-ns-resize pointer-events-auto"
+        class="absolute inset-x-0 -translate-y-1/2 touch-none"
+        :class="props.locked ? 'pointer-events-none' : 'cursor-ns-resize pointer-events-auto'"
         :style="{ top: lineTopPercent + '%', height: `${HIT_AREA_HEIGHT_PX}px` }"
-        :title="t('audio.volumeDrag')"
+        :title="props.locked ? undefined : t('audio.volumeDrag')"
         @pointerdown="onPointerDown"
         @pointermove="onPointerMove"
         @pointerup="onPointerUp"

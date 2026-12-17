@@ -148,6 +148,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const canDropDraggedClipOnTrack = (track: TimelineTrack) => {
     if (!isDraggingClip.value || !draggedClipId.value || !draggedClipType.value) return false;
     if (track.id === originalClipTrackId.value) return true;
+    if (timelineStore.isTrackLocked(track.id)) return false;
 
     const targetType = getTrackType(track);
     if (targetType && targetType !== draggedClipType.value) return false;

@@ -44,6 +44,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     selectedKeyframeId,
     selectedKeyframeChannel,
     findClipLocation,
+    isTrackLocked,
     setCurrentTime
   } = ctx;
 
@@ -59,7 +60,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     options: { select?: boolean } = {}
   ) => {
     const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group" || location.track.locked) return null;
+    if (!location || location.clip.kind === "group" || isTrackLocked(location.track.id)) return null;
 
     if (location.clip.kind === "camera") {
       const baseTimeMs = getCameraBaseKeyframeTimeMs(location.clip);
@@ -131,7 +132,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     } = {}
   ) => {
     const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group" || location.track.locked || location.parentTrack?.locked) return null;
+    if (!location || location.clip.kind === "group" || isTrackLocked(location.track.id)) return null;
 
     if (location.clip.kind === "camera") {
       const baseTimeMs = getCameraBaseKeyframeTimeMs(location.clip);
@@ -246,7 +247,14 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     }
   ) => {
     const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group" || !location.clip.keyframes || keyframeId === BASE_KEYFRAME_ID) return;
+    if (
+      !location ||
+      location.clip.kind === "group" ||
+      isTrackLocked(location.track.id) ||
+      !location.clip.keyframes ||
+      keyframeId === BASE_KEYFRAME_ID
+    )
+      return;
 
     if (location.clip.kind === "camera") {
       const keyframe = location.clip.keyframes.find((item) => item.id === keyframeId);
@@ -309,8 +317,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     if (
       !location ||
       location.clip.kind === "group" ||
-      location.track.locked ||
-      location.parentTrack?.locked ||
+      isTrackLocked(location.track.id) ||
       !location.clip.keyframes ||
       keyframeId === BASE_KEYFRAME_ID
     )
@@ -333,7 +340,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     nextTimeMs: number
   ) => {
     const location = findClipLocation(clipId);
-    if (!location || !isClipKeyframeable(location.clip) || location.track.locked) return null;
+    if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) return null;
 
     const toleranceMs = getKeyframeToleranceMs(fps.value);
     const moved = moveClipChannelKeyframe(location.clip, keyframeId, channel, nextTimeMs, toleranceMs);
@@ -353,7 +360,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     channel: PropertyKeyframeChannelId
   ) => {
     const location = findClipLocation(clipId);
-    if (!location || !isClipKeyframeable(location.clip) || location.track.locked) return false;
+    if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) return false;
 
     const removed = removeClipChannelKeyframe(location.clip, keyframeId, channel);
     if (!removed) return false;
@@ -374,7 +381,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
   ) => {
     const location = findClipLocation(clipId);
     const adapter = location ? getClipKeyframeAdapter(location.clip) : null;
-    if (!location || !adapter || location.track.locked) return null;
+    if (!location || !adapter || isTrackLocked(location.track.id)) return null;
 
     const clip = location.clip;
     const rawLocal = localTimeMs ?? currentTime.value - clip.startTime;

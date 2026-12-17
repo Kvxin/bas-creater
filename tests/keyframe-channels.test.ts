@@ -456,3 +456,54 @@ test("abstract ClipKeyframeAdapter handles path/camera capabilities and plugs in
   assert.equal(removed.keyframes.length, 1);
   assert.deepEqual(removed.keyframes[0]!.properties, { posX: 25 });
 });
+
+test("locking parent track allows seeking camera keyframes while blocking channel and keyframe mutations until unlocked", () => {
+  const { timeline } = setupStores();
+  timeline.loadTimeline([createTrack("parent_track")]);
+  const camClip = timeline.addCameraClip({
+    trackId: "parent_track",
+    startTime: 0,
+    duration: 4000,
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 0, fov: 40 }
+  });
+  assert.ok(camClip);
+  const created = timeline.addClipKeyframe(camClip.id, {
+    timeMs: 1000,
+    properties: { camX: 200, fov: 65 }
+  });
+  assert.ok(created);
+
+  const parentTrack = timeline.tracks[0]!;
+  const subTrack = parentTrack.subTracks![0]!;
+  assert.equal(subTrack.locked, false);
+
+  parentTrack.locked = true;
+  assert.equal(timeline.isTrackLocked(subTrack.id), true);
+
+  // Seeking remains available when locked
+  timeline.setCurrentTime(0);
+  timeline.setSelectedClip(camClip.id);
+  timeline.setSelectedKeyframe(BASE_KEYFRAME_ID);
+  assert.equal(timeline.seekAdjacentChannelKeyframe(camClip.id, "scale", 1), true);
+  assert.equal(timeline.currentTime, 1000);
+  assert.equal(timeline.selectedKeyframeId, created.id);
+  assert.equal(timeline.selectedKeyframeChannel, "scale");
+
+  // Single-channel delete, keyframe time/property update, channel move, toggle, and add are all blocked
+  assert.equal(timeline.removeChannelKeyframe(camClip.id, created.id, "scale"), false);
+  timeline.updateClipKeyframe(camClip.id, created.id, { timeMs: 2000, properties: { camX: 300, fov: 70 } });
+  assert.equal(timeline.moveChannelKeyframe(camClip.id, created.id, "scale", 2000), null);
+  assert.equal(timeline.toggleChannelKeyframeAtTime(camClip.id, "position", 1500), null);
+  assert.equal(timeline.addClipKeyframe(camClip.id, { timeMs: 2500, properties: { camX: 50 } }), null);
+
+  const liveCamera = timeline.tracks[0]!.subTracks![0]!.clips[0] as TimelineCameraClip;
+  assert.equal(liveCamera.keyframes!.length, 1);
+  assert.equal(liveCamera.keyframes![0]!.timeMs, 1000);
+  assert.deepEqual(liveCamera.keyframes![0]!.properties, { camX: 200, fov: 65 });
+
+  // Unlocking restores single-channel deletion (removes only fov, keeps camX)
+  parentTrack.locked = false;
+  assert.equal(timeline.removeChannelKeyframe(camClip.id, created.id, "scale"), true);
+  assert.equal(liveCamera.keyframes!.length, 1);
+  assert.deepEqual(liveCamera.keyframes![0]!.properties, { camX: 200 });
+});

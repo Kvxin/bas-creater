@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import type { TimelineClip, TimelineGroupClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import type { BasImportObject } from "../src/core/basImport";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
+import { GLOBAL_COMMANDS, MENU_REGISTRY } from "../src/config/menus";
 import { i18n } from "../src/i18n";
 import { useAssetsStore } from "../src/stores/assets";
 import { useAudioStore } from "../src/stores/audio";
@@ -594,4 +595,67 @@ test("renameTrack renames both regular tracks and sub-tracks and rejects empty n
   assert.equal(timeline.tracks[0]!.name, "主弹幕轨道");
 
   assert.equal(timeline.renameTrack("missing_track", "新名称"), false);
+});
+
+test("toggleTrackLock toggles regular and sub-track locks and enforces lock guards on sub-tracks, audio, and menus", () => {
+  const { timeline, audio } = setup();
+  audio.add({ id: "audio", type: "audio-file", name: "bgm.wav", url: "blob:bgm", file: new File(["a"], "bgm.wav"), duration: 5000 });
+  timeline.loadTimeline([
+    track("danmu_track", [textClip("c1", "danmu_track", 0)]),
+    track("audio_track", [], { type: "audio" })
+  ]);
+  const audioClip = timeline.addClip(audio.audioResources[0]!, "audio_track", 0)!;
+  const cam = timeline.addCameraClip({ trackId: "danmu_track", startTime: 0, duration: 2000 });
+  assert.ok(cam);
+  const subTrackId = timeline.tracks[0]!.subTracks![0]!.id;
+
+  // Toggle main track lock via store and verify sub-track inherits lock
+  timeline.toggleTrackLock("danmu_track");
+  assert.equal(timeline.tracks[0]!.locked, true);
+  assert.equal(timeline.tracks[0]!.subTracks![0]!.locked, false);
+  assert.equal(timeline.isTrackLocked("danmu_track"), true);
+  assert.equal(timeline.isTrackLocked(subTrackId), true);
+
+  // Parent lock blocks camera sub-track mutations
+  timeline.updateClip(cam.id, { startTime: 500 });
+  assert.equal(cam.startTime, 0);
+  timeline.trimClip(cam.id, 300, 1500);
+  assert.deepEqual([cam.startTime, cam.duration], [0, 2000]);
+  assert.equal(timeline.canSplitClip(cam.id, 1000), false);
+  assert.equal(timeline.splitClip(cam.id, 1000), null);
+  assert.equal(timeline.addCameraClip({ trackId: "danmu_track", startTime: 2500, duration: 1000 }), null);
+  timeline.removeSubTrack(subTrackId);
+  assert.equal(timeline.tracks[0]!.subTracks!.length, 1);
+
+  // Context menu items reflect own lock state (sub-track stays unlocked even when parent is locked)
+  const trackLockMenuItem = MENU_REGISTRY["track-header"]!.items.find((item) => item.id === "toggleLock")!;
+  const subTrackLockMenuItem = MENU_REGISTRY["subtrack-header"]!.items.find((item) => item.id === "toggleLock")!;
+  assert.ok(trackLockMenuItem);
+  assert.ok(subTrackLockMenuItem);
+  const resolveLabel = (item: typeof trackLockMenuItem, id: string) =>
+    typeof item.labelKey === "function" ? item.labelKey({ id }) : item.labelKey;
+  assert.equal(resolveLabel(trackLockMenuItem, "danmu_track"), "menus.trackUnlock");
+  assert.equal(resolveLabel(subTrackLockMenuItem, subTrackId), "menus.trackLock");
+
+  // Sub-track toggles independently via command
+  GLOBAL_COMMANDS["track.toggleLock"]!({ id: subTrackId });
+  assert.equal(timeline.tracks[0]!.subTracks![0]!.locked, true);
+  assert.equal(resolveLabel(subTrackLockMenuItem, subTrackId), "menus.trackUnlock");
+
+  // Unlock parent -> sub-track remains locked until explicitly unlocked
+  timeline.toggleTrackLock("danmu_track");
+  assert.equal(timeline.tracks[0]!.locked, false);
+  assert.equal(timeline.isTrackLocked(subTrackId), true);
+  timeline.toggleTrackLock(subTrackId);
+  assert.equal(timeline.isTrackLocked(subTrackId), false);
+
+  // Audio track lock blocks volume & mute mutations
+  timeline.toggleTrackLock("audio_track");
+  assert.equal(timeline.isTrackLocked("audio_track"), true);
+  timeline.updateClipVolume(audioClip.id, -12);
+  timeline.toggleClipMuted(audioClip.id);
+  timeline.previewClipParams(audioClip.id, { volume: -6 });
+  timeline.commitPreview();
+  assert.equal(timeline.getEffectiveVolume(audioClip), 0);
+  assert.equal(timeline.isClipMuted(audioClip), false);
 });

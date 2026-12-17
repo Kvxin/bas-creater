@@ -21,6 +21,7 @@
 
 ### 1. 轨道树、子轨道与分组约束
 - **普通轨道与子轨道**：普通轨道 `type` 为 `undefined | "danmu" | "audio"`；只有非音频普通轨道可挂 `subTracks`（目前仅 `kind: "camera"`），子轨道不可再嵌套子轨道。
+- **轨道锁定与继承语义**：`TimelineTrack.locked` 与 `TimelineSubTrack.locked` 均写入 `.basproj`（`PROJECT_VERSION = 7`），可经 `useTimelineStore.toggleTrackLock`、轨道头锁定按钮及 `track-header`/`subtrack-header` 右键菜单切换。`isTrackLocked(trackId)` 对子轨道同时继承父轨道锁定态；锁定后允许只读选中与 `seekAdjacentChannelKeyframe` 定位关键帧，禁止片段拖拽/裁剪/拆分/删改、音频音量线/静音变更、特效增删改以及全部关键帧/单通道关键帧写入（`addClipKeyframe`、`upsertClipKeyframeAtTime`、`updateClipKeyframe`、`removeClipKeyframe`、`moveChannelKeyframe`、`removeChannelKeyframe`、`toggleChannelKeyframeAtTime`）。
 - **空轨道判定**：`isTrackEmpty` 要求 `clips.length === 0 && !subTracks?.length`。挂有子轨道的普通轨道即使无主片段仍保持弹幕轨道身份，不可转为音频轨道；`clearTrackTypeIfEmpty` 仅在彻底为空时重置 `type`。
 - **类型隔离**：`canTrackHoldClip` 强制 `camera` 片段仅进 `kind === "camera"` 子轨道，`resource`/`group` 仅进普通轨道；**嵌套分组内部严禁音频轨道与音频片段**（`src/core/projectSchema.ts` 与 `src/stores/timeline/groups.ts` 双重拦截）。
 - **克隆重映射**：`cloneClipsWithRemap` / `cloneClip` 重生成全部 `clip`/`track`/`kf`/`ckf`/`fx` ID，并跨同批次全部片段二次遍历按共享映射表修正 `parentClipId`、`targetClipIds` 和 `inheritedTargets`。

@@ -3,7 +3,7 @@ import type { TimelineClip, TimelineClipParams } from "@/types/timeline";
 import type { TimelineStoreContext } from "./context";
 
 export const createTimelinePreview = (ctx: TimelineStoreContext) => {
-  const { findClipLocation } = ctx;
+  const { findClipLocation, isTrackLocked } = ctx;
 
   // ============================================================
   // 预览系统（Preview System）
@@ -16,6 +16,8 @@ export const createTimelinePreview = (ctx: TimelineStoreContext) => {
 
   /** 应用预览覆盖（不写入历史） */
   const previewClipParams = (clipId: string, patch: TimelineClipParams) => {
+    const location = findClipLocation(clipId);
+    if (!location || isTrackLocked(location.track.id)) return;
     const existing = previewOverlay.value.get(clipId) ?? {};
     previewOverlay.value = new Map(previewOverlay.value).set(clipId, {
       ...existing,
@@ -27,7 +29,7 @@ export const createTimelinePreview = (ctx: TimelineStoreContext) => {
   const commitPreview = () => {
     for (const [clipId, patch] of previewOverlay.value) {
       const location = findClipLocation(clipId);
-      if (location?.clip.kind === "resource") {
+      if (location?.clip.kind === "resource" && !isTrackLocked(location.track.id)) {
         const params = location.clip.params ?? {};
         location.clip.params = { ...params, ...patch };
       }
@@ -63,7 +65,7 @@ export const createTimelinePreview = (ctx: TimelineStoreContext) => {
   /** 更新 clip 的音量 */
   const updateClipVolume = (clipId: string, volume: number) => {
     const location = findClipLocation(clipId);
-    if (location?.clip.kind === "resource") {
+    if (location?.clip.kind === "resource" && !isTrackLocked(location.track.id)) {
       const params = location.clip.params ?? {};
       location.clip.params = { ...params, volume };
     }
@@ -72,7 +74,7 @@ export const createTimelinePreview = (ctx: TimelineStoreContext) => {
   /** 切换 clip 的静音状态 */
   const toggleClipMuted = (clipId: string) => {
     const location = findClipLocation(clipId);
-    if (location?.clip.kind === "resource") {
+    if (location?.clip.kind === "resource" && !isTrackLocked(location.track.id)) {
       const params = location.clip.params ?? {};
       location.clip.params = { ...params, muted: !params.muted };
     }
