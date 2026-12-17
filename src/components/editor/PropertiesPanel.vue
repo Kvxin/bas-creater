@@ -210,20 +210,7 @@ const updateClip3d = (patch: { threeD?: boolean; billboard?: boolean; z?: number
       ...(patch.billboard !== undefined ? { billboard: patch.billboard } : {})
     });
   }
-  if (patch.z !== undefined && Number.isFinite(patch.z)) {
-    const rawLocalTimeMs = timelineStore.currentTime - clip.startTime;
-    const localTimeMs = clampKeyframeTime(rawLocalTimeMs, clip.duration);
-    if (
-      timelineStore.autoKeyframe &&
-      rawLocalTimeMs >= 0 &&
-      rawLocalTimeMs <= clip.duration &&
-      localTimeMs !== getBaseKeyframeTimeMs(clip)
-    ) {
-      timelineStore.upsertClipKeyframeAtTime(clip.id, localTimeMs, { z: patch.z });
-    } else {
-      timelineStore.updateClip(clip.id, { z: patch.z });
-    }
-  }
+  if (patch.z !== undefined) timelineStore.editDepthAtPlayhead(clip.id, patch.z);
 };
 
 const parentCandidates = computed(() =>

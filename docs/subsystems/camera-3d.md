@@ -11,6 +11,7 @@
 | **隐藏支架与合流编译** | `src/core/compiler.ts`（`compileResolvedClip`、`compileCameraRig`、`composeOpacity`） | `text` 直接烘焙；`button`/`path` 经零宽字符 `def text <varName>_cam` 支架承载 3D 变换 |
 | **编组/解组作用域继承** | `src/stores/timeline/groups.ts`（`createTimelineGroups`）、`src/core/timelineTracks.ts`（`cloneClip`） | 保证成组与解组前后活动摄像机决策完全等价 |
 | **属性编辑与文案** | `src/components/editor/properties/CameraClipProperties.vue`、`src/i18n/messages/camera.ts` | 摄像机直接存在于时间轴子轨道，不在左侧资源栏增设分类 |
+| **3D 场景与取景预览** | `src/components/editor/PreviewPanel.vue`、`src/components/editor/preview/CameraScene.vue`、`src/core/cameraScene.ts`（`sceneView`、`sceneCameraChanges`、`sampleSceneLayers`、`frameLayer`） | 编辑器正交观察视角与作品中的透视摄像机各自独立。场景手柄通过时间轴 Store 更新已有片段 |
 
 ---
 
@@ -27,6 +28,15 @@
 - **画布逆投影（`unprojectScreenDanmuChanges`）**：在活动摄像机预览下拖拽/缩放 3D 弹幕时，将屏幕射线反交至弹幕当前 `Z` 平面还原世界坐标；射线近乎平行或交点在相机背后时安全回退原改动。
 
 ---
+
+## 3D 场景编辑
+
+- 点击预览右上角「3D 场景」会暂停播放，保留原 BAS 容器和尺寸，临时隐藏普通画布与变换控件。再次点击或开始播放时返回先前的活动摄像机或 2D 正交视图。右键拖动环绕，拖空白平移，滚轮缩放，左上角可以切换侧视、顶视、正视或复位。观察视角不写入工程。
+- 手柄显示当前时间轴层级中处于播放头位置、且父轨和子轨均可见的一台摄像机。优先显示选中的摄像机，其次按选中弹幕实际命中的镜头、当前仍在播放区间的镜头选择。可在时间轴切换镜头。没有摄像机时可以在播放头位置新建。要同时控制多轨弹幕，可将作用范围改为「当前层级全局」。
+- 拖动机身沿观察平面移动，拖 X/Y/Z 端点仅改对应轴。拖动准星时，单节点调整俯仰和偏航，双节点移动目标点。金色取景框由 `cameraFrustum` 复用 `buildCameraPoseCss` 和水平视场角计算，截面距离恒为默认焦距。
+- `sampleSceneLayers` 展平当前层级的可见片段，按播放头采样动画、特效及父链。开启「变换 → 3D 图层」后可在侧视或斜视下拖动锚点调整 Z 深度。组内片段需进入相应组才能编辑。子弹幕跟随根父层。未开启 3D 的弹幕在画布平面淡显，保留原有静态 `zIndex` 叠放顺序。
+- 取景小窗按每个 3D 根图层各自命中的相机调用 `projectDanmuForCameraSample`，仅命中所编辑镜头的层使用临时机位。小窗和场景使用 `src/utils/danmuFilmstripRenderer.ts` 的 `drawDanmuItem` 快速绘制，文字排版、倾斜透视及路径样式为近似效果，播放和导出仍走原 BAS 链路。
+- 拖动中的数据仅存在于组件。松手一次提交，自动关键帧开启时写入播放头对应的局部时刻，基帧或关闭自动关键帧时写入基态。已设动画可能覆盖基态。轨道锁定、Esc、失焦、失去指针捕获、播放头或选区变化都会取消编辑中的手势。
 
 ## 作用域规则与编译期烘焙路径
 
@@ -64,4 +74,5 @@ node --import tsx --test tests/camera.test.ts
 pnpm test:compiler
 pnpm test:guards
 pnpm type-check
+pnpm test:e2e:web camera-scene.spec.ts
 ```

@@ -34,7 +34,11 @@
   - 窗口获得焦点或切回前台时，在 `saveChain` 完成后调用 `projectHasExternalChanges` 探测外部编辑，命中时转为 `PROJECT_MODIFIED_EXTERNALLY` 错误态。
   - 退出工程、关闭桌面窗口或安装应用更新前，通过 `flushBeforeLeaving` / `registerUpdatePreparation` 强制停播并刷盘。
 
-### 2. 音频播放与波形渲染边界
+### 2. 3D 场景手势和关键帧
+
+`src/components/editor/preview/CameraScene.vue` 在组件内保存观察视角、缩放、指针捕获与拖动草稿，切换观察视角不会触发自动保存或撤销。镜头面板和场景松手通过 `useTimelineStore.editCameraAtPlayhead` 或 `editDepthAtPlayhead` 提交。两者均检查当前层级的片段及父子轨锁定。开启自动关键帧且播放头在片段内并偏离基帧时，由 `upsertClipKeyframeAtTime` 合并变化轴，其余情况调用 `updateClip`。镜头关键帧页显式编辑选中帧的行为保持不变。详见 [3D 场景编辑](camera-3d.md#3d-场景编辑)。
+
+### 3. 音频播放与波形渲染边界
 - `AudioEngine`（`src/components/editor/PreviewPanel.vue` 消费）以 `basService.getCurrentTime()` 为同步时钟，跳过静音轨道、隐藏非音频轨道与静音片段，按 `clip.sourceInMs` 与 `timelineStore.getEffectiveVolume`（含实时 `previewOverlay`）调度播放。
 - `WaveformCache`（`src/components/editor/audio/AudioWaveform.vue` 消费）按 `audioUrl` 缓存桶宽 `128` 的 `SourceWaveformSummary` 并合并同 URL 并发解码，解码时新建临时 `AudioContext` 并在 `finally` 关闭，**与 `AudioEngine.bufferCache` 独立不共享**。
 - 音量线交互采用非线性 dB 映射（`[-60, 20] dB`，`src/utils/audio/audio-math.ts`），拖拽过程写 `previewOverlay`，松手经 `commitPreview` 写回真实片段参数。

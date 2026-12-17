@@ -57,6 +57,22 @@ const zhCN = {
     passthrough: "受外部摄像机影响",
     passthroughHint: "开启后外层全局摄像机可穿透驱动组内 3D 弹幕"
   },
+  scene: {
+    title: "3D 场景",
+    hint: "右键环绕 · 拖动空白平移 · 滚轮缩放",
+    move: "拖动摄像机",
+    aim: "拖动瞄准点",
+    depth: "拖动调整 Z 深度",
+    reset: "重置观察视角",
+    side: "侧视图",
+    top: "顶视图",
+    front: "正视图",
+    locked: "轨道已锁定",
+    frame: "取景预览",
+    noLayers: "在弹幕的「变换」中开启 3D 图层",
+    noTargets: "当前镜头未控制可见的 3D 图层",
+    add: "在当前时间添加摄像机"
+  },
   preview: {
     activeCamera: "活动摄像机",
     orthographic2d: "2D 正交视图",
@@ -123,6 +139,22 @@ const en: typeof zhCN = {
     passthrough: "Accept Outer Camera",
     passthroughHint: "Allows outer composition cameras to affect 3D danmaku inside this group"
   },
+  scene: {
+    title: "3D Scene",
+    hint: "Right-drag to orbit · Drag to pan · Scroll to zoom",
+    move: "Drag camera",
+    aim: "Drag aim point",
+    depth: "Drag to adjust Z depth",
+    reset: "Reset view",
+    side: "Side view",
+    top: "Top view",
+    front: "Front view",
+    locked: "Track locked",
+    frame: "Framing preview",
+    noLayers: "Enable 3D Layer in Transform",
+    noTargets: "No visible 3D layers use this camera",
+    add: "Add camera at the playhead"
+  },
   preview: {
     activeCamera: "Active Camera",
     orthographic2d: "2D Front",
@@ -188,6 +220,22 @@ const ja: typeof zhCN = {
   group: {
     passthrough: "外部カメラの影響を受ける",
     passthroughHint: "上位タイムラインのカメラをグループ内の 3D 弾幕へ透過適用します"
+  },
+  scene: {
+    title: "3D シーン",
+    hint: "右ドラッグで回転 · ドラッグで移動 · ホイールでズーム",
+    move: "カメラをドラッグ",
+    aim: "注視点をドラッグ",
+    depth: "ドラッグで Z 深度を調整",
+    reset: "視点をリセット",
+    side: "側面図",
+    top: "上面図",
+    front: "正面図",
+    locked: "トラックはロック中です",
+    frame: "構図プレビュー",
+    noLayers: "弾幕の変形設定で 3D レイヤーを有効にしてください",
+    noTargets: "このカメラが制御する 3D レイヤーはありません",
+    add: "再生ヘッドの位置にカメラを追加"
   },
   preview: {
     activeCamera: "アクティブカメラ",

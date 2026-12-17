@@ -11,6 +11,7 @@ import type {
 } from "../src/types/timeline";
 import {
   buildCameraSceneContext,
+  cameraFrustum,
   DEFAULT_CAMERA_FOV,
   DEFAULT_CAMERA_TRANSFORM,
   getFocalLengthFromFov,
@@ -18,6 +19,7 @@ import {
   resolveActiveCameraForClipAtTime,
   unprojectScreenDanmuChanges
 } from "../src/core/camera";
+import { frameLayer, sampleSceneLayers, sceneCameraChanges, sceneView } from "../src/core/cameraScene";
 import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { convertParsedBas } from "../src/core/basImport";
 import { evaluateClipZAtTime, getEffectiveDanmuAtTime } from "../src/core/keyframes";
@@ -29,6 +31,27 @@ import { useTimelineStore } from "../src/stores/timeline";
 import { parseBas } from "./helpers/basParser";
 
 const REF = { width: 800, height: 450 };
+
+test("scene edits merge changed camera axes in one keyframe and respect inherited locks", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const camera = timeline.addCameraClip({ duration: 3000, camera: { fov: 40 } })!;
+  timeline.editCameraAtPlayhead(camera.id, { camZ: 11 });
+  assert.equal(camera.camera.camZ, 11);
+  assert.equal(camera.camera.fov, 40);
+  assert.equal(camera.keyframes?.length, 0);
+  timeline.setCurrentTime(700);
+  timeline.editCameraAtPlayhead(camera.id, { camX: 3, camY: 4 });
+  timeline.editCameraAtPlayhead(camera.id, { camZ: 5 });
+  assert.equal(camera.keyframes?.length, 1);
+  assert.deepEqual(camera.keyframes?.[0]?.properties, { camX: 3, camY: 4, camZ: 5 });
+  timeline.setAutoKeyframe(false);
+  timeline.editCameraAtPlayhead(camera.id, { rotateY: 20 });
+  assert.equal(camera.camera.rotateY, 20);
+  timeline.tracks[0]!.locked = true;
+  timeline.editCameraAtPlayhead(camera.id, { rotateY: 45 });
+  assert.equal(camera.camera.rotateY, 20);
+});
 
 const makeText = (id: string, extra: Partial<Extract<AnyDanmu, { type: "text" }>> = {}): AnyDanmu => ({
   id,
@@ -85,6 +108,71 @@ const makeTrack = (id: string, clips: TimelineClip[], visible = true): TimelineT
   assert.equal(cameras.length, clips.length, "camera clips need a camera-only test track");
   return { id: `${id}_host`, ...base, clips: [], subTracks: [{ id, kind: "camera", ...base, clips: cameras }] };
 };
+
+test("orbit drag inverts orthographic projection and constrained axes never leak", () => {
+  for (const yaw of [0, 1.02, Math.PI / 2, Math.PI]) {
+    for (const pitch of [0, -0.34, Math.PI / 2]) {
+      const view = sceneView(yaw, pitch);
+      const p = view.project(view.drag(17, -9));
+      assert.ok(Math.hypot(p.x - 17, p.y + 9) < 1e-8);
+      const z = view.drag(20, -7, 2);
+      assert.ok(z[0] === 0 && z[1] === 0 && Number.isFinite(z[2]));
+    }
+  }
+  assert.deepEqual(sceneView(0, 0).drag(3, 4, 2), [0, 0, 0]);
+});
+
+test("frustum corners agree with the BAS projection for rotated and two-node cameras", () => {
+  for (const model of ["one-node", "two-node"] as const) {
+    const camera = {
+      cameraClipId: "cam", model,
+      transform: { ...DEFAULT_CAMERA_TRANSFORM, camX: 6, camY: 8, camZ: 14, rotateX: 21, rotateY: -15,
+        rotateZ: 37, poiX: 32, poiY: 28, poiZ: -10, fov: 72 }
+    };
+    for (const ref of [REF, { width: 450, height: 800 }]) {
+      const aspect = ref.height / ref.width;
+      const { corners, target } = cameraFrustum(camera, aspect);
+      const projected = [...corners, target].map(([x, y, z]) => {
+        const sample = projectDanmuSampleWithCamera({
+          camera, reference: ref, danmu: { x: (x + 50) + "%", y: (y / aspect + 50) + "%", z }
+        });
+        return [sample.x, sample.y];
+      });
+      assert.deepEqual(projected, [["0%", "0%"], ["100%", "0%"], ["100%", "100%"], ["0%", "100%"], ["50%", "50%"]]);
+      assert.deepEqual(sceneCameraChanges(camera, aspect, "position", [2, 3 * aspect, 4]), { camX: 8, camY: 11, camZ: 18 });
+      const changes = sceneCameraChanges(camera, aspect, "target", [4, 3 * aspect, 6]);
+      if (model === "two-node") assert.deepEqual(changes, { poiX: 36, poiY: 31, poiZ: -4 });
+      else {
+        const after = { ...camera, transform: { ...camera.transform, ...changes } };
+        const aimed = projectDanmuSampleWithCamera({ camera: after, reference: ref, danmu: {
+          x: (target[0] + 54) + "%", y: (target[1] / aspect + 53) + "%", z: target[2] + 6
+        } });
+        assert.ok(Math.abs(parseFloat(aimed.x) - 50) < 0.001 && Math.abs(parseFloat(aimed.y) - 50) < 0.001);
+      }
+    }
+  }
+});
+
+test("scene depth follows 3D keyframes and parent chains independently of static BAS stacking order", () => {
+  const text = makeText("res");
+  const camera = makeCameraClip("cam", "camera", { camera: { camX: 12 } });
+  const tracks = [makeTrack("camera", [camera]), makeTrack("main", [
+    makeResourceClip("parent", "main", text.id, { threeD: true, z: -10, overrides: { zIndex: 20 },
+      keyframes: [{ id: "k", timeMs: 1000, properties: { z: 30 } }] }),
+    makeResourceClip("flat", "main", text.id, { z: -25 }),
+    makeResourceClip("child", "main", text.id, { parentClipId: "parent", z: -99 }),
+    makeResourceClip("future", "main", text.id, { startTime: 501 })
+  ]), makeTrack("hidden", [makeResourceClip("hidden", "hidden", text.id)], false)];
+  const layers = sampleSceneLayers(tracks, [text], 500, REF);
+  assert.deepEqual(layers.map(l => [l.clip.id, l.point[2], l.camera?.cameraClipId]), [
+    ["flat", 0, undefined], ["child", 10, "cam"], ["parent", 10, "cam"]
+  ]);
+  const child = layers[1]!;
+  const projected = frameLayer(child, child.camera, REF);
+  assert.equal(projected.danmu.x, "50%");
+  assert.notEqual(projected.parentChain[0]!.x, "50%");
+  assert.equal(projected.parentChain[0]!.x, frameLayer(layers[2]!, child.camera, REF).danmu.x);
+});
 
 test("camera zero-pose identity: 3D clip at z=0 with default camera produces exact 2D result", () => {
   const danmu = makeText("t1", { x: "35%", y: "62%", scale: 1.4, rotateX: 15, rotateY: -20, rotateZ: 30 });

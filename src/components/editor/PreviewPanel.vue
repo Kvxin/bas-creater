@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Camera, CornerUpRight, Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
+import { Box, Camera, CornerUpRight, Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
+import { Button } from "@/components/ui/button";
+import CameraScene from "./preview/CameraScene.vue";
 import basService, { parseBasDSL } from "@/utils/bas";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
@@ -265,6 +267,26 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
 };
 
 const isPlaying = computed(() => timelineStore.isPlaying);
+const sceneMode = ref(false);
+const scene = ref<InstanceType<typeof CameraScene>>();
+const sceneZoom = ref(100);
+const displayZoom = computed(() => sceneMode.value ? sceneZoom.value + "%" : zoomDisplayLabel.value);
+const toggleScene = () => {
+  if (!sceneMode.value) {
+    if (timelineStore.isPlaying) stopPlayback();
+    sceneZoom.value = 100;
+  }
+  sceneMode.value = !sceneMode.value;
+};
+const fitView = () => sceneMode.value ? scene.value?.fitScene() : fitToScreen();
+const changeZoom = (percent: number) => {
+  if (sceneMode.value) sceneZoom.value = percent;
+  else setViewportPercent(percent);
+};
+const nudgeZoom = (direction: 1 | -1) => {
+  if (sceneMode.value) sceneZoom.value = Math.min(800, Math.max(10, sceneZoom.value + direction * 25));
+  else nudgeViewportZoom(direction);
+};
 const currentTimecode = computed(() =>
   toPreviewTimecode(timelineStore.currentTime, timelineStore.fps, timelineStore.timeDisplayMode)
 );
@@ -592,6 +614,7 @@ watch(
 watch(
   () => timelineStore.isPlaying,
   isPlayingNow => {
+    if (isPlayingNow) sceneMode.value = false;
     if (danmakuRef.value) {
       danmakuRef.value.style.overflow = isPlayingNow ? "hidden" : "";
     }
@@ -813,8 +836,14 @@ const skipForward = () => {
       </div>
 
       <!-- Controls Overlay: Camera View + Zoom + Fullscreen -->
-      <div class="preview-view-tools absolute top-2.5 right-2.5 z-10 flex items-center gap-0.5 rounded-lg border p-0.5">
+      <div class="preview-view-tools absolute top-2.5 right-2.5 z-10 flex items-center gap-0.5 rounded-lg border p-0.5" @mousedown.stop @wheel.stop>
+        <Button type="button" variant="ghost" size="sm" data-ui="toggle-camera-scene"
+          class="px-1.5 text-[11px]" :class="{ 'bg-secondary text-secondary-foreground': sceneMode }"
+          :aria-pressed="sceneMode" :title="t('camera.scene.hint')" @click="toggleScene">
+          <Box />{{ t("camera.scene.title") }}
+        </Button>
         <button
+          v-if="!sceneMode"
           type="button"
           @click="timelineStore.toggleCameraPreview()"
           class="inline-flex h-7 items-center gap-1 rounded-sm px-1.5 text-[11px] font-medium transition-colors"
@@ -835,19 +864,19 @@ const skipForward = () => {
 
         <div class="mx-0.5 h-4 border-l border-border"></div>
 
-        <button @click="nudgeViewportZoom(1)" class="ui-icon-button" :title="t('preview.zoom.in')">
+        <button @click="nudgeZoom(1)" class="ui-icon-button" :title="t('preview.zoom.in')">
           <Plus class="size-4" />
         </button>
 
         <button
-          @click="fitToScreen()"
+          @click="fitView()"
           class="inline-flex h-7 min-w-12 items-center justify-center rounded-sm bg-surface px-1.5 font-mono text-xs text-foreground tabular-nums transition-colors hover:bg-accent"
           :title="t('preview.zoom.fitToWindow')"
         >
-          {{ zoomDisplayLabel }}
+          {{ displayZoom }}
         </button>
 
-        <button @click="nudgeViewportZoom(-1)" class="ui-icon-button" :title="t('preview.zoom.out')">
+        <button @click="nudgeZoom(-1)" class="ui-icon-button" :title="t('preview.zoom.out')">
           <Minus class="size-4" />
         </button>
 
@@ -864,7 +893,7 @@ const skipForward = () => {
       </div>
 
       <!-- Transform Wrapper -->
-      <div class="absolute top-0 left-0" :style="contentStyle">
+      <div class="absolute top-0 left-0" :class="{ 'invisible pointer-events-none': sceneMode }" :style="contentStyle">
         <div
           ref="danmakuRef"
           id="danmaku"
@@ -876,7 +905,7 @@ const skipForward = () => {
 
           <!-- Transform Controls Overlay -->
           <TransformControls
-            v-if="previewTransformItems.length && !isPlaying"
+            v-if="!sceneMode && previewTransformItems.length && !isPlaying"
             :items="previewTransformItems"
             :selected-clip-id="timelineStore.selectedClipId"
             :selected-clip-ids="timelineStore.selectedClipIds"
@@ -888,6 +917,8 @@ const skipForward = () => {
           />
         </div>
       </div>
+      <CameraScene v-if="sceneMode" ref="scene" v-model:zoom="sceneZoom"
+        :canvas-width="canvasWidth" :canvas-height="canvasHeight" />
     </div>
 
     <!-- Playback Controls -->
@@ -895,9 +926,9 @@ const skipForward = () => {
       :current-timecode="currentTimecode"
       :duration-timecode="durationTimecode"
       :is-playing="isPlaying"
-      :zoom-display-label="zoomDisplayLabel"
-      :is-at-fit="isAtFit"
-      :zoom-percent="zoomPercent"
+      :zoom-display-label="displayZoom"
+      :is-at-fit="sceneMode ? false : isAtFit"
+      :zoom-percent="sceneMode ? sceneZoom : zoomPercent"
       :canvas-width="canvasWidth"
       :canvas-height="canvasHeight"
       @play-from-start="playFromStart"
@@ -907,8 +938,8 @@ const skipForward = () => {
       @step-next-frame="stepByFrames(1)"
       @skip-forward="skipForward"
       @cycle-time-mode="timelineStore.cycleTimeDisplayMode()"
-      @fit-to-screen="fitToScreen"
-      @set-viewport-percent="setViewportPercent"
+      @fit-to-screen="fitView"
+      @set-viewport-percent="changeZoom"
       @set-canvas-resolution="setCanvasResolution"
     />
   </div>

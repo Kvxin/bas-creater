@@ -479,7 +479,7 @@ export const resolveActiveCameraForClipAtTime = (
 // 3D 矩阵运算、投影与双分支连续欧拉角分解
 // ============================================================
 
-type Vec3 = [number, number, number];
+export type Vec3 = [number, number, number];
 // 行优先 3x3 矩阵: [m00, m01, m02, m10, m11, m12, m20, m21, m22]
 type Mat3 = [number, number, number, number, number, number, number, number, number];
 
@@ -686,7 +686,7 @@ const decomposeCssEulerXYZ = (m: Mat3, previous?: EulerAngles): EulerAngles => {
   return best;
 };
 
-const parsePercentOrPixels = (
+export const parsePercentOrPixels = (
   value: number | string | undefined,
   axis: "x" | "y",
   reference: CoordinateReferenceSize
@@ -814,6 +814,34 @@ export const projectDanmuSampleWithCamera = (params: {
   };
 };
 
+/** 世界空间的机位、瞄准点和固定距离处的取景框。与烘焙共享同一个 CSS 相机姿态。 */
+export const cameraFrustum = (camera: ActiveCameraSample, aspect: number) => {
+  const { model, transform: cam } = camera;
+  const { centerCss, rotCamCss, focalLength } = buildCameraPoseCss(model, cam, aspect);
+  const origin: Vec3 = [centerCss[0], centerCss[1], -centerCss[2]];
+  const distance = getFocalLengthFromFov();
+  const at = (x: number, y: number): Vec3 => {
+    const [dx, dy, dz] = mulMat3Vec3(rotCamCss, [x, y, -distance]);
+    return [origin[0] + dx, origin[1] + dy, origin[2] - dz];
+  };
+  const w = (50 * distance) / focalLength;
+  const h = w * aspect;
+  const target: Vec3 = model === "two-node" ? [cam.poiX - 50, (cam.poiY - 50) * aspect, cam.poiZ] : at(0, 0);
+  return { origin, target, corners: [at(-w, -h), at(w, -h), at(w, h), at(-w, h)] };
+};
+
+/** 弹幕平面在世界空间的两个单位方向，用于场景正交观察。 */
+export const layerDirections = (danmu: AnyDanmu, billboardCamera?: ActiveCameraSample, aspect = 1) => {
+  const rz = danmu.rotateZ ?? 0;
+  const matrix = billboardCamera
+    ? mulMat3(buildCameraPoseCss(billboardCamera.model, billboardCamera.transform, aspect).rotCamCss,
+        rotZMat3(rz - billboardCamera.transform.rotateZ))
+    : mulMat3(mulMat3(rotXMat3(danmu.rotateX ?? 0), rotYMat3(danmu.rotateY ?? 0)), rotZMat3(rz));
+  const right: Vec3 = [matrix[0], matrix[3], -matrix[6]];
+  const down: Vec3 = [matrix[1], matrix[4], -matrix[7]];
+  return { right, down };
+};
+
 export const projectDanmuWithCamera = (params: {
   danmu: AnyDanmu;
   z?: number;
@@ -822,9 +850,19 @@ export const projectDanmuWithCamera = (params: {
   billboard?: boolean;
   scene?: CameraSceneContext;
   reference?: CoordinateReferenceSize;
+}): AnyDanmu => projectDanmuForCameraSample({
+  ...params,
+  camera: resolveActiveCameraForClipAtTime(params.scene, params.clipId, params.timelineTimeMs)
+});
+
+export const projectDanmuForCameraSample = (params: {
+  danmu: AnyDanmu;
+  z?: number;
+  camera: ActiveCameraSample;
+  billboard?: boolean;
+  reference?: CoordinateReferenceSize;
 }): AnyDanmu => {
   const resolved = resolveDanmuDefaults(params.danmu);
-  const camera = resolveActiveCameraForClipAtTime(params.scene, params.clipId, params.timelineTimeMs);
   const projected = projectDanmuSampleWithCamera({
     danmu: {
       x: resolved.x,
@@ -835,7 +873,7 @@ export const projectDanmuWithCamera = (params: {
       rotateY: resolved.type === "text" ? resolved.rotateY : 0,
       rotateZ: resolved.type === "text" ? resolved.rotateZ : 0
     },
-    camera,
+    camera: params.camera,
     billboard: params.billboard,
     reference: params.reference
   });

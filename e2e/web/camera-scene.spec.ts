@@ -1,0 +1,133 @@
+import fs from "node:fs";
+import { expect, test, type Locator } from "@playwright/test";
+import { parseBas } from "../../tests/helpers/basParser";
+import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+
+test("3D scene separates orbit from camera editing, cancels drafts and undoes a drag in one step", async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  const errors: Error[] = [];
+  page.on("pageerror", err => errors.push(err));
+  const workspace = `camera-scene-${Date.now()}`;
+  await installWebDirectoryPickerBridge(page, workspace);
+  await page.goto("./");
+  await page.getByRole("button", { name: "新建项目" }).first().click();
+  await page.locator("#project-name").fill("摄像机运镜");
+  await page.getByRole("button", { name: "选择文件夹" }).click();
+  await expect(page.getByText(workspace)).toBeVisible();
+  await page.getByRole("button", { name: "创建项目" }).click();
+  const depth = page.locator('[data-ui="danmu-3d-z"]');
+  for (const [text, x, y, z, size] of [
+    ["远景  /  山脊", "21%", "18%", "36", "1.6"],
+    ["中景  /  云海", "46%", "44%", "0", "1.4"],
+    ["近景  /  飞鸟", "32%", "68%", "-24", "1.1"]
+  ] as const) {
+    await page.locator('[data-ui="resources-header"] button[title="添加文本弹幕"]').click();
+    const resource = page.locator('[data-ui="resources-list"] .resource-item').last();
+    await resource.hover();
+    await resource.locator('button[aria-label="添加到新轨道"]').click();
+    await page.getByRole("tab", { name: "内容" }).click();
+    await page.locator("#properties-tab-identity textarea").first().fill(text);
+    await page.getByRole("tab", { name: "变换" }).click();
+    const inputs = page.locator("#properties-tab-transform input");
+    for (const [i, value] of [x, y, size].entries()) {
+      await inputs.nth(i).fill(value);
+      await inputs.nth(i).press("Enter");
+      await inputs.nth(i).blur();
+    }
+    await page.locator('[data-ui="danmu-3d-toggle"]').click();
+    await depth.fill(z);
+    await depth.blur();
+  }
+  await page.locator('[data-ui="add-camera"]').click();
+  await page.locator('[data-ui="camera-scope-select"]').click();
+  await page.getByRole("option", { name: "当前层级全局" }).click();
+  const toggle = page.locator('[data-ui="toggle-camera-scene"]');
+  await expect(toggle).toBeVisible({ timeout: 4000 });
+  await toggle.click();
+  const scene = page.locator('[data-ui="camera-scene"]');
+  const camera = scene.locator('[data-ui="scene-camera"]');
+  const z = page.locator('[data-ui="camera-properties"] [data-camera-field="camZ"]');
+  await expect(camera).toBeVisible();
+  await expect(scene.locator("[data-scene-depth]")).toHaveCount(3);
+  await expect(z).toHaveValue("0");
+  const center = async (el: Locator) => {
+    const box = (await el.boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const start = await center(camera);
+  const p = await center(scene);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.move(p.x + 54, p.y - 24, { steps: 6 });
+  await page.mouse.up({ button: "right" });
+  expect(await center(camera)).not.toEqual(start);
+  await expect(z).toHaveValue("0");
+  await scene.locator('[data-ui="scene-reset"]').click();
+  const drag = async (el: Locator, dx: number, dy: number) => {
+    const pos = await center(el);
+    await page.mouse.move(pos.x, pos.y);
+    await page.mouse.down();
+    await page.mouse.move(pos.x + dx, pos.y + dy, { steps: 6 });
+  };
+  await drag(camera, -34, -10);
+  await expect(z).toHaveValue("0");
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(z).toHaveValue("0");
+  await drag(camera, -18, -7);
+  await page.mouse.up();
+  await expect(z).not.toHaveValue("0");
+  await page.locator('[data-ui="preview-viewport"]').screenshot({ path: testInfo.outputPath("scene.png") });
+  await page.keyboard.press("Control+z");
+  await page.locator('[data-ui="timeline-tracks"] [data-clip-kind="camera"]').first().click();
+  await expect(z).toHaveValue("0");
+  await scene.getByRole("button", { name: "侧视图" }).click();
+  await drag(scene.locator('[data-scene-depth="36"]'), -32, 0);
+  await page.mouse.up();
+  await expect(scene.locator('[data-scene-depth="36"]')).toHaveCount(0);
+  await expect(depth).not.toHaveValue("36");
+  const savedDepth = await depth.inputValue();
+  expect(Number(savedDepth)).toBeGreaterThan(36);
+  await page.locator('[data-ui="preview-next-frame"]').click();
+  await drag(scene.locator('[data-scene-axis="Z"]'), -18, 0);
+  await page.mouse.up();
+  await expect(z).not.toHaveValue("0");
+  await page.locator('[data-ui="preview-prev-frame"]').click();
+  await expect(z).toHaveValue("0");
+  await page.locator('[data-ui="preview-next-frame"]').click();
+  await expect(z).not.toHaveValue("0");
+  await scene.locator('[data-ui="scene-reset"]').click();
+  await drag(scene.locator('[data-ui="scene-target"]'), 0, -30);
+  await page.mouse.up();
+  await expect(page.locator('[data-camera-field="rotateX"]')).not.toHaveValue("0");
+  const savedZ = await z.inputValue();
+  const savedPitch = await page.locator('[data-camera-field="rotateX"]').inputValue();
+  expect(Number(savedPitch)).toBeGreaterThan(0);
+  await toggle.click();
+  await expect(scene).toHaveCount(0);
+  await expect(page.locator("#danmaku")).toBeVisible();
+  await expect(page.locator("#danmaku .bas-danmaku-item-text")).toHaveCount(3);
+  await toggle.click();
+  await page.locator(".preview-play-button").click();
+  await expect(scene).toHaveCount(0);
+  await page.locator(".preview-play-button").click();
+  const editor = page.locator('[data-ui="editor-shell"]');
+  await editor.getByRole("button", { name: "导出" }).click();
+  const download = page.waitForEvent("download");
+  await page.locator('[data-ui="bas-export-save"]').click();
+  const parsed = parseBas(fs.readFileSync(await (await download).path(), "utf8"));
+  expect(parsed.defs).toHaveLength(3);
+  expect(parsed.sets.length).toBeGreaterThan(0);
+  await editor.locator('button[aria-label="返回项目列表"]').click();
+  await expect(page.locator('[data-ui="projects-shell"]')).toBeVisible();
+  await page.reload();
+  await page.locator("article", { hasText: "摄像机运镜" }).first().click();
+  await page.locator('[data-ui="timeline-tracks"] [data-clip-kind="camera"]').first().click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await page.locator('[data-ui="preview-next-frame"]').click();
+  await expect(z).toHaveValue(savedZ);
+  await expect(page.locator('[data-camera-field="rotateX"]')).toHaveValue(savedPitch);
+  await toggle.click();
+  await expect(scene.locator(`[data-scene-depth="${savedDepth}"]`)).toHaveCount(1);
+  expect(errors).toEqual([]);
+});

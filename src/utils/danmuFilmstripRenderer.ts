@@ -337,7 +337,7 @@ const applyParentTransforms = (
   return { refW, refH };
 };
 
-const drawDanmuItem = (
+export const drawDanmuItem = (
   ctx: CanvasRenderingContext2D,
   item: FilmstripDanmuItem,
   canvasWidth: number,

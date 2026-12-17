@@ -724,6 +724,33 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   };
 
+  /** 镜头面板和场景手柄共用播放头写入规则。一次拖动只提交变化的轴。 */
+  const editCameraAtPlayhead = (clipId: string, changes: CameraTransformProperties) => {
+    const clip = findClipLocation(clipId)?.clip;
+    if (clip?.kind !== "camera" || isTrackLocked(clip.trackId)) return;
+    const patch = pickCameraTransformProperties(changes);
+    if (!Object.keys(patch).length) return;
+    const time = currentTime.value - clip.startTime;
+    const local = roundKeyframeTime(time);
+    if (autoKeyframe.value && time >= 0 && time <= clip.duration && local !== getCameraBaseKeyframeTimeMs(clip)) {
+      keyframes.upsertClipKeyframeAtTime(clip.id, local, patch);
+    } else {
+      updateClip(clip.id, { camera: { ...clip.camera, ...patch } });
+    }
+  };
+
+  const editDepthAtPlayhead = (clipId: string, z: number) => {
+    const clip = findClipLocation(clipId)?.clip;
+    if (clip?.kind !== "resource" || isTrackLocked(clip.trackId) || !Number.isFinite(z)) return;
+    const time = currentTime.value - clip.startTime;
+    const local = roundKeyframeTime(time);
+    if (autoKeyframe.value && time >= 0 && time <= clip.duration && local !== getBaseKeyframeTimeMs(clip)) {
+      keyframes.upsertClipKeyframeAtTime(clip.id, local, { z });
+    } else {
+      updateClip(clip.id, { z });
+    }
+  };
+
   const trimClip = (clipId: string, startTime: number, duration: number) => {
     const location = findClipLocation(clipId);
     if (
@@ -1462,6 +1489,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     removeTrack,
     addClip,
     addCameraClip,
+    editCameraAtPlayhead,
+    editDepthAtPlayhead,
     removeSubTrack,
     toggleSubTracksCollapsed,
     canAddCameraToTrack,

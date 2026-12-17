@@ -207,14 +207,7 @@ const updateCameraParam = (key: CameraTransformKey, raw: string | number) => {
     return;
   }
 
-  const rawLocalTime = props.currentTimeMs - props.clip.startTime;
-  const localTime = clampKeyframeTime(rawLocalTime, props.clip.duration);
-  const baseTime = getCameraBaseKeyframeTimeMs(props.clip);
-  if (props.autoKeyframe && rawLocalTime >= 0 && rawLocalTime <= props.clip.duration && localTime !== baseTime) {
-    timelineStore.upsertClipKeyframeAtTime(props.clip.id, localTime, { [key]: value });
-    return;
-  }
-  timelineStore.updateClip(props.clip.id, { camera: { ...props.clip.camera, [key]: value } });
+  timelineStore.editCameraAtPlayhead(props.clip.id, { [key]: value });
 };
 
 const resetCameraPose = () => {
@@ -405,6 +398,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               step="1"
               :disabled="props.locked"
               :model-value="displayValues.camX"
+              data-camera-field="camX"
               @focus="handleNumericInputFocus"
               @keydown="handleNumericInputKeydown"
               @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camX', v))"
@@ -418,6 +412,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               step="1"
               :disabled="props.locked"
               :model-value="displayValues.camY"
+              data-camera-field="camY"
               @focus="handleNumericInputFocus"
               @keydown="handleNumericInputKeydown"
               @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camY', v))"
@@ -431,6 +426,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               step="1"
               :disabled="props.locked"
               :model-value="displayValues.camZ"
+              data-camera-field="camZ"
               @focus="handleNumericInputFocus"
               @keydown="handleNumericInputKeydown"
               @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camZ', v))"
@@ -489,6 +485,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               step="1"
               :disabled="props.locked"
               :model-value="displayValues.rotateX"
+              data-camera-field="rotateX"
               @focus="handleNumericInputFocus"
               @keydown="handleNumericInputKeydown"
               @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateX', v))"
