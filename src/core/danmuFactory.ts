@@ -105,10 +105,12 @@ export function createButtonDanmu(ov: Partial<ButtonDanmu> = {}): ButtonDanmu {
 
 export function createPathDanmu(ov: Partial<PathDanmu> = {}): PathDanmu {
   const base = baseDefaults("path", ov);
+  const hasCustomD = ov.d !== undefined;
   return {
     ...base,
     type: "path",
     d: ov.d ?? "M0 0 H100 V100 H0 Z",
+    ...(!hasCustomD && ov.viewBox === undefined ? { viewBox: "0 0 100 100" } : {}),
     ...pickDefined(
       ov as Record<string, unknown>,
       PATH_OPTIONAL_KEYS

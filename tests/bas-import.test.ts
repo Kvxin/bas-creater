@@ -189,18 +189,32 @@ test("bas import: zero duration sets and content changes become step keyframes",
   assert.equal(change.properties.content, "b");
 });
 
-test("bas import: non linear easing is sampled and reported", () => {
-  const result = convertParsedBas(
+test("bas import: single-chain easing is preserved losslessly while conflicting parallel easing falls back with warning", () => {
+  const lossless = convertParsedBas(
     parse(
       [textDef("t", { content: "a" })],
       [unit("t", 2000, { x: percent(50) }, "ease-in")]
     )
   );
 
-  const keyframes = result.objects[0]!.keyframes;
-  assert.ok(keyframes.length > 2, "easing should add intermediate keyframes");
-  assert.deepEqual(result.warnings.map(warning => warning.code), ["easingApproximated"]);
-  assert.deepEqual(result.warnings[0]?.params, { object: "t", property: "x", easing: "ease-in" });
+  assert.deepEqual(lossless.warnings, []);
+  assert.equal(lossless.objects[0]!.keyframes.length, 2);
+  assert.equal(keyframeAt(lossless.objects[0]!.keyframes, 2000).easing, "ease-in");
+
+  const conflicted = convertParsedBas(
+    parse(
+      [textDef("t", { content: "a" })],
+      [
+        unit("t", 2000, { x: percent(50) }, "ease-in"),
+        unit("t", 2000, { alpha: number(0) }, "linear")
+      ]
+    )
+  );
+
+  const keyframes = conflicted.objects[0]!.keyframes;
+  assert.ok(keyframes.length > 2, "conflicting parallel easing should sample intermediate keyframes");
+  assert.deepEqual(conflicted.warnings.map(warning => warning.code), ["easingApproximated"]);
+  assert.deepEqual(conflicted.warnings[0]?.params, { object: "t", property: "x", easing: "ease-in" });
 
   // ease-in 起步慢：一半时间只走完不到 1/3 的进度（百分比属性保持 % 单位）。
   const middle = keyframeAt(keyframes, 1000);
@@ -290,6 +304,12 @@ test("bas import: button targets are wrapped into the editor shape", () => {
           obj_type: "button",
           name: "seek",
           attrs: { text: "跳转", target: { objType: "seek" } }
+        },
+        {
+          type: "DefButton",
+          obj_type: "button",
+          name: "unknownTarget",
+          attrs: { text: "未知", target: { objType: "external" } }
         }
       ],
       []
@@ -299,8 +319,12 @@ test("bas import: button targets are wrapped into the editor shape", () => {
   assert.deepEqual((result.objects[0]!.resource as Record<string, unknown>).target, {
     av: { av: 123, page: 2, timeMs: 5000 }
   });
-  assert.equal((result.objects[1]!.resource as Record<string, unknown>).target, undefined);
+  assert.deepEqual((result.objects[1]!.resource as Record<string, unknown>).target, {
+    seek: { timeMs: 0 }
+  });
+  assert.equal((result.objects[2]!.resource as Record<string, unknown>).target, undefined);
   assert.deepEqual(result.warnings.map(warning => warning.code), ["unsupportedTarget"]);
+  assert.equal(result.warnings[0]?.params?.object, "unknownTarget");
 });
 
 test("bas import: imported clips can be compiled back to BAS", () => {

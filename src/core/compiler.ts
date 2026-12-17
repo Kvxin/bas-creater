@@ -9,6 +9,13 @@ import {
   buildCameraSceneContext,
   type CameraSceneContext
 } from "@/core/camera";
+import {
+  canonicalizeEasing,
+  evaluateEasing,
+  isDefaultLinearEasing,
+  isValidEasing,
+  sliceEasingRange
+} from "@/core/easing";
 import type { EffectPoint } from "@/types/effects";
 import type {
   TimelineClip,
@@ -38,19 +45,34 @@ import {
   toEditorPropertyKey
 } from "@/core/danmuProperties";
 import { flattenTimelineClips, visitTimelineClips } from "@/core/timelineGroups";
+import { normalizeViewBoxString } from "@/core/svgPath";
 
 const formatTargetValue = (value: unknown): string => {
   if (!value || typeof value !== "object") return "";
 
   const target = value as Record<string, unknown>;
-  const type = "av" in target ? "av" : "bangumi" in target ? "bangumi" : null;
+  const type = "seek" in target ? "seek" : "av" in target ? "av" : "bangumi" in target ? "bangumi" : null;
   if (!type) return "";
 
   const payload = target[type];
   if (!payload || typeof payload !== "object") return "";
 
+  if (type === "seek") {
+    const rawTimeMs = (payload as Record<string, unknown>).timeMs;
+    if (typeof rawTimeMs !== "number" || !Number.isFinite(rawTimeMs)) return "";
+    // public/bas.js 解析 target 时把 0s 当 falsy 丢弃导致点击触发 seek(NaN)，<=0 统一输出 0.001s (1ms) 规避。
+    const roundedSec = Number((Math.max(0, rawTimeMs) / 1000).toFixed(4));
+    const safeSec = roundedSec > 0 ? roundedSec : 0.001;
+    return `seek {\n        time = ${safeSec}s\n    }`;
+  }
+
   const lines = Object.entries(payload as Record<string, unknown>)
-    .filter(([, item]) => item !== undefined && item !== null)
+    .filter(([key, item]) => {
+      if (item === undefined || item === null) return false;
+      if (key === "timeMs" && typeof item === "number" && item <= 0) return false;
+      if (type === "av" && key === "page" && item === 1) return false;
+      return true;
+    })
     .map(([key, item]) => {
       if (key === "timeMs" && typeof item === "number") {
         return `        time = ${Number((item / 1000).toFixed(4))}s`;
@@ -58,6 +80,7 @@ const formatTargetValue = (value: unknown): string => {
       return `        ${key} = ${String(item)}`;
     });
 
+  if (lines.length === 0) return "";
   return `${type} {\n${lines.join("\n")}\n    }`;
 };
 
@@ -77,6 +100,10 @@ const formatValue = (key: string, value: unknown): string => {
 
   const normalizedKey = toEditorPropertyKey(key);
   if (normalizedKey === "target") return formatTargetValue(value);
+  if (normalizedKey === "viewBox" && typeof value === "string") {
+    const normalizedVb = normalizeViewBoxString(value);
+    return encodeBasString(key, normalizedVb ?? value);
+  }
 
   if (COLOR_PROPERTY_KEYS.has(normalizedKey) && typeof value === "number") {
     return "0x" + value.toString(16).padStart(6, "0");
@@ -135,11 +162,15 @@ const formatSetStatement = (
   command: "set" | "then set",
   varName: string,
   properties: Partial<AnyDanmu> | TimelineKeyframeProperties,
-  durationMs: number
+  durationMs: number,
+  easing?: string
 ) => {
   const propsStr = formatInlineProperties(properties);
   const body = propsStr ? `{${propsStr} }` : "{}";
-  return `${command} ${varName} ${body} ${formatSeconds(durationMs)}\n`;
+  const canonical =
+    propsStr && durationMs > 0 && !isDefaultLinearEasing(easing) ? canonicalizeEasing(easing) : null;
+  const easingSuffix = canonical && canonical !== "linear" ? `, "${canonical}"` : "";
+  return `${command} ${varName} ${body} ${formatSeconds(durationMs)}${easingSuffix}\n`;
 };
 
 const getDefType = (resource: AnyDanmu) => {
@@ -204,8 +235,9 @@ interface BasUnit {
   command: "set" | "then set";
   properties: SetProperties;
   duration: number;
+  easing?: string;
 }
-type WriteSet = (command: BasUnit["command"], properties: SetProperties, duration: number) => void;
+type WriteSet = (command: BasUnit["command"], properties: SetProperties, duration: number, easing?: string) => void;
 
 const diffKeyframeProperties = (
   previous: TimelineKeyframeProperties,
@@ -224,7 +256,7 @@ const diffKeyframeProperties = (
 const validateKeyframesForCompile = (clip: TimelineResourceClip, resource: AnyDanmu) => {
   const keyframes = normalizeKeyframes(clip.keyframes);
   for (const keyframe of keyframes) {
-    if (keyframe.easing && keyframe.easing !== "linear") {
+    if (keyframe.easing !== undefined && !isValidEasing(keyframe.easing)) {
       throw new Error(`Unsupported keyframe easing: ${keyframe.easing}`);
     }
     const properties = pickKeyframePropertiesForResource(resource, keyframe.properties);
@@ -257,31 +289,58 @@ const resolveCompiledAnimation = (
   const compiledKeyframes: NonNullable<TimelineResourceClip["keyframes"]> = [];
   let previousProps = startProps;
 
-  for (const point of points) {
+  for (let index = 0; index < points.length; index += 1) {
+    const point = points[index]!;
     if (point.timeMs <= 0 || point.timeMs > clip.duration) continue;
     const diff = diffKeyframeProperties(previousProps, point.properties);
+    const prevOriginal = index > 0 ? points[index - 1] : undefined;
+    let pointEasing = !isDefaultLinearEasing(point.easing) ? canonicalizeEasing(point.easing) ?? undefined : undefined;
+    if (
+      prevOriginal &&
+      prevOriginal.timeMs < 0 &&
+      point.interpolation !== "step" &&
+      pointEasing
+    ) {
+      const span = point.timeMs - prevOriginal.timeMs;
+      if (span > 0) {
+        pointEasing = sliceEasingRange(pointEasing, (0 - prevOriginal.timeMs) / span, 1).easing;
+      }
+    }
     compiledKeyframes.push({
       id: point.id,
       timeMs: point.timeMs,
       properties: diff,
       interpolation: point.interpolation,
-      ...(point.easing ? { easing: point.easing } : {})
+      ...(pointEasing ? { easing: pointEasing } : {})
     });
     previousProps = point.properties;
   }
 
-  const nextAfterEnd = points.find(point => point.timeMs > clip.duration);
+  const nextAfterEndIndex = points.findIndex(point => point.timeMs > clip.duration);
+  const nextAfterEnd = nextAfterEndIndex >= 0 ? points[nextAfterEndIndex] : undefined;
   const hasPointAtEnd = compiledKeyframes.some(keyframe => keyframe.timeMs === clip.duration);
   if (clip.duration > 0 && nextAfterEnd && nextAfterEnd.interpolation !== "step" && !hasPointAtEnd) {
     const endProps = getEffectiveKeyframePropertiesAtTime(resource, clip, clip.duration, reference);
     const diff = diffKeyframeProperties(previousProps, endProps);
     if (Object.keys(diff).length > 0) {
+      const prevBeforeEnd = nextAfterEndIndex > 0 ? points[nextAfterEndIndex - 1] : undefined;
+      const origStart = prevBeforeEnd ? prevBeforeEnd.timeMs : 0;
+      const visibleStart = Math.max(0, origStart);
+      const origSpan = nextAfterEnd.timeMs - origStart;
+      const slicedEasing =
+        origSpan > 0 && !isDefaultLinearEasing(nextAfterEnd.easing)
+          ? sliceEasingRange(
+              nextAfterEnd.easing,
+              (visibleStart - origStart) / origSpan,
+              (clip.duration - origStart) / origSpan
+            ).easing
+          : undefined;
       compiledKeyframes.push({
         id: "__trim_end__",
         timeMs: clip.duration,
         properties: diff,
         interpolation: "linear",
-        ...(nextAfterEnd.easing ? { easing: nextAfterEnd.easing } : {})
+        ...(slicedEasing ? { easing: slicedEasing } : {})
       });
     }
   }
@@ -319,7 +378,7 @@ const appendKeyframeSets = (clip: TimelineClip, resource: AnyDanmu, write: Write
 
   let previousTimeMs = 0;
   keyframes.forEach(keyframe => {
-    if (keyframe.easing && keyframe.easing !== "linear") {
+    if (keyframe.easing !== undefined && !isValidEasing(keyframe.easing)) {
       throw new Error(`Unsupported keyframe easing: ${keyframe.easing}`);
     }
     const durationMs = Math.max(0, keyframe.timeMs - previousTimeMs);
@@ -330,6 +389,9 @@ const appendKeyframeSets = (clip: TimelineClip, resource: AnyDanmu, write: Write
     if (durationMs === 0 && Object.keys(basProperties).length === 0) return;
     // BAS 的文字和字号在 set 开始时切换，不能与前一段渐变共用时间。
     const { content, text, fontSize, ...continuous } = basProperties;
+    const segmentEasing = !isDefaultLinearEasing(keyframe.easing)
+      ? canonicalizeEasing(keyframe.easing) ?? undefined
+      : undefined;
     if (keyframe.interpolation === "step") {
       if (durationMs > 0) {
         write(command, {}, durationMs);
@@ -338,7 +400,12 @@ const appendKeyframeSets = (clip: TimelineClip, resource: AnyDanmu, write: Write
       write(command, basProperties, 0);
     } else {
       if (durationMs > 0 || Object.keys(continuous).length > 0) {
-        write(command, continuous, durationMs);
+        write(
+          command,
+          continuous,
+          durationMs,
+          durationMs > 0 && Object.keys(continuous).length > 0 ? segmentEasing : undefined
+        );
         command = "then set";
       }
       if (content !== undefined || text !== undefined || fontSize !== undefined) {
@@ -350,15 +417,24 @@ const appendKeyframeSets = (clip: TimelineClip, resource: AnyDanmu, write: Write
   });
 };
 
+const LEGACY_CLIP_UUID_RE = /^clip_([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/;
+
 export const basNameForClip = (id: string) => {
-  if (/^[A-Za-z0-9_]+$/.test(id) && !id.startsWith("encoded_")) return `obj_${id}`;
+  if (/^[A-Za-z0-9_]+$/.test(id) && !id.startsWith("encoded_") && !id.startsWith("u_")) {
+    return `obj_${id}`;
+  }
+  const uuidMatch = id.match(LEGACY_CLIP_UUID_RE);
+  if (uuidMatch) {
+    return `obj_u_${uuidMatch[1]}${uuidMatch[2]}${uuidMatch[3]}${uuidMatch[4]}${uuidMatch[5]}`;
+  }
   // 保留编码前缀，避免特殊字符 ID 与普通 ID 生成同名对象。
   return `obj_encoded_${Array.from(id, character => character.codePointAt(0)!.toString(16)).join("_") || "empty"}`;
 };
 
 function hostSets(clip: TimelineResourceClip, resource: AnyDanmu): BasUnit[] {
   const units: BasUnit[] = [];
-  const write: WriteSet = (command, properties, duration) => units.push({ command, properties, duration });
+  const write: WriteSet = (command, properties, duration, easing) =>
+    units.push({ command, properties, duration, ...(easing ? { easing } : {}) });
   if (clip.keyframes?.length) appendKeyframeSets(clip, resource, write);
   else if (clip.startTime > 0) {
     write("set", {}, clip.startTime);
@@ -366,6 +442,15 @@ function hostSets(clip: TimelineResourceClip, resource: AnyDanmu): BasUnit[] {
   } else if (clip.duration <= 0) write("set", {}, 0);
   return units;
 }
+
+const OPACITY_EASING_SAMPLE_STEP_MS = 50;
+
+const isLimitUnattenuatedOn = (limitCurve: EffectPoint[], start: number, end: number): boolean => {
+  if (opacityAt(limitCurve, start) < 1 - 1e-6 || opacityAt(limitCurve, end, true) < 1 - 1e-6) {
+    return false;
+  }
+  return !limitCurve.some(point => point.at > start && point.at < end && point.value < 1 - 1e-6);
+};
 
 // 将宿主已有的透明度与其他属性分开输出，让播放器只收到一条 alpha 链。
 function composeOpacity(
@@ -376,17 +461,47 @@ function composeOpacity(
 ) {
   const base = resource.opacity ?? 1;
   const output: BasUnit[] = [];
+  const unitCurve = applyOpacityLimits(
+    [{ at: 0, value: 1 }, ...(clip.duration > 0 ? [{ at: clip.duration, value: 1 }] : [])],
+    clip.effects ?? [],
+    clip.duration
+  );
+  const combinedLimitCurve = extraOpacityLimits?.length
+    ? clip.duration === 0
+      ? [{ at: 0, value: opacityAt(unitCurve, 0) * opacityAt(extraOpacityLimits, 0) }]
+      : multiplyCurve(unitCurve, extraOpacityLimits)
+    : unitCurve;
+
   let alpha: EffectPoint[] = [{ at: 0, value: base }];
   let time = 0;
   let previous: number | undefined;
   const curve: EffectPoint[] = [];
+  const preservedAlphaEasings = new Map<string, string>();
   const other = units.map(unit => {
     const { opacity, ...properties } = unit.properties;
     if (opacity !== undefined) {
-      curve.push(
-        { at: time, value: previous ?? opacityAt(alpha, time) },
-        { at: time + unit.duration, value: opacity }
-      );
+      const startTime = time;
+      const endTime = time + unit.duration;
+      const fromVal = previous ?? opacityAt(alpha, startTime);
+      const hasEasing = unit.duration > 0 && !isDefaultLinearEasing(unit.easing);
+      if (hasEasing && isLimitUnattenuatedOn(combinedLimitCurve, startTime, endTime)) {
+        // 与特效/近裁剪区间无重叠，直接透传原缓动。
+        curve.push({ at: startTime, value: fromVal }, { at: endTime, value: opacity });
+        preservedAlphaEasings.set(`${startTime}:${endTime}`, unit.easing!);
+      } else if (hasEasing) {
+        // 与 opacityLimit 存在重叠，按细步长采样宿主缓动曲线后再与特效合流。
+        curve.push({ at: startTime, value: fromVal });
+        const steps = Math.max(2, Math.ceil(unit.duration / OPACITY_EASING_SAMPLE_STEP_MS));
+        for (let step = 1; step < steps; step += 1) {
+          const sampleAt = Number((startTime + (unit.duration * step) / steps).toFixed(4));
+          const eased = evaluateEasing(unit.easing, step / steps);
+          const sampledValue = Math.min(1, Math.max(0, fromVal + (opacity - fromVal) * eased));
+          curve.push({ at: sampleAt, value: sampledValue });
+        }
+        curve.push({ at: endTime, value: opacity });
+      } else {
+        curve.push({ at: startTime, value: fromVal }, { at: endTime, value: opacity });
+      }
       previous = opacity;
     }
     time += unit.duration;
@@ -415,8 +530,8 @@ function composeOpacity(
   }
   const initial = opacityAt(limited, 0);
   let command: BasUnit["command"] = "set";
-  const writeAlpha = (properties: SetProperties, duration: number) => {
-    output.push({ command, properties, duration });
+  const writeAlpha = (properties: SetProperties, duration: number, easing?: string) => {
+    output.push({ command, properties, duration, ...(easing ? { easing } : {}) });
     command = "then set";
   };
   if (clip.startTime > 0) {
@@ -429,7 +544,8 @@ function composeOpacity(
     if (point.at === 0) continue;
     if (point.value !== previousPoint.value) {
       if (writtenTime < previousPoint.at) writeAlpha({}, previousPoint.at - writtenTime);
-      writeAlpha({ opacity: Number(point.value.toFixed(6)) }, point.at - previousPoint.at);
+      const preserved = preservedAlphaEasings.get(`${previousPoint.at}:${point.at}`);
+      writeAlpha({ opacity: Number(point.value.toFixed(6)) }, point.at - previousPoint.at, preserved);
       writtenTime = point.at;
     }
     previousPoint = point;
@@ -540,7 +656,7 @@ const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: 
   if (lifetime - used > 0.5) chain.push({ command: chain.length ? "then set" : "set", properties: {}, duration: lifetime - used });
   return (
     compileDanmuDefinition(rig, rigName, lifetime, 0) +
-    chain.map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration)).join("")
+    chain.map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration, unit.easing)).join("")
   );
 };
 
@@ -618,7 +734,7 @@ const compileResolvedClip = (
     cameraRig +
     definition +
     [...units, ...colorChain.units]
-      .map(unit => formatSetStatement(unit.command, varName, unit.properties, unit.duration))
+      .map(unit => formatSetStatement(unit.command, varName, unit.properties, unit.duration, unit.easing))
       .join("")
   );
 };
@@ -651,6 +767,14 @@ function describeClip(tracks: TimelineTrack[], id: string) {
   return label;
 }
 
+export interface BasDiagnostic {
+  message: string;
+  clipId?: string;
+  property?: string;
+  line?: number;
+  sourceLine?: string;
+}
+
 export const compileTimelineToBas = (
   tracks: TimelineTrack[],
   resources: AnyDanmu[],
@@ -658,10 +782,16 @@ export const compileTimelineToBas = (
     audioResourceIds?: Iterable<string>;
     reference?: KeyframeReferenceSize;
     disableCamera?: boolean;
-    onError?: (message: string) => void;
+    onError?: (message: string, clipId?: string) => void;
+    onDiagnostic?: (diagnostic: BasDiagnostic) => void;
     onRange?: (clipId: string, startLine: number, endLine: number) => void;
   } = {}
 ): string => {
+  const reportError = (message: string, clipId?: string) => {
+    if (!options.onError && !options.onDiagnostic) throw new Error(message);
+    options.onError?.(message, clipId);
+    options.onDiagnostic?.({ message, ...(clipId ? { clipId } : {}) });
+  };
   const audioResourceIds = new Set(options.audioResourceIds);
   const audioIds = new Set<string>();
   const collectAudio = (scope: TimelineTrack[]) => {
@@ -678,9 +808,7 @@ export const compileTimelineToBas = (
   );
   const byId = new Map(clips.map(clip => [clip.id, clip]));
   if (byId.size !== clips.length) {
-    const message = "Duplicate timeline clip ID";
-    if (!options.onError) throw new Error(message);
-    options.onError(message);
+    reportError("Duplicate timeline clip ID");
     return "";
   }
   const names = new Map(clips.map(clip => [clip.id, basNameForClip(clip.id)]));
@@ -716,12 +844,40 @@ export const compileTimelineToBas = (
         return code;
       } catch (error) {
         const message = `Clip ${describeClip(tracks, clip.id)}: ${error instanceof Error ? error.message : String(error)}`;
-        if (!options.onError) throw new Error(message);
-        options.onError(message);
+        reportError(message, clip.id);
         return "";
       }
     })
+    .filter(Boolean)
     .join("\n");
+};
+
+export const resolveBasParseError = (
+  error: unknown,
+  code: string,
+  ranges: Array<{ clipId: string; startLine: number; endLine: number }>,
+  tracks: TimelineTrack[] = []
+): BasDiagnostic => {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  const parsedLine = Number(rawMessage.match(/line\s*[:：]\s*(\d+)/i)?.[1]);
+  const line = Number.isInteger(parsedLine) && parsedLine > 0 ? parsedLine : undefined;
+  const sourceLine = line !== undefined ? code.split("\n")[line - 1] : undefined;
+  const range = line !== undefined ? ranges.find(item => line >= item.startLine && line <= item.endLine) : undefined;
+  if (!range) {
+    return {
+      message: rawMessage,
+      ...(line !== undefined ? { line } : {}),
+      ...(sourceLine !== undefined ? { sourceLine } : {})
+    };
+  }
+  const property = (sourceLine ?? "").match(/\b([A-Za-z_]\w*)\s*=/)?.[1];
+  return {
+    message: `Clip ${describeClip(tracks, range.clipId)}${property ? `, property ${property}` : ""}: ${rawMessage}`,
+    clipId: range.clipId,
+    ...(property ? { property } : {}),
+    ...(line !== undefined ? { line } : {}),
+    ...(sourceLine !== undefined ? { sourceLine } : {})
+  };
 };
 
 export const formatBasParseError = (
@@ -729,12 +885,63 @@ export const formatBasParseError = (
   code: string,
   ranges: Array<{ clipId: string; startLine: number; endLine: number }>,
   tracks: TimelineTrack[] = []
-) => {
-  const message = error instanceof Error ? error.message : String(error);
-  const line = Number(message.match(/line\s*[:：]\s*(\d+)/i)?.[1]);
-  const range = ranges.find(item => line >= item.startLine && line <= item.endLine);
-  if (!range) return message;
-  const sourceLine = code.split("\n")[line - 1] ?? "";
-  const property = sourceLine.match(/\b([A-Za-z_]\w*)\s*=/)?.[1];
-  return `Clip ${describeClip(tracks, range.clipId)}${property ? `, property ${property}` : ""}: ${message}`;
+) => resolveBasParseError(error, code, ranges, tracks).message;
+
+export interface BasCodeStats {
+  objectCount: number;
+  lineCount: number;
+  charCount: number;
+}
+
+export const computeBasCodeStats = (code: string): BasCodeStats => {
+  if (!code.trim()) {
+    return { objectCount: 0, lineCount: 0, charCount: 0 };
+  }
+  const lines = code.split(/\r?\n/);
+  let objectCount = 0;
+  for (const line of lines) {
+    if (/^\s*def\s+(?:text|button|path)\b/.test(line)) {
+      objectCount += 1;
+    }
+  }
+  return {
+    objectCount,
+    lineCount: lines.length,
+    charCount: code.length
+  };
+};
+
+export interface BasErrorLineExcerpt {
+  line: number;
+  excerpt: string;
+  selectionStart: number;
+  selectionEnd: number;
+}
+
+export const extractBasErrorLineExcerpt = (errorMessage: string, source: string): BasErrorLineExcerpt | null => {
+  if (!source) return null;
+  const lineMatch = errorMessage.match(/line\s*[:：]\s*(\d+)/i) ?? errorMessage.match(/第\s*(\d+)\s*行/);
+  const targetLine = Number(lineMatch?.[1]);
+  if (!Number.isInteger(targetLine) || targetLine < 1) return null;
+
+  let currentLine = 1;
+  let lineStart = 0;
+  for (let i = 0; i <= source.length; i += 1) {
+    const isEnd = i === source.length;
+    const ch = isEnd ? "" : source[i];
+    if (isEnd || ch === "\n") {
+      if (currentLine === targetLine) {
+        const lineEnd = i > lineStart && source[i - 1] === "\r" ? i - 1 : i;
+        return {
+          line: targetLine,
+          excerpt: source.slice(lineStart, lineEnd).trim(),
+          selectionStart: lineStart,
+          selectionEnd: lineEnd
+        };
+      }
+      currentLine += 1;
+      lineStart = i + 1;
+    }
+  }
+  return null;
 };

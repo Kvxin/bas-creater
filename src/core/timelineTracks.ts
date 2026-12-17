@@ -1,6 +1,6 @@
-import type { AnyDanmu } from "@/types/danmu";
+import type { AnyDanmu, TextDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
-import type { TimelineClip, TimelineTrack, TimelineTrackType } from "@/types/timeline";
+import type { TimelineClip, TimelineResourceClip, TimelineTrack, TimelineTrackType } from "@/types/timeline";
 import { normalizeCameraKeyframes, pickCameraTransformProperties } from "@/core/camera";
 import { sliceEffects } from "@/core/effects";
 import { normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
@@ -97,6 +97,9 @@ export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineCl
       ...rest
     } = updates;
     Object.assign(clip, rest);
+  if ("parentClipId" in updates && updates.parentClipId === undefined) {
+    delete clip.parentClipId;
+  }
     if (startTime !== undefined) {
       clip.startTime = Math.max(0, startTime);
     }
@@ -128,6 +131,9 @@ export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineCl
   } = updates;
 
   Object.assign(clip, rest);
+  if ("parentClipId" in updates && updates.parentClipId === undefined) {
+    delete clip.parentClipId;
+  }
 
   if (startTime !== undefined) {
     clip.startTime = Math.max(0, startTime);
@@ -151,10 +157,16 @@ export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineCl
   if (clip.effects && !clip.effects.length) delete clip.effects;
 };
 
-export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip => {
-  const cloned: TimelineClip = JSON.parse(JSON.stringify(source));
+/**
+ * 批量深拷贝片段并跨片段重映射全部内部 ID、父子引用（`parentClipId`）与摄像机目标（`targetClipIds`/`inheritedTargets`）。
+ */
+export const cloneClipsWithRemap = (
+  entries: ReadonlyArray<{ clip: TimelineClip; trackId: string }>
+): TimelineClip[] => {
   const clipIdMap = new Map<string, string>();
   const trackIdMap = new Map<string, string>();
+  const clonedList: TimelineClip[] = [];
+
   const regenerate = (clip: TimelineClip, ownerTrackId: string) => {
     const originalId = clip.id;
     clip.id = createTimelineId("clip");
@@ -174,7 +186,13 @@ export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =
       for (const keyframe of clip.keyframes ?? []) keyframe.id = createTimelineId("kf");
     }
   };
-  regenerate(cloned, trackId);
+
+  for (const entry of entries) {
+    const cloned: TimelineClip = JSON.parse(JSON.stringify(entry.clip));
+    regenerate(cloned, entry.trackId);
+    clonedList.push(cloned);
+  }
+
   const remapReferences = (clip: TimelineClip) => {
     if (clip.kind === "group") {
       for (const track of clip.tracks.flatMap((item) => [item, ...(item.subTracks ?? [])])) {
@@ -195,6 +213,218 @@ export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =
       clip.parentClipId = clipIdMap.get(clip.parentClipId);
     }
   };
-  remapReferences(cloned);
-  return cloned;
+
+  for (const cloned of clonedList) {
+    remapReferences(cloned);
+  }
+  return clonedList;
+};
+
+export const cloneClip = (source: TimelineClip, trackId: string): TimelineClip =>
+  cloneClipsWithRemap([{ clip: source, trackId }])[0]!;
+
+/** 递归收集单个片段（含嵌套分组内）全部 resource 片段 ID，供级联清理父级与摄像机引用。 */
+export const collectResourceClipIdsFromClip = (clip: TimelineClip, out: string[] = []): string[] => {
+  if (clip.kind === "resource") {
+    out.push(clip.id);
+  } else if (clip.kind === "group") {
+    for (const track of clip.tracks) collectResourceClipIdsFromTrack(track, out);
+  }
+  return out;
+};
+
+export const collectResourceClipIdsFromTrack = (track: TimelineTrack, out: string[] = []): string[] => {
+  for (const clip of track.clips) collectResourceClipIdsFromClip(clip, out);
+  return out;
+};
+
+export type ParentClipIssue =
+  | "missingParent"
+  | "invalidParentType"
+  | "parentHidden"
+  | "startsBeforeParent"
+  | "endsAfterParent";
+
+export interface ParentClipLinkDiagnosis {
+  parentClipId?: string;
+  status: "none" | "ok" | "warning" | "error";
+  issues: ParentClipIssue[];
+  parentLabel?: string;
+  parentHidden: boolean;
+  childGlobalStart?: number;
+  childGlobalEnd?: number;
+  parentGlobalStart?: number;
+  parentGlobalEnd?: number;
+}
+
+export interface ParentClipCandidate {
+  id: string;
+  label: string;
+  hidden: boolean;
+}
+
+interface IndexedResourceClip {
+  clip: TimelineResourceClip;
+  globalStart: number;
+  globalEnd: number;
+  visible: boolean;
+}
+
+const indexResourceClips = (
+  tracks: TimelineTrack[],
+  offsetMs = 0,
+  ancestorVisible = true,
+  map = new Map<string, IndexedResourceClip>()
+): Map<string, IndexedResourceClip> => {
+  for (const track of tracks) {
+    const trackVisible = ancestorVisible && track.visible;
+    for (const clip of track.clips) {
+      const globalStart = offsetMs + clip.startTime;
+      if (clip.kind === "group") {
+        indexResourceClips(clip.tracks, globalStart, trackVisible, map);
+      } else if (clip.kind === "resource") {
+        map.set(clip.id, {
+          clip,
+          globalStart,
+          globalEnd: globalStart + clip.duration,
+          visible: trackVisible
+        });
+      }
+    }
+  }
+  return map;
+};
+
+export const formatClipDisplayLabel = (clip: TimelineResourceClip, resource?: AnyDanmu): string => {
+  const customResourceName = resource?.name?.trim() || "";
+  const overrideContent = (clip.overrides as Partial<TextDanmu> | undefined)?.content;
+  const rawContent =
+    typeof overrideContent === "string"
+      ? overrideContent
+      : resource?.type === "text"
+        ? resource.content
+        : "";
+  const contentFirstLine = (rawContent ?? "").split(/\r?\n/)[0]?.trim().slice(0, 36) || "";
+  if (customResourceName && contentFirstLine && customResourceName !== contentFirstLine) {
+    return `${customResourceName} · ${contentFirstLine}`;
+  }
+  if (customResourceName) return customResourceName;
+  if (contentFirstLine) return contentFirstLine;
+  if (clip.name?.trim()) return clip.name.trim();
+  return clip.id;
+};
+
+/**
+ * 诊断子片段与父片段的全局生命周期与可见性状态（对齐 public/bas.js 嵌套 DOM 销毁与 alpha 继承语义）。
+ * 始终基于 rootTracks 递归累加嵌套分组偏移并检查全部祖先轨道可见性。
+ */
+export const diagnoseParentClipLink = (
+  rootTracks: TimelineTrack[],
+  clipId: string,
+  resources: AnyDanmu[] = []
+): ParentClipLinkDiagnosis => {
+  const indexed = indexResourceClips(rootTracks);
+  const child = indexed.get(clipId);
+  const parentClipId = child?.clip.parentClipId;
+  if (!child || !parentClipId) {
+    return { status: "none", issues: [], parentHidden: false };
+  }
+
+  const resourceById = new Map(resources.map(item => [item.id, item]));
+  const parent = indexed.get(parentClipId);
+  if (!parent) {
+    return {
+      parentClipId,
+      status: "error",
+      issues: ["missingParent"],
+      parentHidden: false,
+      childGlobalStart: child.globalStart,
+      childGlobalEnd: child.globalEnd
+    };
+  }
+
+  const parentResource = resourceById.get(parent.clip.resourceId);
+  const parentLabel = formatClipDisplayLabel(parent.clip, parentResource);
+  const issues: ParentClipIssue[] = [];
+  if (resources.length > 0 && parentResource?.type !== "text") {
+    issues.push("invalidParentType");
+  }
+  if (!parent.visible) {
+    issues.push("parentHidden");
+  }
+  const EPS = 0.05;
+  if (child.globalStart < parent.globalStart - EPS) {
+    issues.push("startsBeforeParent");
+  }
+  if (child.globalEnd > parent.globalEnd + EPS) {
+    issues.push("endsAfterParent");
+  }
+
+  const hasError = issues.includes("invalidParentType") || issues.includes("parentHidden");
+  return {
+    parentClipId,
+    status: hasError ? "error" : issues.length > 0 ? "warning" : "ok",
+    issues,
+    parentLabel,
+    parentHidden: !parent.visible,
+    childGlobalStart: child.globalStart,
+    childGlobalEnd: child.globalEnd,
+    parentGlobalStart: parent.globalStart,
+    parentGlobalEnd: parent.globalEnd
+  };
+};
+
+/** 收集可选的父级文本片段；过滤成环项，并保留当前已绑定但处于隐藏轨道的父片段防下拉框丢值。 */
+export const collectParentClipCandidates = (
+  rootTracks: TimelineTrack[],
+  resources: AnyDanmu[],
+  currentClipId: string | null,
+  currentParentClipId?: string
+): ParentClipCandidate[] => {
+  const indexed = indexResourceClips(rootTracks);
+  const resourceById = new Map(resources.map(item => [item.id, item]));
+  const candidates: ParentClipCandidate[] = [];
+
+  for (const entry of indexed.values()) {
+    const resource = resourceById.get(entry.clip.resourceId);
+    if (!resource || resource.type !== "text") continue;
+    const isCurrentBound = Boolean(currentParentClipId && entry.clip.id === currentParentClipId);
+    if (!entry.visible && !isCurrentBound) continue;
+
+    // 环检测
+    const seen = new Set<string>(currentClipId ? [currentClipId] : []);
+    let cursor: IndexedResourceClip | undefined = entry;
+    let createsCycle = false;
+    while (cursor) {
+      if (seen.has(cursor.clip.id)) {
+        createsCycle = true;
+        break;
+      }
+      seen.add(cursor.clip.id);
+      cursor = cursor.clip.parentClipId ? indexed.get(cursor.clip.parentClipId) : undefined;
+    }
+    if (createsCycle) continue;
+
+    candidates.push({
+      id: entry.clip.id,
+      label: formatClipDisplayLabel(entry.clip, resource),
+      hidden: !entry.visible
+    });
+  }
+
+  return candidates;
+};
+
+/** 为时间轴片段角标构建 clipId -> 展示名映射表。 */
+export const buildParentClipLabelMap = (
+  rootTracks: TimelineTrack[],
+  resources: AnyDanmu[]
+): Record<string, string> => {
+  const indexed = indexResourceClips(rootTracks);
+  const resourceById = new Map(resources.map(item => [item.id, item]));
+  const labels: Record<string, string> = {};
+  for (const [id, entry] of indexed.entries()) {
+    labels[id] = formatClipDisplayLabel(entry.clip, resourceById.get(entry.clip.resourceId));
+  }
+  return labels;
 };

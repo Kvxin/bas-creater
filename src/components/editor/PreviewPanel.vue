@@ -1,16 +1,22 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Camera, Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
+import { Camera, CornerUpRight, Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
 import basService, { parseBasDSL } from "@/utils/bas";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
 import { useAudioStore } from "@/stores/audio";
 import { usePreviewViewport } from "@/composables/usePreviewViewport";
 import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
-import { basNameForClip, compileTimelineToBas, formatBasParseError } from "@/core/compiler";
+import {
+  basNameForClip,
+  compileTimelineToBas,
+  resolveBasParseError,
+  type BasDiagnostic
+} from "@/core/compiler";
 import { getAudioEngine } from "@/utils/audio/audio-engine";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
+import { isEditableEventTarget } from "@/utils/keyboard";
 import TransformControls from "./controls/TransformControls.vue";
 import PreviewPlaybackBar from "./preview/PreviewPlaybackBar.vue";
 import { clampCanvasDimension, toPreviewTimecode } from "./preview/previewConstants";
@@ -43,6 +49,7 @@ const containerRef = ref<HTMLElement | null>(null);
 const danmakuRef = ref<HTMLElement | null>(null);
 let canvasObserver: ResizeObserver | null = null;
 let measuredDefinitions: Array<{ name: string; type: string; attrs: Record<string, unknown> }> = [];
+let seekButtonNames = new Set<string>();
 
 const {
   scale,
@@ -111,15 +118,19 @@ const previewTransformItems = computed(() => {
     parentClipId?: string;
     danmu: AnyDanmu;
     cameraRig?: boolean;
+    activeAtPlayhead?: boolean;
+    trackLocked?: boolean;
   }> = [];
 
-  const previewClips = timelineStore.trackLanes.flatMap(track =>
+  const previewEntries = timelineStore.trackLanes.flatMap(track =>
     track.visible
-      ? track.clips.filter((clip): clip is Extract<TimelineClip, { kind: "resource" }> => clip.kind === "resource")
+      ? track.clips
+          .filter((clip): clip is Extract<TimelineClip, { kind: "resource" }> => clip.kind === "resource")
+          .map(clip => ({ clip, trackLocked: Boolean(track.locked) }))
       : []
   );
 
-  for (const clip of previewClips) {
+  for (const { clip, trackLocked } of previewEntries) {
     const resource = danmuStore.danmus.find(item => item.id === clip.resourceId);
     if (!resource) continue;
     const danmu = { ...resource, ...clip.overrides } as AnyDanmu;
@@ -140,12 +151,18 @@ const previewTransformItems = computed(() => {
       continue;
     }
 
+    const activeAtPlayhead =
+      timelineStore.currentTime >= clip.startTime &&
+      timelineStore.currentTime <= clip.startTime + clip.duration;
+
     items.push({
       clipId: clip.id,
       parentClipId: clip.parentClipId,
       danmu: effectiveDanmu,
       cameraRig:
-        timelineStore.cameraPreviewEnabled && !!clip.threeD && !clip.parentClipId && resource.type !== "text"
+        timelineStore.cameraPreviewEnabled && !!clip.threeD && !clip.parentClipId && resource.type !== "text",
+      activeAtPlayhead,
+      trackLocked
     });
   }
 
@@ -221,7 +238,9 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
     const baseTimeMs = getBaseKeyframeTimeMs(clip);
 
     if (timelineStore.autoKeyframe && rawLocalTimeMs >= 0 && rawLocalTimeMs <= clip.duration && localTimeMs !== baseTimeMs) {
-      timelineStore.upsertClipKeyframeAtTime(clip.id, localTimeMs, keyframeProperties);
+      timelineStore.upsertClipKeyframeAtTime(clip.id, localTimeMs, keyframeProperties, {
+        select: updates.length === 1
+      });
       continue;
     }
 
@@ -258,7 +277,7 @@ let animationFrameId: number | null = null;
 let publishingClock = false;
 let playbackRequestId = 0;
 const needsRecompile = ref(true);
-const previewErrors = ref<string[]>([]);
+const previewErrors = ref<BasDiagnostic[]>([]);
 let previewRevision = 0;
 let previewFrame: number | null = null;
 let previewUnmounted = false;
@@ -385,6 +404,34 @@ function seekTimeline(timeMs: number) {
   }
 }
 
+const handleBasPlayerSeek = (sec: number) => {
+  if (!timelineStore.isPlaying || !basInitialized.value || !Number.isFinite(sec)) return;
+  const clampedMs = Math.max(0, Math.min(sec * 1000, timelineStore.duration));
+  if (isAtTimelineEnd(clampedMs)) {
+    finishPlaybackAtEnd();
+    return;
+  }
+  seekTimeline(clampedMs);
+};
+
+const handleDanmakuClickCapture = (event: MouseEvent) => {
+  const target = event.target as HTMLElement | null;
+  const buttonEl = target?.closest<HTMLElement>(".bas-danmaku-item-button");
+  if (!buttonEl) return;
+  if (!timelineStore.isPlaying) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  const nameClass = Array.from(buttonEl.classList).find(cls => cls.startsWith("bas-danmaku-item--"));
+  const defName = nameClass ? nameClass.slice("bas-danmaku-item--".length) : "";
+  if (!defName || !seekButtonNames.has(defName)) {
+    // 播放态拦截 av / bangumi 按钮点击，防止 public/bas.js 调用 window.open 弹出外部页面或异常窗口。
+    event.preventDefault();
+    event.stopPropagation();
+  }
+};
+
 const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
   if (previewFrame !== null) {
     cancelAnimationFrame(previewFrame);
@@ -394,10 +441,10 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
   const measurement = startPreviewMeasurement(previewRequestedAt ?? performance.now());
   previewRequestedAt = undefined;
   if (!basInitialized.value || !basService.isReady() || previewUnmounted) {
-    previewErrors.value = ["BAS preview is not initialized"];
+    previewErrors.value = [{ message: t("preview.errors.notInitialized") }];
     return false;
   }
-  const errors: string[] = [];
+  const diagnostics: BasDiagnostic[] = [];
   const ranges: Array<{ clipId: string; startLine: number; endLine: number }> = [];
   try {
     const compileStart = measurement ? performance.now() : 0;
@@ -405,11 +452,21 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
       audioResourceIds: audioStore.audioResources.map(resource => resource.id),
       reference: timelineStore.canvasReferenceSize ?? undefined,
       disableCamera: !timelineStore.cameraPreviewEnabled,
-      onError: message => errors.push(message),
+      onDiagnostic: diag => diagnostics.push(diag),
       onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
     });
     if (measurement) measurement.compileMs = performance.now() - compileStart;
-    if (errors.length) throw new Error(errors.join("; "));
+    if (diagnostics.length) {
+      if (revision !== previewRevision || previewUnmounted) {
+        if (measurement) measurement.outcome = "superseded";
+        return false;
+      }
+      if (measurement) measurement.outcome = "error";
+      measurePreviewPaint(measurement);
+      previewErrors.value = diagnostics;
+      needsRecompile.value = true;
+      return false;
+    }
     if (code === loadedCode) {
       refreshParentReferenceSizes();
       if (seekToCurrent) basService.seek(timelineStore.currentTime / 1000, true);
@@ -424,7 +481,15 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
     try {
       parsed = code.trim() ? await parseBasDSL(code) : { defs: [], sets: [] };
     } catch (error) {
-      throw new Error(formatBasParseError(error, code, ranges, timelineStore.tracks));
+      if (revision !== previewRevision || previewUnmounted) {
+        if (measurement) measurement.outcome = "superseded";
+        return false;
+      }
+      if (measurement) measurement.outcome = "error";
+      measurePreviewPaint(measurement);
+      previewErrors.value = [resolveBasParseError(error, code, ranges, timelineStore.tracks)];
+      needsRecompile.value = true;
+      return false;
     } finally {
       if (measurement) measurement.parseMs = performance.now() - parseStart;
     }
@@ -439,6 +504,17 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
         type: definition.type as string,
         attrs: { ...definition.attrs }
       }));
+    const nextSeekButtonNames = new Set(
+      parsed.defs
+        .filter(
+          definition =>
+            definition.type === "DefButton" &&
+            definition.attrs?.target &&
+            typeof definition.attrs.target === "object" &&
+            definition.attrs.target.objType === "seek"
+        )
+        .map(definition => String(definition.name))
+    );
     const loadStart = measurement ? performance.now() : 0;
     loadedCode = undefined;
     try {
@@ -452,6 +528,7 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
       return false;
     }
     measuredDefinitions = definitions;
+    seekButtonNames = nextSeekButtonNames;
     refreshParentReferenceSizes();
     if (seekToCurrent) basService.seek(timelineStore.currentTime / 1000, true);
     loadedCode = code;
@@ -467,7 +544,7 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
     }
     if (measurement) measurement.outcome = "error";
     measurePreviewPaint(measurement);
-    previewErrors.value = [error instanceof Error ? error.message : String(error)];
+    previewErrors.value = [{ message: error instanceof Error ? error.message : String(error) }];
     needsRecompile.value = true;
     return false;
   }
@@ -543,10 +620,10 @@ const onVisibilityChange = () => {
 
 const handleGlobalPlaybackKeyDown = (event: KeyboardEvent) => {
   if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
-  const target = event.target as HTMLElement | null;
+  const target = event.target instanceof Element ? event.target : null;
   if (
-    target?.isContentEditable ||
-    target?.closest("input, textarea, select, [role='slider'], [role='dialog']") ||
+    isEditableEventTarget(event.target, "[role='slider'], [role='dialog']") ||
+    isEditableEventTarget(document.activeElement, "[role='slider'], [role='dialog']") ||
     document.querySelector("[role='dialog']")
   ) {
     return;
@@ -591,7 +668,13 @@ onMounted(() => {
       try {
         basService.pause();
         basService.clear();
-        basService.init({ container: danmakuEl });
+        basService.init({
+          container: danmakuEl,
+          player: {
+            seek: handleBasPlayerSeek,
+            pause: () => stopPlayback()
+          }
+        });
         basInitialized.value = true;
         console.log("[PreviewPanel] BAS initialized");
       } catch (err) {
@@ -703,9 +786,30 @@ const skipForward = () => {
       <div
         v-if="previewErrors.length"
         role="alert"
-        class="absolute top-2 left-2 z-20 max-w-96 rounded-sm bg-destructive p-2 text-xs text-destructive-foreground"
+        data-ui="preview-error-banner"
+        class="absolute top-2 left-2 z-20 max-w-md space-y-1 rounded-sm bg-destructive p-2 text-xs text-destructive-foreground cursor-default"
+        @mousedown.stop
       >
-        {{ `Preview may be out of date: ${previewErrors.join("; ")}` }}
+        <p class="font-medium">{{ t("preview.errors.outOfDate") }}</p>
+        <ul class="space-y-1">
+          <li
+            v-for="(diag, index) in previewErrors"
+            :key="`${diag.clipId ?? 'preview-err'}-${index}`"
+            class="flex items-start justify-between gap-2"
+          >
+            <span class="min-w-0 break-words font-mono">{{ diag.message }}</span>
+            <button
+              v-if="diag.clipId"
+              type="button"
+              data-ui="preview-locate-clip"
+              class="inline-flex shrink-0 items-center gap-0.5 rounded-sm bg-destructive-foreground/15 px-1.5 py-0.5 text-[11px] font-medium text-destructive-foreground hover:bg-destructive-foreground/25 transition-colors"
+              @click.stop="timelineStore.locateAndSelectClip(diag.clipId)"
+            >
+              <CornerUpRight class="size-3" />
+              {{ t("preview.errors.locateClip") }}
+            </button>
+          </li>
+        </ul>
       </div>
 
       <!-- Controls Overlay: Camera View + Zoom + Fullscreen -->
@@ -766,6 +870,7 @@ const skipForward = () => {
           id="danmaku"
           class="preview-canvas group relative flex items-center justify-center border bg-black select-none"
           :style="{ width: canvasWidth + 'px', height: canvasHeight + 'px' }"
+          @click.capture="handleDanmakuClickCapture"
         >
           <!-- BAS renders danmaku items here -->
 

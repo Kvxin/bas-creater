@@ -1,0 +1,62 @@
+{
+  "objects": [
+    {
+      "name": "obj_c_ease",
+      "resource": {
+        "type": "text",
+        "content": "缓动测试",
+        "opacity": 1,
+        "color": 16777215,
+        "anchorX": 0,
+        "anchorY": 0,
+        "fontSize": 25,
+        "fontFamily": "SimHei",
+        "bold": 1,
+        "textShadow": 1,
+        "strokeWidth": 0,
+        "strokeColor": 16777215,
+        "rotateX": 0,
+        "rotateY": 0,
+        "rotateZ": 0,
+        "x": "10%",
+        "y": "20%",
+        "zIndex": 0,
+        "scale": 1
+      },
+      "durationMs": 3000,
+      "keyframes": [
+        {
+          "id": "kf_0",
+          "timeMs": 0,
+          "properties": {
+            "x": "10%",
+            "y": "20%"
+          },
+          "interpolation": "linear"
+        },
+        {
+          "id": "kf_1",
+          "timeMs": 1000,
+          "properties": {
+            "x": "50%",
+            "y": "20%"
+          },
+          "interpolation": "linear",
+          "easing": "ease-out"
+        },
+        {
+          "id": "kf_2",
+          "timeMs": 2500,
+          "properties": {
+            "x": "85%",
+            "y": "60%"
+          },
+          "interpolation": "linear",
+          "easing": "cubic-bezier(0.22, 1, 0.36, 1)"
+        }
+      ]
+    }
+  ],
+  "durationMs": 3000,
+  "warnings": []
+}

@@ -1,0 +1,45 @@
+{
+  "danmus": [
+    {
+      "id": "t_ease",
+      "type": "text",
+      "content": "缓动测试",
+      "x": "10%",
+      "y": "20%"
+    }
+  ],
+  "tracks": [
+    {
+      "id": "track_1",
+      "name": "Track 1",
+      "visible": true,
+      "locked": false,
+      "clips": [
+        {
+          "id": "c_ease",
+          "kind": "resource",
+          "resourceId": "t_ease",
+          "trackId": "track_1",
+          "startTime": 0,
+          "duration": 3000,
+          "keyframes": [
+            {
+              "id": "kf_1",
+              "timeMs": 1000,
+              "properties": { "x": "50%" },
+              "interpolation": "linear",
+              "easing": "ease-out"
+            },
+            {
+              "id": "kf_2",
+              "timeMs": 2500,
+              "properties": { "x": "85%", "y": "60%" },
+              "interpolation": "linear",
+              "easing": "cubic-bezier(0.22, 1, 0.36, 1)"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

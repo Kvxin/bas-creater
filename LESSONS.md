@@ -1,3 +1,4 @@
+<!-- reviewed-through: 8db8026 (2026-12-16 02:23 +0800) -->
 # Lessons Learned（AI 错题本与架构审计记忆）
 
 本文件记录 DanmakuCut（`bas-creater`）在真实研发、排障与架构审计中发现的返工模式、外部引擎陷阱与存量隐患。所有 Coding Agent 动手改代码前必须先读本文件。
@@ -31,6 +32,21 @@
 - **防护方式**：同一通道的宿主关键帧、特效曲线与摄像机烘焙必须在编译期合流为唯一串联 `set ... then set ...` 链，且所有新增编译器输出必须经 `tests/helpers/basParser.ts` 的真实 `parseBas` 校验。
 - **Seen**: 1×（3D 摄像机与特效合流沉淀）
 
+**编译 `def button` 的 `seek` 目标不要输出 `time = 0s`，编译 `def path` 的 `viewBox` 必须输出单空格 4 数且宽度 `>= 1`。**
+- **原因与证据**：① `public/bas.js` 解析 `seek { time = 0s }` 时以 falsy 丢弃 `time` 属性，点击播放时 `player.seek(time / 1e3)` 会收到 `NaN`；同时点击 `av`/`bangumi` 按钮会直接调用 `window.open`。② `public/bas.js` 的 `DefPath` 用 `viewBox.split(" ")[2]` 经 `parseInt(..., 10)` 计算未显式设宽时的基础尺寸，逗号/多空格会产生 `NaN`，`width < 1` 会被截断为 `0` 导致路径不可见；且 `viewBox` 为空时 `width`/`height` 不生效。（见 `src/core/compiler.ts`、`src/core/svgPath.ts`、`src/components/editor/PreviewPanel.vue`、`docs/subsystems/bas-compiler-import.md`）
+- **防护方式**：`seek` 零秒目标在编译期下限钳制为 `0.001s`（编辑器模型保持 `0`），预览容器通过捕获阶段事件守卫拦截非 `seek` 按钮与暂停态点击；`viewBox` 统一经 `normalizeViewBoxString` / `computeAutoPathViewBox` 规范化并在 `width < 1` 时等比放大 `d` 与 `viewBox`。
+- **Seen**: 1×（2026-12-15，Issue #24 / #26 实测）
+
+**画布选框测量与手势预览必须区分 `public/bas.js` 对带 `viewBox` `DefPath` 的直接属性缩放，禁止对 `.bas-danmaku-item-path` 再叠加绝对 `scale()`，也不要把 `rotateX/Y/Z` 泄漏给非文本弹幕。**
+- **原因与证据**：`public/bas.js` 的 `DefPath` 在 `viewBox` 非空时直接把 `<svg width/height>` 乘以 `o.scale || 1`（因此 `.bas-danmaku-item-inner` 的 `offsetWidth`/`offsetHeight` 已包含一次 `scale`），无 `viewBox` 时则由 `<svg style="transform:scale(...)">` 承载基础缩放，且外层 `.bas-danmaku-item-path` 仅输出 `translate(x, y)` 不支持旋转；`TransformControls.vue` 此前直接把已缩放布局尺寸当基态尺寸、在拖拽手势中再次往外层写入 `scale(draft.scale)`，导致 `scale != 1` 时选框出现 `scale²` 错位与拖拽瞬时跳变。（见 `src/core/canvasTransform.ts`、`src/core/danmuProperties.ts`、`src/components/editor/controls/TransformControls.vue`）
+- **防护方式**：统一经 `src/core/canvasTransform.ts` 的 `normalizeMeasuredDanmuRect` / `buildActualElementTransform` / `resolveCanvasDraftTransformFields` / `isDanmuCanvasTransformUnsupported` 归一化基态尺寸与手势相对缩放，并由 `tests/canvas-transform.test.ts` 与 `tests/danmu-properties.test.ts` 锁死。
+- **Seen**: 1×（2026-12-16，Issue #31）
+
+**时间轴片段与轨道 ID 必须统一使用无连字符短字母数字 `createTimelineId`（`[a-z0-9]+`），严禁拼接 `crypto.randomUUID()`。**
+- **原因与证据**：`src/core/compiler.ts` 的 `basNameForClip` 仅对纯 `[A-Za-z0-9_]+` 输出短名 `obj_<id>`；此前 `createTimelineId`（克隆、BAS/SVG/字幕导入）及 `splitClip` 直接拼接含 `-` 的 `crypto.randomUUID()`，导致编译出的 BAS 对象名退化为 143 字符的十六进制转义串 `obj_encoded_63_6c_69_70_5f_...`，在每条 `def` 与 `set` 语句中重复膨胀代码体积。
+- **防护方式**：`src/core/timelineGroups.ts` 的 `createTimelineId` 统一基于 `crypto.getRandomValues` 生成 7 位 `[0-9a-z]` 短后缀（如 `clip_972utgp` → `obj_clip_972utgp`），全仓所有新建/克隆/拆分/导入片段一律调用 `createTimelineId("clip")`；同时 `basNameForClip` 对历史已落盘的 `clip_<uuid>` 做无碰撞短名压缩，并在 `tests/clip-instances.test.ts` 中由回归单测锁死所有创建路径。
+- **Seen**: 2×（历史曾发生，2026-12-16 再次由 `createTimelineId` / `splitClip` 暴露并根治）
+
 ---
 
 ## 编辑器交互与渲染性能
@@ -44,6 +60,16 @@
 - **原因与证据**：`mousemove` 直接调用 `timelineStore.updateClip` 会每帧触发整棵 `tracks` 响应式 Diff、片段排序、历史监听与自动保存防抖；叠加 CSS `transition-all` 会引发合成线程严重抖动卡顿。（见 `docs/subsystems/timeline-model.md`、`src/stores/timeline/preview.ts`、`src/composables/useTimelineInteractions.ts`）
 - **防护方式**：拖拽过程中只写组件本地瞬态状态或 `timelineStore.previewOverlay`，`pointerup` 结束时一次性提交；同时在 `onScopeDispose` 中清理全局事件防止卸载后误提交。
 - **Seen**: 1×（历史排障沉淀）
+
+**全局 `window` 键盘监听器检查 `event.target` 是否为可编辑控件时，绝不可裸断言 `as HTMLElement` 后直接调 `.matches()` / `.closest()`。**
+- **原因与证据**：在 Tauri 桌面 E2E（`e2e/tauri/editor.spec.ts`）或脚本中通过 `window.dispatchEvent(new KeyboardEvent(...))` 直接向 `window` 派发事件时，`event.target` 是 `Window` 对象而非 `HTMLElement`，没有 `.matches()` / `.closest()` 方法；`TimelinePanel.vue` 在 `3c92ed6` 对 `e.target` 裸调 `.matches()` 直接抛出 `TypeError`，导致 Linux/Windows 双平台 Tauri E2E 在 `KeyP` 通道快捷键处超时失败（同类隐患亦存在于 `PreviewPanel.vue` 的 `handleGlobalPlaybackKeyDown`）。
+- **防护方式**：统一经 `src/utils/keyboard.ts` 的 `isEditableEventTarget` 做特征/类型守卫，并在 `tests/timeline-clipboard.test.ts` 与 `e2e/web/canvas-transform-align-shortcuts.spec.ts` 中覆盖 `window.dispatchEvent` 派发回归。
+- **Seen**: 1×（2026-12-16，PR #27 Tauri Desktop E2E 实测）
+
+**涉及片段删除或 `parentClipId` 父子关系时，必须跨嵌套分组按全局时间与全部祖先轨道可见性求值，并在所有删片段/删资源/删轨路径同步级联清理引用。**
+- **原因与证据**：`8db8026`（Issue #28）暴露出早期删除逻辑仅清理摄像机目标（`cleanupCameraTargets`），遗漏了子片段对已删父片段/轨道/资源的 `parentClipId` 悬空引用；同时父子可跨嵌套分组存在且父轨道可能被隐藏，若只看直接轨道可见性或局部时间会导致生命周期诊断失准、候选下拉框丢失已绑定的隐藏父级，以及 `src/components/editor/controls/TransformControls.vue` 对含 3D 旋转（`!is2D`）父级套用 2D `DOMMatrix` 局部参照框时失真。
+- **防护方式**：`src/stores/timeline.ts` 的 `removeClip`、`removeClipsByResourceId`、`removeTrack` 统一通过 `src/core/timelineTracks.ts` 的 `collectResourceClipIdsFromClip` / `collectResourceClipIdsFromTrack` 递归收集并调用 `cleanupRemovedClipReferences`；诊断与候选收集走 `diagnoseParentClipLink` 与 `collectParentClipCandidates`（保留已绑定的隐藏父级），画布参照框经 `childDragGeometry` 仅在纯 2D 父级时渲染。
+- **Seen**: 1×（2026-12-16，`8db8026` / Issue #28）
 
 ---
 
@@ -63,6 +89,11 @@
 - **原因与证据**：初始架构审计发现，Rust `src-tauri/src/project_files.rs` 返回了 `"INVALID_ASSET_DIRECTORY"` 和 `"BACKUP_TIMESTAMP_OVERFLOW"`，但未同步登记到 `src/core/errors.ts` 的 `APP_ERROR_CODES`，导致前端退化为 `UNKNOWN_ERROR` 提示。
 - **防护方式**：已在 `tests/agent-guards.test.ts` 中建立 Tauri IPC 双向对齐守卫、Capabilities 权限守卫与 Rust 错误码棘轮守卫（存量 2 项记入待清理白名单，禁止新增）。
 - **Seen**: 1×（2026-12-14 初始 Agent 架构审计）
+
+**在 `ResourcesPanel.vue` 新增非音频拖放导入类型时，必须将其识别逻辑置于 `hasDesktopProjectSession` 音频拦截之前。**
+- **原因与证据**：桌面端音频导入要求原生磁盘绝对路径（`sourcePath`），因此 `src/components/editor/ResourcesPanel.vue` 的 `handleDrop` 会在 `hasDesktopProjectSession` 分支直接拦截浏览器 `DragEvent` 文件并弹窗提示 `projects.selectAudioInstead`；若将 `.svg`、`.srt`、`.lrc` 等纯矢量/文本文件识别写在其后，桌面工程拖放导入会直接被误拦截（见 `8db8026` 中 `isSubtitleFile` 与 `isSvgFile` 的前置处理）。
+- **防护方式**：凡无需原生路径即可在前端解析的资源类型，统一在 `handleDrop` 的 `hasDesktopProjectSession` 检查前分流返回，并在桌面与 Web 双端分别验证拖放路径。
+- **Seen**: 1×（2026-12-16，`8db8026` / Issue #30）
 
 ---
 

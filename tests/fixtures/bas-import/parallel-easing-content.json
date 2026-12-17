@@ -112,7 +112,7 @@
           "id": "kf_4",
           "timeMs": 400,
           "properties": {
-            "x": "6.443%",
+            "x": "6.446%",
             "opacity": 0.6,
             "rotateZ": 36
           },
@@ -132,7 +132,7 @@
           "id": "kf_6",
           "timeMs": 600,
           "properties": {
-            "x": "12.875%",
+            "x": "12.874%",
             "opacity": 0.65,
             "rotateZ": 54
           },
@@ -142,7 +142,7 @@
           "id": "kf_7",
           "timeMs": 700,
           "properties": {
-            "x": "16.645%",
+            "x": "16.644%",
             "opacity": 0.675,
             "rotateZ": 63
           },
@@ -152,7 +152,7 @@
           "id": "kf_8",
           "timeMs": 800,
           "properties": {
-            "x": "20.746%",
+            "x": "20.749%",
             "opacity": 0.7,
             "rotateZ": 72
           },

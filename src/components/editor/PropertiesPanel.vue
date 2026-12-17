@@ -2,7 +2,23 @@
 import { isCoordinateField } from "@/core/coordinates";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Settings, FileText, Move, Palette, Sparkles, Layers2 } from "lucide-vue-next";
+import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignHorizontalSpaceBetween,
+  AlignStartHorizontal,
+  AlignStartVertical,
+  AlignVerticalSpaceBetween,
+  Settings,
+  FileText,
+  Move,
+  Palette,
+  Sparkles,
+  Layers2
+} from "lucide-vue-next";
+import { getMinCanvasAlignItems, type CanvasAlignAction } from "@/core/canvasAlign";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
@@ -13,10 +29,16 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { AnyDanmu } from "@/types/danmu";
-import type { PropertyKeyframeChannelId, TimelineKeyframe, TimelineKeyframeProperties } from "@/types/timeline";
+import type {
+  KeyframeInterpolation,
+  PropertyKeyframeChannelId,
+  TimelineKeyframe,
+  TimelineKeyframeProperties
+} from "@/types/timeline";
 import { VOLUME_STEP } from "@/utils/audio/constants";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { flattenTimelineClips } from "@/core/timelineGroups";
+import { collectParentClipCandidates, diagnoseParentClipLink } from "@/core/timelineTracks";
 import {
   BASE_KEYFRAME_ID,
   clampKeyframeTime,
@@ -133,6 +155,28 @@ const toggleAudioClipMuted = () => {
   timelineStore.toggleClipMuted(selectedAudioClip.value.id);
 };
 
+const canvasAlignableCount = computed(() =>
+  timelineStore.isPlaying ? 0 : timelineStore.canvasAlignTargetIds.length
+);
+
+const canvasAlignButtons = computed(() => [
+  { action: "align-left" as const, icon: AlignStartVertical, label: t("properties.align.left") },
+  { action: "align-center-x" as const, icon: AlignCenterVertical, label: t("properties.align.centerX") },
+  { action: "align-right" as const, icon: AlignEndVertical, label: t("properties.align.right") },
+  { action: "align-top" as const, icon: AlignStartHorizontal, label: t("properties.align.top") },
+  { action: "align-center-y" as const, icon: AlignCenterHorizontal, label: t("properties.align.centerY") },
+  { action: "align-bottom" as const, icon: AlignEndHorizontal, label: t("properties.align.bottom") }
+]);
+
+const canvasDistributeButtons = computed(() => [
+  { action: "distribute-x" as const, icon: AlignHorizontalSpaceBetween, label: t("properties.align.distributeX") },
+  { action: "distribute-y" as const, icon: AlignVerticalSpaceBetween, label: t("properties.align.distributeY") }
+]);
+
+const handleCanvasAlign = (action: CanvasAlignAction) => {
+  timelineStore.alignCanvasSelection(action);
+};
+
 const selectedGroup = computed(() => (selectedClip.value?.kind === "group" ? selectedClip.value : null));
 const selectedCameraClip = computed(() =>
   timelineStore.selectedClipIds.length <= 1 && selectedClip.value?.kind === "camera" ? selectedClip.value : null
@@ -182,22 +226,27 @@ const updateClip3d = (patch: { threeD?: boolean; billboard?: boolean; z?: number
   }
 };
 
-const parentCandidates = computed(() => {
-  const clips = flattenTimelineClips(timelineStore.rootTracks).filter(clip =>
-    danmuStore.danmus.some(resource => resource.id === clip.resourceId && resource.type === "text")
-  );
-  const byId = new Map(clips.map(clip => [clip.id, clip]));
-  return clips.filter(clip => {
-    const seen = new Set([selectedClip.value?.id]);
-    let current: typeof clip | undefined = clip;
-    while (current) {
-      if (seen.has(current.id)) return false;
-      seen.add(current.id);
-      current = current.parentClipId ? byId.get(current.parentClipId) : undefined;
-    }
-    return true;
-  });
+const parentCandidates = computed(() =>
+  collectParentClipCandidates(
+    timelineStore.rootTracks,
+    danmuStore.danmus,
+    selectedClip.value?.id ?? null,
+    selectedClip.value?.kind === "resource" ? selectedClip.value.parentClipId : undefined
+  )
+);
+
+const parentDiagnosis = computed(() => {
+  const clip = selectedClip.value;
+  if (!clip || clip.kind !== "resource" || !clip.parentClipId) return null;
+  return diagnoseParentClipLink(timelineStore.rootTracks, clip.id, danmuStore.danmus);
 });
+
+const locateParentClip = () => {
+  const clip = selectedClip.value;
+  if (clip?.kind === "resource" && clip.parentClipId) {
+    timelineStore.locateAndSelectClip(clip.parentClipId);
+  }
+};
 
 const updateParentClip = (parentClipId: string | undefined) => {
   const clip = selectedClip.value;
@@ -308,7 +357,12 @@ const handleRemoveKeyframe = (clipId: string, keyframeId: string) => {
 const handleUpdateKeyframe = (
   clipId: string,
   keyframeId: string,
-  patch: { timeMs?: number; properties?: TimelineKeyframeProperties }
+  patch: {
+    timeMs?: number;
+    properties?: TimelineKeyframeProperties;
+    interpolation?: KeyframeInterpolation;
+    easing?: string;
+  }
 ) => {
   timelineStore.updateClipKeyframe(clipId, keyframeId, patch);
 };
@@ -316,7 +370,21 @@ const handleUpdateKeyframe = (
 const updateResourceField = (key: string, value: unknown) => {
   const clip = selectedClip.value;
   if (clip?.kind === "resource" && clip.resourceId === selected.value?.id) {
-    timelineStore.updateClip(clip.id, { overrides: { ...clip.overrides, [key]: value } as Partial<AnyDanmu> });
+    const nextOverrides = { ...clip.overrides } as Record<string, unknown>;
+    if (value === undefined) {
+      delete nextOverrides[key];
+      const resourceRefCount = flattenTimelineClips(timelineStore.rootTracks).filter(
+        item => item.resourceId === clip.resourceId
+      ).length;
+      if (resourceRefCount <= 1) {
+        danmuStore.updateDanmu(clip.resourceId, { [key]: undefined } as Partial<AnyDanmu>);
+      }
+    } else {
+      nextOverrides[key] = value;
+    }
+    timelineStore.updateClip(clip.id, {
+      overrides: Object.keys(nextOverrides).length > 0 ? (nextOverrides as Partial<AnyDanmu>) : undefined
+    });
   } else {
     danmuStore.updateSelected({ [key]: value } as Partial<AnyDanmu>);
   }
@@ -427,16 +495,56 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
     <!-- 多选分组模式 -->
     <div v-if="timelineStore.selectedClipIds.length > 1" class="flex-1 overflow-y-auto p-3 space-y-3">
       <p class="font-medium">{{ t("groups.selection", { n: timelineStore.selectedClipIds.length }) }}</p>
-      <p class="text-xs text-muted-foreground">{{ t("groups.selectionHint") }}</p>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        :disabled="!timelineStore.canCreateGroup()"
-        @click="timelineStore.createGroup()"
-      >
-        {{ t("groups.create") }}
-      </Button>
+
+      <div class="space-y-2 border-t border-border/70 pt-3" data-ui="canvas-align-controls">
+        <Label class="text-xs font-medium text-muted-foreground">{{ t("properties.align.title") }}</Label>
+        <div class="grid grid-cols-6 gap-1">
+          <Button
+            v-for="item in canvasAlignButtons"
+            :key="item.action"
+            type="button"
+            variant="outline"
+            size="icon"
+            class="h-7 w-full"
+            :data-ui="`canvas-${item.action}`"
+            :title="item.label"
+            :aria-label="item.label"
+            :disabled="canvasAlignableCount < getMinCanvasAlignItems(item.action)"
+            @click="handleCanvasAlign(item.action)"
+          >
+            <component :is="item.icon" class="size-3.5" />
+          </Button>
+        </div>
+        <div class="grid grid-cols-2 gap-1">
+          <Button
+            v-for="item in canvasDistributeButtons"
+            :key="item.action"
+            type="button"
+            variant="outline"
+            size="icon"
+            class="h-7 w-full"
+            :data-ui="`canvas-${item.action}`"
+            :title="item.label"
+            :aria-label="item.label"
+            :disabled="canvasAlignableCount < getMinCanvasAlignItems(item.action)"
+            @click="handleCanvasAlign(item.action)"
+          >
+            <component :is="item.icon" class="size-3.5" />
+          </Button>
+        </div>
+      </div>
+
+      <div class="space-y-2 border-t border-border/70 pt-3">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          :disabled="!timelineStore.canCreateGroup()"
+          @click="timelineStore.createGroup()"
+        >
+          {{ t("groups.create") }}
+        </Button>
+      </div>
     </div>
 
     <!-- 分组属性模式 -->
@@ -529,10 +637,13 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :resolved-selected="resolvedSelected"
           :selected-clip="selectedClip"
           :parent-candidates="parentCandidates"
+          :parent-diagnosis="parentDiagnosis"
+          :current-time-ms="timelineStore.currentTime"
           :inert="effectiveSelection.error"
           @update-field="updateField"
           @update-resource-field="updateResourceField"
           @update-parent-clip="updateParentClip"
+          @locate-parent="locateParentClip"
         />
 
         <PropertiesTransformTab

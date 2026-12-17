@@ -9,8 +9,9 @@
 | **类型与判别联合** | `src/types/timeline.ts`（`TimelineTrack`、`TimelineSubTrack`、`TimelineClip`、`TimelineResourceClip`、`TimelineGroupClip`、`TimelineCameraClip`、`TimelineMarker`、`TimelineTimeDisplayMode`、`PropertyKeyframeChannelId`、`KeyframeChannelId`） | 三种片段通过 `kind` 与 `never` 字段在编译期互斥，运行时由 `src/core/projectSchema.ts` 镜像校验 |
 | **帧率、标尺、标记与磁吸** | `src/core/timeline.ts`（`roundTimelineMs`、`clampTimelineFps`、`getFrameDurationMs`、`getMinClipDurationMs`、`getKeyframeToleranceMs`、`formatFrameTimecode`、`stepFrameTimeMs`、`getRulerTicks`、`collectTimelineSnapCandidates`、`resolveTimelineSnap`） | 全链路时间量化精度 `0.1ms`，对齐 BAS 编译器 `toFixed(4)` 秒 |
 | **抽象关键帧通道与片段适配器** | `src/core/keyframeChannels.ts`（`KEYFRAME_CHANNEL_SPECS`、`ClipKeyframeAdapter`、`CLIP_KEYFRAME_ADAPTERS`、`getClipKeyframeAdapter`、`isClipKeyframeable`、`getSupportedChannelsForClip`、`getSupportedChannelsForTrack`、`getChannelLabelKeyForTrack`、`moveChannelKeyframeWithAdapter`、`removeChannelKeyframeWithAdapter`、`moveClipChannelKeyframe`、`removeClipChannelKeyframe`、`snapshotChannelPropertiesAtTime`、`findAdjacentChannelKeyframe`、`formatChannelKeyframeSummary`）、`src/utils/keyframeChannelUi.ts`、`src/components/editor/properties/KeyframeChannelFilterBar.vue` | 面向所有可入轨对象的抽象关键帧能力层：资源属性归属由 `src/core/danmuProperties.ts`（`DANMU_PROPERTY_CHANNEL_MAP`）自动派生，摄像机由 `src/core/camera.ts`（`CAMERA_PROPERTY_CHANNEL_MAP`）声明，未来任何新入轨片段只需注册适配器即可复用全套 AE 通道与单通道拆分/删除能力 |
-| **轨道树、子轨道、裁剪与克隆** | `src/core/timelineTracks.ts`（`areSubTracksExpanded`、`getVisibleTrackLanes`、`isTrackEmpty`、`clearTrackTypeIfEmpty`、`canTrackHoldClip`、`applyClipUpdates`、`trimClip`、`cloneClip`） | 负责主/子轨道展开、类型隔离、非破坏性左/右裁剪与深拷贝 ID 重映射 |
-| **分组遍历与展平** | `src/core/timelineGroups.ts`（`createTimelineId`、`getTimelineDuration`、`updateGroupDurations`、`visitTimelineClips`、`flattenTimelineClips`、`getTrackLanes`） | 后序重算嵌套分组时长；仅展平 `visible` 轨道并跳过 `camera` |
+| **轨道树、子轨道、裁剪、父子诊断与克隆** | `src/core/timelineTracks.ts`（`areSubTracksExpanded`、`getVisibleTrackLanes`、`isTrackEmpty`、`clearTrackTypeIfEmpty`、`canTrackHoldClip`、`applyClipUpdates`、`collectResourceClipIdsFromClip`、`collectResourceClipIdsFromTrack`、`diagnoseParentClipLink`、`collectParentClipCandidates`、`buildParentClipLabelMap`、`cloneClipsWithRemap`、`cloneClip`） | 负责主/子轨道展开、类型隔离、非破坏性裁剪、级联引用收集、跨嵌套分组的父子全局生命周期/可见性诊断与单/多片段深拷贝 ID/引用重映射 |
+| **画布多选对齐与等距分布** | `src/core/canvasAlign.ts`（`CanvasAlignAction`、`CanvasBoundsItem`、`CanvasPositionDelta`、`isCanvasDistributeAction`、`getMinCanvasAlignItems`、`computeCanvasAlignment`）、`src/components/editor/PropertiesPanel.vue` | 纯函数计算 6 项视觉包围盒对齐（`>= 2` 项）与 2 项首尾固定等间隙分布（`>= 3` 项），经 `TransformControls` 与 `PreviewPanel.handleTransformCommit` 同步批量写入实现单步撤销，兼容 `anchorX/Y`、`scale`、`rotateZ`、`autoKeyframe` 与 3D 摄像机 |
+| **分组遍历与展平** | `src/core/timelineGroups.ts`（`createTimelineId`、`getTimelineDuration`、`updateGroupDurations`、`visitTimelineClips`、`flattenTimelineClips`、`findClipGroupPath`、`getTrackLanes`） | 后序重算嵌套分组时长；仅展平 `visible` 轨道并跳过 `camera`；`findClipGroupPath` 支撑跨嵌套分组定位片段 |
 | **片段拆分** | `src/core/splitClip.ts`（`splitClipAnimation`）、`src/utils/splitAction.ts` | 无损切分资源片段关键帧与偏移，不污染共享资源 |
 | **自适应胶片条** | `src/core/filmstrip.ts`（`CLIP_FILMSTRIP_HEIGHT_THRESHOLD`、`isClipFilmstripExpanded`、`computeFilmstripLayout`、`sampleClipDanmusAtTime`）、`src/utils/danmuFilmstripRenderer.ts`（`renderFilmstripCanvas`） | 仅渲染视口交集瓦片；采样异常安全降级为默认值 |
 
@@ -22,7 +23,8 @@
 - **普通轨道与子轨道**：普通轨道 `type` 为 `undefined | "danmu" | "audio"`；只有非音频普通轨道可挂 `subTracks`（目前仅 `kind: "camera"`），子轨道不可再嵌套子轨道。
 - **空轨道判定**：`isTrackEmpty` 要求 `clips.length === 0 && !subTracks?.length`。挂有子轨道的普通轨道即使无主片段仍保持弹幕轨道身份，不可转为音频轨道；`clearTrackTypeIfEmpty` 仅在彻底为空时重置 `type`。
 - **类型隔离**：`canTrackHoldClip` 强制 `camera` 片段仅进 `kind === "camera"` 子轨道，`resource`/`group` 仅进普通轨道；**嵌套分组内部严禁音频轨道与音频片段**（`src/core/projectSchema.ts` 与 `src/stores/timeline/groups.ts` 双重拦截）。
-- **克隆重映射**：`cloneClip` 重生成全部 `clip`/`track`/`kf`/`ckf`/`fx` ID，并二次遍历按映射表修正 `parentClipId`、`targetClipIds` 和 `inheritedTargets`。
+- **克隆重映射**：`cloneClipsWithRemap` / `cloneClip` 重生成全部 `clip`/`track`/`kf`/`ckf`/`fx` ID，并跨同批次全部片段二次遍历按共享映射表修正 `parentClipId`、`targetClipIds` 和 `inheritedTargets`。
+- **剪贴板与快捷键**：`TimelinePanel.vue` 在严格避开可编辑控件与弹窗的前提下提供 `Ctrl/Cmd+C`（优先复制选中非基态关键帧，否则多选片段）、`Ctrl/Cmd+X`（剪切非锁定轨道片段或非基态关键帧）、`Ctrl/Cmd+V`（按最近剪贴板类型粘贴关键帧至播放头或按相对时间/轨道偏移批量粘贴片段）与 `Ctrl/Cmd+D`（同轨紧邻选区末尾复刻，拦截浏览器书签弹窗且不覆盖剪贴板）；`TimelineToolbar.vue` 为既有快捷键动作在 `title` 附带平台自适应快捷键标识。
 - **成组与解组**：`createGroup` 保留摄像机子轨道在原父轨道并将移出片段写入 `inheritedTargets`；`ungroupClip` 将组内 `composition` 摄像机收敛为 `targets` 并继承 `scopePriority`/`scopeDepth`，保持视觉不变。
 
 ### 2. 参考帧率、标尺与磁吸
@@ -34,7 +36,7 @@
 ### 3. 非破坏性裁剪与拆分
 - **右边缘裁剪**：`applyClipUpdates` 更新 `duration` 时保留窗口外关键帧不删除（拉回即可无损恢复），仅 `clip.effects` 经 `sliceEffects(effects, 0, duration)` 裁掉超界区间。
 - **左边缘裁剪**：`trimClip` 将 `baseKeyframeTimeMs` 与全部 `keyframes[].timeMs` 平移 `-deltaStart` 使关键帧锚定绝对时间原位（`baseKeyframeTimeMs === 0` 时自动删键）；音频片段则同步推进 `sourceInMs` 并受音频源文件时长约束。
-- **片段拆分**：`splitClipAnimation` 在切点求值写入右段 `overrides`（不修改共享 `resource`），按需在左段末尾补关键帧保斜率，并平移右段关键帧与 `baseKeyframeTimeMs`；Store 层同步更新音频 `sourceInMs`、摄像机 `targetClipIds`/`inheritedTargets` 与特效切片。
+- **片段拆分**：`splitClipAnimation` 在切点求值写入右段 `overrides`（不修改共享 `resource`），按需在左段末尾补关键帧保斜率，遇到切点落在非默认缓动段中间时经 `splitEasingAtTime`（De Casteljau 细分）拆分为左右两段 `cubic-bezier(...)`，并平移右段关键帧与 `baseKeyframeTimeMs`；Store 层同步更新音频 `sourceInMs`、摄像机 `targetClipIds`/`inheritedTargets` 与特效切片。
 
 ### 4. AE 风格抽象关键帧通道、特效通道与交互性能边界
 - **抽象能力注册与可扩展边界**：所有可动画属性在各自数据源声明抽象通道归属（`src/core/danmuProperties.ts` 的 `DANMU_PROPERTY_LIST[].keyframeChannel` 与 `src/core/camera.ts` 的 `CAMERA_PROPERTY_CHANNEL_MAP`，由 `tests/agent-guards.test.ts` 守卫 100% 覆盖）；时间轴与属性面板（`PropertiesAnimationTab.vue`、`CameraClipProperties.vue` 共用 `KeyframeChannelFilterBar.vue`）均经 `ClipKeyframeAdapter` 消费抽象通道，支持文本/按钮/路径弹幕、摄像机，以及未来任何新增的可关键帧片段。

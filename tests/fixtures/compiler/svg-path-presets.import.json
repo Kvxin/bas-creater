@@ -1,0 +1,55 @@
+{
+  "objects": [
+    {
+      "name": "obj_c_star",
+      "resource": {
+        "type": "path",
+        "d": "M50 4 L63.5 34.4 L96.6 38 L71.8 60.4 L78.8 93 L50 76.5 L21.2 93 L28.2 60.4 L3.4 38 L36.5 34.4 Z",
+        "viewBox": "0 0 100 100",
+        "borderColor": 16777215,
+        "borderAlpha": 1,
+        "borderWidth": 2,
+        "fillColor": 16766720,
+        "fillAlpha": 1,
+        "x": "30%",
+        "y": "25%",
+        "zIndex": 0,
+        "scale": 1,
+        "width": "20%"
+      },
+      "durationMs": 3000,
+      "keyframes": []
+    },
+    {
+      "name": "obj_c_circle",
+      "resource": {
+        "type": "path",
+        "d": "M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z",
+        "viewBox": "0 0 100 100",
+        "borderColor": 0,
+        "borderAlpha": 1,
+        "borderWidth": 0,
+        "fillColor": 41430,
+        "fillAlpha": 0.8,
+        "x": "55%",
+        "y": "25%",
+        "zIndex": 0,
+        "scale": 1,
+        "width": "15%",
+        "opacity": 0
+      },
+      "durationMs": 3000,
+      "keyframes": []
+    }
+  ],
+  "durationMs": 3000,
+  "warnings": [
+    {
+      "code": "unsupportedAnimation",
+      "params": {
+        "object": "obj_c_circle",
+        "property": "alpha"
+      }
+    }
+  ]
+}

@@ -18,6 +18,7 @@ import {
 } from "@/core/danmuProperties";
 import type { AnimatableKey } from "@/core/danmuProperties";
 import { projectDanmuWithCamera, type CameraSceneContext } from "@/core/camera";
+import { evaluateEasing } from "@/core/easing";
 
 export { ANIMATABLE_KEYS, ANIMATABLE_KEYS_BY_TYPE };
 export type { AnimatableKey };
@@ -166,9 +167,10 @@ const parseColor = (value: unknown): number | null => {
 };
 
 const interpolateColor = (from: unknown, to: unknown, progress: number) => {
+  const clampedProgress = clamp(progress, 0, 1);
   const start = parseColor(from);
   const end = parseColor(to);
-  if (start === null || end === null) return progress >= 1 ? to : from;
+  if (start === null || end === null) return clampedProgress >= 1 ? to : from;
 
   const sr = (start >> 16) & 0xff;
   const sg = (start >> 8) & 0xff;
@@ -177,9 +179,9 @@ const interpolateColor = (from: unknown, to: unknown, progress: number) => {
   const eg = (end >> 8) & 0xff;
   const eb = end & 0xff;
 
-  const r = Math.round(sr + (er - sr) * progress);
-  const g = Math.round(sg + (eg - sg) * progress);
-  const b = Math.round(sb + (eb - sb) * progress);
+  const r = clamp(Math.round(sr + (er - sr) * clampedProgress), 0, 255);
+  const g = clamp(Math.round(sg + (eg - sg) * clampedProgress), 0, 255);
+  const b = clamp(Math.round(sb + (eb - sb) * clampedProgress), 0, 255);
   return (r << 16) + (g << 8) + b;
 };
 
@@ -188,10 +190,11 @@ const interpolateValue = (
   from: unknown,
   to: unknown,
   progress: number,
-  reference?: KeyframeReferenceSize
+  reference?: KeyframeReferenceSize,
+  rawProgress = progress
 ) => {
-  if (progress <= 0) return from;
-  if (progress >= 1) return to;
+  if (rawProgress <= 0) return from;
+  if (rawProgress >= 1) return to;
   if (key === "color") {
     return interpolateColor(from, to, progress);
   }
@@ -211,12 +214,15 @@ const interpolateValue = (
         const endPx = toPercent ? end * size / 100 : end;
         return startPx + (endPx - startPx) * progress;
       }
-      const value = start + (end - start) * progress;
+      const rawValue = start + (end - start) * progress;
+      // 仅对 opacity 做 [0, 1] 属性级钳制，其余数值属性保留过冲曲线的真实值。
+      const value = key === "opacity" ? clamp(rawValue, 0, 1) : rawValue;
       return fromPercent ? `${value}%` : value;
     }
   }
 
-  return progress >= 1 ? to : from;
+  // 离散属性（content / text / fontSize）只在段末切换，避免过冲曲线中途触发提前跳变。
+  return rawProgress >= 1 ? to : from;
 };
 
 const mergeProperties = (
@@ -350,21 +356,23 @@ export const getEffectiveKeyframePropertiesAtTime = (
     return next.properties;
   }
 
+  const rawProgress = clamp((timeMs - previous.timeMs) / span, 0, 1);
   const progress =
     next.interpolation === "step"
       ? timeMs >= next.timeMs
         ? 1
         : 0
-      : clamp((timeMs - previous.timeMs) / span, 0, 1);
+      : evaluateEasing(next.easing, rawProgress);
 
-  return interpolateProperties(previous.properties, next.properties, progress, reference);
+  return interpolateProperties(previous.properties, next.properties, progress, reference, rawProgress);
 };
 
 const interpolateProperties = (
   from: TimelineKeyframeProperties,
   to: TimelineKeyframeProperties,
   progress: number,
-  reference?: KeyframeReferenceSize
+  reference?: KeyframeReferenceSize,
+  rawProgress = progress
 ): TimelineKeyframeProperties => {
   const result: TimelineKeyframeProperties = {};
 
@@ -378,7 +386,8 @@ const interpolateProperties = (
       start ?? end,
       end ?? start,
       progress,
-      reference
+      reference,
+      rawProgress
     );
   }
 
@@ -407,6 +416,7 @@ export const evaluateClipZAtTime = (clip: TimelineClip, localTimeMs: number): nu
     return {
       timeMs: keyframe.timeMs,
       interpolation: keyframe.interpolation ?? ("linear" as const),
+      easing: keyframe.easing,
       z: beforeAcc
     };
   });
@@ -419,13 +429,14 @@ export const evaluateClipZAtTime = (clip: TimelineClip, localTimeMs: number): nu
     return {
       timeMs: keyframe.timeMs,
       interpolation: keyframe.interpolation ?? ("linear" as const),
+      easing: keyframe.easing,
       z: afterAcc
     };
   });
 
   const points = [
     ...beforePoints,
-    { timeMs: baseTimeMs, interpolation: "linear" as const, z: baseZ },
+    { timeMs: baseTimeMs, interpolation: "linear" as const, easing: undefined, z: baseZ },
     ...afterPoints
   ];
   const timeMs = roundKeyframeTime(localTimeMs);
@@ -443,7 +454,7 @@ export const evaluateClipZAtTime = (clip: TimelineClip, localTimeMs: number): nu
   const span = next.timeMs - previous.timeMs;
   if (span <= 0) return next.z;
   if (next.interpolation === "step") return timeMs >= next.timeMs ? next.z : previous.z;
-  const progress = clamp((timeMs - previous.timeMs) / span, 0, 1);
+  const progress = evaluateEasing(next.easing, clamp((timeMs - previous.timeMs) / span, 0, 1));
   return previous.z + (next.z - previous.z) * progress;
 };
 

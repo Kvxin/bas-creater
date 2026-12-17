@@ -6,15 +6,19 @@
 
 | 概念 | 唯一事实源（文件与符号） | 约束说明 |
 | --- | --- | --- |
-| **弹幕属性注册表** | `src/core/danmuProperties.ts`（`DANMU_PROPERTY_LIST`、`DANMU_PROPERTY_BY_KEY`、`DEFINITION_FIELDS_BY_TYPE`、`IMPORTABLE_FIELDS_BY_TYPE`、`ANIMATABLE_KEYS_BY_TYPE`、`INSTANT_PROPERTY_KEYS`、`NUMERIC_INTERPOLATION_KEYS`、`toBasPropertyKey`、`toEditorPropertyKey`） | 编译器、导入器、默认值与关键帧插值的统一真源；维护 `opacity ↔ alpha`、`parentId ↔ parent`、`durationMs ↔ duration` 别名映射；列表顺序固定了可动画属性遍历顺序以稳定 golden 快照 |
+| **弹幕属性注册表** | `src/core/danmuProperties.ts`（`DANMU_PROPERTY_LIST`、`DANMU_PROPERTY_BY_KEY`、`DEFINITION_FIELDS_BY_TYPE`、`IMPORTABLE_FIELDS_BY_TYPE`、`ANIMATABLE_KEYS_BY_TYPE`、`INSTANT_PROPERTY_KEYS`、`NUMERIC_INTERPOLATION_KEYS`、`toBasPropertyKey`、`toEditorPropertyKey`） | 编译器、导入器、默认值与关键帧插值的统一真源；维护 `opacity ↔ alpha`、`parentId ↔ parent`、`durationMs ↔ duration` 别名映射；`button`/`path` 排除 `bas.js` 无效的 `rotateX`/`rotateY`/`rotateZ`；列表顺序固定了可动画属性遍历顺序以稳定 golden 快照 |
+| **画布变换几何归一化** | `src/core/canvasTransform.ts`（`resolveBasAppliedPathScale`、`normalizeMeasuredDanmuRect`、`resolveCanvasDraftTransformFields`、`isDanmuCanvasTransformUnsupported`、`buildActualElementTransform`）、`src/components/editor/controls/TransformControls.vue` | 对齐 `public/bas.js` 真实 DOM 盒模型：带非空 `viewBox` 的 `DefPath` 按 `measured / appliedScale` 还原基态尺寸防 `scale²` 双重缩放，拖拽仅输出 `translate`、缩放输出 `draft.scale / appliedScale` 相对倍率，非文本弹幕统一归零旋转与锚点且不被残留 `rotateX/Y` 误锁 |
 | **百分比坐标换算** | `src/core/coordinates.ts`（`COORDINATE_FIELDS`、`DEFAULT_COORDINATE_REFERENCE`、`toPercentCoordinate`、`normalizeCoordinates`） | 自 Schema v4 起，`x`/`y` 仅保存百分比字符串（`toFixed(4)` + `%`），禁止写入像素值；数值/`px` 统一按 `CoordinateReferenceSize`（默认 `800×450`）换算 |
 | **BAS 运行时默认值** | `src/core/danmuDefaults.ts`（`BAS_DEFAULT_TEXT`、`BAS_COMMON_DEFAULTS`、`BAS_TEXT_DEFAULTS`、`BAS_BUTTON_DEFAULTS`、`BAS_PATH_DEFAULTS`、`getBasDanmuDefaults`、`isDanmuFieldBasDefault`） | 严格对齐 `public/bas.js` 内部默认值；**禁止随界面语言本地化**，编译省略默认字段完全依赖它 |
-| **弹幕工厂** | `src/core/danmuFactory.ts`（`createTextDanmu`、`createButtonDanmu`、`createPathDanmu`、`createDanmuByKey`） | 语言无关构造；本地化默认文案由 `src/stores/danmu.ts`（`localizedIdentity`）在新建时传入 |
-| **关键帧求值与累积** | `src/core/keyframes.ts`（`BASE_KEYFRAME_ID`、`normalizeKeyframes`、`getCumulativeKeyframes`、`getEffectiveKeyframePropertiesAtTime`、`getEffectiveDanmuAtTime`、`interpolateValue`、`validateKeyframesForCompile`） | 支持窗口外有符号 `timeMs` 与 `baseKeyframeTimeMs` 双侧稀疏累积，支撑非破坏性裁剪 |
-| **编译器** | `src/core/compiler.ts`（`compileTimelineToBas`、`compileClipToBas`、`compileDanmuDefinition`、`danmuToDSL`、`basNameForClip`、`formatBasParseError`） | 输出标准 BAS DSL，合并特效通道、延时透明度与 3D 摄像机烘焙 |
-| **BAS 导入器** | `src/core/basImport.ts`（`convertParsedBas`、`buildKeyframesFromSegments`、`expandSetNode`、`decodeBasText`） | 将 `public/bas.js` 解析树转为资源、关键帧与警告 |
+| **弹幕工厂** | `src/core/danmuFactory.ts`（`createTextDanmu`、`createButtonDanmu`、`createPathDanmu`、`createDanmuByKey`） | 语言无关构造；`createPathDanmu` 默认补齐 `viewBox: "0 0 100 100"`；本地化默认文案由 `src/stores/danmu.ts`（`localizedIdentity`）在新建时传入 |
+| **原生缓动曲线** | `src/core/easing.ts`（`EASING_PRESETS`、`BEZIER_QUICK_CURVES`、`parseCubicBezier`、`formatCubicBezier`、`canonicalizeEasing`、`isValidEasing`、`evaluateEasing`、`sliceEasingRange`、`splitEasingAtTime`、`getCubicBezierViewport`、`bezierPointToCanvas`、`canvasPointToBezier`、`buildCubicBezierSvgPath`）、`src/components/editor/properties/CubicBezierEditor.vue` | 统一支持标准预设与 `cubic-bezier(x1, y1, x2, y2)`；保留过冲曲线真实 `y`（属性级钳制在调用侧完成），提供 De Casteljau 任意区间细分与过冲除零降级保护；属性面板内提供可视化三次贝塞尔曲线编辑器（60fps 本地草稿拖拽、松手一次性提交、过冲纵轴自适应视口与实时缓动预览轨） |
+| **SVG 矢量路径核心与导入** | `src/core/svgPath.ts`（`SVG_PATH_PRESETS`、`rectToPathD`、`circleToPathD`、`ellipseToPathD`、`lineToPathD`、`polylineToPathD`、`polygonToPathD`、`computePathBoundingBox`、`computeAutoPathViewBox`、`normalizeViewBoxString`、`parseSvgColor`、`parseSimpleSvgTransform`、`normalizeSvgImportElements`、`MAX_SVG_IMPORT_PATHS`）、`src/utils/svgImport.ts`（`parseSvgMarkup`） | 纯领域几何/包围盒/颜色/规范化留在 `src/core/`，DOM 解析在 `src/utils/svgImport.ts`；单空格 `viewBox` 与 `width < 1` 自动放大规避 `bas.js` 截断，输出百分比坐标并限制单次导入路径上限 |
+| **字幕与歌词解析（.srt / .lrc）** | `src/core/subtitleImport.ts`（`MAX_SUBTITLE_IMPORT_CUES`、`LARGE_SUBTITLE_WARNING_THRESHOLD`、`decodeSubtitleBytes`、`sanitizeSubtitleText`、`parseSrt`、`parseLrc`、`parseSubtitleFile`）、`src/components/dialogs/SubtitleImportDialog.vue` | 纯领域字节编码探测（BOM + 严格 UTF-8 + `GBK`/`Shift_JIS`/`UTF-16` 切换）、HTML 行内标签与 BAS 禁用控制字符清洗、保留原始重叠时间戳、`.lrc` 同时间戳双语合并与空行终止推导 |
+| **关键帧求值与累积** | `src/core/keyframes.ts`（`BASE_KEYFRAME_ID`、`normalizeKeyframes`、`getCumulativeKeyframes`、`getEffectiveKeyframePropertiesAtTime`、`getEffectiveDanmuAtTime`、`interpolateValue`、`validateKeyframesForCompile`） | 支持窗口外有符号 `timeMs`、`baseKeyframeTimeMs` 双侧稀疏累积与 `evaluateEasing` 缓动求值（仅对 `opacity` 与 `color` 做属性级钳制），支撑非破坏性裁剪 |
+| **编译器与结构化诊断** | `src/core/compiler.ts`（`compileTimelineToBas`、`compileClipToBas`、`compileDanmuDefinition`、`danmuToDSL`、`basNameForClip`、`resolveBasParseError`、`formatBasParseError`、`computeBasCodeStats`、`extractBasErrorLineExcerpt`、`BasDiagnostic`）、`src/components/dialogs/BasExportDialog.vue` | 输出标准 BAS DSL（含 `, "<easing>"` 原生缓动、`seek`/`av`/`bangumi` 按钮目标、单空格 `viewBox` 规范化），通过 `onDiagnostic` 一次收集全部带 `clipId` 的编译错误并支持导出代码预览、一键复制、`.txt`/`.bas` 保存与报错直达定位 |
+| **BAS 导入器** | `src/core/basImport.ts`（`convertParsedBas`、`buildKeyframesFromSegments`、`expandSetNode`、`decodeBasText`、`parseStartTimeInput`、`formatStartTimeInput`）、`src/components/dialogs/BasImportDialog.vue` | 将 `public/bas.js` 解析树转为资源、关键帧与警告；单链/同缓动无损保留 `keyframe.easing`，支持 `seek`/`av`/`bangumi` 目标往返、`1m30s` 复合时间输入、本地 `.bas`/`.txt` 文件载入及语法报错行摘录与选区聚焦 |
 | **旧动画迁移** | `src/core/legacyAnimations.ts`（`convertLegacyAnimations`） | 一次性将 v1–v3 工程中的 `clip.animations` 转为关键帧，复用 `buildKeyframesFromSegments` |
-| **外部 BAS 引擎边界** | `public/bas.js`（**绝对只读**）、`src/utils/bas.ts`（`BasService`、`VirtualClock`、`parseBasDSL`）、`tests/helpers/basParser.ts`（`parseBas`） | 浏览器预览与 Node 单测统一走真实 `public/bas.js` 解析器 |
+| **外部 BAS 引擎边界** | `public/bas.js`（**绝对只读**）、`src/utils/bas.ts`（`BasService`、`BasPlayerAdapter`、`VirtualClock`、`parseBasDSL`）、`tests/helpers/basParser.ts`（`parseBas`） | 浏览器预览与 Node 单测统一走真实 `public/bas.js` 解析器；预览通过可选 `player` 回调接入 `seek` 点击联调并在捕获阶段拦截 `av`/`bangumi` 防止外链弹窗 |
 
 ---
 
@@ -24,21 +28,21 @@
 1. `compileTimelineToBas` 收集音频资源 ID，经 `buildCameraSceneContext` 构建摄像机上下文，调用 `flattenTimelineClips` 展平全部可见轨道及嵌套分组（叠加分组偏移量）。
 2. 过滤音频片段并校验片段 ID 唯一；校验 `parentClipId` 指向同批次可见的 `text` 片段且无环，将 `parentId` 映射为 `basNameForClip(parentClipId)`。
 3. 对每个片段执行 `compileResolvedClip`：
-   - **动画窗口投影**：`validateKeyframesForCompile` 拦截非 `linear` 缓动与不支持属性；存在窗口外关键帧或 `baseKeyframeTimeMs !== 0` 时，无损投影到 `[0, clip.duration]`（在 `0` 处覆盖初值、在 `duration` 处按需插值生成 `__trim_end__`）。
-   - **3D 摄像机烘焙**：若片段开启 `threeD` 且无 `parentClipId`，经 `bakeClipWithCamera` 烘焙；`button`/`path` 经 `compileCameraRig` 生成隐藏 `def text <varName>_cam` 支架挂载子元素。
-   - **多通道合流**：合并特效 `defStyle` 与初始色；若存在 `opacityLimit` 特效或摄像机近裁剪可见度 `< 1`，经 `composeOpacity` 将宿主 `opacity` 与特效/近裁剪曲线合流为唯一 `alpha` 链；若特效动态色与宿主 `color` 关键帧冲突，直接报错拦截。
-   - **DSL 序列化**：`compileDanmuDefinition` 省略等价于 BAS 默认值的属性；延时片段（`startTime > 0`）写 `alpha = 0` 且 `duration = startTime + duration`，再通过 `set {} <startTime> then set { alpha = <initial> } 0s` 在起点显现；零时长片段补 `set {} 0s` 避免 `bas.js` 默认拉长为 4s。
+   - **动画窗口投影**：`validateKeyframesForCompile` 通过 `isValidEasing` 校验缓动并拦截不支持属性；存在窗口外关键帧或 `baseKeyframeTimeMs !== 0` 时，无损投影到 `[0, clip.duration]`（在 `0` 处覆盖初值、在 `duration` 处按需插值生成 `__trim_end__`，并对被裁断的缓动段执行 De Casteljau `sliceEasingRange` 细分）。
+   - **3D 摄像机烘焙**：若片段开启 `threeD` 且无 `parentClipId`，经 `bakeClipWithCamera` 烘焙（静态单位相机保留原缓动，动态透视相机自动对缓动段密集采样与 RDP 抽稀）；`button`/`path` 经 `compileCameraRig` 生成隐藏 `def text <varName>_cam` 支架挂载子元素。
+   - **多通道合流**：合并特效 `defStyle` 与初始色；若存在 `opacityLimit` 特效或摄像机近裁剪可见度 `< 1`，经 `composeOpacity` 将宿主 `opacity` 与特效/近裁剪曲线合流为唯一 `alpha` 链（与特效无重叠的缓动段直接透传原 `easing`，重叠区间采样合流，非 `opacity` 通道完整保留原 `easing`）；若特效动态色与宿主 `color` 关键帧冲突，直接报错拦截。
+   - **DSL 序列化**：`compileDanmuDefinition` 省略等价于 BAS 默认值的属性；按钮 `target` 支持 `seek`/`av`/`bangumi`（`seek.timeMs <= 0` 编译为 `0.001s` 规避 `bas.js` `0s` falsy 丢字段怪癖，`av`/`bangumi` 省略默认 `page = 1` 与 `time = 0s`）；`viewBox` 经 `normalizeViewBoxString` 输出单空格格式；延时片段（`startTime > 0`）写 `alpha = 0` 且 `duration = startTime + duration`，再通过 `set {} <startTime> then set { alpha = <initial> } 0s` 在起点显现；零时长片段补 `set {} 0s` 避免 `bas.js` 默认拉长为 4s；非默认缓动连续段输出 `, "<easing>"`。
 4. 通过 `onRange` 记录每个片段的行号区间，供 `formatBasParseError` 将 `bas.js` 语法/通道错误反查回具体 `clipId` 与属性名。
 
 ### 2. 导入链路（BAS DSL → 编辑器模型）
 1. `parseBasDSL`（浏览器）或 `parseBas`（测试 `node:vm`）执行 `public/bas.js` 输出 `BasParseResult = { defs, sets }`。
-2. `convertParsedBas` 按 `referenceSize` 先将 `x`/`y` 数值统一经 `toPercentCoordinate` 转为百分比，再调用 `expandSetNode` 展开 `Parallel`/`Serial`/`Unit` 为绝对时间段，对字符串做 `decodeBasText`（最后解码 `&amp;` 防二次解码），并包装按钮 `target`。
+2. `convertParsedBas` 按 `referenceSize` 先将 `x`/`y` 数值统一经 `toPercentCoordinate` 转为百分比，再调用 `expandSetNode` 展开 `Parallel`/`Serial`/`Unit` 为绝对时间段，对字符串做 `decodeBasText`（最后解码 `&amp;` 防二次解码），并将按钮 `target` 包装为 `{ seek }` / `{ av }` / `{ bangumi }`（对 `bas.js` 因 `0s` 丢失 `time` 的 `seek` 目标安全还原为 `timeMs: 0`）。
 3. `buildKeyframesFromSegments` 合并片段动画：
    - 不可动画属性仅在 `0ms` 出现一次时并入初始资源，否则发出 `unsupportedAnimation` 警告；
-   - 非 `linear` 缓动按 `EASING_SAMPLE_INTERVAL_MS`（`100ms`）二分采样并记录 `easingApproximated` 警告；
+   - 通过 `planKeyframeSamplingAndEasings` 检测各原子时间区间内的并行缓动一致性：单链或同区间同缓动（预设与 `cubic-bezier(...)`）直接无损写入 `keyframe.easing`；仅当并行多属性在同一区间混用不同缓动、使用不支持的缓动或触发过冲细分退化时，回退 `EASING_SAMPLE_INTERVAL_MS`（`100ms`）采样并记录 `easingApproximated` 警告；
    - 瞬时属性（`INSTANT_PROPERTY_KEYS`：`content`/`text`/`fontSize`）与零时长段起点标记 `step`（若同时刻存在进行中的连续动画则保持 `linear` 防冻结）；
    - 校验 `parentName` 仅允许指向同批次 `text` 对象，否则警告 `invalidParent` 并剥离。
-4. Store 层 `src/stores/timeline/basImport.ts` 的 `importBasObjects` 将单对象插入轨道、多对象打组为 `TimelineGroupClip`，建立 `parentClipId` 后调用 `compileTimelineToBas` 回编译校验，失败则整体回滚。
+4. Store 层 `src/stores/timeline/basImport.ts` 的 `importBasObjects` 将单对象插入轨道、多对象打组为 `TimelineGroupClip`，建立 `parentClipId` 后调用 `compileTimelineToBas` 回编译校验，失败则整体回滚；SVG 矢量导入则走 `src/stores/timeline/svgImport.ts` 的 `importSvgPaths` 同步批量写入实现单次原子撤销。
 
 ---
 

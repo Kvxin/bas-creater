@@ -1,5 +1,6 @@
 import type { BasProjectData } from "@/types/storage";
 import { CAMERA_TRANSFORM_KEYS } from "@/core/camera";
+import { isValidEasing } from "@/core/easing";
 import { MAX_CLIP_EFFECTS, validateInstance } from "@/core/effects";
 import { AppError } from "@/core/errors";
 import type { TimelineCameraClip, TimelineClip, TimelineDisplayMode, TimelineMarker, TimelineTrack } from "@/types/timeline";
@@ -27,6 +28,61 @@ const isTime = (value: unknown): value is number =>
 
 const isSignedTime = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
+
+const validateButtonTarget = (target: unknown) => {
+  if (target === undefined) return;
+  if (!isRecord(target)) throw new Error("Invalid button target");
+  const keys = Object.keys(target).filter((key) => target[key] !== undefined);
+  if (keys.length !== 1) throw new Error("Invalid button target");
+  const kind = keys[0];
+  const payload = target[kind!];
+  if (!isRecord(payload)) throw new Error("Invalid button target payload");
+
+  if (kind === "seek") {
+    if (!isTime(payload.timeMs)) throw new Error("Invalid button seek target");
+    for (const key of Object.keys(payload)) {
+      if (key !== "timeMs") throw new Error("Invalid button seek target");
+    }
+    return;
+  }
+
+  if (kind === "av") {
+    if (typeof payload.av !== "number" || !Number.isFinite(payload.av) || payload.av < 0) {
+      throw new Error("Invalid button av target");
+    }
+    if (payload.page !== undefined && (typeof payload.page !== "number" || !Number.isFinite(payload.page) || payload.page < 1)) {
+      throw new Error("Invalid button av page");
+    }
+    if (payload.timeMs !== undefined && !isTime(payload.timeMs)) {
+      throw new Error("Invalid button av time");
+    }
+    for (const key of Object.keys(payload)) {
+      if (!["av", "page", "timeMs"].includes(key)) throw new Error("Invalid button av target");
+    }
+    return;
+  }
+
+  if (kind === "bangumi") {
+    if (typeof payload.seasonId !== "number" || !Number.isFinite(payload.seasonId) || payload.seasonId < 0) {
+      throw new Error("Invalid button bangumi target");
+    }
+    if (
+      payload.episodeId !== undefined &&
+      (typeof payload.episodeId !== "number" || !Number.isFinite(payload.episodeId) || payload.episodeId < 0)
+    ) {
+      throw new Error("Invalid button bangumi episodeId");
+    }
+    if (payload.timeMs !== undefined && !isTime(payload.timeMs)) {
+      throw new Error("Invalid button bangumi time");
+    }
+    for (const key of Object.keys(payload)) {
+      if (!["seasonId", "episodeId", "timeMs"].includes(key)) throw new Error("Invalid button bangumi target");
+    }
+    return;
+  }
+
+  throw new Error("Invalid button target type");
+};
 
 /**
  * 校验并迁移工程数据到当前持久化版本。
@@ -197,6 +253,9 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
     if (!isRecord(resource) || !["text", "button", "path"].includes(String(resource.type))) {
       throw new Error("Invalid danmaku resource");
     }
+    if (resource.type === "button") {
+      validateButtonTarget(resource.target);
+    }
     registerId(resource.id, resourceIds);
     // v4 起 x/y 只保存百分比，旧工程的像素值按工程画布换算。
     normalizeCoordinates(resource, canvas);
@@ -217,7 +276,11 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
           !isRecord(keyframe) ||
           !isSignedTime(keyframe.timeMs) ||
           !isRecord(keyframe.properties) ||
-          (keyframe.properties.z !== undefined && !isSignedTime(keyframe.properties.z))
+          (keyframe.properties.z !== undefined && !isSignedTime(keyframe.properties.z)) ||
+          (keyframe.interpolation !== undefined &&
+            keyframe.interpolation !== "linear" &&
+            keyframe.interpolation !== "step") ||
+          (keyframe.easing !== undefined && !isValidEasing(keyframe.easing))
         ) {
           throw new Error("Invalid keyframe");
         }
@@ -457,6 +520,9 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
                 clip.overrides.type !== data.danmus.find((item) => item.id === clip.resourceId)?.type))
           ) {
             throw new Error("Invalid clip overrides");
+          }
+          if (!isAudio && clip.overrides && danmuTypes.get(clip.resourceId) === "button") {
+            validateButtonTarget((clip.overrides as Record<string, unknown>).target);
           }
           if (
             clip.parentClipId !== undefined &&

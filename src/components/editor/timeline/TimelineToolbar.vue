@@ -42,6 +42,14 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const timelineStore = useTimelineStore();
 
+const isMacPlatform =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const primaryModifierLabel = isMacPlatform ? "Cmd" : "Ctrl";
+const formatPlatformShortcutText = (text: string) => text.replace(/Ctrl\/Cmd/g, primaryModifierLabel);
+const splitElementTitle = computed(() => `${t("menus.splitElement")} (${primaryModifierLabel}+Shift+D)`);
+const createGroupTitle = computed(() => formatPlatformShortcutText(t("groups.createHint")));
+const ungroupTitle = computed(() => formatPlatformShortcutText(t("groups.ungroupHint")));
+
 const isTimebaseOpen = ref(false);
 const triggerRef = ref<HTMLButtonElement | null>(null);
 const popoverRef = ref<HTMLDivElement | null>(null);
@@ -229,7 +237,7 @@ const commitCustomFps = () => {
         type="button"
         class="ui-icon-button"
         data-ui="create-group"
-        :title="t('groups.createHint')"
+        :title="createGroupTitle"
         :aria-label="t('groups.create')"
         :disabled="!timelineStore.canCreateGroup()"
         @click="timelineStore.createGroup()"
@@ -240,7 +248,7 @@ const commitCustomFps = () => {
         type="button"
         class="ui-icon-button"
         data-ui="ungroup"
-        :title="t('groups.ungroupHint')"
+        :title="ungroupTitle"
         :aria-label="t('groups.ungroup')"
         :disabled="!timelineStore.canUngroupClip()"
         @click="timelineStore.ungroupClip()"
@@ -251,7 +259,7 @@ const commitCustomFps = () => {
         type="button"
         class="ui-icon-button"
         data-ui="split-element"
-        :title="t('menus.splitElement')"
+        :title="splitElementTitle"
         :aria-label="t('menus.splitElement')"
         :disabled="!timelineStore.canSplitClip(timelineStore.selectedClipId)"
         @click="runSplitAction(() => timelineStore.splitClip(timelineStore.selectedClipId))"

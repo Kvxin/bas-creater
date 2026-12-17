@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import ColorPicker from "@/components/ui/color-picker/ColorPicker.vue";
-import type { AnyDanmu } from "@/types/danmu";
+import type { AnyDanmu, PathDanmu } from "@/types/danmu";
 import type { ResolvedDanmu } from "@/core/danmuDefaults";
 import type { TimelineClip } from "@/types/timeline";
 import {
@@ -44,6 +45,13 @@ const updateColor = (key: string, htmlHex: string, asNumber: boolean) => {
 const updateBoolean = (key: string, value: boolean) => {
   emit("update-resource-field", key, value ? 1 : 0);
 };
+
+// public/bas.js 仅在 viewBox 非空时读取 Path 的 width / height，无 viewBox 时直接禁用控件反馈约束。
+const hasPathViewBox = computed(() => {
+  if (props.selected.type !== "path") return false;
+  const resolved = props.resolvedSelected as PathDanmu | null;
+  return Boolean((resolved?.viewBox ?? props.selected.viewBox ?? "").trim());
+});
 </script>
 
 <template>
@@ -290,6 +298,8 @@ const updateBoolean = (key: string, value: boolean) => {
             <span class="text-xs text-muted-foreground">{{ t("properties.style.width") }}</span>
             <div class="flex gap-2">
               <Input
+                data-ui="path-width-input"
+                :disabled="!hasPathViewBox"
                 :model-value="props.getPercentageInputValue('width')"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
@@ -298,10 +308,11 @@ const updateBoolean = (key: string, value: boolean) => {
               />
               <label
                 class="flex items-center gap-1 text-xs text-muted-foreground"
+                :class="!hasPathViewBox ? 'opacity-50' : ''"
                 :title="t('properties.style.widthPercentHint')"
                 ><Switch
                   :model-value="props.isPercentageValue('width')"
-                  :disabled="!props.hasCanvasReferenceSize"
+                  :disabled="!hasPathViewBox || !props.hasCanvasReferenceSize"
                   @update:model-value="emit('set-percentage-mode', 'width', $event)"
                 />%</label
               >
@@ -311,6 +322,8 @@ const updateBoolean = (key: string, value: boolean) => {
             <span class="text-xs text-muted-foreground">{{ t("properties.style.height") }}</span>
             <div class="flex gap-2">
               <Input
+                data-ui="path-height-input"
+                :disabled="!hasPathViewBox"
                 :model-value="props.getPercentageInputValue('height')"
                 @focus="handleNumericInputFocus"
                 @keydown="handleNumericInputKeydown"
@@ -319,10 +332,11 @@ const updateBoolean = (key: string, value: boolean) => {
               />
               <label
                 class="flex items-center gap-1 text-xs text-muted-foreground"
+                :class="!hasPathViewBox ? 'opacity-50' : ''"
                 :title="t('properties.style.heightPercentHint')"
                 ><Switch
                   :model-value="props.isPercentageValue('height')"
-                  :disabled="!props.hasCanvasReferenceSize"
+                  :disabled="!hasPathViewBox || !props.hasCanvasReferenceSize"
                   @update:model-value="emit('set-percentage-mode', 'height', $event)"
                 />%</label
               >

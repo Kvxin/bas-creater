@@ -5,6 +5,18 @@ import type { AnyDanmu } from '@/types/danmu'
 import { useI18n } from 'vue-i18n'
 import { RotateCw } from "lucide-vue-next";
 import { basNameForClip } from '@/core/compiler'
+import {
+  computeCanvasAlignment,
+  type CanvasAlignAction,
+  type CanvasBoundsItem
+} from '@/core/canvasAlign'
+import {
+  buildActualElementTransform,
+  isDanmuCanvasTransformUnsupported,
+  normalizeMeasuredDanmuRect,
+  resolveCanvasDraftTransformFields
+} from '@/core/canvasTransform'
+import { parseViewBox } from '@/core/svgPath'
 import { useTimelineStore } from '@/stores/timeline'
 
 const { t } = useI18n()
@@ -27,6 +39,10 @@ interface TransformOverlayItem {
   parentClipId?: string
   /** 导出时由隐藏 text 支架承载摄像机旋转的 button/path，选框只能按实际渲染矩形测量。 */
   cameraRig?: boolean
+  /** 片段在当前播放头时刻是否处于可见区间。 */
+  activeAtPlayhead?: boolean
+  /** 片段所在轨道是否锁定。 */
+  trackLocked?: boolean
 }
 
 interface ElementRect {
@@ -159,6 +175,7 @@ const unsupportedTransforms = ref<Set<string>>(new Set())
 const marquee = ref<MarqueeState | null>(null)
 const textEditor = ref<TextEditorState | null>(null)
 const snapLines = ref<SnapLine[]>([])
+const parentReferenceBoxStyle = ref<CSSProperties | null>(null)
 
 const overlayElements = new Map<string, HTMLElement>()
 const actualElements = new Map<string, HTMLElement>()
@@ -195,6 +212,54 @@ const selectedSupportsTextTransform = computed(() => {
   const clipId = primarySelectedClipId.value
   return clipId ? itemByClipId.value.get(clipId)?.danmu.type === 'text' : false
 })
+
+/** 当前多选中可参与画布对齐/分布的顶层可见未锁定元素列表。 */
+const alignableClipIds = computed(() =>
+  selectedClipIds.value.filter((clipId) => {
+    const item = itemByClipId.value.get(clipId)
+    if (!item || item.parentClipId || item.trackLocked || item.activeAtPlayhead === false) return false
+    if (unsupportedTransforms.value.has(clipId)) return false
+    return Boolean(getDraft(clipId))
+  })
+)
+
+function alignSelection(action: CanvasAlignAction): boolean {
+  const targetIds = alignableClipIds.value
+  const boundsItems: CanvasBoundsItem[] = []
+  const initialDrafts = new Map<string, DraftTransform>()
+  for (const clipId of targetIds) {
+    const draft = getDraft(clipId)
+    if (!draft) continue
+    const aabb = getDraftAabb(draft)
+    boundsItems.push({
+      clipId,
+      left: aabb.left,
+      top: aabb.top,
+      right: aabb.right,
+      bottom: aabb.bottom,
+    })
+    initialDrafts.set(clipId, cloneDraft(draft))
+  }
+
+  const deltas = computeCanvasAlignment(boundsItems, action)
+  if (!deltas.length) return false
+
+  const movedIds: string[] = []
+  for (const delta of deltas) {
+    const initial = initialDrafts.get(delta.clipId)
+    if (!initial) continue
+    applyGestureDraft(delta.clipId, {
+      ...initial,
+      x: initial.x + delta.deltaX,
+      y: initial.y + delta.deltaY,
+    })
+    movedIds.push(delta.clipId)
+  }
+
+  if (!movedIds.length) return false
+  commitDrafts(movedIds, ['x', 'y'], initialDrafts)
+  return true
+}
 
 const percentToPixels = (val: number | string | undefined, dimension: 'x' | 'y'): number => {
   const size = dimension === 'x' ? props.containerWidth : props.containerHeight
@@ -286,9 +351,10 @@ const estimateElementSize = (danmu: AnyDanmu): ElementRect => {
   }
 
   if (danmu.type === 'path') {
+    const vb = danmu.viewBox ? parseViewBox(danmu.viewBox) : null
     return {
-      width: Math.max(24, parseDimension(danmu.width, 'x', 120)),
-      height: Math.max(24, parseDimension(danmu.height, 'y', 80)),
+      width: Math.max(24, parseDimension(danmu.width, 'x', vb?.[2] ?? 120)),
+      height: Math.max(24, parseDimension(danmu.height, 'y', vb?.[3] ?? 80)),
     }
   }
 
@@ -334,7 +400,7 @@ const resolveElementRect = (
   currentDraft: DraftTransform | undefined
 ): ElementRect => {
   const measuredRect = measureElementRect(measurementTarget)
-  if (measuredRect) return measuredRect
+  if (measuredRect) return normalizeMeasuredDanmuRect(item.danmu, measuredRect)
 
   if (
     currentDraft &&
@@ -356,11 +422,7 @@ const createDraft = (danmu: AnyDanmu, rect: ElementRect): DraftTransform => ({
   width: rect.width,
   height: rect.height,
   scale: clampScale(danmu.scale ?? 1),
-  rotateX: danmu.type === 'button' ? 0 : (danmu.rotateX ?? 0),
-  rotateY: danmu.type === 'button' ? 0 : (danmu.rotateY ?? 0),
-  rotateZ: danmu.type === 'button' ? 0 : (danmu.rotateZ ?? 0),
-  anchorX: danmu.type === 'button' ? 0 : clamp(danmu.anchorX ?? 0, 0, 1),
-  anchorY: danmu.type === 'button' ? 0 : clamp(danmu.anchorY ?? 0, 0, 1),
+  ...resolveCanvasDraftTransformFields(danmu),
 })
 
 function getDraft(clipId: string) {
@@ -639,7 +701,16 @@ function childDragGeometry(item: TransformOverlayItem, element: HTMLElement | nu
     const inverseParent = matrix.inverse()
     if (![transform.a, transform.b, transform.c, transform.d, transform.e, transform.f,
       inverseParent.a, inverseParent.b, inverseParent.c, inverseParent.d].every(Number.isFinite)) return null
-    return { element, transform, inverseParent, parentWidth: reference.width, parentHeight: reference.height, canvasWidth: canvas.width, canvasHeight: canvas.height }
+    return {
+      element,
+      transform,
+      parentMatrix: matrix,
+      inverseParent,
+      parentWidth: reference.width,
+      parentHeight: reference.height,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height
+    }
   } catch {
     return null
   }
@@ -651,17 +722,12 @@ const buildInnerTransform = (anchorX: number, anchorY: number) => {
 
 const applyDraftToActualElement = (clipId: string) => {
   const draft = getDraft(clipId)
+  const item = itemByClipId.value.get(clipId)
   const actualElement = actualElements.get(clipId)
-  if (!draft || !actualElement) return
+  if (!draft || !item || !actualElement) return
 
   actualElement.style.transformOrigin = '0 0'
-  actualElement.style.transform = [
-    `translate(${round(draft.x)}px, ${round(draft.y)}px)`,
-    `rotateX(${round(draft.rotateX)}deg)`,
-    `rotateY(${round(draft.rotateY)}deg)`,
-    `rotate(${round(draft.rotateZ)}deg)`,
-    `scale(${round(draft.scale)})`,
-  ].join(' ')
+  actualElement.style.transform = buildActualElementTransform(item.danmu, draft)
 
   const innerElement = actualInnerElements.get(clipId)
   if (innerElement) {
@@ -720,12 +786,17 @@ const syncStageState = async () => {
     const rect = resolveElementRect(item, measurementTarget, currentDraft)
 
     const childGeometry = item.parentClipId ? childDragGeometry(item, actualElement) : null
-    const unsupported = (item.parentClipId ? !childGeometry : false) || !!item.cameraRig ||
-      !!item.danmu.rotateX || !!item.danmu.rotateY ||
-      !Number.isFinite(item.danmu.scale ?? 1) || (item.danmu.scale ?? 1) < MIN_SCALE
+    const unsupported = isDanmuCanvasTransformUnsupported(item.danmu, {
+      hasParentWithoutGeometry: Boolean(item.parentClipId && !childGeometry),
+      cameraRig: Boolean(item.cameraRig),
+      minScale: MIN_SCALE,
+    })
     if (unsupported || item.parentClipId) {
       if (unsupported) nextUnsupported.add(item.clipId)
-      const targetRect = measurementTarget?.getBoundingClientRect()
+      const visualTarget = item.danmu.type === 'path'
+        ? ((actualElement?.querySelector('svg') as Element | null) ?? measurementTarget)
+        : measurementTarget
+      const targetRect = visualTarget?.getBoundingClientRect()
       const scale = getCanvasScale()
       if (targetRect && overlayRect && scale > 0 && targetRect.width > 0 && targetRect.height > 0) {
         if (activeGesture.value?.type === 'child-drag' && activeGesture.value.snapshots.some((snapshot) => snapshot.clipId === item.clipId) && currentDraft) {
@@ -757,14 +828,15 @@ const syncStageState = async () => {
     }
 
     const shouldPreserveDraft = !!activeGesture.value && selectedClipIdSet.value.has(item.clipId)
+    const isText = item.danmu.type === 'text'
 
     nextDrafts[item.clipId] = shouldPreserveDraft && currentDraft
       ? {
           ...currentDraft,
           width: rect.width,
           height: rect.height,
-          rotateX: item.danmu.rotateX ?? currentDraft.rotateX,
-          rotateY: item.danmu.rotateY ?? currentDraft.rotateY,
+          rotateX: isText ? (item.danmu.rotateX ?? currentDraft.rotateX) : 0,
+          rotateY: isText ? (item.danmu.rotateY ?? currentDraft.rotateY) : 0,
         }
       : createDraft(item.danmu, rect)
   }
@@ -776,6 +848,31 @@ const syncStageState = async () => {
 
   unsupportedTransforms.value = nextUnsupported
   drafts.value = nextDrafts
+
+  // 选中同一父级的子片段且父级为纯 2D 变换（is2D）时，绘制父级 0%–100% 局部参照框；含 3D 旋转时跳过避免失真。
+  let nextParentBox: CSSProperties | null = null
+  if (selectedClipIds.value.length > 0) {
+    const selectedItems = selectedClipIds.value
+      .map((id) => itemByClipId.value.get(id))
+      .filter((item): item is TransformOverlayItem => Boolean(item))
+    const sharedParentId = selectedItems[0]?.parentClipId
+    if (sharedParentId && selectedItems.length === selectedClipIds.value.length && selectedItems.every((it) => it.parentClipId === sharedParentId)) {
+      const sampleItem = selectedItems[0]!
+      const geometry = childDragGeometry(sampleItem, findDanmakuElement(sampleItem.clipId))
+      if (geometry) {
+        const pm = geometry.parentMatrix
+        nextParentBox = {
+          left: '0px',
+          top: '0px',
+          width: `${round(geometry.parentWidth)}px`,
+          height: `${round(geometry.parentHeight)}px`,
+          transformOrigin: '0 0',
+          transform: `matrix(${round(pm.a, 6)}, ${round(pm.b, 6)}, ${round(pm.c, 6)}, ${round(pm.d, 6)}, ${round(pm.e, 4)}, ${round(pm.f, 4)})`,
+        }
+      }
+    }
+  }
+  parentReferenceBoxStyle.value = nextParentBox
 
   const filteredSelection = selectedClipIds.value.filter((clipId) => itemByClipId.value.has(clipId))
   if (filteredSelection.length !== selectedClipIds.value.length) {
@@ -1478,6 +1575,7 @@ function observeStageMutations() {
 
 onMounted(() => {
   mounted = true
+  timelineStore.registerCanvasAlignHandler(alignSelection)
   observeStageMutations()
   scheduleStageSync()
   if (document.fonts) {
@@ -1491,6 +1589,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   mounted = false
+  timelineStore.registerCanvasAlignHandler(null)
+  timelineStore.setCanvasAlignTargetIds([])
   const gesture = activeGesture.value
   if (gesture?.type === 'child-drag') {
     for (const snapshot of gesture.snapshots) {
@@ -1539,6 +1639,14 @@ watch(
 )
 
 watch(
+  alignableClipIds,
+  (ids) => {
+    timelineStore.setCanvasAlignTargetIds(ids)
+  },
+  { immediate: true }
+)
+
+watch(
   () => [timelineStore.parentReferenceSizes, timelineStore.canvasReferenceSize],
   scheduleStageSync,
   { deep: true }
@@ -1562,13 +1670,28 @@ watch(
         'transform-target--editing': textEditor?.clipId === item.clipId,
       }"
       :data-clip-id="item.clipId"
-      :title="unsupportedTransforms.has(item.clipId) ? '当前变换或父级尺寸不支持画布操作，请使用属性面板编辑' : item.parentClipId ? '支持单选或同一父级子对象多选拖动；其他多选、缩放、旋转和锚点请使用属性面板' : selectedClipIds.length > 1 && selectedClipIds.some((id) => itemByClipId.get(id)?.parentClipId) ? '根对象与子对象混合选择时不能拖动，请分别编辑' : undefined"
+      :title="
+        unsupportedTransforms.has(item.clipId)
+          ? t('preview.transform.unsupportedTransformTitle')
+          : item.parentClipId
+            ? t('preview.transform.childDragHintTitle')
+            : selectedClipIds.length > 1 && selectedClipIds.some((id) => itemByClipId.get(id)?.parentClipId)
+              ? t('preview.transform.mixedSelectionHintTitle')
+              : undefined
+      "
       :style="getOverlayStyle(item.clipId)"
       @pointerdown="(event) => onTargetPointerDown(event, item.clipId)"
       @dblclick.stop="onTargetDoubleClick(item.clipId)"
     >
       <div v-if="!selectedBoundsStyle || !selectedClipIdSet.has(item.clipId)" class="transform-target__chrome" />
     </div>
+
+    <div
+      v-if="parentReferenceBoxStyle"
+      data-ui="parent-reference-box"
+      class="transform-parent-reference absolute"
+      :style="parentReferenceBoxStyle"
+    />
 
     <div
       v-if="groupBoundsStyle"
@@ -1738,6 +1861,15 @@ watch(
 .transform-group-bounds {
   border: var(--transform-screen-pixel) dashed var(--transform-selection);
   box-shadow: 0 0 0 var(--transform-screen-pixel) rgb(12 22 41 / 0.58);
+}
+
+.transform-parent-reference {
+  box-sizing: border-box;
+  z-index: 15;
+  pointer-events: none;
+  border: var(--transform-screen-pixel) dashed color-mix(in oklab, var(--primary) 62%, transparent);
+  background: color-mix(in oklab, var(--primary) 4%, transparent);
+  border-radius: 2px;
 }
 
 .transform-handle {

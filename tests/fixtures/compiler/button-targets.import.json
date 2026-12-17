@@ -1,0 +1,102 @@
+{
+  "objects": [
+    {
+      "name": "obj_c_seek0",
+      "resource": {
+        "type": "button",
+        "text": "回到片头",
+        "fontSize": 25,
+        "textColor": 0,
+        "textAlpha": 1,
+        "fillColor": 16777215,
+        "fillAlpha": 1,
+        "x": "20%",
+        "y": "80%",
+        "zIndex": 0,
+        "scale": 1,
+        "target": {
+          "seek": {
+            "timeMs": 1
+          }
+        }
+      },
+      "durationMs": 5000,
+      "keyframes": []
+    },
+    {
+      "name": "obj_c_seek30",
+      "resource": {
+        "type": "button",
+        "text": "空降 30s",
+        "fontSize": 25,
+        "textColor": 0,
+        "textAlpha": 1,
+        "fillColor": 16777215,
+        "fillAlpha": 1,
+        "x": "45%",
+        "y": "80%",
+        "zIndex": 0,
+        "scale": 1,
+        "target": {
+          "seek": {
+            "timeMs": 30000
+          }
+        }
+      },
+      "durationMs": 5000,
+      "keyframes": []
+    },
+    {
+      "name": "obj_c_av",
+      "resource": {
+        "type": "button",
+        "text": "跳转视频",
+        "fontSize": 25,
+        "textColor": 0,
+        "textAlpha": 1,
+        "fillColor": 16777215,
+        "fillAlpha": 1,
+        "x": "70%",
+        "y": "80%",
+        "zIndex": 0,
+        "scale": 1,
+        "target": {
+          "av": {
+            "av": 1714157,
+            "page": 2,
+            "timeMs": 90000
+          }
+        }
+      },
+      "durationMs": 5000,
+      "keyframes": []
+    },
+    {
+      "name": "obj_c_bgm",
+      "resource": {
+        "type": "button",
+        "text": "跳转番剧",
+        "fontSize": 25,
+        "textColor": 0,
+        "textAlpha": 1,
+        "fillColor": 16777215,
+        "fillAlpha": 1,
+        "x": "70%",
+        "y": "60%",
+        "zIndex": 0,
+        "scale": 1,
+        "target": {
+          "bangumi": {
+            "seasonId": 28228738,
+            "episodeId": 317925,
+            "timeMs": 12000
+          }
+        }
+      },
+      "durationMs": 5000,
+      "keyframes": []
+    }
+  ],
+  "durationMs": 5000,
+  "warnings": []
+}

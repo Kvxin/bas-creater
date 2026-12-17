@@ -3,6 +3,7 @@ import { RouterView } from "vue-router";
 import GlobalContextMenu from "@/components/GlobalContextMenu.vue";
 import ClipDetailsDialog from "@/components/dialogs/ClipDetailsDialog.vue";
 import BasImportDialog from "@/components/dialogs/BasImportDialog.vue";
+import SubtitleImportDialog from "@/components/dialogs/SubtitleImportDialog.vue";
 import AppDialogHost from "@/components/dialogs/AppDialogHost.vue";
 import { onBeforeUnmount } from "vue";
 import { useEventListener } from "@vueuse/core";
@@ -32,6 +33,7 @@ useEventListener(
     <GlobalContextMenu />
     <ClipDetailsDialog />
     <BasImportDialog />
+    <SubtitleImportDialog />
     <AppDialogHost />
   </div>
   <AppUpdatePanel

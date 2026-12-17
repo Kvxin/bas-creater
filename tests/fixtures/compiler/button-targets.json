@@ -1,0 +1,50 @@
+{
+  "danmus": [
+    {
+      "id": "b_seek0",
+      "type": "button",
+      "text": "回到片头",
+      "x": "20%",
+      "y": "80%",
+      "target": { "seek": { "timeMs": 0 } }
+    },
+    {
+      "id": "b_seek30",
+      "type": "button",
+      "text": "空降 30s",
+      "x": "45%",
+      "y": "80%",
+      "target": { "seek": { "timeMs": 30000 } }
+    },
+    {
+      "id": "b_av",
+      "type": "button",
+      "text": "跳转视频",
+      "x": "70%",
+      "y": "80%",
+      "target": { "av": { "av": 1714157, "page": 2, "timeMs": 90000 } }
+    },
+    {
+      "id": "b_bgm",
+      "type": "button",
+      "text": "跳转番剧",
+      "x": "70%",
+      "y": "60%",
+      "target": { "bangumi": { "seasonId": 28228738, "episodeId": 317925, "timeMs": 12000 } }
+    }
+  ],
+  "tracks": [
+    {
+      "id": "track_1",
+      "name": "Track 1",
+      "visible": true,
+      "locked": false,
+      "clips": [
+        { "id": "c_seek0", "kind": "resource", "resourceId": "b_seek0", "trackId": "track_1", "startTime": 0, "duration": 5000 },
+        { "id": "c_seek30", "kind": "resource", "resourceId": "b_seek30", "trackId": "track_1", "startTime": 0, "duration": 5000 },
+        { "id": "c_av", "kind": "resource", "resourceId": "b_av", "trackId": "track_1", "startTime": 0, "duration": 5000 },
+        { "id": "c_bgm", "kind": "resource", "resourceId": "b_bgm", "trackId": "track_1", "startTime": 0, "duration": 5000 }
+      ]
+    }
+  ]
+}

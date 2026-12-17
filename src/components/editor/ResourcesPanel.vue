@@ -6,13 +6,15 @@ import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
 import { useAssetsStore } from "@/stores/assets";
 import { useAppDialogStore } from "@/stores/appDialog";
-import type { TimelineTrack } from "@/types/timeline";
+import { useSubtitleImportStore } from "@/stores/subtitleImport";
 import type { DanmuType, AnyDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import type { SerializedAudioMetadata } from "@/types/storage";
 import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 import { pickBrowserAudio } from "@/services/storage/browserMediaFile";
 import { getItemName } from "@/utils/resourceUtils";
+import { parseSvgMarkup } from "@/utils/svgImport";
+import type { SvgImportWarning } from "@/core/svgPath";
 import { isAbortError, toStructuredError } from "@/core/errors";
 import { formatErrorMessage } from "@/utils/errorMessage";
 import { extractAudioCover } from "@/utils/audio/audio-cover";
@@ -145,24 +147,10 @@ const moveSelectedAsset = (value: unknown) => {
   assetsStore.moveAsset(selectedResourceId.value, target);
   selectedResourceId.value = null;
 };
-const countReferences = (tracks: TimelineTrack[], id: string): number => tracks.reduce(
-  (count, track) => count + track.clips.reduce(
-    (n, clip) => n + (clip.kind === "group" ? countReferences(clip.tracks, id) : Number(clip.resourceId === id)), 0
-  ), 0
-);
-const pendingDelete = ref<{ id: string; name: string; count: number; offline: boolean } | null>(null);
-const pendingDeleteOpen = computed({
-  get: () => pendingDelete.value !== null,
-  set: (open: boolean) => {
-    if (!open) pendingDelete.value = null;
-  }
-});
 const deleteOffline = (audio: SerializedAudioMetadata) => {
-  pendingDelete.value = { id: audio.id, name: audio.name, count: countReferences(timelineStore.rootTracks, audio.id), offline: true };
-};
-const confirmOfflineDelete = (audio: { id: string }) => {
   timelineStore.removeClipsByResourceId(audio.id);
   if (assetsStore.assets.some(asset => asset.id === audio.id)) assetsStore.removeAsset(audio.id);
+  if (selectedResourceId.value === audio.id) selectedResourceId.value = null;
 };
 const contextMenu = useContextMenuStore();
 const { t } = useI18n();
@@ -239,21 +227,8 @@ const duplicateAsset = (item: AnyDanmu | AudioResource) => {
 };
 
 
-// 处理删除
+// 处理删除（直接移除资产及其时间轴引用，支持 Ctrl+Z 撤销）
 const handleDelete = (item: AnyDanmu | AudioResource) => {
-  pendingDelete.value = { id: item.id, name: getItemName(item), count: countReferences(timelineStore.rootTracks, item.id), offline: false };
-};
-const executeDelete = () => {
-  const pending = pendingDelete.value;
-  pendingDelete.value = null;
-  if (!pending) return;
-  if (pending.offline) {
-    confirmOfflineDelete(pending);
-    return;
-  }
-  const item = danmuStore.danmus.find(resource => resource.id === pending.id)
-    ?? audioStore.audioResources.find(resource => resource.id === pending.id);
-  if (!item) return;
   timelineStore.removeClipsByResourceId(item.id);
   if (assetsStore.assets.some(asset => asset.id === item.id)) assetsStore.removeAsset(item.id);
   if (item.type === "audio-file") audioStore.remove(item.id);
@@ -368,6 +343,75 @@ const relinkAudio = async (meta: SerializedAudioMetadata) => {
 
 const isAudioFile = (file: File) => file.type.startsWith("audio/");
 
+const isSvgFile = (file: File) =>
+  file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg");
+
+const isSubtitleFile = (file: File) => /\.(srt|lrc)$/i.test(file.name);
+
+const subtitleImportStore = useSubtitleImportStore();
+
+const handleSubtitleImport = async (file: File) => {
+  try {
+    const buffer = await file.arrayBuffer();
+    subtitleImportStore.open({
+      fileName: file.name,
+      bytes: new Uint8Array(buffer),
+      binId: currentBin.value
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    await appDialog.alert(t("dialogs.subtitleImport.importFailed", { message }));
+  }
+};
+
+const formatSvgWarning = (warning: SvgImportWarning): string => {
+  switch (warning.code) {
+    case "invalidSvg":
+      return t("resources.svgWarnings.invalidSvg");
+    case "emptySvg":
+      return t("resources.svgWarnings.emptySvg");
+    case "unsupportedElement":
+      return t("resources.svgWarnings.unsupportedElement", warning.params ?? {});
+    case "unsupportedTransform":
+      return t("resources.svgWarnings.unsupportedTransform");
+    case "unsupportedPaint":
+      return t("resources.svgWarnings.unsupportedPaint");
+    case "pathLimitExceeded":
+      return t("resources.svgWarnings.pathLimitExceeded", warning.params ?? {});
+  }
+};
+
+const handleSvgImport = async (file: File) => {
+  try {
+    const svgText = await file.text();
+    const baseName = file.name.replace(/\.svg$/i, "").trim() || "svg";
+    const parsed = parseSvgMarkup(svgText, {
+      baseName,
+      referenceSize: timelineStore.canvasReferenceSize ?? undefined
+    });
+    if (parsed.paths.length === 0) {
+      const detail = parsed.warnings.map(formatSvgWarning).join("\n") || t("resources.svgWarnings.emptySvg");
+      await appDialog.alert(detail);
+      return;
+    }
+
+    // 同步批量提交全部路径与分组，确保单次 Ctrl/Cmd+Z 完整回滚。
+    timelineStore.importSvgPaths(parsed.paths, {
+      name: baseName,
+      binId: currentBin.value
+    });
+
+    if (parsed.warnings.length > 0) {
+      const detail = parsed.warnings.map(formatSvgWarning).join("\n");
+      await appDialog.alert(t("resources.svgImportPartialNotice", { details: detail }));
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("Failed to import SVG", error);
+    await appDialog.alert(t("resources.svgImportFailed", { message }));
+  }
+};
+
 const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
 
 const handleDragEnter = (event: DragEvent) => {
@@ -395,11 +439,25 @@ const handleDrop = (event: DragEvent) => {
   isAudioFileDrag.value = false;
   if (!hasFiles(event)) return;
 
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  const svgFile = files.find(isSvgFile);
+  if (svgFile) {
+    void handleSvgImport(svgFile);
+    return;
+  }
+
+  // 字幕/歌词文件识别必须置于桌面音频拦截之前，确保桌面工程模式同样支持拖放导入 .srt / .lrc。
+  const subtitleFile = files.find(isSubtitleFile);
+  if (subtitleFile) {
+    void handleSubtitleImport(subtitleFile);
+    return;
+  }
+
   if (hasDesktopProjectSession(props.projectId)) {
     void appDialog.alert(t("projects.selectAudioInstead"));
     return;
   }
-  const audioFile = Array.from(event.dataTransfer?.files ?? []).find(isAudioFile);
+  const audioFile = files.find(isAudioFile);
   if (audioFile) {
     void handleAudioUpload(audioFile);
   }
@@ -464,6 +522,8 @@ const toggleResourceLayout = () => {
         v-model:searchQuery="searchQuery"
         @add-danmu="handleAddDanmu"
         @upload-audio="handleAudioUpload"
+        @import-svg="handleSvgImport"
+        @import-subtitle="handleSubtitleImport"
       />
       <div class="flex flex-wrap items-center gap-1 px-2 py-1 border-b border-border text-xs">
         <Select
@@ -547,20 +607,6 @@ const toggleResourceLayout = () => {
         </button>
       </div>
     </div>
-    <Dialog v-model:open="pendingDeleteOpen">
-      <DialogContent v-if="pendingDelete" class="sm:max-w-[420px]" data-ui="delete-asset-dialog">
-        <DialogHeader>
-          <DialogTitle>{{ t("common.delete") }}</DialogTitle>
-          <DialogDescription id="delete-asset-message">
-            {{ t("resources.deleteConfirm", pendingDelete) }}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button type="button" variant="outline" @click="pendingDelete = null">{{ t("app.cancel") }}</Button>
-          <Button type="button" variant="destructive" @click="executeDelete">{{ t("common.delete") }}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
     <Dialog v-model:open="binDialogOpen">
       <DialogContent class="sm:max-w-[420px]">
         <DialogHeader>
