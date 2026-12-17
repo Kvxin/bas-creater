@@ -64,6 +64,8 @@ const zhCN = {
     },
     fpsLabel: '参考帧率',
     customFps: '自定义帧率',
+    jumpLabel: '跳转到时间',
+    jumpConfirm: '跳转',
   },
   markers: {
     toggleAtPlayhead: '在游标处添加/移除标记点 (M)',
@@ -151,6 +153,8 @@ const en: typeof zhCN = {
     },
     fpsLabel: 'Reference FPS',
     customFps: 'Custom FPS',
+    jumpLabel: 'Jump to time',
+    jumpConfirm: 'Go',
   },
   markers: {
     toggleAtPlayhead: 'Add/remove marker at playhead (M)',
@@ -235,6 +239,8 @@ const ja: typeof zhCN = {
     },
     fpsLabel: '基準フレームレート',
     customFps: 'カスタム FPS',
+    jumpLabel: '指定時刻へ移動',
+    jumpConfirm: '移動',
   },
   markers: {
     toggleAtPlayhead: '再生ヘッド位置にマーカーを追加/削除 (M)',

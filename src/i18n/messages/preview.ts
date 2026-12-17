@@ -42,6 +42,12 @@ const zhCN = {
     /** Jump forward by a fixed step. */
     skipForward: '快进',
   },
+  timecode: {
+    /** Tooltip on the preview timecode button. */
+    triggerTitle: '点击切换时间码格式，双击输入时间跳转',
+    /** Accessible label of the inline timecode jump input. */
+    inputLabel: '跳转到指定时间',
+  },
   resolution: {
     /** Tooltip of the canvas resolution dropdown. */
     menu: '画布分辨率',
@@ -90,6 +96,10 @@ const en: typeof zhCN = {
     nextFrame: 'Next frame (→)',
     skipForward: 'Skip forward',
   },
+  timecode: {
+    triggerTitle: 'Click to toggle timecode format, double-click to jump to time',
+    inputLabel: 'Jump to time',
+  },
   resolution: {
     menu: 'Canvas resolution',
     width: 'Width',
@@ -133,6 +143,10 @@ const ja: typeof zhCN = {
     prevFrame: '前のフレーム (←)',
     nextFrame: '次のフレーム (→)',
     skipForward: '早送り',
+  },
+  timecode: {
+    triggerTitle: 'クリックでタイムコード形式を切替、ダブルクリックで指定時刻へ移動',
+    inputLabel: '指定時刻へ移動',
   },
   resolution: {
     menu: 'キャンバス解像度',
