@@ -474,12 +474,18 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   /** 在普通轨道下找到可放下 [start, end) 的摄像机子轨道，没有则新建。 */
-  const ensureCameraSubTrack = (parent: TimelineTrack, startTime: number, endTime: number): TimelineTrack | null => {
+  const ensureCameraSubTrack = (
+    parent: TimelineTrack,
+    startTime: number,
+    endTime: number,
+    visibleOnly = false
+  ): TimelineTrack | null => {
     if (parent.kind || parent.locked || parent.type === "audio") return null;
     const free = parent.subTracks?.find(
       (sub) =>
         sub.kind === "camera" &&
         !sub.locked &&
+        (!visibleOnly || sub.visible) &&
         sub.clips.every((clip) => clip.startTime >= endTime || clip.startTime + clip.duration <= startTime)
     );
     if (free) {
@@ -532,6 +538,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     duration?: number;
     /** 普通轨道或摄像机子轨道；省略时使用选中轨道，没有则用第一条弹幕轨道。 */
     trackId?: string;
+    /** 为 true 时仅选择或新建可见的父轨道与摄像机子轨道（供 3D 场景视图新建入口使用）。 */
+    visibleOnly?: boolean;
     scope?: CameraScopeMode;
     targetClipIds?: string[];
     cameraModel?: CameraModel;
@@ -542,11 +550,12 @@ export const useTimelineStore = defineStore("timeline", () => {
       duration.value > startTime ? Math.max(2000, roundTimelineMs(duration.value - startTime)) : 5000;
     const clipDuration = Math.max(100, roundTimelineMs(options.duration ?? fallbackDuration));
 
+    const visibleOnly = options.visibleOnly === true;
     // 未指定轨道时跳过音频和锁定的轨道，依次尝试选中片段、选中轨道和第一条可用轨道。
     const canHostCamera = (trackId: string | null | undefined) => {
       const location = trackId ? findTrackLocation(tracks.value, trackId) : null;
       const parent = location?.parentTrack ?? location?.track;
-      return Boolean(parent && !parent.locked && parent.type !== "audio");
+      return Boolean(parent && !parent.locked && parent.type !== "audio" && (!visibleOnly || parent.visible));
     };
     const hostId =
       options.trackId ??
@@ -560,14 +569,16 @@ export const useTimelineStore = defineStore("timeline", () => {
     const location = findTrackLocation(tracks.value, hostId);
     if (!location) return null;
     const parent = location.parentTrack ?? location.track;
+    if (visibleOnly && !parent.visible) return null;
     const targetTrack =
       location.track.kind === "camera" &&
       !location.track.locked &&
+      (!visibleOnly || location.track.visible) &&
       location.track.clips.every(
         (clip) => clip.startTime >= startTime + clipDuration || clip.startTime + clip.duration <= startTime
       )
         ? location.track
-        : ensureCameraSubTrack(parent, startTime, startTime + clipDuration);
+        : ensureCameraSubTrack(parent, startTime, startTime + clipDuration, visibleOnly);
     if (!targetTrack) return null;
     if (!parent.type) applyTrackType(parent, "danmu");
 

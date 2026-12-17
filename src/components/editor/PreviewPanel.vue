@@ -273,6 +273,8 @@ const sceneZoom = ref(100);
 const displayZoom = computed(() => sceneMode.value ? sceneZoom.value + "%" : zoomDisplayLabel.value);
 const toggleScene = () => {
   if (!sceneMode.value) {
+    // 取消尚未完成异步编译的待启动播放，避免编译结束后立刻退出 3D 场景。
+    playbackRequestId++;
     if (timelineStore.isPlaying) stopPlayback();
     sceneZoom.value = 100;
   }

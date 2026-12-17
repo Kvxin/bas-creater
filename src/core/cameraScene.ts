@@ -45,7 +45,10 @@ export const sceneCameraChanges = (
   const cam = camera.transform;
   const result: CameraTransformProperties = {};
   const add = (key: keyof CameraTransformProperties, delta: number) => {
-    if (Math.abs(delta) > 1e-6) result[key] = Number((cam[key] + delta).toFixed(4));
+    if (Math.abs(delta) <= 1e-6) return;
+    const next = Number((cam[key] + delta).toFixed(4)) || 0;
+    const base = Number(cam[key].toFixed(4)) || 0;
+    if (next !== base) result[key] = next;
   };
   if (handle === "position" || camera.model === "two-node") {
     const position = handle === "position";

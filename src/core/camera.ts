@@ -22,6 +22,7 @@ import {
   parseCubicBezier,
   solveCubicBezierUForX
 } from "@/core/easing";
+import { isDynamicEffect } from "@/core/effects";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 
 export const DEFAULT_CAMERA_FOV = 55;
@@ -839,15 +840,21 @@ export const cameraFrustum = (camera: ActiveCameraSample, aspect: number) => {
   return { origin, target, corners: [at(-w, -h), at(w, -h), at(w, h), at(-w, h)] };
 };
 
-/** 弹幕平面在世界空间的两个单位方向，用于场景正交观察。 */
+/** 弹幕平面在世界空间的两个单位方向，用于场景正交观察。非文本弹幕不应用残留旋转角。 */
 export const layerDirections = (danmu: AnyDanmu, billboardCamera?: ActiveCameraSample, aspect = 1) => {
-  const rz = danmu.rotateZ ?? 0;
+  const finiteAngle = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+  const isText = danmu.type === "text";
+  const rz = isText ? finiteAngle(danmu.rotateZ) : 0;
   const matrix = billboardCamera
-    ? mulMat3(buildCameraPoseCss(billboardCamera.model, billboardCamera.transform, aspect).rotCamCss,
-        rotZMat3(rz - billboardCamera.transform.rotateZ))
-    : mulMat3(mulMat3(rotXMat3(danmu.rotateX ?? 0), rotYMat3(danmu.rotateY ?? 0)), rotZMat3(rz));
-  const right: Vec3 = [matrix[0], matrix[3], -matrix[6]];
-  const down: Vec3 = [matrix[1], matrix[4], -matrix[7]];
+    ? mulMat3(
+        buildCameraPoseCss(billboardCamera.model, billboardCamera.transform, aspect).rotCamCss,
+        rotZMat3(rz - billboardCamera.transform.rotateZ)
+      )
+    : isText
+      ? mulMat3(mulMat3(rotXMat3(finiteAngle(danmu.rotateX)), rotYMat3(finiteAngle(danmu.rotateY))), rotZMat3(rz))
+      : IDENTITY_MAT3;
+  const right: Vec3 = [matrix[0], matrix[3], -matrix[6] || 0];
+  const down: Vec3 = [matrix[1], matrix[4], -matrix[7] || 0];
   return { right, down };
 };
 
@@ -1123,6 +1130,15 @@ const fitPerspectiveEasing = (points: BakedSamplePoint[], aspect: number): strin
   return easing;
 };
 
+const fitsLinear = (points: BakedSamplePoint[], start: number, end: number, aspect: number): boolean => {
+  const first = points[start]!;
+  const last = points[end]!;
+  for (let i = start + 1; i < end; i += 1) {
+    if (segmentPerpError(first, last, points[i]!, aspect) > 1) return false;
+  }
+  return true;
+};
+
 const rdpSimplifyRange = (points: BakedSamplePoint[], aspect: number, allowEasing: boolean): BakedSamplePoint[] => {
   if (points.length <= 2) return points;
   const first = points[0]!;
@@ -1139,17 +1155,20 @@ const rdpSimplifyRange = (points: BakedSamplePoint[], aspect: number, allowEasin
   }
 
   if (maxErr > 1 && maxIndex > 0) {
+    if (allowEasing) {
+      // 只有两段线性缩放时，新增的缓动字符串可能比省下的 set 更长。
+      const scaleOnly = first.xPct === last.xPct && first.yPct === last.yPct &&
+        first.rotateX === last.rotateX && first.rotateY === last.rotateY && first.rotateZ === last.rotateZ;
+      if (scaleOnly && fitsLinear(points, 0, maxIndex, aspect) && fitsLinear(points, maxIndex, points.length - 1, aspect)) {
+        return [first, points[maxIndex]!, last];
+      }
+      const easing = fitPerspectiveEasing(points, aspect);
+      if (easing) return [first, { ...last, easing }];
+    }
     const left = rdpSimplifyRange(points.slice(0, maxIndex + 1), aspect, allowEasing);
     const right = rdpSimplifyRange(points.slice(maxIndex), aspect, allowEasing);
     // 缓动存放在段末点，合并时保留左段的末点。
-    const kept = [...left, ...right.slice(1)];
-    if (!allowEasing) return kept;
-    // 只有两段线性缩放时，新增的缓动字符串可能比省下的 set 更长。
-    const scaleOnly = first.xPct === last.xPct && first.yPct === last.yPct &&
-      first.rotateX === last.rotateX && first.rotateY === last.rotateY && first.rotateZ === last.rotateZ;
-    if (scaleOnly && kept.length === 3 && !kept[1]!.easing && !kept[2]!.easing) return kept;
-    const easing = fitPerspectiveEasing(points, aspect);
-    return easing ? [first, { ...last, easing }] : kept;
+    return [...left, ...right.slice(1)];
   }
   return [first, last];
 };
@@ -1370,10 +1389,10 @@ export const bakeClipWithCamera = (params: {
         rollingEuler = { rotateX: preSample.rotateX, rotateY: preSample.rotateY, rotateZ: preSample.rotateZ };
         segmentSamples.push(preSample);
       }
-      // 并行 alpha 链与变换使用不同缓动时，BAS 重导入会退化为 100ms 采样。
+      // 与动态透明度/颜色特效或宿主渐变重叠时保留线性抽稀，避免并行缓动冲突或重导入拉长颜色跳变。
       const first = segmentSamples[0]!;
       const allowEasing = !clip.effects?.some(effect =>
-        effect.patch.opacityLimit && effect.span[0] < tA && effect.span[1] > tPrev
+        isDynamicEffect(effect) && effect.span[1] > effect.span[0] && effect.span[0] < tA && effect.span[1] > tPrev
       ) && segmentSamples.every(point =>
         point.visibility === 1 && point.opacity === first.opacity && point.color === first.color
       );

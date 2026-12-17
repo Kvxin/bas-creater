@@ -267,6 +267,17 @@ then set t { scale = 1 } 0.0667s
   ]);
 });
 
+test("convertParsedBas quantizes declared duration to 0.1ms without promoting sub-tenth durations to 4s", () => {
+  const imported = convertParsedBas(parseBas(`
+def text a { duration = 2.0333s }
+def text b { duration = 0.00001s }
+def text c {}
+`));
+  assert.equal(imported.objects[0]!.durationMs, 2033.3);
+  assert.equal(imported.objects[1]!.durationMs, 0);
+  assert.equal(imported.objects[2]!.durationMs, 4000);
+});
+
 test("easing basImport: lossless round-trip for single chain and conflict fallback for parallel different easings", () => {
   const losslessSource = `
 def text t {

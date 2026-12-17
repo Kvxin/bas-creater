@@ -724,7 +724,8 @@ export const convertParsedBas = (
       if (target) resource.target = target;
     }
 
-    const declaredDuration = readSegmentDuration(attrs.duration);
+    const rawDeclaredDuration = readSegmentDuration(attrs.duration);
+    const declaredDuration = rawDeclaredDuration > 0 ? roundKeyframeTime(rawDeclaredDuration) : BAS_DEFAULT_DURATION_MS;
     const allowedKeys = new Set<string>(ANIMATABLE_KEYS_BY_TYPE[type]);
     const { keyframes, animatedEndMs } = buildKeyframesFromSegments({
       name,
@@ -741,10 +742,7 @@ export const convertParsedBas = (
     objects.push({
       name,
       resource: resource as BasImportResource,
-      durationMs: Math.max(
-        declaredDuration > 0 ? declaredDuration : BAS_DEFAULT_DURATION_MS,
-        animatedEndMs
-      ),
+      durationMs: Math.max(declaredDuration, animatedEndMs),
       keyframes,
       ...(parentName ? { parentName: decodeBasText(parentName) } : {})
     });

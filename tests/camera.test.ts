@@ -15,6 +15,7 @@ import {
   DEFAULT_CAMERA_FOV,
   DEFAULT_CAMERA_TRANSFORM,
   getFocalLengthFromFov,
+  layerDirections,
   projectDanmuSampleWithCamera,
   resolveActiveCameraForClipAtTime,
   unprojectScreenDanmuChanges
@@ -54,6 +55,79 @@ test("scene edits merge changed camera axes in one keyframe and respect inherite
   timeline.tracks[0]!.locked = true;
   timeline.editCameraAtPlayhead(camera.id, { rotateY: 45 });
   assert.equal(camera.camera.rotateY, 20);
+});
+
+test("editDepthAtPlayhead respects base frame, autoKeyframe, range, finiteness, and track locks", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const track = timeline.tracks[0]!;
+  const clip = makeResourceClip("depth_clip", track.id, "res_depth", { startTime: 200, duration: 1000, threeD: true, z: 5 });
+  track.clips.push(clip);
+
+  timeline.setCurrentTime(200);
+  timeline.editDepthAtPlayhead(clip.id, 12);
+  assert.equal(clip.z, 12);
+  assert.equal(clip.keyframes?.length, 0);
+
+  timeline.setCurrentTime(700);
+  timeline.editDepthAtPlayhead(clip.id, 24);
+  assert.equal(clip.keyframes?.length, 1);
+  assert.deepEqual(clip.keyframes?.[0]?.properties, { z: 24 });
+
+  timeline.editDepthAtPlayhead(clip.id, Number.NaN);
+  assert.equal(clip.keyframes?.[0]?.properties.z, 24);
+
+  timeline.setCurrentTime(100);
+  timeline.editDepthAtPlayhead(clip.id, -3);
+  assert.equal(clip.z, -3);
+
+  timeline.setAutoKeyframe(false);
+  timeline.setCurrentTime(700);
+  timeline.editDepthAtPlayhead(clip.id, 8);
+  assert.equal(clip.z, 8);
+  assert.equal(clip.keyframes?.length, 1);
+
+  track.locked = true;
+  timeline.editDepthAtPlayhead(clip.id, 99);
+  assert.equal(clip.z, 8);
+});
+
+test("addCameraClip with visibleOnly skips hidden parent tracks and hidden camera sub-tracks", () => {
+  // 1. 仅有一条轨道且隐藏时，自动新建可见轨道
+  setActivePinia(createPinia());
+  const tOnly = useTimelineStore();
+  tOnly.tracks[0]!.visible = false;
+  const c1 = tOnly.addCameraClip({ visibleOnly: true, duration: 1000 })!;
+  const loc1 = findClipLocation(tOnly.tracks, c1.id)!;
+  assert.equal(loc1.parentTrack?.visible, true);
+  assert.equal(loc1.track.visible, true);
+
+  // 2. 选中隐藏轨道但存在可见兄弟轨道时，落入可见兄弟轨道
+  setActivePinia(createPinia());
+  const tSibling = useTimelineStore();
+  const visibleTrackId = tSibling.addTrack()!;
+  tSibling.tracks[0]!.visible = false;
+  tSibling.selectTrack(tSibling.tracks[0]!.id);
+  const c2 = tSibling.addCameraClip({ visibleOnly: true, duration: 1000 })!;
+  assert.equal(findClipLocation(tSibling.tracks, c2.id)?.parentTrack?.id, visibleTrackId);
+
+  // 3. 父轨可见但空闲摄像机子轨隐藏时，新建可见子轨
+  const host = tSibling.tracks.find(track => track.id === visibleTrackId)!;
+  const hiddenSub = host.subTracks![0]!;
+  hiddenSub.visible = false;
+  tSibling.setCurrentTime(1000);
+  const c3 = tSibling.addCameraClip({ visibleOnly: true, duration: 1000 })!;
+  const loc3 = findClipLocation(tSibling.tracks, c3.id)!;
+  assert.equal(loc3.parentTrack?.id, visibleTrackId);
+  assert.notEqual(loc3.track.id, hiddenSub.id);
+  assert.equal(loc3.track.visible, true);
+
+  // 4. 默认调用保持原有行为，不跳过隐藏轨道
+  setActivePinia(createPinia());
+  const tDefault = useTimelineStore();
+  tDefault.tracks[0]!.visible = false;
+  const cDefault = tDefault.addCameraClip({ duration: 1000 })!;
+  assert.equal(findClipLocation(tDefault.tracks, cDefault.id)?.parentTrack?.id, tDefault.tracks[0]!.id);
 });
 
 const makeText = (id: string, extra: Partial<Extract<AnyDanmu, { type: "text" }>> = {}): AnyDanmu => ({
@@ -154,6 +228,60 @@ test("frustum corners agree with the BAS projection for rotated and two-node cam
       }
     }
   }
+});
+
+test("layerDirections ignores rotations on non-text danmaku and guards non-finite angles", () => {
+  const aspect = REF.height / REF.width;
+  for (const type of ["button", "path"] as const) {
+    const danmu = (type === "button"
+      ? { id: "b", type, text: "Go", rotateX: 35, rotateY: -40, rotateZ: 90 }
+      : { id: "p", type, d: "M0 0L10 10", rotateX: 35, rotateY: -40, rotateZ: 90 }) as AnyDanmu;
+    const flat = layerDirections(danmu, undefined, aspect);
+    assert.deepEqual(flat, { right: [1, 0, 0], down: [0, 1, 0] });
+
+    const cam = {
+      cameraClipId: "cam",
+      model: "one-node" as const,
+      transform: { ...DEFAULT_CAMERA_TRANSFORM, rotateX: 15, rotateY: -20, rotateZ: 30 }
+    };
+    assert.deepEqual(
+      layerDirections(danmu, cam, aspect),
+      layerDirections(makeText("ref", { rotateZ: 0 }), cam, aspect)
+    );
+  }
+  const nanText = makeText("nan", { rotateX: Number.NaN, rotateY: Number.POSITIVE_INFINITY, rotateZ: 90 });
+  const basis = layerDirections(nanText, undefined, aspect);
+  assert.ok(basis.right.every(Number.isFinite) && basis.down.every(Number.isFinite));
+  assert.ok(Math.abs(basis.right[0]) < 1e-12 && Math.abs(basis.right[1] - 1) < 1e-12);
+});
+
+test("sceneCameraChanges omits unchanged rounded deltas, avoids -0, and preserves inverted pitch", () => {
+  const aspect = REF.height / REF.width;
+  const baseCam = { cameraClipId: "cam", model: "one-node" as const, transform: { ...DEFAULT_CAMERA_TRANSFORM } };
+  assert.deepEqual(sceneCameraChanges(baseCam, aspect, "position", [2e-5, -2e-5 * aspect, 0]), {});
+  const movedToZero = sceneCameraChanges(
+    { ...baseCam, transform: { ...DEFAULT_CAMERA_TRANSFORM, camY: 1 } },
+    aspect,
+    "position",
+    [0, -(1 + 2e-5) * aspect, 0]
+  );
+  assert.equal(Object.is(movedToZero.camY, 0), true);
+
+  const inverted = {
+    cameraClipId: "cam",
+    model: "one-node" as const,
+    transform: { ...DEFAULT_CAMERA_TRANSFORM, rotateX: 150, rotateY: 20 }
+  };
+  const { target } = cameraFrustum(inverted, aspect);
+  const changes = sceneCameraChanges(inverted, aspect, "target", [3, -2 * aspect, 4]);
+  const after = { ...inverted, transform: { ...inverted.transform, ...changes } };
+  assert.ok(Math.cos((after.transform.rotateX * Math.PI) / 180) < 0);
+  const aimed = projectDanmuSampleWithCamera({
+    camera: after,
+    reference: REF,
+    danmu: { x: `${target[0] + 53}%`, y: `${target[1] / aspect + 48}%`, z: target[2] + 4 }
+  });
+  assert.ok(Math.abs(parseFloat(aimed.x) - 50) < 0.001 && Math.abs(parseFloat(aimed.y) - 50) < 0.001);
 });
 
 test("scene depth follows 3D keyframes and parent chains independently of static BAS stacking order", () => {
@@ -605,6 +733,22 @@ test("a simultaneous fade effect still round-trips without parallel easing confl
   const { bas, keyframes } = dollyShot(0, false, { effects: [fade] });
   assert.doesNotMatch(bas, /cubic-bezier/);
   assert.equal(keyframes.find(k => k.timeMs === 250)?.properties.opacity, 1);
+});
+
+test("an overlapping dynamic color effect keeps linear baking while zero-length span still allows easing", () => {
+  const colorEffect = (span: [number, number]) => ({
+    id: "tint",
+    pluginId: "tint",
+    pluginVersion: "1.0.0",
+    apiVersion: 2,
+    params: {},
+    patch: { color: 0xff0000 },
+    range: [0, 1] as [number, number],
+    span
+  });
+  assert.doesNotMatch(dollyShot(0, false, { effects: [colorEffect([200, 800])] }).bas, /cubic-bezier/);
+  assert.match(dollyShot(0, false, { effects: [colorEffect([200, 200])] }).bas, /cubic-bezier/);
+  assert.match(dollyShot(0, false, { effects: [colorEffect([1000, 1500])] }).bas, /cubic-bezier/);
 });
 
 test("camera baking keeps holds, step cuts, camera end cuts and source fades on their original times", () => {

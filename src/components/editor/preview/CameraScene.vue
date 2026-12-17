@@ -6,7 +6,14 @@ import { Crosshair, LockKeyhole, Plus, RotateCcw, Video } from "lucide-vue-next"
 import { Button } from "@/components/ui/button";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
-import { cameraFrustum, getEffectiveCameraTransformAtTime, layerDirections, type ActiveCameraSample, type Vec3 } from "@/core/camera";
+import {
+  cameraFrustum,
+  getEffectiveCameraTransformAtTime,
+  layerDirections,
+  type ActiveCameraSample,
+  type CameraTransformKey,
+  type Vec3
+} from "@/core/camera";
 import { frameLayer, sampleSceneLayers, sceneCameraChanges, sceneLayerItem, sceneView, type SceneLayer } from "@/core/cameraScene";
 import { drawDanmuItem } from "@/utils/danmuFilmstripRenderer";
 import type { CameraTransformProperties, TimelineCameraClip } from "@/types/timeline";
@@ -61,6 +68,7 @@ const draft = computed(() => {
 const frustum = computed(() => draft.value && cameraFrustum(draft.value, aspect.value));
 const noLayers = computed(() => !layers.value.some(layer => layer.root.threeD));
 const hasTargets = computed(() => layers.value.some(layer => layer.camera?.cameraClipId === current.value?.id));
+const roundDepth = (value: number) => Number(value.toFixed(4)) || 0;
 const depthOf = (layer: SceneLayer) =>
   depthDraft.value?.id === layer.root.id ? depthDraft.value.z : layer.point[2];
 const cameraOf = (layer: SceneLayer) =>
@@ -138,8 +146,11 @@ const handles = computed(() => layers.value.filter(layer => layer.clip.id === la
     const point = overlap ? { x: anchor.x, y: anchor.y + (anchor.y < target.y ? -30 : 30) } : anchor;
     return {
       id: layer.root.id,
-      z: depthOf(layer),
-      name: layer.root.name || layer.base.name || (layer.base.type === "text" ? layer.base.content : ""),
+      z: roundDepth(depthOf(layer)),
+      name:
+        layer.root.name ||
+        layer.base.name ||
+        (layer.base.type === "text" ? layer.base.content : layer.base.type === "button" ? layer.base.text : ""),
       style: position(point),
       offset: anchor.y - point.y,
       disabled: !canDragDepth.value || !editableIds.value.has(layer.root.id),
@@ -166,6 +177,29 @@ const gizmo = computed(() => {
     return [{ ...axis, origin, x: origin.x + dx, y: origin.y + dy }];
   });
 });
+
+const viewModes = [
+  { mode: "side", labelKey: "camera.scene.side" },
+  { mode: "top", labelKey: "camera.scene.top" },
+  { mode: "front", labelKey: "camera.scene.front" }
+] as const;
+const paramLabels = computed<Record<CameraTransformKey, string>>(() => ({
+  camX: t("camera.params.camX"),
+  camY: t("camera.params.camY"),
+  camZ: t("camera.params.camZ"),
+  poiX: t("camera.params.poiX"),
+  poiY: t("camera.params.poiY"),
+  poiZ: t("camera.params.poiZ"),
+  rotateX: t("camera.params.rotateX"),
+  rotateY: t("camera.params.rotateY"),
+  rotateZ: t("camera.params.rotateZ"),
+  fov: t("camera.params.fov")
+}));
+const dragReadout = computed(() =>
+  (Object.entries(patch.value) as Array<[CameraTransformKey, number]>)
+    .map(([key, value]) => `${paramLabels.value[key]} ${(Math.abs(value) < 0.05 ? 0 : value).toFixed(1)}`)
+    .join(" · ")
+);
 
 const reset = (mode: "orbit" | "front" | "side" | "top" = "orbit") => {
   cancel();
@@ -265,7 +299,7 @@ const move = (event: PointerEvent) => {
     const delta = view.value.drag(dx / scale.value, dy / scale.value, g.axis);
     if (g.action === "depth" && g.depth) {
       depthDraft.value = Math.abs(delta[2]) > 1e-6
-        ? { id: g.depth.id, z: Number((g.depth.z + delta[2]).toFixed(3)) }
+        ? { id: g.depth.id, z: roundDepth(g.depth.z + delta[2]) }
         : undefined;
     } else if (camera.value && (g.action === "position" || g.action === "target")) {
       patch.value = sceneCameraChanges(camera.value, aspect.value, g.action, delta);
@@ -374,22 +408,22 @@ watch([() => current.value?.id, aspect], () => {
       </Button>
     </template>
     <div v-else class="scene-add absolute left-3 top-12" @pointerdown.stop>
-      <Button type="button" size="sm" variant="outline" @click="timeline.addCameraClip()">
+      <Button type="button" size="sm" variant="outline" @click="timeline.addCameraClip({ visibleOnly: true })">
         <Plus />{{ t("camera.scene.add") }}
       </Button>
     </div>
     <div class="scene-tools absolute left-2.5 top-2.5 inline-flex items-center gap-0.5 rounded-lg border bg-panel p-0.5" @pointerdown.stop>
-      <Button variant="ghost" size="icon" data-ui="scene-reset" :title="t('camera.scene.reset')"
+      <Button type="button" variant="ghost" size="icon" data-ui="scene-reset" :title="t('camera.scene.reset')"
         :aria-label="t('camera.scene.reset')" @click="reset()"><RotateCcw /></Button>
-      <Button v-for="mode in (['side', 'top', 'front'] as const)" :key="mode" variant="ghost" size="sm"
-        class="px-1.5 text-[11px]" @click="reset(mode)">{{ t('camera.scene.' + mode) }}</Button>
+      <Button v-for="item in viewModes" :key="item.mode" type="button" variant="ghost" size="sm"
+        class="px-1.5 text-[11px]" @click="reset(item.mode)">{{ t(item.labelKey) }}</Button>
     </div>
     <div class="pointer-events-none absolute bottom-3 left-3 max-w-[90%] space-y-1 text-[11px] text-muted-foreground">
-      <div v-if="noLayers">{{ t("camera.scene.noLayers") }}</div>
-      <div v-else-if="current && !hasTargets">{{ t("camera.scene.noTargets") }}</div>
-      <div v-else-if="drag && draft && Object.keys(patch).length" class="font-mono text-caution tabular-nums">
-        {{ Object.entries(patch).map(([k, v]) => t("camera.params." + k) + " " + v.toFixed(1)).join(" · ") }}
+      <div v-if="drag && draft && Object.keys(patch).length" class="font-mono text-caution tabular-nums">
+        {{ dragReadout }}
       </div>
+      <div v-else-if="noLayers">{{ t("camera.scene.noLayers") }}</div>
+      <div v-else-if="current && !hasTargets">{{ t("camera.scene.noTargets") }}</div>
       <div>{{ t("camera.scene.hint") }}</div>
     </div>
   </div>
