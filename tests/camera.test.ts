@@ -22,6 +22,9 @@ import {
 import { frameLayer, sampleSceneLayers, sceneCameraChanges, sceneView } from "../src/core/cameraScene";
 import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { convertParsedBas } from "../src/core/basImport";
+import { evaluateEasing } from "../src/core/easing";
+import { buildInstance, defaultEffectParams } from "../src/core/effects";
+import fadeInPlugin from "../src/effects/plugins/fade-in/index";
 import { evaluateClipZAtTime, getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
 import { areSubTracksExpanded, cloneClip, findClipLocation, getVisibleTrackLanes } from "../src/core/timelineTracks";
@@ -491,7 +494,7 @@ test("button/path 3D layers are wrapped in a hidden text camera rig carrying the
     assert.doesNotMatch(childDef, /\n\s+(x|y|scale|zIndex|rotate[XYZ]) = /);
     const rigSets = bas.split("\n").filter(line => line.includes(` ${rigName} `) && line.includes("set"));
     assert.ok(rigSets.some(line => /rotateY = /.test(line) && /scale = /.test(line)), `${type} rig animates rotation and scale`);
-    const total = rigSets.reduce((sum, line) => sum + Number.parseFloat(line.match(/ ([\d.]+)s$/)?.[1] ?? "0"), 0);
+    const total = rigSets.reduce((sum, line) => sum + Number.parseFloat(line.match(/ ([\d.]+)s(?:, |$)/)?.[1] ?? "0"), 0);
     assert.ok(Math.abs(total - 5) < 0.01, `${type} rig chain spans the full lifetime (${total})`);
     assert.ok(
       bas.split("\n").every(line => !line.includes(` ${name} {`) || !/ (x|y|scale|rotate[XYZ]) = /.test(line)),
@@ -511,23 +514,98 @@ test("button/path 3D layers are wrapped in a hidden text camera rig carrying the
   assert.ok(Math.abs((preview.scale ?? 1) - 2) > 0.01);
 });
 
-/** 按 BAS 的 set 链语义（每段从上一段的终值线性插值到本段目标）求某属性在绝对时刻的值。 */
-const basValueAt = (bas: string, name: string, key: "x" | "alpha" | "scale", timeSec: number) => {
+/** 按 BAS 单条 set 链的实际时长和共享缓动求值，保留亚毫秒时刻。 */
+const basValueAt = (bas: string, name: string, key: "x" | "y" | "alpha" | "scale" | "rotateZ", timeSec: number) => {
   const def = bas.match(new RegExp(`def \\w+ ${name} \\{([^}]*)\\}`))?.[1] ?? "";
-  let value = Number.parseFloat(def.match(new RegExp(`\\n\\s+${key} = (-?[\\d.]+)`))?.[1] ?? (key === "x" ? "0" : "1"));
+  const fallback = key === "scale" || key === "alpha" ? "1" : "0";
+  let value = Number.parseFloat(def.match(new RegExp(`\\n\\s+${key} = (-?[\\d.]+)`))?.[1] ?? fallback);
   let time = 0;
   for (const line of bas.split("\n")) {
-    const match = line.match(new RegExp(`^(?:then )?set ${name} \\{(.*)\\} ([\\d.]+)s$`));
+    const match = line.match(new RegExp(`^(?:then )?set ${name} \\{(.*)\\} ([\\d.]+)s(?:, "([^"]+)")?$`));
     if (!match) continue;
     const duration = Number.parseFloat(match[2]!);
     const target = match[1]!.match(new RegExp(`(?:^|\\s)${key} = (-?[\\d.]+)`));
     const next = target ? Number.parseFloat(target[1]!) : value;
-    if (timeSec < time + duration) return value + (next - value) * ((timeSec - time) / duration);
+    if (timeSec < time + duration) return value + (next - value) * evaluateEasing(match[3], (timeSec - time) / duration);
     value = next;
     time += duration;
   }
   return value;
 };
+
+// 从实际 BAS 的首尾缩放反推机位。原线性烘焙在 1 秒内输出 18 段，之后保持 4 秒。
+const dollyShot = (roll: number, reverse = false, extra: Partial<TimelineResourceClip> = {}) => {
+  const camZ = (scale: number) => getFocalLengthFromFov() * (1 - 1 / scale);
+  const camera = makeCameraClip("cam", "tc", {
+    duration: 5000,
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camZ: camZ(reverse ? 0.997791 : 5.925959), rotateZ: roll },
+    keyframes: [
+      { id: "end", timeMs: 1000, properties: { camZ: camZ(reverse ? 5.925959 : 0.997791), rotateZ: 0 }, interpolation: "linear" }
+    ]
+  });
+  const clip = makeResourceClip("clip_efhlg8v", "tt", "t", { duration: 5000, threeD: true, ...extra });
+  const text = makeText("t", { content: "请输入内容", fontSize: undefined });
+  const tracks = [makeTrack("tc", [camera]), makeTrack("tt", [clip])];
+  const bas = compileTimelineToBas(tracks, [text], { reference: REF });
+  const imported = convertParsedBas(parseBas(bas));
+  assert.deepEqual(imported.warnings, []);
+  assert.equal(imported.objects[0]!.durationMs, 5000);
+  const scene = buildCameraSceneContext(tracks);
+  return {
+    bas,
+    segments: bas.match(/^(?:then )?set /gm)?.length ?? 0,
+    keyframes: imported.objects[0]!.keyframes,
+    previewAt: (ms: number) => getEffectiveDanmuAtTime(text, clip, ms, null, REF, scene)
+  };
+};
+
+test("dolly and roll shorten the exported BAS while respecting both transform tolerances", () => {
+  const { bas, segments, keyframes, previewAt } = dollyShot(90);
+  assert.ok(segments <= 10, `expected at most 10 segments, got ${segments}`);
+  assert.ok(bas.length < 1402, `BAS length including easing: ${bas.length}`);
+  assert.ok(keyframes.some(k => k.easing?.startsWith("cubic-bezier(")));
+  assert.equal(keyframes.at(-1)!.timeMs, 1000);
+  for (const ms of [...Array.from({ length: 201 }, (_, i) => i * 5), 3000, 4999]) {
+    const expected = previewAt(ms);
+    const scale = basValueAt(bas, "obj_clip_efhlg8v", "scale", ms / 1000);
+    const roll = basValueAt(bas, "obj_clip_efhlg8v", "rotateZ", ms / 1000);
+    assert.ok(Math.abs(scale - expected.scale!) <= 0.008, `scale at ${ms}ms`);
+    assert.ok(Math.abs(roll - expected.rotateZ!) <= 0.5, `rotation at ${ms}ms`);
+  }
+});
+
+test("pure perspective push and pull compress off-centre motion and preserve position", () => {
+  for (const reverse of [false, true]) {
+    const { bas, segments, previewAt } = dollyShot(0, reverse, { overrides: { x: "58%", y: "44%" } });
+    assert.ok(segments <= 2, `got ${segments} segments`);
+    for (let ms = 0; ms <= 1000; ms += 5) {
+      const expected = previewAt(ms);
+      for (const key of ["x", "y", "scale"] as const) {
+        const value = basValueAt(bas, "obj_clip_efhlg8v", key, ms / 1000);
+        const error = Math.abs(value - Number.parseFloat(String(expected[key])));
+        assert.ok(error <= (key === "scale" ? 0.008 : 0.15), `${key} at ${ms}ms: ${error}`);
+      }
+    }
+  }
+});
+
+test("dolly does not retime simultaneous colour or opacity changes", () => {
+  for (const properties of [{ opacity: 0.2 }, { color: 0 }]) {
+    const { bas } = dollyShot(0, false, {
+      keyframes: [{ id: "fade", timeMs: 1000, properties, interpolation: "linear" }]
+    });
+    assert.doesNotMatch(bas, /cubic-bezier/);
+    if (properties.opacity !== undefined) assert.ok(Math.abs(basValueAt(bas, "obj_clip_efhlg8v", "alpha", 0.5) - 0.6) < 0.001);
+    else assert.match(bas, /color = 0x808080/);
+  }
+});
+
+test("a simultaneous fade effect still round-trips without parallel easing conflicts", () => {
+  const fade = buildInstance(fadeInPlugin, "text", defaultEffectParams(fadeInPlugin), { id: "fade", span: [0, 1000] }, 5000);
+  const { bas, keyframes } = dollyShot(0, false, { effects: [fade] });
+  assert.doesNotMatch(bas, /cubic-bezier/);
+  assert.equal(keyframes.find(k => k.timeMs === 250)?.properties.opacity, 1);
+});
 
 test("camera baking keeps holds, step cuts, camera end cuts and source fades on their original times", () => {
   const danmu = makeText("t", { x: "50%", y: "50%" });

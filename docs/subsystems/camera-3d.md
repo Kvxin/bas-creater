@@ -49,11 +49,12 @@
   3. 轨道索引升序（靠上轨道优先）→ 起始时间升序。
 - 连续衔接的两台摄像机在边界处优先命中 `[start, end)`，避免前机位覆盖后机位。
 
-### 2. 重采样、RDP 抽稀与通道合流（`bakeClipWithCamera`）
+### 2. 重采样、曲线压缩与通道合流（`bakeClipWithCamera`）
 1. 收集精确断点：片段起止、弹幕关键帧、相关摄像机切入/切出点与摄像机关键帧。
-2. 对存在透视或旋转非线性变化的区间按 ~30fps（`CAMERA_SAMPLE_STEP_MS`）采样，在硬切点前 `0.1ms` 补采旧态，再经多维 RDP（`rdpSimplifyRange`）按位置/缩放/旋转/可见度容差抽稀；整段不可见或保守外包围盒完全在画布外时误差记为 `0` 自动跳过冗余帧。
-3. 编译时保留中间空保持点（只裁末尾空点）防止 BAS 提前插值；近裁剪可见度经 `composeOpacity` 与宿主 `opacity` 及特效 `opacityLimit` 相乘合并为唯一 `alpha` 链。
-4. `button`/`path` 因 `bas.js` 不支持对其动态 `set` 缩放与三维旋转，由 `compileCameraRig` 生成零宽字符隐藏 `def text <varName>_cam` 支架承担 `x/y/scale/rotateX/rotateY/rotateZ`，原元素挂载为子元素。
+2. 对存在透视或旋转非线性变化的区间按约 30fps（`CAMERA_SAMPLE_STEP_MS`）采样，在硬切点前 `0.1ms` 补采旧态。多维 RDP（`rdpSimplifyRange`）先尝试线性抽稀，整段不可见或保守外包围盒完全在画布外时跳过冗余帧。
+3. 线性误差超限时，在同一对断点内尝试将多段推拉合并为 BAS 原生 `cubic-bezier`。`fitPerspectiveEasing` 用首尾缩放比估计透视曲线，同时旋转时按缩放和角度的变化量与容差加权。每段的所有变换共享缓动，按实际输出精度复查全部原始采样点（包括画面外）。每轴位置误差最多 0.15 个百分点、缩放绝对误差最多 0.008、每轴转角误差最多 0.5°。超限时保留子段。容差针对采样点，帧间由播放器插值。
+4. 遇到近裁剪、宿主颜色或透明度变化、与透明度特效重叠的区间，保留原线性抽稀，避免改变其他属性的时序或引入并行缓动冲突。编译保留中间空保持点（只裁末尾空点）防止 BAS 提前插值。近裁剪可见度经 `composeOpacity` 与宿主 `opacity` 及特效 `opacityLimit` 相乘合并为唯一 `alpha` 链。
+5. `button`/`path` 因 `bas.js` 不支持对其动态 `set` 缩放与三维旋转，由 `compileCameraRig` 生成零宽字符隐藏 `def text <varName>_cam` 支架承担 `x/y/scale/rotateX/rotateY/rotateZ`，原元素挂载为子元素。
 
 ---
 

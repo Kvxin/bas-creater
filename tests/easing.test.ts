@@ -251,6 +251,22 @@ test("easing compiler: trimmed eased window, fade-in effect composition, and 3D 
   assert.doesNotThrow(() => parseBas(bakedBas));
 });
 
+test("serial easing keeps tenths of a millisecond without inventing parallel conflicts", () => {
+  const imported = convertParsedBas(parseBas(`
+def text t { duration = 1s }
+set t { scale = 3 } 0.0667s, "ease-in"
+then set t { scale = 2 } 0.0666s, "ease-out"
+then set t { scale = 1 } 0.0667s
+`));
+  assert.deepEqual(imported.warnings, []);
+  assert.deepEqual(imported.objects[0]!.keyframes.map(k => [k.timeMs, k.properties.scale, k.easing]), [
+    [0, 1, undefined],
+    [66.7, 3, "ease-in"],
+    [133.3, 2, "ease-out"],
+    [200, 1, undefined]
+  ]);
+});
+
 test("easing basImport: lossless round-trip for single chain and conflict fallback for parallel different easings", () => {
   const losslessSource = `
 def text t {

@@ -18,7 +18,7 @@ import {
   isDefaultLinearEasing,
   sliceEasingRange
 } from "@/core/easing";
-import { createKeyframeId } from "@/core/keyframes";
+import { createKeyframeId, roundKeyframeTime } from "@/core/keyframes";
 
 /**
  * BAS 导入：把 `parseBasDSL` 的输出转换成时间轴可用的弹幕资源、片段时长与关键帧。
@@ -337,10 +337,11 @@ const expandSetNode = (
       warnings.push({ code: "unknownNode" });
       return endMs;
     }
+    // 只量化绝对边界，串联游标仍累加原始时长，避免每段舍入产生累计漂移。
     segments.push({
       targetName,
-      startMs,
-      endMs,
+      startMs: roundKeyframeTime(startMs),
+      endMs: roundKeyframeTime(endMs),
       easing: readSegmentEasing(node),
       attrs: node.attrs ?? {}
     });
@@ -434,7 +435,8 @@ const resolvePropertyValue = (
  */
 const planKeyframeSamplingAndEasings = (
   segments: ResolvedSegment[],
-  untilMs: number | undefined
+  untilMs: number | undefined,
+  roundTime: (timeMs: number) => number
 ): {
   sampleTimes: number[];
   losslessEasingByEndTime: Map<number, string>;
@@ -442,8 +444,8 @@ const planKeyframeSamplingAndEasings = (
 } => {
   const baseTimesSet = new Set<number>();
   for (const segment of segments) {
-    baseTimesSet.add(Math.round(segment.startMs));
-    baseTimesSet.add(Math.round(segment.endMs));
+    baseTimesSet.add(roundTime(segment.startMs));
+    baseTimesSet.add(roundTime(segment.endMs));
   }
   let baseTimes = [...baseTimesSet].sort((left, right) => left - right);
   if (untilMs !== undefined && baseTimes.some(time => time > untilMs)) {
@@ -477,7 +479,7 @@ const planKeyframeSamplingAndEasings = (
         distinctEasings.add("linear");
         continue;
       }
-      if (Math.round(segment.startMs) === t0 && Math.round(segment.endMs) === t1) {
+      if (roundTime(segment.startMs) === t0 && roundTime(segment.endMs) === t1) {
         distinctEasings.add(canonical);
         continue;
       }
@@ -504,7 +506,7 @@ const planKeyframeSamplingAndEasings = (
 
     // 跨属性并行不同缓动冲突或非法缓动：按 100ms 步长线性采样近似。
     for (let time = t0 + EASING_SAMPLE_INTERVAL_MS; time < t1; time += EASING_SAMPLE_INTERVAL_MS) {
-      allTimes.add(Math.round(time));
+      allTimes.add(roundTime(time));
     }
     for (const segment of active) {
       if (!isDefaultLinearEasing(segment.easing)) {
@@ -549,6 +551,8 @@ export type BuildKeyframesParams = {
   allowedKeys: ReadonlySet<string>;
   warnings: BasImportWarning[];
   readAttribute?: SegmentAttributeReader;
+  /** 旧动画迁移沿用整毫秒采样，BAS 导入与导出的 0.1ms 对齐。 */
+  roundSampleTime?: (timeMs: number) => number;
   /** 同一属性混用数值和百分比时，是否把整条时间线（含资源初值）统一成百分比。 */
   unifyPercentUnits?: boolean;
   /** 超出该时刻的关键帧会被截掉，并在该时刻补一帧采样值。 */
@@ -633,7 +637,8 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
 
   const { sampleTimes, losslessEasingByEndTime, approximatedSegments } = planKeyframeSamplingAndEasings(
     flat,
-    params.untilMs
+    params.untilMs,
+    params.roundSampleTime ?? Math.round
   );
 
   const reportedEasing = new Set<string>();
@@ -727,6 +732,7 @@ export const convertParsedBas = (
       segments: segments.filter(segment => segment.targetName === name),
       allowedKeys,
       warnings,
+      roundSampleTime: roundKeyframeTime,
       readAttribute
     });
 
@@ -737,7 +743,7 @@ export const convertParsedBas = (
       resource: resource as BasImportResource,
       durationMs: Math.max(
         declaredDuration > 0 ? declaredDuration : BAS_DEFAULT_DURATION_MS,
-        Math.round(animatedEndMs)
+        animatedEndMs
       ),
       keyframes,
       ...(parentName ? { parentName: decodeBasText(parentName) } : {})

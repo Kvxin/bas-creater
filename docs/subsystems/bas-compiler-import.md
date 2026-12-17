@@ -29,7 +29,7 @@
 2. 过滤音频片段并校验片段 ID 唯一；校验 `parentClipId` 指向同批次可见的 `text` 片段且无环，将 `parentId` 映射为 `basNameForClip(parentClipId)`。
 3. 对每个片段执行 `compileResolvedClip`：
    - **动画窗口投影**：`validateKeyframesForCompile` 通过 `isValidEasing` 校验缓动并拦截不支持属性；存在窗口外关键帧或 `baseKeyframeTimeMs !== 0` 时，无损投影到 `[0, clip.duration]`（在 `0` 处覆盖初值、在 `duration` 处按需插值生成 `__trim_end__`，并对被裁断的缓动段执行 De Casteljau `sliceEasingRange` 细分）。
-   - **3D 摄像机烘焙**：若片段开启 `threeD` 且无 `parentClipId`，经 `bakeClipWithCamera` 烘焙（静态单位相机保留原缓动，动态透视相机自动对缓动段密集采样与 RDP 抽稀）；`button`/`path` 经 `compileCameraRig` 生成隐藏 `def text <varName>_cam` 支架挂载子元素。
+   - **3D 摄像机烘焙**：若片段开启 `threeD` 且无 `parentClipId`，经 `bakeClipWithCamera` 烘焙。静态单位相机保留原缓动，动态透视相机按[摄像机采样与曲线压缩规则](camera-3d.md)生成串行变换。`button`/`path` 经 `compileCameraRig` 生成隐藏 `def text <varName>_cam` 支架挂载子元素。
    - **多通道合流**：合并特效 `defStyle` 与初始色；若存在 `opacityLimit` 特效或摄像机近裁剪可见度 `< 1`，经 `composeOpacity` 将宿主 `opacity` 与特效/近裁剪曲线合流为唯一 `alpha` 链（与特效无重叠的缓动段直接透传原 `easing`，重叠区间采样合流，非 `opacity` 通道完整保留原 `easing`）；若特效动态色与宿主 `color` 关键帧冲突，直接报错拦截。
    - **DSL 序列化**：`compileDanmuDefinition` 省略等价于 BAS 默认值的属性；按钮 `target` 支持 `seek`/`av`/`bangumi`（`seek.timeMs <= 0` 编译为 `0.001s` 规避 `bas.js` `0s` falsy 丢字段怪癖，`av`/`bangumi` 省略默认 `page = 1` 与 `time = 0s`）；`viewBox` 经 `normalizeViewBoxString` 输出单空格格式；延时片段（`startTime > 0`）写 `alpha = 0` 且 `duration = startTime + duration`，再通过 `set {} <startTime> then set { alpha = <initial> } 0s` 在起点显现；零时长片段补 `set {} 0s` 避免 `bas.js` 默认拉长为 4s；非默认缓动连续段输出 `, "<easing>"`。
 4. 通过 `onRange` 记录每个片段的行号区间，供 `formatBasParseError` 将 `bas.js` 语法/通道错误反查回具体 `clipId` 与属性名。
@@ -38,6 +38,7 @@
 1. `parseBasDSL`（浏览器）或 `parseBas`（测试 `node:vm`）执行 `public/bas.js` 输出 `BasParseResult = { defs, sets }`。
 2. `convertParsedBas` 按 `referenceSize` 先将 `x`/`y` 数值统一经 `toPercentCoordinate` 转为百分比，再调用 `expandSetNode` 展开 `Parallel`/`Serial`/`Unit` 为绝对时间段，对字符串做 `decodeBasText`（最后解码 `&amp;` 防二次解码），并将按钮 `target` 包装为 `{ seek }` / `{ av }` / `{ bangumi }`（对 `bas.js` 因 `0s` 丢失 `time` 的 `seek` 目标安全还原为 `timeMs: 0`）。
 3. `buildKeyframesFromSegments` 合并片段动画：
+   - BAS 导入按原始时长累加串联游标，`expandSetNode` 将每段的绝对起止时刻量化到 `0.1ms`。`roundSampleTime` 使用同一 `roundKeyframeTime` 精度，避免相邻短缓动段被误判为并行冲突。旧工程动画迁移保留原整毫秒采样。
    - 不可动画属性仅在 `0ms` 出现一次时并入初始资源，否则发出 `unsupportedAnimation` 警告；
    - 通过 `planKeyframeSamplingAndEasings` 检测各原子时间区间内的并行缓动一致性：单链或同区间同缓动（预设与 `cubic-bezier(...)`）直接无损写入 `keyframe.easing`；仅当并行多属性在同一区间混用不同缓动、使用不支持的缓动或触发过冲细分退化时，回退 `EASING_SAMPLE_INTERVAL_MS`（`100ms`）采样并记录 `easingApproximated` 警告；
    - 瞬时属性（`INSTANT_PROPERTY_KEYS`：`content`/`text`/`fontSize`）与零时长段起点标记 `step`（若同时刻存在进行中的连续动画则保持 `linear` 防冻结）；

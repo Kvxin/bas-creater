@@ -14,7 +14,14 @@ import type {
   TimelineTrack
 } from "@/types/timeline";
 import { DEFAULT_COORDINATE_REFERENCE, type CoordinateReferenceSize } from "@/core/coordinates";
-import { isDefaultLinearEasing } from "@/core/easing";
+import {
+  type CubicBezierPoints,
+  evaluateCubicBezierAtU,
+  formatCubicBezier,
+  isDefaultLinearEasing,
+  parseCubicBezier,
+  solveCubicBezierUForX
+} from "@/core/easing";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 
 export const DEFAULT_CAMERA_FOV = 55;
@@ -65,6 +72,8 @@ export const DEFAULT_CAMERA_TRANSFORM: Required<CameraTransformProperties> = {
 };
 
 const CAMERA_SAMPLE_STEP_MS = 1000 / 30;
+const SCALE_TOLERANCE = 0.008;
+const ROTATION_TOLERANCE = 0.5;
 const CAMERA_NEAR_CLIP_NORM = 2;
 const CAMERA_FADE_END_NORM = 5;
 const DEG_TO_RAD = Math.PI / 180;
@@ -1045,22 +1054,27 @@ const isOffscreen = (point: Pick<BakedSamplePoint, "xPct" | "yPct" | "scale">, e
   return Math.abs(point.xPct - 50) > 50 + margin || Math.abs(point.yPct - 50) > 50 + margin / aspect;
 };
 
-const segmentPerpError = (a: BakedSamplePoint, b: BakedSamplePoint, p: BakedSamplePoint, aspect: number): number => {
+const segmentPerpError = (
+  a: BakedSamplePoint,
+  b: BakedSamplePoint,
+  p: BakedSamplePoint,
+  aspect: number,
+  curve?: CubicBezierPoints
+): number => {
   if (a.visibility <= 1e-6 && b.visibility <= 1e-6 && p.visibility <= 1e-6) {
     return 0;
   }
   const span = b.timeMs - a.timeMs;
-  const t = span > 1e-6 ? clamp((p.timeMs - a.timeMs) / span, 0, 1) : 0;
+  const progress = span > 1e-6 ? clamp((p.timeMs - a.timeMs) / span, 0, 1) : 0;
+  const t = curve ? evaluateCubicBezierAtU(curve, solveCubicBezierUForX(curve, progress)).y : progress;
   const lerp = (v0: number, v1: number) => v0 + (v1 - v0) * t;
   const interpolated = { xPct: lerp(a.xPct, b.xPct), yPct: lerp(a.yPct, b.yPct), scale: lerp(a.scale, b.scale) };
-  // 采样值与 BAS 线性插值值在同一时刻、按该时刻绘制范围都完全位于画面外时，误差不可见。
-  if (isOffscreen(p, p.extentPct, aspect) && isOffscreen(interpolated, p.extentPct, aspect)) {
+  // 线性抽稀允许跳过画面外的点，拟合新曲线时仍校验这些点。
+  if (!curve && isOffscreen(p, p.extentPct, aspect) && isOffscreen(interpolated, p.extentPct, aspect)) {
     return 0;
   }
   // 可视区误差约 0.15% 画面宽度（1000px 画布约 1.5px）。
   const posTol = 0.15;
-  const scaleTol = 0.008;
-  const rotTol = 0.5;
   const visTol = 0.01;
   const opacityErr =
     a.opacity !== undefined || b.opacity !== undefined || p.opacity !== undefined
@@ -1070,16 +1084,46 @@ const segmentPerpError = (a: BakedSamplePoint, b: BakedSamplePoint, p: BakedSamp
   return Math.max(
     Math.abs(p.xPct - lerp(a.xPct, b.xPct)) / posTol,
     Math.abs(p.yPct - lerp(a.yPct, b.yPct)) / posTol,
-    Math.abs(p.scale - lerp(a.scale, b.scale)) / scaleTol,
-    Math.abs(p.rotateX - lerp(a.rotateX, b.rotateX)) / rotTol,
-    Math.abs(p.rotateY - lerp(a.rotateY, b.rotateY)) / rotTol,
-    Math.abs(p.rotateZ - lerp(a.rotateZ, b.rotateZ)) / rotTol,
+    Math.abs(p.scale - lerp(a.scale, b.scale)) / SCALE_TOLERANCE,
+    Math.abs(p.rotateX - lerp(a.rotateX, b.rotateX)) / ROTATION_TOLERANCE,
+    Math.abs(p.rotateY - lerp(a.rotateY, b.rotateY)) / ROTATION_TOLERANCE,
+    Math.abs(p.rotateZ - lerp(a.rotateZ, b.rotateZ)) / ROTATION_TOLERANCE,
     Math.abs(p.visibility - lerp(a.visibility, b.visibility)) / visTol,
     opacityErr
   );
 };
 
-const rdpSimplifyRange = (points: BakedSamplePoint[], aspect: number): BakedSamplePoint[] => {
+/**
+ * 匀速推拉时缩放与深度成反比，归一化进度为 r*t/(1+(r-1)*t)，r 为首尾缩放比。
+ * 纯推拉曲线匹配两端斜率和与 y=1-x 的交点。同时旋转时按两种变化量各占多少个
+ * 容差单位来加权，让共享的曲线向匀速旋转靠拢。
+ */
+const fitPerspectiveEasing = (points: BakedSamplePoint[], aspect: number): string | undefined => {
+  const a = points[0]!;
+  const b = points[points.length - 1]!;
+  if (a.scale <= 0 || b.scale <= 0 || a.scale === b.scale) return;
+  const scaleWeight = Math.abs(a.scale - b.scale) / SCALE_TOLERANCE;
+  const rotationWeight = Math.max(
+    Math.abs(a.rotateX - b.rotateX), Math.abs(a.rotateY - b.rotateY), Math.abs(a.rotateZ - b.rotateZ)
+  ) / ROTATION_TOLERANCE;
+  const root = Math.sqrt(a.scale / b.scale);
+  const bend = ((root - 1) / (root + 1)) * (scaleWeight / (scaleWeight + rotationWeight));
+  const x = (1 - bend) ** 2 / 3;
+  const y = (1 + bend) ** 2 / 3;
+  if (!Number.isFinite(bend) || x + y > 1) return;
+
+  // 一个 set 的全部属性共享同一缓动，必须按 BAS 实际输出精度复核所有原始采样点。
+  const easing = formatCubicBezier([x, y, 1 - y, 1 - x]);
+  const curve = parseCubicBezier(easing);
+  if (!curve) return;
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const error = segmentPerpError(a, b, points[i]!, aspect, curve);
+    if (!Number.isFinite(error) || error > 1) return;
+  }
+  return easing;
+};
+
+const rdpSimplifyRange = (points: BakedSamplePoint[], aspect: number, allowEasing: boolean): BakedSamplePoint[] => {
   if (points.length <= 2) return points;
   const first = points[0]!;
   const last = points[points.length - 1]!;
@@ -1095,9 +1139,17 @@ const rdpSimplifyRange = (points: BakedSamplePoint[], aspect: number): BakedSamp
   }
 
   if (maxErr > 1 && maxIndex > 0) {
-    const left = rdpSimplifyRange(points.slice(0, maxIndex + 1), aspect);
-    const right = rdpSimplifyRange(points.slice(maxIndex), aspect);
-    return [...left.slice(0, -1), ...right];
+    const left = rdpSimplifyRange(points.slice(0, maxIndex + 1), aspect, allowEasing);
+    const right = rdpSimplifyRange(points.slice(maxIndex), aspect, allowEasing);
+    // 缓动存放在段末点，合并时保留左段的末点。
+    const kept = [...left, ...right.slice(1)];
+    if (!allowEasing) return kept;
+    // 只有两段线性缩放时，新增的缓动字符串可能比省下的 set 更长。
+    const scaleOnly = first.xPct === last.xPct && first.yPct === last.yPct &&
+      first.rotateX === last.rotateX && first.rotateY === last.rotateY && first.rotateZ === last.rotateZ;
+    if (scaleOnly && kept.length === 3 && !kept[1]!.easing && !kept[2]!.easing) return kept;
+    const easing = fitPerspectiveEasing(points, aspect);
+    return easing ? [first, { ...last, easing }] : kept;
   }
   return [first, last];
 };
@@ -1318,7 +1370,14 @@ export const bakeClipWithCamera = (params: {
         rollingEuler = { rotateX: preSample.rotateX, rotateY: preSample.rotateY, rotateZ: preSample.rotateZ };
         segmentSamples.push(preSample);
       }
-      const kept = rdpSimplifyRange(segmentSamples, ref.height / ref.width);
+      // 并行 alpha 链与变换使用不同缓动时，BAS 重导入会退化为 100ms 采样。
+      const first = segmentSamples[0]!;
+      const allowEasing = !clip.effects?.some(effect =>
+        effect.patch.opacityLimit && effect.span[0] < tA && effect.span[1] > tPrev
+      ) && segmentSamples.every(point =>
+        point.visibility === 1 && point.opacity === first.opacity && point.color === first.color
+      );
+      const kept = rdpSimplifyRange(segmentSamples, ref.height / ref.width, allowEasing);
       for (let k = 1; k < kept.length; k += 1) {
         simplifiedPoints.push(kept[k]!);
       }
