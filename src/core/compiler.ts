@@ -37,7 +37,7 @@ import {
   roundKeyframeTime,
   type KeyframeReferenceSize
 } from "@/core/keyframes";
-import { isDanmuFieldBasDefault, resolveDanmuDefaults } from "@/core/danmuDefaults";
+import { isDanmuFieldBasDefault, normalizeColor, resolveDanmuDefaults } from "@/core/danmuDefaults";
 import {
   COLOR_PROPERTY_KEYS,
   DEFINITION_FIELDS_BY_TYPE,
@@ -50,6 +50,7 @@ import {
   type AnimatableKey
 } from "@/core/danmuProperties";
 import { flattenTimelineClips, visitTimelineClips } from "@/core/timelineGroups";
+import { isValidBvid } from "@/core/buttonTarget";
 import { normalizeViewBoxString } from "@/core/svgPath";
 
 const formatTargetValue = (value: unknown): string => {
@@ -71,22 +72,48 @@ const formatTargetValue = (value: unknown): string => {
     return `seek {\n        time = ${safeSec}s\n    }`;
   }
 
-  const lines = Object.entries(payload as Record<string, unknown>)
-    .filter(([key, item]) => {
-      if (item === undefined || item === null) return false;
-      if (key === "timeMs" && typeof item === "number" && item <= 0) return false;
-      if (type === "av" && key === "page" && item === 1) return false;
-      return true;
-    })
-    .map(([key, item]) => {
-      if (key === "timeMs" && typeof item === "number") {
-        return `        time = ${Number((item / 1000).toFixed(4))}s`;
-      }
-      return `        ${key} = ${String(item)}`;
-    });
+  const raw = payload as Record<string, unknown>;
+  const readPositiveNumber = (item: unknown): number | undefined =>
+    typeof item === "number" && Number.isFinite(item) && item > 0 ? item : undefined;
+  const formatTargetTime = (item: unknown): string | null => {
+    const ms = readPositiveNumber(item);
+    if (ms === undefined) return null;
+    const sec = Number((ms / 1000).toFixed(4));
+    return sec > 0 ? `        time = ${sec}s` : null;
+  };
 
-  if (lines.length === 0) return "";
-  return `${type} {\n${lines.join("\n")}\n    }`;
+  if (type === "av") {
+    if (raw.bvid !== undefined && !isValidBvid(raw.bvid)) {
+      throw new Error(`Invalid button target bvid: ${String(raw.bvid)}`);
+    }
+    const bvid = raw.bvid !== undefined ? raw.bvid : undefined;
+    // public/bas.js 解包 target 数值时把 0 当 falsy 泄漏为 { numType, value: 0 }，先过滤 0 值再判断是否需补 page。
+    const av = readPositiveNumber(raw.av);
+    if (bvid === undefined && av === undefined) return "";
+
+    const lines: string[] = [];
+    if (bvid !== undefined) lines.push(`        bvid = ${bvid}`);
+    if (av !== undefined) lines.push(`        av = ${av}`);
+    const page = typeof raw.page === "number" && Number.isFinite(raw.page) && raw.page >= 1 ? raw.page : undefined;
+    if (av === undefined) {
+      // 无有效 av 时必须显式输出 page，避免 public/bas.js 把仅含 bvid 的 target 误归一化为 objType = "seek"。
+      lines.push(`        page = ${page ?? 1}`);
+    } else if (page !== undefined && page !== 1) {
+      lines.push(`        page = ${page}`);
+    }
+    const timeLine = formatTargetTime(raw.timeMs);
+    if (timeLine) lines.push(timeLine);
+    return `av {\n${lines.join("\n")}\n    }`;
+  }
+
+  const seasonId = readPositiveNumber(raw.seasonId);
+  if (seasonId === undefined) return "";
+  const lines = [`        seasonId = ${seasonId}`];
+  const episodeId = readPositiveNumber(raw.episodeId);
+  if (episodeId !== undefined) lines.push(`        episodeId = ${episodeId}`);
+  const timeLine = formatTargetTime(raw.timeMs);
+  if (timeLine) lines.push(timeLine);
+  return `bangumi {\n${lines.join("\n")}\n    }`;
 };
 
 const encodeBasString = (key: string, value: string): string => {
@@ -210,13 +237,26 @@ export const compileDanmuDefinition = (
   const totalDurationSec = (startTimeMs + durationMs) / 1000;
   const rawResource = resource as unknown as Record<string, unknown>;
 
+  const rawStrokeWidth = resource.type === "text" ? rawResource.strokeWidth : undefined;
+  const strokeWidth =
+    typeof rawStrokeWidth === "number"
+      ? rawStrokeWidth
+      : typeof rawStrokeWidth === "string" && rawStrokeWidth.trim() !== ""
+        ? Number(rawStrokeWidth.trim())
+        : 0;
+  const hasVisibleTextStroke = resource.type === "text" && Number.isFinite(strokeWidth) && strokeWidth > 0;
+
   let basCode = `def ${getDefType(resource)} ${varName} {\n`;
   basCode += appendResourceIdentity(resolveDanmuDefaults(resource));
 
   DEFINITION_FIELDS_BY_TYPE[resource.type].forEach((key) => {
-    const value = rawResource[key];
-    if (value === undefined || value === null) return;
+    const rawValue = rawResource[key];
+    if (rawValue === undefined || rawValue === null) return;
     if (startSec > 0 && key === "opacity") return;
+    // public/bas.js 的 DefText.getStyleIn 以 `e.strokeWidth && e.strokeColor` 判断是否输出 `-webkit-text-stroke`，
+    // 纯黑 0x000000 会因 falsy 导致描边静默消失；仅在编译期钳制为 0x000001，保留编辑器与工程模型原值。
+    const value =
+      hasVisibleTextStroke && key === "strokeColor" && normalizeColor(rawValue) === 0 ? 0x000001 : rawValue;
     if (isDanmuFieldBasDefault(resource, key, value)) return;
 
     const formatted = formatValue(key, value);

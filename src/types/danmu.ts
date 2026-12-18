@@ -42,7 +42,7 @@ export interface ButtonDanmu extends DanmuBase {
   fillAlpha?: number // 0~1
   target?:
     | { seek: { timeMs: number } }
-    | { av: { av: number; page?: number; timeMs?: number } }
+    | { av: { av?: number; bvid?: string; page?: number; timeMs?: number } }
     | { bangumi: { seasonId: number; episodeId?: number; timeMs?: number } }
 }
 

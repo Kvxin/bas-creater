@@ -138,13 +138,6 @@ const filmstripCanvasSize = computed(() => timelineStore.canvasReferenceSize ?? 
 const isClipFilmstripMode = (track: TimelineTrack, clip: TimelineClip) =>
   isClipFilmstripExpanded(getTrackHeight(track.id)) && clip.kind !== "camera" && !isAudioClip(clip);
 
-const getDisplayClipStartMs = (clip: TimelineClip) =>
-  isDraggingClip.value && draggedClipId.value === clip.id
-    ? tempState.startTime
-    : isResizingClip.value && resizingClipId.value === clip.id
-      ? tempState.startTime
-      : clip.startTime;
-
 const getDisplayClipDurationMs = (clip: TimelineClip) =>
   isResizingClip.value && resizingClipId.value === clip.id ? tempState.duration : clip.duration;
 
@@ -213,7 +206,6 @@ const {
   tooltipPosition,
   interactionSnapKind,
   isDraggingClip,
-  draggedClipId,
   originalClipTrackId,
   dragTargetTrackId,
   dragTargetGroupId,
@@ -230,8 +222,10 @@ const {
   isDragTargetTrack,
   isInvalidDragTargetTrack,
   isDraggedClipLeavingTrack,
+  getClipDisplayStartMs: getDisplayClipStartMs,
   getClipStyle,
   getDragGhostClipStyle,
+  consumeSuppressedClipClick,
   startDragClip,
   startResizeClip,
   selectKeyframeMarker,
@@ -808,7 +802,7 @@ const handleRulerClick = (timeMs: number, shiftKey = false) => {
 };
 
 const handleTimelineClick = (e: MouseEvent) => {
-  if (isDraggingPlayhead.value) return;
+  if (isDraggingPlayhead.value || consumeSuppressedClipClick()) return;
 
   const rect = timelineContentRef.value!.getBoundingClientRect();
   const clickX = e.clientX - rect.left + scrollLeft.value;
@@ -821,6 +815,7 @@ const handleTimelineClick = (e: MouseEvent) => {
 };
 
 const handleClipClick = (clip: TimelineClip, e: MouseEvent) => {
+  if (consumeSuppressedClipClick()) return;
   if (e.ctrlKey || e.metaKey || e.shiftKey) {
     timelineStore.toggleClipSelection(clip.id);
     return;

@@ -313,7 +313,7 @@ test.describe("DanmakuCut SVG Path (#24), Native Easing (#25), and Button Target
     await page.getByRole("tab", { name: "内容" }).click();
     await page.locator('#properties-tab-identity input[placeholder*="按钮"]').fill("跳转视频");
     await page.locator('[data-ui="button-target-type"]').click();
-    await page.getByRole("option", { name: /\(av\)/ }).click();
+    await page.getByRole("option", { name: /BV \/ AV/ }).click();
     await page.locator('[data-ui="button-target-av-id"]').fill("1714157");
     await page.locator('[data-ui="button-target-av-page"]').fill("2");
     const avTimeInput = page.locator('[data-ui="button-target-av-time"]');
