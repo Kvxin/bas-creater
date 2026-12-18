@@ -8,6 +8,7 @@ import {
   Pencil,
   Play,
   Pause,
+  Repeat,
   SkipBack,
   SkipForward,
   StepBack,
@@ -30,6 +31,7 @@ const props = defineProps<{
   currentTimecode: string;
   durationTimecode: string;
   isPlaying: boolean;
+  loopEnabled: boolean;
   zoomDisplayLabel: string;
   isAtFit: boolean;
   zoomPercent: number;
@@ -47,6 +49,7 @@ const emit = defineEmits<{
   (e: "toggle-play"): void;
   (e: "step-next-frame"): void;
   (e: "skip-forward"): void;
+  (e: "toggle-loop"): void;
   (e: "cycle-time-mode"): void;
   (e: "seek-to-time", timeMs: number): void;
   (e: "fit-to-screen"): void;
@@ -244,6 +247,22 @@ const applyCustomResolution = () => {
       </button>
       <button @click="emit('skip-forward')" class="transport-button" :title="t('preview.playback.skipForward')">
         <SkipForward class="size-3.5 fill-current" />
+      </button>
+      <button
+        type="button"
+        @click="emit('toggle-loop')"
+        class="transport-button border"
+        :class="
+          props.loopEnabled
+            ? 'border-secondary-border bg-secondary text-secondary-foreground hover:bg-secondary hover:text-secondary-foreground'
+            : 'border-transparent'
+        "
+        :aria-pressed="props.loopEnabled"
+        :aria-label="t('preview.playback.loop')"
+        :title="t('preview.playback.loop')"
+        data-ui="preview-loop-toggle"
+      >
+        <Repeat class="size-3.5" />
       </button>
     </div>
 

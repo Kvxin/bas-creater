@@ -76,6 +76,11 @@ const zhCN = {
     count: '{n} 个标记',
     itemTitle: '标记点 · {time}（点击跳转，右键或 Alt+点击删除）',
   },
+  workArea: {
+    rangeTitle: '工作区 · {start} – {end}（双击或 Alt+X 清除）',
+    inMarker: '入点 · {time}',
+    outMarker: '出点 · {time}',
+  },
   /** Names of the snap candidates and the snap tooltip itself. */
   snap: {
     toggle: '吸附对齐（拖动时按住 Shift 临时自由微调）',
@@ -167,6 +172,11 @@ const en: typeof zhCN = {
     count: '{n} markers',
     itemTitle: 'Marker · {time} (click to seek, right-click or Alt+click to delete)',
   },
+  workArea: {
+    rangeTitle: 'Work area · {start} – {end} (double-click or Alt+X to clear)',
+    inMarker: 'Work area In · {time}',
+    outMarker: 'Work area Out · {time}',
+  },
   snap: {
     toggle: 'Snap to grid & targets (hold Shift while dragging to bypass)',
     playhead: 'Playhead',
@@ -254,6 +264,11 @@ const ja: typeof zhCN = {
     clearAll: 'すべてのマーカーを消去',
     count: '{n} 個のマーカー',
     itemTitle: 'マーカー · {time}（クリックで移動、右クリックまたは Alt+クリックで削除）',
+  },
+  workArea: {
+    rangeTitle: 'ワークエリア · {start} – {end}（ダブルクリックまたは Alt+X で消去）',
+    inMarker: 'ワークエリア IN · {time}',
+    outMarker: 'ワークエリア OUT · {time}',
   },
   snap: {
     toggle: 'スナップ吸着（ドラッグ中に Shift を押すと一時解除）',
