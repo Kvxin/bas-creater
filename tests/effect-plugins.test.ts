@@ -3,15 +3,24 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createPinia, setActivePinia } from "pinia";
+import { createRenderer, defineComponent, h, nextTick, ref } from "vue";
 import fade from "../src/effects/plugins/fade-in";
 import fadeOut from "../src/effects/plugins/fade-out";
 import fadeInOut from "../src/effects/plugins/fade-in-out";
 import { discoverEffects } from "../src/effects/registry";
-import { assertPlugin, defineEffect, resolveEffectPreviewPatch, sampleEffectPreview } from "../src/core/effects";
+import {
+  assertPlugin,
+  defineEffect,
+  MAX_CLIP_EFFECTS,
+  resolveEffectPreviewPatch,
+  sampleEffectPreview
+} from "../src/core/effects";
 import { matchesEffect, type EffectInstance } from "../src/effects/types";
 import { basNameForClip, compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
+import { useProjectHistory } from "../src/composables/useProjectHistory";
+import { i18n } from "../src/i18n";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
 import type { AnyDanmu, TextDanmu } from "../src/types/danmu";
@@ -821,4 +830,271 @@ test("core.fade-in-out handles default plateau, overlapping normalization, compo
   close(sampleEffectPreview(preview.patch, 0).opacity, 0);
   close(sampleEffectPreview(preview.patch, preview.sampleAt).opacity, 0.6);
   close(sampleEffectPreview(preview.patch, 1).opacity, 0);
+});
+
+test("batch attach on shared-template 1s and 3s subtitle cues builds independent instances, compiles per-clip spans, round-trips schema, and isolates edits", async () => {
+  const { timeline, get, compile, disk } = setup([], []);
+  const imported = timeline.importSubtitleCues(
+    [
+      { startTimeMs: 0, durationMs: 1000, text: "First line" },
+      { startTimeMs: 1500, durationMs: 3000, text: "Second line" }
+    ],
+    { name: "Demo" }
+  );
+  const [clip1Id, clip2Id] = imported.clipIds as [string, string];
+  timeline.setSelectedClips([clip1Id, clip2Id], clip1Id);
+
+  const result = timeline.attachEffectToClips(timeline.selectedClipIds, fadeInOut);
+  assert.equal(result.attached.length, 2);
+  assert.equal(result.skippedCount, 0);
+  // 批量挂载不塌缩多选状态
+  assert.deepEqual(timeline.selectedClipIds, [clip1Id, clip2Id]);
+
+  const clip1 = get(clip1Id);
+  const clip2 = get(clip2Id);
+  assert.equal(clip1.effects?.length, 1);
+  assert.equal(clip2.effects?.length, 1);
+  const fx1 = clip1.effects![0]!;
+  const fx2 = clip2.effects![0]!;
+  assert.notEqual(fx1.id, fx2.id);
+  assert.deepEqual(fx1.span, [0, 1000]);
+  assert.deepEqual(fx2.span, [0, 3000]);
+
+  // 真实 bas.js 校验：第二条 3s 字幕在片段内第 1s（全局 2.5s）仍保持满透明度 1，而非沿用 1s 片段的淡出时刻
+  const graph = await render(compile());
+  close(sample(graph, basNameForClip(clip1.id), 0.1), 0.5);
+  close(sample(graph, basNameForClip(clip1.id), 0.5), 1);
+  close(sample(graph, basNameForClip(clip1.id), 0.9), 0.5);
+  close(sample(graph, basNameForClip(clip2.id), 1.8), 0.5);
+  close(sample(graph, basNameForClip(clip2.id), 2.5), 1);
+  close(sample(graph, basNameForClip(clip2.id), 4.2), 0.5);
+  close(sample(graph, basNameForClip(clip2.id), 4.5), 0);
+
+  // 序列化与重新读取不能报 INVALID_PROJECT_SCHEMA（重复 effect.id 会报错）
+  const reopened = normalizeProjectData(JSON.parse(JSON.stringify(disk())));
+  const reopenedTrack = reopened.tracks.find(t => t.id === imported.trackId)!;
+  const reopened1 = reopenedTrack.clips[0] as TimelineResourceClip;
+  const reopened2 = reopenedTrack.clips[1] as TimelineResourceClip;
+  assert.deepEqual(reopened1.effects![0]!.span, [0, 1000]);
+  assert.deepEqual(reopened2.effects![0]!.span, [0, 3000]);
+
+  // 单独调整第一条的区间与参数不会影响第二条
+  timeline.updateEffectSpan(clip1Id, fx1.id, [100, 900]);
+  timeline.updateEffect(clip1Id, fx1.id, fadeInOut, { inPercent: 40, outPercent: 40 });
+  assert.deepEqual(get(clip1Id).effects![0]!.span, [100, 900]);
+  assert.deepEqual(get(clip1Id).effects![0]!.params, { inPercent: 40, outPercent: 40 });
+  assert.deepEqual(get(clip2Id).effects![0]!.span, [0, 3000]);
+  assert.deepEqual(get(clip2Id).effects![0]!.params, { inPercent: 20, outPercent: 20 });
+});
+
+test("attachEffectToClips skips locked/incompatible/at-limit clips, preserves selection, stays atomic on build error, and undoes in one step", async () => {
+  const { timeline, get } = setup(
+    [
+      track([instance("u1"), instance("u2")], "t_unlocked"),
+      { ...track([instance("l1")], "t_locked"), locked: true },
+      {
+        id: "t_parent_locked",
+        name: "t_parent_locked",
+        type: "danmu",
+        visible: true,
+        locked: true,
+        clips: [],
+        subTracks: [
+          {
+            id: "sub_child",
+            kind: "motion",
+            name: "sub_child",
+            visible: true,
+            locked: false,
+            clips: [instance("sub_locked", { trackId: "sub_child" })]
+          }
+        ]
+      },
+      { id: "t_audio", name: "t_audio", type: "audio", visible: true, locked: false, clips: [instance("aud1", { resourceId: "aud_res", trackId: "t_audio" })] },
+      track(
+        [
+          {
+            id: "grp1",
+            kind: "group",
+            trackId: "t_other",
+            name: "grp",
+            startTime: 0,
+            duration: 1000,
+            tracks: []
+          },
+          {
+            id: "cam1",
+            kind: "camera",
+            trackId: "t_other",
+            name: "cam",
+            startTime: 0,
+            duration: 1000,
+            model: "one-node",
+            scope: "track",
+            camera: { camX: 0, camY: 0, camZ: 0, rotateX: 0, rotateY: 0, rotateZ: 0, fov: 60 },
+            keyframes: []
+          },
+          instance("pth1", { resourceId: "path_res", trackId: "t_other" })
+        ],
+        "t_other"
+      )
+    ],
+    [
+      resource,
+      { id: "path_res", type: "path", d: "M0 0 L10 10" }
+    ]
+  );
+
+  // 1. 混选 2 个未锁定 Text + 锁定轨 + 锁定父轨子轨 + 音频 + 分组 + 摄像机 + Path
+  const mixed = ["u1", "u2", "l1", "sub_locked", "aud1", "grp1", "cam1", "pth1"];
+  timeline.setSelectedClips(mixed, "u1");
+  assert.deepEqual(
+    timeline.getEffectTargets(timeline.selectedClipIds).map(t => t.clip.id),
+    ["u1", "u2", "pth1"]
+  );
+
+  const textOnlyRes = timeline.attachEffectToClips(timeline.selectedClipIds, outline);
+  assert.equal(textOnlyRes.attached.length, 2);
+  assert.equal(textOnlyRes.skippedCount, 6);
+  assert.deepEqual(timeline.selectedClipIds, mixed);
+  assert.equal(get("u1").effects?.length, 1);
+  assert.equal(get("u2").effects?.length, 1);
+  assert.equal(get("l1").effects, undefined);
+  assert.equal((timeline.tracks[2]!.subTracks![0]!.clips[0] as TimelineResourceClip).effects, undefined);
+  assert.equal(get("aud1").effects, undefined);
+  assert.equal(get("pth1").effects, undefined);
+
+  // 2. 构建任意目标失败时保持整批原子性（不留下半截已挂载状态）
+  const flakyPlugin = defineEffect({
+    id: "test.flaky-batch",
+    apiVersion: 2,
+    version: "1.0.0",
+    title: { "zh-CN": "故障", en: "Flaky", ja: "故障" },
+    targets: ["text", "path"],
+    params: {},
+    build({ targetType }) {
+      if (targetType === "path") throw new Error("path build boom");
+      return { defStyle: { strokeWidth: 1 } };
+    }
+  });
+  assert.throws(() => timeline.attachEffectToClips(["u1", "pth1"], flakyPlugin), /path build boom/);
+  assert.equal(get("u1").effects?.length, 1);
+  assert.equal(get("pth1").effects, undefined);
+
+  // 3. MAX_CLIP_EFFECTS 上限处理：部分已满时跳过已满片段，全部已满时抛错
+  const existing = Array.from({ length: MAX_CLIP_EFFECTS }, (_, index) => ({
+    ...get("u1").effects![0]!,
+    id: `fx_fill_${index}`
+  }));
+  get("u1").effects = existing;
+  const partialLimit = timeline.attachEffectToClips(["u1", "u2"], fade);
+  assert.deepEqual(
+    partialLimit.attached.map(entry => entry.clipId),
+    ["u2"]
+  );
+  assert.equal(get("u1").effects?.length, MAX_CLIP_EFFECTS);
+  assert.equal(get("u2").effects?.length, 2);
+
+  assert.throws(() => timeline.attachEffectToClips(["u1"], fade), /64/);
+  assert.throws(() => timeline.attachEffectToClips(["l1", "aud1", "grp1", "cam1"], fade));
+  assert.throws(() => timeline.attachEffectToClips(["pth1"], outline));
+
+  // 4. useProjectHistory 单步 Ctrl+Z 完整撤销与 Ctrl+Shift+Z 重做
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevDocument = (globalThis as { document?: unknown }).document;
+  const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+  const prevHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+  (globalThis as { window?: unknown }).window = {
+    addEventListener(type: string, fn: (event: unknown) => void) {
+      const set = listeners.get(type) ?? new Set();
+      set.add(fn);
+      listeners.set(type, set);
+    },
+    removeEventListener(type: string, fn: (event: unknown) => void) {
+      listeners.get(type)?.delete(fn);
+    }
+  };
+  (globalThis as { document?: unknown }).document = {
+    addEventListener() {},
+    removeEventListener() {}
+  };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform: "Win32" } });
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class MockHTMLElement {} });
+  const noop = () => {};
+  const { createApp } = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+    patchProp: noop,
+    insert: noop,
+    remove: noop,
+    createElement: () => ({}),
+    createText: () => ({}),
+    createComment: () => ({}),
+    setText: noop,
+    setElementText: noop,
+    parentNode: () => null,
+    nextSibling: () => null
+  });
+  const isHydrating = ref(true);
+  const app = createApp(
+    defineComponent({
+      setup() {
+        useProjectHistory(isHydrating, "proj_batch_fx");
+        return () => h("root");
+      }
+    })
+  );
+  app.use(i18n);
+  app.mount({});
+  try {
+    get("u1").effects = undefined;
+    get("u2").effects = undefined;
+    isHydrating.value = false;
+    await nextTick();
+
+    timeline.setSelectedClips(["u1", "u2"], "u1");
+    timeline.attachEffectToClips(timeline.selectedClipIds, fadeInOut);
+    await nextTick();
+    assert.equal(get("u1").effects?.length, 1);
+    assert.equal(get("u2").effects?.length, 1);
+
+    const dispatchKeyDown = async (event: Record<string, unknown>) => {
+      for (const fn of [...(listeners.get("keydown") ?? [])]) await fn(event);
+      await nextTick();
+    };
+    await dispatchKeyDown({
+      key: "z",
+      ctrlKey: true,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+      isComposing: false,
+      target: {},
+      preventDefault() {}
+    });
+    assert.equal(get("u1").effects, undefined);
+    assert.equal(get("u2").effects, undefined);
+
+    await dispatchKeyDown({
+      key: "z",
+      ctrlKey: true,
+      metaKey: false,
+      shiftKey: true,
+      altKey: false,
+      isComposing: false,
+      target: {},
+      preventDefault() {}
+    });
+    assert.equal(get("u1").effects?.length, 1);
+    assert.equal(get("u2").effects?.length, 1);
+  } finally {
+    app.unmount();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+    if (prevDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as { document?: unknown }).document = prevDocument;
+    if (prevNavigator === undefined) delete (globalThis as { navigator?: unknown }).navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
+    if (prevHTMLElement === undefined) delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
+    else Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: prevHTMLElement });
+  }
 });

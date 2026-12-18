@@ -41,7 +41,7 @@ import {
 import { getChannelDiamondClass, getTrackChannelLabel } from "@/utils/keyframeChannelUi";
 import { buildParentClipLabelMap, getVisibleTrackLanes } from "@/core/timelineTracks";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
-import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
+import { effectText, isDynamicEffect, matchesEffect, type EffectInstance, type EffectPlugin } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
 import { isEditableEventTarget } from "@/utils/keyboard";
 import type {
@@ -605,12 +605,30 @@ function trackDragOver(event: DragEvent) {
   }
 }
 
+function isClipEffectCompatible(id: string, plugin: EffectPlugin | null | undefined) {
+  const target = timelineStore.getEffectTarget(id);
+  return Boolean(target && plugin?.targets.includes(target.resource.type));
+}
+
+function isBatchEffectDropTarget(id: string) {
+  return timelineStore.selectedClipIds.length > 1 && timelineStore.selectedClipIds.includes(id);
+}
+
+function isEffectHoverClip(id: string) {
+  if (!effectHoverId.value) return false;
+  if (isBatchEffectDropTarget(effectHoverId.value)) {
+    return timelineStore.selectedClipIds.includes(id) && isClipEffectCompatible(id, draggedEffect.value);
+  }
+  return effectHoverId.value === id;
+}
+
 function clipDragOver(event: DragEvent, id: string) {
   if (!isEffectDrag(event) || !event.dataTransfer) return;
   event.stopPropagation();
   event.preventDefault();
-  const target = timelineStore.getEffectTarget(id);
-  const compatible = target && draggedEffect.value?.targets.includes(target.resource.type);
+  const compatible = isBatchEffectDropTarget(id)
+    ? timelineStore.selectedClipIds.some(selectedId => isClipEffectCompatible(selectedId, draggedEffect.value))
+    : isClipEffectCompatible(id, draggedEffect.value);
   effectHoverId.value = compatible ? id : null;
   event.dataTransfer.dropEffect = compatible ? "copy" : "none";
 }
@@ -624,7 +642,11 @@ function dropEffect(event: DragEvent, id: string) {
   const plugin = effectCatalog.value?.plugins.find(item => item.id === pluginId);
   if (!plugin) return;
   try {
-    timelineStore.attachEffect(id, plugin);
+    if (isBatchEffectDropTarget(id)) {
+      timelineStore.attachEffectToClips(timelineStore.selectedClipIds, plugin);
+    } else {
+      timelineStore.attachEffect(id, plugin);
+    }
   } catch (error) {
     effectDropError.value = error instanceof Error ? error.message : String(error);
   }
@@ -1193,7 +1215,7 @@ function handleVolumeSelect(clipId: string) {
                       clip.id
                     ),
                     'outline outline-2 outline-primary z-20':
-                      effectHoverId === clip.id ||
+                      isEffectHoverClip(clip.id) ||
                       (dragTargetGroupId === clip.id && canDropDraggedClipIntoGroup(clip.id)),
                     'outline outline-2 outline-destructive z-20':
                       dragTargetGroupId === clip.id && !canDropDraggedClipIntoGroup(clip.id),

@@ -24,35 +24,78 @@ const filteredPlugins = computed(() => {
   return list.filter(plugin => (plugin.category ?? "animation") === activeCategory.value);
 });
 
-const target = computed(() =>
+const singleTarget = computed(() =>
   timeline.selectedClipIds.length === 1 ? timeline.getEffectTarget(timeline.selectedClipId) : null
 );
+const batchTargets = computed(() =>
+  timeline.selectedClipIds.length > 1 ? timeline.getEffectTargets(timeline.selectedClipIds) : []
+);
+const statusText = computed(() => {
+  if (singleTarget.value) {
+    return t("effects.target", {
+      name:
+        singleTarget.value.clip.name ||
+        singleTarget.value.resource.name ||
+        t("danmu.type." + singleTarget.value.resource.type)
+    });
+  }
+  if (batchTargets.value.length) {
+    return t("effects.batchTarget", { count: batchTargets.value.length });
+  }
+  return t("effects.hint");
+});
 
 onMounted(loadEffects);
 onUnmounted(() => {
   draggedEffect.value = null;
 });
-watch(target, () => {
-  errorMessage.value = "";
-});
+watch(
+  () => timeline.selectedClipIds,
+  () => {
+    errorMessage.value = "";
+  }
+);
+
+function compatibleTargetsFor(plugin: EffectPlugin) {
+  if (singleTarget.value) {
+    return plugin.targets.includes(singleTarget.value.resource.type) ? [singleTarget.value] : [];
+  }
+  return batchTargets.value.filter(item => plugin.targets.includes(item.resource.type));
+}
 
 function canAttachPlugin(plugin: EffectPlugin) {
-  return Boolean(target.value && plugin.targets.includes(target.value.resource.type));
+  return compatibleTargetsFor(plugin).length > 0;
 }
 
 function getAttachTitle(plugin: EffectPlugin) {
   const name = effectText(plugin.title, locale.value);
-  if (target.value && !plugin.targets.includes(target.value.resource.type)) {
-    return t("effects.supports", { types: plugin.targets.map(type => t("danmu.type." + type)).join(" / ") });
+  const compatible = compatibleTargetsFor(plugin);
+  if (singleTarget.value || batchTargets.value.length) {
+    if (!compatible.length) {
+      return t("effects.supports", { types: plugin.targets.map(type => t("danmu.type." + type)).join(" / ") });
+    }
+    if (batchTargets.value.length) {
+      return t("effects.attachBatch", { name, count: compatible.length });
+    }
   }
   return t("effects.attach", { name });
 }
 
 function attach(plugin: EffectPlugin) {
-  if (!target.value) return;
+  if (timeline.selectedClipIds.length > 1) {
+    if (!batchTargets.value.length) return;
+    try {
+      errorMessage.value = "";
+      timeline.attachEffectToClips(timeline.selectedClipIds, plugin);
+    } catch (error) {
+      errorMessage.value = error instanceof Error ? error.message : String(error);
+    }
+    return;
+  }
+  if (!singleTarget.value) return;
   try {
     errorMessage.value = "";
-    timeline.attachEffect(target.value.clip.id, plugin);
+    timeline.attachEffect(singleTarget.value.clip.id, plugin);
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error);
   }
@@ -85,13 +128,7 @@ function drag(event: DragEvent, plugin: EffectPlugin) {
     </header>
     <div class="min-h-0 flex-1 overflow-y-auto">
       <p role="status" class="border-b border-divider px-3 py-2 text-xs text-muted-foreground">
-        {{
-          target
-            ? t("effects.target", {
-                name: target.clip.name || target.resource.name || t("danmu.type." + target.resource.type)
-              })
-            : t("effects.hint")
-        }}
+        {{ statusText }}
       </p>
       <p v-if="!effectCatalog" role="status" class="px-3 py-2 text-xs text-muted-foreground">
         {{ t("effects.loading") }}
