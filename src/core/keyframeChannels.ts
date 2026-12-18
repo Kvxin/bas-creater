@@ -660,6 +660,87 @@ const resolveSafeMovedTime = (
   return targetTime;
 };
 
+export interface KeyframeChannelSelectionEntry {
+  keyframeId: string;
+  channel: PropertyKeyframeChannelId;
+}
+
+export interface KeyframeChannelTargetItem extends KeyframeChannelSelectionEntry {
+  sourceTimeMs: number;
+  targetTimeMs: number;
+}
+
+export interface KeyframeBatchMovePlanResult {
+  targets: KeyframeChannelTargetItem[];
+  deltaMs: number;
+}
+
+export interface KeyframeStretchPlanResult {
+  targets: KeyframeChannelTargetItem[];
+  anchorTimeMs: number;
+  scaleRatio: number;
+  boundaryTimeMs: number;
+}
+
+export interface BatchChannelKeyframeMoveResult<TKeyframe> {
+  keyframes: TKeyframe[];
+  selectedEntries: KeyframeChannelSelectionEntry[];
+}
+
+export const resolveKeyframeMinAllowedLocalTime = (
+  clipStartTime: number,
+  clipDuration: number,
+  baseTimeMs: number
+): number => {
+  const floor = roundKeyframeTime(-clipStartTime);
+  if (floor === baseTimeMs && clipDuration > 0) {
+    return roundKeyframeTime(baseTimeMs + 1);
+  }
+  return floor;
+};
+
+interface ResolvedSelectionEntry<TKeyframe extends AbstractKeyframeEntry<TProps>, TProps extends object> {
+  keyframe: TKeyframe;
+  channel: PropertyKeyframeChannelId;
+  sourceTimeMs: number;
+}
+
+function resolveSelectionEntries<
+  TClip extends TimelineClip,
+  TKeyframe extends AbstractKeyframeEntry<TProps>,
+  TProps extends object
+>(
+  adapter: ClipKeyframeAdapter<TClip, TKeyframe, TProps>,
+  clip: TClip,
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>
+): ResolvedSelectionEntry<TKeyframe, TProps>[] {
+  const list = adapter.getKeyframes(clip);
+  if (!list.length || !entries.length) return [];
+
+  const byId = new Map(list.map((item) => [item.id, item] as const));
+  const seen = new Set<string>();
+  const resolved: ResolvedSelectionEntry<TKeyframe, TProps>[] = [];
+
+  for (const entry of entries) {
+    if (!entry.keyframeId || entry.keyframeId === BASE_KEYFRAME_ID) continue;
+    const dedupKey = `${entry.keyframeId}::${entry.channel}`;
+    if (seen.has(dedupKey)) continue;
+    const keyframe = byId.get(entry.keyframeId);
+    if (!keyframe) continue;
+    const channelKeys = adapter.getChannelPropertyKeys(entry.channel, clip);
+    const props = keyframe.properties as Record<string, unknown>;
+    if (!channelKeys.some((key) => props[key] !== undefined)) continue;
+    seen.add(dedupKey);
+    resolved.push({
+      keyframe,
+      channel: entry.channel,
+      sourceTimeMs: keyframe.timeMs
+    });
+  }
+
+  return resolved;
+}
+
 /**
  * 面向任意 `ClipKeyframeAdapter` 的纯泛型单通道移动/拆分算法：
  * - 若该关键帧仅含目标通道字段，则直接移动（容差内并入目标帧）；
@@ -763,6 +844,402 @@ export function removeChannelKeyframeWithAdapter<
   }
   target.properties = adapter.pickProperties(remaining);
   return { keyframes: adapter.normalizeKeyframes(list), removedWholeKeyframe: false };
+}
+
+/**
+ * 计算单片段内多选关键帧的同步平移目标时刻：
+ * 保持相对间距并在左越界时按共享最小合法时间整体钳制，保留窗口外关键帧，不隐式裁到 `[0, duration]`。
+ */
+export function computeKeyframeBatchMovePlan<
+  TClip extends TimelineClip,
+  TKeyframe extends AbstractKeyframeEntry<TProps>,
+  TProps extends object
+>(
+  adapter: ClipKeyframeAdapter<TClip, TKeyframe, TProps>,
+  clip: TClip,
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>,
+  rawDeltaMs: number
+): KeyframeBatchMovePlanResult | null {
+  const resolved = resolveSelectionEntries(adapter, clip, entries);
+  if (!resolved.length) return null;
+
+  const baseTimeMs = adapter.getBaseTimeMs(clip);
+  const minSourceTimeMs = Math.min(...resolved.map((item) => item.sourceTimeMs));
+  const minAllowedLocal = resolveKeyframeMinAllowedLocalTime(clip.startTime, clip.duration, baseTimeMs);
+  const clampedDeltaMs = Math.max(
+    roundKeyframeTime(minAllowedLocal - minSourceTimeMs),
+    roundKeyframeTime(Number.isFinite(rawDeltaMs) ? rawDeltaMs : 0)
+  );
+
+  const targets: KeyframeChannelTargetItem[] = resolved.map((item) => ({
+    keyframeId: item.keyframe.id,
+    channel: item.channel,
+    sourceTimeMs: item.sourceTimeMs,
+    targetTimeMs: resolveSafeMovedTime(clip.startTime, clip.duration, baseTimeMs, item.sourceTimeMs + clampedDeltaMs)
+  }));
+
+  return { targets, deltaMs: clampedDeltaMs };
+}
+
+/**
+ * 计算单片段内多选关键帧的 `Alt` 等比时间拉伸计划：
+ * 要求所选非基态关键帧存在至少 2 个不同时间戳；以另一端边界帧为锚点按跨度比例缩放并经 `roundKeyframeTime` 对齐，
+ * 保留窗口外关键帧与 `baseKeyframeTimeMs`，仅受绝对时间 `>= 0` 与 `baseTimeMs` 碰撞保护。
+ */
+export function computeKeyframeStretchPlan<
+  TClip extends TimelineClip,
+  TKeyframe extends AbstractKeyframeEntry<TProps>,
+  TProps extends object
+>(
+  adapter: ClipKeyframeAdapter<TClip, TKeyframe, TProps>,
+  clip: TClip,
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>,
+  side: "left" | "right",
+  targetBoundaryTimeMs: number
+): KeyframeStretchPlanResult | null {
+  const resolved = resolveSelectionEntries(adapter, clip, entries);
+  if (resolved.length < 2) return null;
+
+  const minTimeMs = Math.min(...resolved.map((item) => item.sourceTimeMs));
+  const maxTimeMs = Math.max(...resolved.map((item) => item.sourceTimeMs));
+  const originalSpan = roundKeyframeTime(maxTimeMs - minTimeMs);
+  if (originalSpan <= 0) return null;
+
+  const baseTimeMs = adapter.getBaseTimeMs(clip);
+  const minAllowedLocal = resolveKeyframeMinAllowedLocalTime(clip.startTime, clip.duration, baseTimeMs);
+  const safeTarget = roundKeyframeTime(Number.isFinite(targetBoundaryTimeMs) ? targetBoundaryTimeMs : minTimeMs);
+
+  let anchorTimeMs: number;
+  let boundaryTimeMs: number;
+  let scaleRatio: number;
+
+  if (side === "right") {
+    anchorTimeMs = minTimeMs;
+    const minGap = originalSpan >= 1 ? 1 : 0.1;
+    const minRightTime = roundKeyframeTime(anchorTimeMs + minGap);
+    boundaryTimeMs = Math.max(minRightTime, safeTarget);
+    scaleRatio = (boundaryTimeMs - anchorTimeMs) / originalSpan;
+  } else {
+    anchorTimeMs = maxTimeMs;
+    const availableSpan = roundKeyframeTime(anchorTimeMs - minAllowedLocal);
+    if (availableSpan <= 0) return null;
+    const minGap = originalSpan >= 1 && availableSpan >= 1 ? 1 : 0.1;
+    const maxLeftTime = roundKeyframeTime(anchorTimeMs - minGap);
+    boundaryTimeMs = Math.min(maxLeftTime, Math.max(minAllowedLocal, safeTarget));
+    scaleRatio = (anchorTimeMs - boundaryTimeMs) / originalSpan;
+  }
+
+  const targets: KeyframeChannelTargetItem[] = resolved.map((item) => {
+    const rawScaled = anchorTimeMs + (item.sourceTimeMs - anchorTimeMs) * scaleRatio;
+    return {
+      keyframeId: item.keyframe.id,
+      channel: item.channel,
+      sourceTimeMs: item.sourceTimeMs,
+      targetTimeMs: resolveSafeMovedTime(clip.startTime, clip.duration, baseTimeMs, rawScaled)
+    };
+  });
+
+  return {
+    targets,
+    anchorTimeMs,
+    scaleRatio,
+    boundaryTimeMs
+  };
+}
+
+/**
+ * 面向任意 `ClipKeyframeAdapter` 的单次事务批量通道关键帧迁移算法：
+ * - 按 `(keyframeId, channel)` 仅拆出目标通道字段，保留同帧未选中的其他通道在原时刻；
+ * - 合并/碰撞只执行一次：若落入静止帧 `toleranceMs` 内则并入（仅当实际发生位移或返回自身原帧时），
+ *   若多个移动片段经 `roundKeyframeTime` 后落在同一精确时刻则合并为一个关键帧；
+ * - 同属性冲突规则：移动片段覆盖静止帧同名属性；多个移动片段落于同刻时，按 `sourceTimeMs` 升序（较晚帧优先）确定性覆盖。
+ */
+export function applyBatchChannelKeyframesWithAdapter<
+  TClip extends TimelineClip,
+  TKeyframe extends AbstractKeyframeEntry<TProps>,
+  TProps extends object
+>(
+  adapter: ClipKeyframeAdapter<TClip, TKeyframe, TProps>,
+  clip: TClip,
+  targets: ReadonlyArray<KeyframeChannelTargetItem>,
+  toleranceMs: number
+): BatchChannelKeyframeMoveResult<TKeyframe> | null {
+  const originalList = adapter.getKeyframes(clip);
+  if (!originalList.length || !targets.length) return null;
+
+  const byId = new Map(originalList.map((item) => [item.id, item] as const));
+  const baseTimeMs = adapter.getBaseTimeMs(clip);
+  const seen = new Set<string>();
+
+  interface MovingFragment {
+    originalKeyframeId: string;
+    channel: PropertyKeyframeChannelId;
+    sourceTimeMs: number;
+    targetTimeMs: number;
+    interpolation: KeyframeInterpolation;
+    easing?: string;
+    movedProps: TProps;
+  }
+
+  const fragments: MovingFragment[] = [];
+  const movingChannelsByKfId = new Map<string, Set<PropertyKeyframeChannelId>>();
+
+  for (const target of targets) {
+    if (!target.keyframeId || target.keyframeId === BASE_KEYFRAME_ID) continue;
+    const dedupKey = `${target.keyframeId}::${target.channel}`;
+    if (seen.has(dedupKey)) continue;
+    const source = byId.get(target.keyframeId);
+    if (!source) continue;
+    const channelKeys = adapter.getChannelPropertyKeys(target.channel, clip);
+    const movedProps = pickChannelPropertiesFromKeys(source.properties, channelKeys);
+    if (Object.keys(movedProps).length === 0) continue;
+
+    seen.add(dedupKey);
+    const safeTargetTime = resolveSafeMovedTime(clip.startTime, clip.duration, baseTimeMs, target.targetTimeMs);
+    fragments.push({
+      originalKeyframeId: source.id,
+      channel: target.channel,
+      sourceTimeMs: source.timeMs,
+      targetTimeMs: safeTargetTime,
+      interpolation: source.interpolation ?? "linear",
+      ...(source.easing ? { easing: source.easing } : {}),
+      movedProps
+    });
+
+    let channelSet = movingChannelsByKfId.get(source.id);
+    if (!channelSet) {
+      channelSet = new Set();
+      movingChannelsByKfId.set(source.id, channelSet);
+    }
+    channelSet.add(target.channel);
+  }
+
+  if (!fragments.length) return null;
+
+  const stationaryList: TKeyframe[] = [];
+  const reusableIdByKf = new Map<string, boolean>();
+
+  for (const kf of originalList) {
+    const movingChannels = movingChannelsByKfId.get(kf.id);
+    if (!movingChannels) {
+      stationaryList.push({
+        ...kf,
+        properties: { ...kf.properties }
+      } as TKeyframe);
+      continue;
+    }
+
+    const movingKeys: string[] = [];
+    for (const channel of movingChannels) {
+      movingKeys.push(...adapter.getChannelPropertyKeys(channel, clip));
+    }
+    const remainingProps = omitChannelPropertiesFromKeys(kf.properties, movingKeys);
+    if (Object.keys(remainingProps).length > 0) {
+      stationaryList.push({
+        ...kf,
+        properties: adapter.pickProperties(remainingProps)
+      } as TKeyframe);
+    } else {
+      reusableIdByKf.set(kf.id, true);
+    }
+  }
+
+  fragments.sort(
+    (a, b) =>
+      a.sourceTimeMs - b.sourceTimeMs ||
+      a.originalKeyframeId.localeCompare(b.originalKeyframeId) ||
+      a.channel.localeCompare(b.channel)
+  );
+
+  const newFramesByExactTime = new Map<number, TKeyframe>();
+  const selectedRaw: Array<{ targetFrame: TKeyframe; channel: PropertyKeyframeChannelId }> = [];
+
+  for (const frag of fragments) {
+    let stationaryTarget: TKeyframe | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const candidate of stationaryList) {
+      const dist = Math.abs(candidate.timeMs - frag.targetTimeMs);
+      if (dist > toleranceMs) continue;
+      // 静止锚点在未发生位移时，不主动吞并邻近宽容差内的其他静止帧；仅自身回落或实际移动时才触发容差合并。
+      if (frag.targetTimeMs === frag.sourceTimeMs && candidate.id !== frag.originalKeyframeId) continue;
+      if (
+        dist < bestDist ||
+        (dist === bestDist &&
+          stationaryTarget &&
+          (candidate.timeMs < stationaryTarget.timeMs ||
+            (candidate.timeMs === stationaryTarget.timeMs && candidate.id.localeCompare(stationaryTarget.id) < 0)))
+      ) {
+        bestDist = dist;
+        stationaryTarget = candidate;
+      }
+    }
+
+    if (stationaryTarget) {
+      stationaryTarget.properties = adapter.pickProperties({
+        ...stationaryTarget.properties,
+        ...frag.movedProps
+      });
+      selectedRaw.push({ targetFrame: stationaryTarget, channel: frag.channel });
+      continue;
+    }
+
+    const existingNew = newFramesByExactTime.get(frag.targetTimeMs);
+    if (existingNew) {
+      existingNew.properties = adapter.pickProperties({
+        ...existingNew.properties,
+        ...frag.movedProps
+      });
+      existingNew.interpolation = frag.interpolation;
+      if (frag.easing) existingNew.easing = frag.easing;
+      else delete existingNew.easing;
+      selectedRaw.push({ targetFrame: existingNew, channel: frag.channel });
+      continue;
+    }
+
+    const canReuse = reusableIdByKf.get(frag.originalKeyframeId) === true;
+    if (canReuse) reusableIdByKf.set(frag.originalKeyframeId, false);
+    const id = canReuse ? frag.originalKeyframeId : adapter.createKeyframeId();
+    const created = adapter.createKeyframe({
+      id,
+      timeMs: frag.targetTimeMs,
+      interpolation: frag.interpolation,
+      ...(frag.easing ? { easing: frag.easing } : {}),
+      properties: adapter.pickProperties(frag.movedProps)
+    });
+    newFramesByExactTime.set(frag.targetTimeMs, created);
+    selectedRaw.push({ targetFrame: created, channel: frag.channel });
+  }
+
+  const normalized = adapter.normalizeKeyframes([...stationaryList, ...newFramesByExactTime.values()]);
+  const selectedEntries: KeyframeChannelSelectionEntry[] = [];
+  const selectedSeen = new Set<string>();
+  for (const item of selectedRaw) {
+    const key = `${item.targetFrame.id}::${item.channel}`;
+    if (selectedSeen.has(key)) continue;
+    selectedSeen.add(key);
+    selectedEntries.push({ keyframeId: item.targetFrame.id, channel: item.channel });
+  }
+
+  return {
+    keyframes: normalized,
+    selectedEntries
+  };
+}
+
+/** 面向任意 `ClipKeyframeAdapter` 的纯泛型批量通道删除算法（单次归一化，保留未选中通道）。 */
+export function batchRemoveChannelKeyframesWithAdapter<
+  TClip extends TimelineClip,
+  TKeyframe extends AbstractKeyframeEntry<TProps>,
+  TProps extends object
+>(
+  adapter: ClipKeyframeAdapter<TClip, TKeyframe, TProps>,
+  clip: TClip,
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>
+): { keyframes: TKeyframe[]; removedCount: number } | null {
+  const resolved = resolveSelectionEntries(adapter, clip, entries);
+  if (!resolved.length) return null;
+
+  const channelsByKfId = new Map<string, Set<PropertyKeyframeChannelId>>();
+  for (const item of resolved) {
+    let set = channelsByKfId.get(item.keyframe.id);
+    if (!set) {
+      set = new Set();
+      channelsByKfId.set(item.keyframe.id, set);
+    }
+    set.add(item.channel);
+  }
+
+  const nextList: TKeyframe[] = [];
+  for (const kf of adapter.getKeyframes(clip)) {
+    const toRemove = channelsByKfId.get(kf.id);
+    if (!toRemove) {
+      nextList.push({ ...kf, properties: { ...kf.properties } } as TKeyframe);
+      continue;
+    }
+    const omitKeys: string[] = [];
+    for (const channel of toRemove) {
+      omitKeys.push(...adapter.getChannelPropertyKeys(channel, clip));
+    }
+    const remaining = omitChannelPropertiesFromKeys(kf.properties, omitKeys);
+    if (Object.keys(remaining).length > 0) {
+      nextList.push({
+        ...kf,
+        properties: adapter.pickProperties(remaining)
+      } as TKeyframe);
+    }
+  }
+
+  return {
+    keyframes: adapter.normalizeKeyframes(nextList),
+    removedCount: resolved.length
+  };
+}
+
+export const computeClipKeyframeBatchMovePlan = (
+  clip: TimelineClip,
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>,
+  rawDeltaMs: number
+): KeyframeBatchMovePlanResult | null => {
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter) return null;
+  return computeKeyframeBatchMovePlan(adapter, clip, entries, rawDeltaMs);
+};
+
+export const computeClipKeyframeStretchPlan = (
+  clip: TimelineClip,
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>,
+  side: "left" | "right",
+  targetBoundaryTimeMs: number
+): KeyframeStretchPlanResult | null => {
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter) return null;
+  return computeKeyframeStretchPlan(adapter, clip, entries, side, targetBoundaryTimeMs);
+};
+
+export function applyBatchClipChannelKeyframes(
+  clip: TimelineResourceClip,
+  targets: ReadonlyArray<KeyframeChannelTargetItem>,
+  toleranceMs: number
+): BatchChannelKeyframeMoveResult<TimelineKeyframe> | null;
+export function applyBatchClipChannelKeyframes(
+  clip: TimelineCameraClip,
+  targets: ReadonlyArray<KeyframeChannelTargetItem>,
+  toleranceMs: number
+): BatchChannelKeyframeMoveResult<TimelineCameraKeyframe> | null;
+export function applyBatchClipChannelKeyframes(
+  clip: TimelineClip,
+  targets: ReadonlyArray<KeyframeChannelTargetItem>,
+  toleranceMs: number
+): BatchChannelKeyframeMoveResult<TimelineKeyframe | TimelineCameraKeyframe> | null;
+export function applyBatchClipChannelKeyframes(
+  clip: TimelineClip,
+  targets: ReadonlyArray<KeyframeChannelTargetItem>,
+  toleranceMs: number
+): BatchChannelKeyframeMoveResult<TimelineKeyframe | TimelineCameraKeyframe> | null {
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter) return null;
+  return applyBatchChannelKeyframesWithAdapter(adapter, clip, targets, toleranceMs);
+}
+
+export function batchRemoveClipChannelKeyframes(
+  clip: TimelineResourceClip,
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>
+): { keyframes: TimelineKeyframe[]; removedCount: number } | null;
+export function batchRemoveClipChannelKeyframes(
+  clip: TimelineCameraClip,
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>
+): { keyframes: TimelineCameraKeyframe[]; removedCount: number } | null;
+export function batchRemoveClipChannelKeyframes(
+  clip: TimelineClip,
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>
+): { keyframes: Array<TimelineKeyframe | TimelineCameraKeyframe>; removedCount: number } | null;
+export function batchRemoveClipChannelKeyframes(
+  clip: TimelineClip,
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>
+): { keyframes: Array<TimelineKeyframe | TimelineCameraKeyframe>; removedCount: number } | null {
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter) return null;
+  return batchRemoveChannelKeyframesWithAdapter(adapter, clip, entries);
 }
 
 export function moveClipChannelKeyframe(

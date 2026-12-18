@@ -216,6 +216,11 @@ const {
   resizingHandle,
   initialResizeStartTime,
   isDraggingKeyframe,
+  draggedKeyframeCount,
+  isAltStretchingKeyframes,
+  keyframeDragDeltaMs,
+  keyframeStretchRatio,
+  tempKeyframeTime,
   getTrackIdAtPoint,
   canDropDraggedClipIntoGroup,
   canDropDraggedClipOnTrack,
@@ -777,10 +782,24 @@ const getClipChannelKeyframeMarkers = (clip: TimelineClip, channel: PropertyKeyf
   return rawMarkers.filter(marker => clip.startTime + marker.timeMs >= 0);
 };
 
-const isChannelKeyframeSelected = (clip: TimelineClip, keyframeId: string, channel: PropertyKeyframeChannelId) =>
-  timelineStore.selectedClipId === clip.id &&
-  timelineStore.selectedKeyframeId === keyframeId &&
-  (!timelineStore.selectedKeyframeChannel || timelineStore.selectedKeyframeChannel === channel);
+const isChannelKeyframeSelected = (clip: TimelineClip, keyframeId: string, channel: PropertyKeyframeChannelId) => {
+  if (timelineStore.selectedKeyframeKeys.length > 0) {
+    return timelineStore.selectedKeyframeKeys.some(
+      item => item.clipId === clip.id && item.keyframeId === keyframeId && item.channel === channel
+    );
+  }
+  return (
+    timelineStore.selectedClipId === clip.id &&
+    timelineStore.selectedKeyframeId === keyframeId &&
+    (!timelineStore.selectedKeyframeChannel || timelineStore.selectedKeyframeChannel === channel)
+  );
+};
+
+const formatSignedLocalTime = (timeMs: number) =>
+  `${timeMs < 0 ? "-" : ""}${formatActiveTime(Math.abs(timeMs))}`;
+
+const formatSignedDelta = (deltaMs: number) =>
+  `${deltaMs >= 0 ? "+" : "-"}${formatActiveTime(Math.abs(deltaMs))}`;
 
 const getChannelMarkerTooltip = (
   track: TimelineTrack,
@@ -838,8 +857,15 @@ const resolveShortcutTargetTrackId = (): string | null => {
 const hasSelectedNonBaseKeyframe = (): boolean =>
   timelineStore.selectedClipIds.length === 1 &&
   Boolean(timelineStore.selectedClipId) &&
-  Boolean(timelineStore.selectedKeyframeId) &&
-  timelineStore.selectedKeyframeId !== BASE_KEYFRAME_ID;
+  (timelineStore.selectedKeyframeKeys.length === 1 ||
+    (timelineStore.selectedKeyframeKeys.length === 0 &&
+      Boolean(timelineStore.selectedKeyframeId) &&
+      timelineStore.selectedKeyframeId !== BASE_KEYFRAME_ID));
+
+const hasMultiSelectedKeyframes = (): boolean =>
+  timelineStore.selectedClipIds.length === 1 &&
+  Boolean(timelineStore.selectedClipId) &&
+  timelineStore.selectedKeyframeKeys.length > 1;
 
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
@@ -873,6 +899,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
     // 复制：优先复制选中的非基态关键帧，否则复制选中片段（有文本选区时放行原生复制）
     if (!e.shiftKey && e.code === "KeyC" && !e.repeat) {
       if (window.getSelection?.()?.toString()) return;
+      if (hasMultiSelectedKeyframes()) return;
       if (hasSelectedNonBaseKeyframe() && timelineStore.copySelectedKeyframeToClipboard()) {
         e.preventDefault();
         return;
@@ -885,6 +912,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
     }
     // 剪切：优先剪切选中的非基态关键帧，否则剪切选中片段
     if (!e.shiftKey && e.code === "KeyX" && !e.repeat) {
+      if (hasMultiSelectedKeyframes()) return;
       if (hasSelectedNonBaseKeyframe()) {
         e.preventDefault();
         timelineStore.cutSelectedKeyframeToClipboard();
@@ -959,11 +987,15 @@ const handleKeyDown = (e: KeyboardEvent) => {
       return;
     }
 
-    if (
+    if (timelineStore.selectedKeyframeKeys.length > 0 && timelineStore.selectedClipId) {
+      e.preventDefault();
+      timelineStore.removeSelectedKeyframes();
+    } else if (
       timelineStore.selectedKeyframeId &&
       timelineStore.selectedKeyframeId !== BASE_KEYFRAME_ID &&
       timelineStore.selectedClipId
     ) {
+      e.preventDefault();
       if (
         timelineStore.selectedKeyframeChannel &&
         isPropertyKeyframeChannel(timelineStore.selectedKeyframeChannel)
@@ -1648,7 +1680,7 @@ function handleVolumeSelect(clipId: string) {
 
     <!-- Drag/Resize Tooltip -->
     <div
-      v-if="isDraggingClip || isResizingClip"
+      v-if="isDraggingClip || isResizingClip || isDraggingKeyframe"
       class="fixed z-50 pointer-events-none bg-popover text-popover-foreground px-2 py-1.5 rounded-sm shadow-md border border-border text-xs font-mono tabular-nums whitespace-pre flex flex-col gap-0.5"
       :style="{ top: tooltipPosition.y + 'px', left: tooltipPosition.x + 'px' }"
     >
@@ -1666,6 +1698,23 @@ function handleVolumeSelect(clipId: string) {
             end: formatActiveTime(tempState.startTime + tempState.duration)
           })
         }}
+      </div>
+      <div v-else-if="isDraggingKeyframe">
+        <template v-if="isAltStretchingKeyframes">{{
+          t("timeline.tooltip.keyframeStretch", {
+            count: draggedKeyframeCount,
+            ratio: Math.round(keyframeStretchRatio * 100)
+          })
+        }}</template>
+        <template v-else-if="draggedKeyframeCount > 1">{{
+          t("timeline.tooltip.keyframeBatchMove", {
+            count: draggedKeyframeCount,
+            delta: formatSignedDelta(keyframeDragDeltaMs)
+          })
+        }}</template>
+        <template v-else>{{
+          t("timeline.tooltip.keyframeTime", { time: formatSignedLocalTime(tempKeyframeTime) })
+        }}</template>
       </div>
       <span
         v-if="interactionSnapKind && interactionSnapKind !== 'frame'"

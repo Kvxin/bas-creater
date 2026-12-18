@@ -5,7 +5,7 @@ import { useDanmuStore } from "@/stores/danmu";
 import { useAudioStore } from "@/stores/audio";
 import { useTimelineStore } from "@/stores/timeline";
 import type { ProjectAsset, ProjectBin } from "@/types/storage";
-import type { TimelineMarker, TimelineTrack } from "@/types/timeline";
+import type { KeyframeSelectionKey, TimelineMarker, TimelineTrack } from "@/types/timeline";
 import { restoreProjectAudio } from "@/services/storage/projectStorage";
 import type { AudioResource } from "@/types/resource";
 
@@ -24,6 +24,7 @@ type Snapshot = {
   selectedClipIds: string[];
   selectedClipId: string | null;
   selectedKeyframeId: string | null;
+  selectedKeyframeKeys?: KeyframeSelectionKey[];
   activeGroupPath: string[];
 };
 
@@ -65,6 +66,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
     selectedClipIds: timeline.selectedClipIds,
     selectedClipId: timeline.selectedClipId,
     selectedKeyframeId: timeline.selectedKeyframeId,
+    selectedKeyframeKeys: timeline.selectedKeyframeKeys,
     activeGroupPath: timeline.activeGroupPath
   } satisfies Snapshot, (key, value: unknown) =>
     key === "coverUrl" && typeof value === "string" && value.startsWith("blob:") ? undefined : value);
@@ -152,6 +154,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
       audio.replaceAll(resources);
       assets.setProject(state.assets, state.bins);
       timeline.selectedKeyframeId = state.selectedKeyframeId;
+      timeline.selectedKeyframeKeys = state.selectedKeyframeKeys ?? [];
       danmu.select(state.selectedDanmuId);
       baseline = snapshot();
       dirty = false;

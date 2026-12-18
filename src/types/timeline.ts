@@ -9,6 +9,13 @@ export type PropertyKeyframeChannelId = "position" | "scale" | "rotation" | "opa
 /** AE 风格时间轴展开通道（属性关键帧通道 + 特效时间跨度通道）。 */
 export type KeyframeChannelId = PropertyKeyframeChannelId | "effects";
 
+/** 时间轴关键帧多选身份键：同时包含片段、关键帧与属性通道，避免同帧多通道属性混淆。 */
+export interface KeyframeSelectionKey {
+  clipId: string;
+  keyframeId: string;
+  channel: PropertyKeyframeChannelId;
+}
+
 export interface TimelineKeyframeProperties {
   x?: number | string;
   y?: number | string;
