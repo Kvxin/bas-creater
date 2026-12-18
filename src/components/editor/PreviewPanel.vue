@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Box, Camera, CornerUpRight, Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
+import { Box, Camera, CornerUpRight, Grid3x3, Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
 import CameraScene from "./preview/CameraScene.vue";
 import basService, { parseBasDSL } from "@/utils/bas";
@@ -21,7 +21,12 @@ import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPer
 import { isEditableEventTarget } from "@/utils/keyboard";
 import TransformControls from "./controls/TransformControls.vue";
 import PreviewPlaybackBar from "./preview/PreviewPlaybackBar.vue";
-import { clampCanvasDimension, toPreviewTimecode } from "./preview/previewConstants";
+import {
+  PREVIEW_RULE_OF_THIRDS_PERCENTS,
+  PREVIEW_SAFE_AREA_INSETS,
+  clampCanvasDimension,
+  toPreviewTimecode
+} from "./preview/previewConstants";
 import { getFrameDurationMs } from "@/core/timeline";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip } from "@/types/timeline";
@@ -268,6 +273,7 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
 
 const isPlaying = computed(() => timelineStore.isPlaying);
 const sceneMode = ref(false);
+const compositionGuidesEnabled = ref(false);
 const scene = ref<InstanceType<typeof CameraScene>>();
 const sceneZoom = ref(100);
 const displayZoom = computed(() => sceneMode.value ? sceneZoom.value + "%" : zoomDisplayLabel.value);
@@ -864,6 +870,24 @@ const skipForward = () => {
           }}</span>
         </button>
 
+        <button
+          v-if="!sceneMode"
+          type="button"
+          data-ui="toggle-composition-guides"
+          class="inline-flex h-7 w-7 items-center justify-center rounded-sm transition-colors"
+          :class="
+            compositionGuidesEnabled
+              ? 'bg-secondary text-secondary-foreground'
+              : 'bg-surface text-muted-foreground hover:bg-accent hover:text-foreground'
+          "
+          :aria-pressed="compositionGuidesEnabled"
+          :aria-label="t('preview.guides.toggle')"
+          :title="t('preview.guides.toggle')"
+          @click="compositionGuidesEnabled = !compositionGuidesEnabled"
+        >
+          <Grid3x3 class="size-3.5" />
+        </button>
+
         <div class="mx-0.5 h-4 border-l border-border"></div>
 
         <button @click="nudgeZoom(1)" class="ui-icon-button" :title="t('preview.zoom.in')">
@@ -904,6 +928,50 @@ const skipForward = () => {
           @click.capture="handleDanmakuClickCapture"
         >
           <!-- BAS renders danmaku items here -->
+
+          <!-- Safe Area & Rule-of-Thirds Overlay (inside scaled canvas, hidden in playback & 3D scene mode) -->
+          <div
+            v-if="compositionGuidesEnabled && !sceneMode && !isPlaying"
+            data-ui="preview-composition-guides"
+            aria-hidden="true"
+            class="preview-composition-guides pointer-events-none absolute inset-0 overflow-hidden"
+            :style="{ '--preview-inverse-scale': 1 / (scale || 1) }"
+          >
+            <div
+              data-guide-part="safe-top"
+              class="preview-guide-occlusion preview-guide-occlusion--top absolute inset-x-0 top-0"
+              :style="{ height: `${PREVIEW_SAFE_AREA_INSETS.topPercent}%` }"
+            />
+            <div
+              data-guide-part="safe-bottom"
+              class="preview-guide-occlusion preview-guide-occlusion--bottom absolute inset-x-0 bottom-0"
+              :style="{ height: `${PREVIEW_SAFE_AREA_INSETS.bottomPercent}%` }"
+            />
+            <div
+              data-guide-part="safe-frame"
+              class="preview-guide-safe-frame absolute"
+              :style="{
+                top: `${PREVIEW_SAFE_AREA_INSETS.topPercent}%`,
+                bottom: `${PREVIEW_SAFE_AREA_INSETS.bottomPercent}%`,
+                left: `${PREVIEW_SAFE_AREA_INSETS.leftPercent}%`,
+                right: `${PREVIEW_SAFE_AREA_INSETS.rightPercent}%`
+              }"
+            />
+            <div
+              v-for="pct in PREVIEW_RULE_OF_THIRDS_PERCENTS"
+              :key="`thirds-v-${pct}`"
+              data-guide-part="thirds-vertical"
+              class="preview-guide-thirds preview-guide-thirds--vertical absolute inset-y-0"
+              :style="{ left: `${pct}%` }"
+            />
+            <div
+              v-for="pct in PREVIEW_RULE_OF_THIRDS_PERCENTS"
+              :key="`thirds-h-${pct}`"
+              data-guide-part="thirds-horizontal"
+              class="preview-guide-thirds preview-guide-thirds--horizontal absolute inset-x-0"
+              :style="{ top: `${pct}%` }"
+            />
+          </div>
 
           <!-- Transform Controls Overlay -->
           <TransformControls
@@ -976,5 +1044,36 @@ const skipForward = () => {
 .preview-view-tools button:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
+}
+
+.preview-composition-guides {
+  --preview-screen-pixel: calc(var(--preview-inverse-scale, 1) * 1px);
+  z-index: 50;
+}
+
+.preview-guide-occlusion {
+  background: var(--guide-safe-tint);
+}
+
+.preview-guide-occlusion--top {
+  border-bottom: var(--preview-screen-pixel) dashed color-mix(in oklab, var(--guide-safe) 75%, transparent);
+}
+
+.preview-guide-occlusion--bottom {
+  border-top: var(--preview-screen-pixel) dashed color-mix(in oklab, var(--guide-safe) 75%, transparent);
+}
+
+.preview-guide-safe-frame {
+  border: var(--preview-screen-pixel) dashed color-mix(in oklab, var(--guide-safe) 65%, transparent);
+}
+
+.preview-guide-thirds--vertical {
+  width: var(--preview-screen-pixel);
+  background: var(--guide-thirds);
+}
+
+.preview-guide-thirds--horizontal {
+  height: var(--preview-screen-pixel);
+  background: var(--guide-thirds);
 }
 </style>

@@ -11,6 +11,14 @@ import {
   type CanvasBoundsItem
 } from '@/core/canvasAlign'
 import {
+  computeCanvasSnap,
+  computeUnionCanvasBounds,
+  filterCanvasSnapReferenceItems,
+  type CanvasBoundsRect,
+  type CanvasSnapLine,
+  type CanvasSnapTargetRect
+} from '@/core/canvasSnap'
+import {
   buildActualElementTransform,
   isDanmuCanvasTransformUnsupported,
   normalizeMeasuredDanmuRect,
@@ -80,6 +88,8 @@ interface DragGesture extends CapturedGesture {
   type: 'drag'
   startPoint: Point
   snapshots: GestureSnapshot[]
+  startBounds: CanvasBoundsRect
+  snapTargets: CanvasSnapTargetRect[]
   moved: boolean
 }
 
@@ -147,11 +157,6 @@ interface MarqueeState {
   baseSelection: string[]
 }
 
-interface SnapLine {
-  type: 'vertical' | 'horizontal'
-  position: number
-}
-
 const props = defineProps<{
   items: TransformOverlayItem[]
   selectedClipId: string | null
@@ -174,7 +179,7 @@ const drafts = ref<Record<string, DraftTransform>>({})
 const unsupportedTransforms = ref<Set<string>>(new Set())
 const marquee = ref<MarqueeState | null>(null)
 const textEditor = ref<TextEditorState | null>(null)
-const snapLines = ref<SnapLine[]>([])
+const snapLines = ref<CanvasSnapLine[]>([])
 const parentReferenceBoxStyle = ref<CSSProperties | null>(null)
 
 const overlayElements = new Map<string, HTMLElement>()
@@ -906,51 +911,25 @@ function snapRotation(proposedRotation: number, enabled: boolean) {
   return distance <= ROTATION_SNAP_THRESHOLD ? nearest : proposedRotation
 }
 
-function snapDraftPosition(
-  draft: DraftTransform,
-  proposedX: number,
-  proposedY: number,
-  enabled: boolean
-) {
-  if (!enabled) {
-    snapLines.value = []
-    return { x: proposedX, y: proposedY }
+function collectSnapTargets(dragClipIds: readonly string[]): CanvasSnapTargetRect[] {
+  const excludedIds = new Set(dragClipIds)
+  const referenceItems = filterCanvasSnapReferenceItems(props.items, excludedIds)
+  const targets: CanvasSnapTargetRect[] = []
+
+  for (const item of referenceItems) {
+    const draft = getDraft(item.clipId)
+    if (!draft) continue
+    const aabb = getDraftAabb(draft)
+    targets.push({
+      id: item.clipId,
+      left: aabb.left,
+      top: aabb.top,
+      right: aabb.right,
+      bottom: aabb.bottom,
+    })
   }
 
-  const threshold = getLogicalSnapThreshold()
-  const proposedDraft = { ...draft, x: proposedX, y: proposedY }
-  const aabb = getDraftAabb(proposedDraft)
-  const verticalTargets = [0, props.containerWidth / 2, props.containerWidth]
-  const horizontalTargets = [0, props.containerHeight / 2, props.containerHeight]
-
-  const xCandidates = verticalTargets.flatMap((target) => [
-    { delta: target - aabb.left, distance: Math.abs(target - aabb.left), line: { type: 'vertical', position: target } as SnapLine },
-    { delta: target - aabb.centerX, distance: Math.abs(target - aabb.centerX), line: { type: 'vertical', position: target } as SnapLine },
-    { delta: target - aabb.right, distance: Math.abs(target - aabb.right), line: { type: 'vertical', position: target } as SnapLine },
-  ])
-
-  const yCandidates = horizontalTargets.flatMap((target) => [
-    { delta: target - aabb.top, distance: Math.abs(target - aabb.top), line: { type: 'horizontal', position: target } as SnapLine },
-    { delta: target - aabb.centerY, distance: Math.abs(target - aabb.centerY), line: { type: 'horizontal', position: target } as SnapLine },
-    { delta: target - aabb.bottom, distance: Math.abs(target - aabb.bottom), line: { type: 'horizontal', position: target } as SnapLine },
-  ])
-
-  const xSnap = xCandidates
-    .filter((candidate) => candidate.distance <= threshold)
-    .sort((left, right) => left.distance - right.distance)[0]
-  const ySnap = yCandidates
-    .filter((candidate) => candidate.distance <= threshold)
-    .sort((left, right) => left.distance - right.distance)[0]
-
-  snapLines.value = [
-    ...(xSnap ? [xSnap.line] : []),
-    ...(ySnap ? [ySnap.line] : []),
-  ]
-
-  return {
-    x: proposedX + (xSnap?.delta ?? 0),
-    y: proposedY + (ySnap?.delta ?? 0),
-  }
+  return targets
 }
 
 function applyGestureDraft(clipId: string, nextDraft: DraftTransform) {
@@ -1068,13 +1047,16 @@ function startDragGesture(event: PointerEvent, clipId: string) {
     })
     .filter((snapshot): snapshot is GestureSnapshot => !!snapshot)
 
-  if (!snapshots.length) return
+  const startBounds = computeUnionCanvasBounds(snapshots.map(getDraftAabb))
+  if (!snapshots.length || !startBounds) return
 
   activeGesture.value = {
     type: 'drag',
     pointerId: event.pointerId,
     startPoint,
     snapshots,
+    startBounds,
+    snapTargets: collectSnapTargets(dragClipIds),
     moved: false,
   }
   capturePointer(event.pointerId)
@@ -1158,20 +1140,24 @@ function updateDragGesture(gesture: DragGesture, point: Point, event: PointerEve
   const deltaY = point.y - gesture.startPoint.y
   gesture.moved = gesture.moved || Math.abs(deltaX) > 0.5 || Math.abs(deltaY) > 0.5
 
-  const primary = gesture.snapshots[0]
-  let snappedDelta = { x: deltaX, y: deltaY }
+  const snap = computeCanvasSnap({
+    dragBounds: {
+      left: gesture.startBounds.left + deltaX,
+      top: gesture.startBounds.top + deltaY,
+      right: gesture.startBounds.right + deltaX,
+      bottom: gesture.startBounds.bottom + deltaY,
+    },
+    targets: gesture.snapTargets,
+    containerWidth: props.containerWidth,
+    containerHeight: props.containerHeight,
+    threshold: getLogicalSnapThreshold(),
+    enabled: !event.shiftKey,
+  })
 
-  if (primary) {
-    const snapped = snapDraftPosition(
-      primary,
-      primary.x + deltaX,
-      primary.y + deltaY,
-      !event.shiftKey
-    )
-    snappedDelta = {
-      x: snapped.x - primary.x,
-      y: snapped.y - primary.y,
-    }
+  snapLines.value = snap.lines
+  const snappedDelta = {
+    x: deltaX + snap.deltaX,
+    y: deltaY + snap.deltaY,
   }
 
   for (const snapshot of gesture.snapshots) {
@@ -1755,12 +1741,25 @@ watch(
 
     <div
       v-for="line in snapLines"
-      :key="`${line.type}-${line.position}`"
+      :key="`${line.type}-${line.source}-${line.position}`"
+      data-ui="canvas-snap-line"
+      :data-snap-type="line.type"
+      :data-snap-source="line.source"
       class="transform-snap-line absolute"
-      :class="`transform-snap-line--${line.type}`"
+      :class="`transform-snap-line--${line.source}`"
       :style="line.type === 'vertical'
-        ? { left: `${line.position}px`, width: `${getInverseCanvasScale()}px` }
-        : { top: `${line.position}px`, height: `${getInverseCanvasScale()}px` }"
+        ? {
+            left: `${line.position}px`,
+            top: `${line.start}px`,
+            width: `${getInverseCanvasScale()}px`,
+            height: `${Math.max(1, line.end - line.start)}px`,
+          }
+        : {
+            top: `${line.position}px`,
+            left: `${line.start}px`,
+            height: `${getInverseCanvasScale()}px`,
+            width: `${Math.max(1, line.end - line.start)}px`,
+          }"
     />
 
     <textarea
@@ -1955,18 +1954,13 @@ watch(
 .transform-snap-line {
   z-index: 16;
   pointer-events: none;
-  background: rgb(255 255 255 / 0.72);
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 40%, transparent);
+  background: var(--guide-canvas);
+  box-shadow: 0 0 0 var(--transform-screen-pixel) color-mix(in oklab, var(--primary) 35%, transparent);
 }
 
-.transform-snap-line--vertical {
-  top: 0;
-  bottom: 0;
-}
-
-.transform-snap-line--horizontal {
-  left: 0;
-  right: 0;
+.transform-snap-line--element {
+  background: var(--guide-smart);
+  box-shadow: 0 0 0 var(--transform-screen-pixel) color-mix(in oklab, var(--guide-smart) 32%, transparent);
 }
 
 .transform-text-editor {

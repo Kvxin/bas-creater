@@ -30,6 +30,9 @@ const zhCN = {
     enter: '全屏',
     exit: '退出全屏',
   },
+  guides: {
+    toggle: '安全区与三分线参考线',
+  },
   playback: {
     play: '播放',
     pause: '暂停',
@@ -81,6 +84,9 @@ const en: typeof zhCN = {
     enter: 'Fullscreen',
     exit: 'Exit fullscreen',
   },
+  guides: {
+    toggle: 'Safe area & rule-of-thirds guides',
+  },
   playback: {
     play: 'Play',
     pause: 'Pause',
@@ -124,6 +130,9 @@ const ja: typeof zhCN = {
   fullscreen: {
     enter: '全画面表示',
     exit: '全画面表示を終了',
+  },
+  guides: {
+    toggle: 'セーフエリアと三分割ガイド',
   },
   playback: {
     play: '再生',
