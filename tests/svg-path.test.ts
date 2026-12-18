@@ -12,18 +12,23 @@ import {
   composeSvgTransforms,
   computeAutoPathViewBox,
   computePathBoundingBox,
+  constrainPathDragPoint,
   ellipseToPathD,
   lineToPathD,
   MAX_SVG_IMPORT_PATHS,
   normalizeSvgImportElements,
   normalizeViewBoxString,
+  parseEditableSvgPath,
   parseSimpleSvgTransform,
   parseSvgTransform,
   parseSvgColor,
   polygonToPathD,
   polylineToPathD,
+  projectPathPointToCanvas,
   rectToPathD,
-  SVG_PATH_PRESETS
+  SVG_PATH_PRESETS,
+  unprojectCanvasPointToPath,
+  updateSvgPathPoint
 } from "../src/core/svgPath";
 import { useAssetsStore } from "../src/stores/assets";
 import { useDanmuStore } from "../src/stores/danmu";
@@ -434,4 +439,107 @@ test("svgPath parses and applies full 2D affine transforms (rotate, non-uniform/
   ]) {
     assert.equal(parseSvgTransform(invalid).supported, false, `Should reject invalid/singular transform: ${invalid}`);
   }
+});
+
+test("editable svgPath model expands relative multi-subpath commands, promotes H/V on drag, edits C/Q handles, and preserves A arcs", () => {
+  // 1. Multi-subpath relative commands (m, l, z, c)
+  const multi = parseEditableSvgPath("m10 20 l30 0 l0 40 z m50 10 c10 0 20 10 20 20 z");
+  assert.equal(multi.hasUnsupportedArcOrReflection, false);
+  assert.deepEqual(
+    multi.nodes.map((n) => [n.subpathIndex, n.command, n.x, n.y]),
+    [
+      [0, "M", 10, 20],
+      [0, "L", 40, 20],
+      [0, "L", 40, 60],
+      [1, "M", 60, 30],
+      [1, "C", 80, 50]
+    ]
+  );
+  assert.equal(multi.handles.length, 2);
+  assert.deepEqual(multi.handles[0], {
+    id: "handle-5-cp1",
+    segmentIndex: 5,
+    role: "cp1",
+    x: 70,
+    y: 30,
+    anchorX: 60,
+    anchorY: 30
+  });
+  assert.deepEqual(multi.handles[1], {
+    id: "handle-5-cp2",
+    segmentIndex: 5,
+    role: "cp2",
+    x: 80,
+    y: 40,
+    anchorX: 80,
+    anchorY: 50
+  });
+
+  // Editing C cp1 updates only cp1 and compiles cleanly through parseBas
+  const editedCubic = updateSvgPathPoint("m10 20 l30 0 l0 40 z m50 10 c10 0 20 10 20 20 z", {
+    segmentIndex: 5,
+    role: "cp1"
+  }, { x: 75, y: 25 });
+  assert.equal(editedCubic, "M10 20 L40 20 L40 60 Z M60 30 C75 25 80 40 80 50 Z");
+  const parsedCubic = parseBas(
+    compileClipToBas(
+      { kind: "resource", id: "c_cubic", resourceId: "p_cubic", trackId: "t1", startTime: 0, duration: 1000, keyframes: [] },
+      { id: "p_cubic", type: "path", d: editedCubic, viewBox: "0 0 100 100" }
+    )
+  );
+  assert.equal(parsedCubic.defs.length, 1);
+
+  // 2. H/V promotion to L while pinning downstream V/H absolute coordinates
+  const rectMoved = updateSvgPathPoint("M0 0 H100 V100 H0 Z", { segmentIndex: 1, role: "anchor" }, { x: 110, y: 15 });
+  assert.equal(rectMoved, "M0 0 L110 15 L100 100 H0 Z");
+
+  // Moving M on triangle preserves untouched H5
+  const triMoved = updateSvgPathPoint("M50 5 L95 95 H5 Z", { segmentIndex: 0, role: "anchor" }, { x: 60, y: 5 });
+  assert.equal(triMoved, "M60 5 L95 95 H5 Z");
+
+  // 3. Quadratic Q control handle editing
+  const quad = parseEditableSvgPath("M10 80 Q50 10 90 80");
+  assert.equal(quad.handles.length, 1);
+  assert.deepEqual(quad.handles[0], {
+    id: "handle-1-cp1",
+    segmentIndex: 1,
+    role: "cp1",
+    x: 50,
+    y: 10,
+    anchorX: 10,
+    anchorY: 80,
+    secondaryAnchorX: 90,
+    secondaryAnchorY: 80
+  });
+  const editedQuad = updateSvgPathPoint("M10 80 Q50 10 90 80", { segmentIndex: 1, role: "cp1" }, { x: 55, y: 20 });
+  assert.equal(editedQuad, "M10 80 Q55 20 90 80");
+
+  // 4. Arc A preservation and endpoint update
+  const circle = parseEditableSvgPath("M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z");
+  assert.equal(circle.hasUnsupportedArcOrReflection, true);
+  const editedArc = updateSvgPathPoint(
+    "M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z",
+    { segmentIndex: 1, role: "anchor" },
+    { x: 60, y: 95 }
+  );
+  assert.equal(editedArc, "M50 0 A50 50 0 1 0 60 95 A50 50 0 1 0 50 0 Z");
+  const parsedArc = parseBas(
+    compileClipToBas(
+      { kind: "resource", id: "c_arc", resourceId: "p_arc", trackId: "t1", startTime: 0, duration: 1000, keyframes: [] },
+      { id: "p_arc", type: "path", d: editedArc, viewBox: "0 0 120 120" }
+    )
+  );
+  assert.equal(parsedArc.defs.length, 1);
+
+  // 5. Shift 45-degree angle constraint & viewBox <-> canvas round-trip projection
+  assert.deepEqual(constrainPathDragPoint({ x: 10, y: 20 }, { x: 42, y: 24 }, true), { x: 42, y: 20 });
+  assert.deepEqual(constrainPathDragPoint({ x: 10, y: 20 }, { x: 13, y: 55 }, true), { x: 10, y: 55 });
+  const diag = constrainPathDragPoint({ x: 10, y: 20 }, { x: 32, y: 38 }, true);
+  assert.ok(Math.abs((diag.x - 10) - (diag.y - 20)) < 1e-6);
+
+  const viewport = { left: 100, top: 50, width: 200, height: 100, viewBox: [0, 0, 100, 100] as const };
+  // Non-square 200x100 box with square 0..100 viewBox centers horizontally with offsetX = 50, uniformScale = 1
+  const projected = projectPathPointToCanvas({ x: 50, y: 25 }, viewport);
+  assert.deepEqual(projected, { x: 200, y: 75 });
+  assert.deepEqual(unprojectCanvasPointToPath(projected, viewport), { x: 50, y: 25 });
 });

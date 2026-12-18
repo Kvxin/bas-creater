@@ -134,7 +134,7 @@ const previewTransformItems = computed(() => {
     track.visible
       ? track.clips
           .filter((clip): clip is Extract<TimelineClip, { kind: "resource" }> => clip.kind === "resource")
-          .map(clip => ({ clip, trackLocked: Boolean(track.locked) }))
+          .map(clip => ({ clip, trackLocked: timelineStore.isTrackLocked(track.id) }))
       : []
   );
 
