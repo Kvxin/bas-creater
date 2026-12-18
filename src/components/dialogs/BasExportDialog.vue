@@ -160,8 +160,9 @@ const handleSaveFile = async () => {
 };
 
 const formatWarningMessage = (diag: BasDiagnostic): string => {
-  const clip = diag.clipId ?? "clip";
+  const clip = diag.params?.clip ?? diag.clipId ?? "clip";
   const byCode: Record<BasWarningCode, () => string> = {
+    buttonScaleLostInMove: () => t("dialogs.basExport.warnings.buttonScaleLostInMove", { clip }),
     emptyInstantText: () => t("dialogs.basExport.warnings.emptyInstantText", { clip }),
     parentContentChange: () => t("dialogs.basExport.warnings.parentContentChange", { clip }),
     smallFontSizeWithAnchor: () => t("dialogs.basExport.warnings.smallFontSizeWithAnchor", { clip }),

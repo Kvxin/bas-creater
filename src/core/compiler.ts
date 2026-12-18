@@ -464,6 +464,8 @@ const appendKeyframeSets = (clip: TimelineClip, resource: AnyDanmu, write: Write
 
 const LEGACY_CLIP_UUID_RE = /^clip_([0-9a-f]{8})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{4})-([0-9a-f]{12})$/;
 
+export const BUTTON_SCALE_RIG_SUFFIX = "_scale";
+
 export const basNameForClip = (id: string) => {
   if (/^[A-Za-z0-9_]+$/.test(id) && !id.startsWith("encoded_") && !id.startsWith("u_")) {
     return `obj_${id}`;
@@ -475,6 +477,8 @@ export const basNameForClip = (id: string) => {
   // 保留编码前缀，避免特殊字符 ID 与普通 ID 生成同名对象。
   return `obj_encoded_${Array.from(id, character => character.codePointAt(0)!.toString(16)).join("_") || "empty"}`;
 };
+
+export const buttonScaleRigNameForClip = (id: string) => `${basNameForClip(id)}${BUTTON_SCALE_RIG_SUFFIX}`;
 
 function hostSets(clip: TimelineResourceClip, resource: AnyDanmu): BasUnit[] {
   const units: BasUnit[] = [];
@@ -648,6 +652,15 @@ export const findEffectTimingConflict = (
 };
 
 const CAMERA_RIG_KEYS = ["x", "y", "scale", "rotateX", "rotateY", "rotateZ"] as const;
+const BUTTON_SCALE_RIG_KEYS = ["x", "y"] as const;
+const SCALE_UNIT_EPSILON = 1e-4;
+
+const hasAnimatedPosition = (clip: TimelineResourceClip) =>
+  (clip.keyframes ?? []).some(
+    keyframe => keyframe.properties.x !== undefined || keyframe.properties.y !== undefined
+  );
+
+const hasNonUnitScale = (resource: AnyDanmu) => Math.abs((resource.scale ?? 1) - 1) > SCALE_UNIT_EPSILON;
 
 // 拆分属性时保留空关键帧作为保持点，只裁掉末尾无变化的部分。
 const filterKeyframeKeys = (keyframes: TimelineKeyframe[] | undefined, keep: (key: string) => boolean) => {
@@ -672,14 +685,21 @@ const multiplyCurve = (host: EffectPoint[], factor: EffectPoint[]) =>
     });
 
 /**
- * button/path 在 BAS 中只有位移动画，且自身的 rotateX/Y/Z 不进入变换链；
- * 但作为 text 子元素时会继承父级的 CSS 变换与透视。因此为它们生成一个不可见的 text 支架，
- * 把摄像机投影出的位置、缩放与三轴旋转写在支架上，原元素以 (0, 0) 挂在支架内。
+ * 为无法直接承担完整 CSS 变换链的 button/path 生成不可见 text 支架：
+ * - 3D 摄像机支架：button/path 自身的 rotateX/Y/Z 不进入变换链，由父 text 承载位置、缩放与三轴旋转；
+ * - 按钮缩放支架：public/bas.js 的 DefButton keyframesTemplate 仅输出 translate 而省略 scale，
+ *   当按钮存在静态 scale !== 1 且含 x/y 位移动画时，由父 text 承载 x/y 动画与 scale（设 textShadow = 0 避免阴影继承）。
  * 支架从 0 秒存在到片段结束：父级动画结束时 BAS 会连同子元素一起移除。
  */
-const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: string): string => {
+const compileTransformRig = (
+  clip: TimelineResourceClip,
+  baked: AnyDanmu,
+  rigName: string,
+  keys: readonly string[],
+  options: { textShadow?: number } = {}
+): string => {
   const rig: AnyDanmu = {
-    id: `${baked.id}__camera_rig`,
+    id: `${baked.id}__rig`,
     type: "text",
     content: "\u200b",
     x: baked.x,
@@ -690,10 +710,10 @@ const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: 
     rotateZ: baked.rotateZ,
     anchorX: 0,
     anchorY: 0,
+    ...(options.textShadow !== undefined ? { textShadow: options.textShadow } : {}),
     ...(baked.zIndex !== undefined ? { zIndex: baked.zIndex } : {})
   };
-  const transformKeys: readonly string[] = CAMERA_RIG_KEYS;
-  const keyframes = filterKeyframeKeys(clip.keyframes, key => transformKeys.includes(key));
+  const keyframes = filterKeyframeKeys(clip.keyframes, key => keys.includes(key));
   const units = hostSets({ ...clip, startTime: 0, keyframes, effects: undefined }, rig);
   const lead: BasUnit[] = clip.startTime > 0 ? [{ command: "set", properties: {}, duration: clip.startTime }] : [];
   const chain = [...lead, ...units].map((unit, index) => ({ ...unit, command: index ? "then set" : "set" }) as BasUnit);
@@ -705,6 +725,12 @@ const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: 
     chain.map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration, unit.easing)).join("")
   );
 };
+
+const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: string): string =>
+  compileTransformRig(clip, baked, rigName, CAMERA_RIG_KEYS);
+
+const compileButtonScaleRig = (clip: TimelineResourceClip, resource: AnyDanmu, rigName: string): string =>
+  compileTransformRig(clip, resource, rigName, BUTTON_SCALE_RIG_KEYS, { textShadow: 0 });
 
 const quantizeBasSeconds = (milliseconds: number): number =>
   Number((Math.max(0, milliseconds) / 1000).toFixed(4));
@@ -1102,7 +1128,8 @@ const compileResolvedClip = (
   resource = compiled.resource;
 
   let cameraVisibilityPoints: EffectPoint[] = [];
-  let cameraRig = "";
+  let rigCode = "";
+  let usedCameraRig = false;
   if (cameraScene && !cameraScene.disabled && originalClip.threeD && !originalClip.parentClipId) {
     const stepTimes = new Set(
       (clip.keyframes ?? []).filter(keyframe => keyframe.interpolation === "step").map(keyframe => keyframe.timeMs)
@@ -1125,10 +1152,31 @@ const compileResolvedClip = (
       resource = baked.resource;
     } else {
       const rigName = `${varName}_cam`;
-      cameraRig = compileCameraRig(baked.clip, baked.resource, rigName);
+      rigCode = compileCameraRig(baked.clip, baked.resource, rigName);
+      usedCameraRig = true;
       const rigKeys: readonly string[] = CAMERA_RIG_KEYS;
       clip = { ...baked.clip, keyframes: filterKeyframeKeys(baked.clip.keyframes, key => !rigKeys.includes(key)) };
       const { zIndex: _zIndex, rotateX: _rx, rotateY: _ry, rotateZ: _rz, ...child } = baked.resource;
+      resource = { ...child, x: "0%", y: "0%", scale: 1, parentId: rigName } as AnyDanmu;
+    }
+  }
+
+  if (resource.type === "button" && !usedCameraRig && hasNonUnitScale(resource) && hasAnimatedPosition(clip)) {
+    if (originalClip.parentClipId) {
+      warningContext?.onWarning?.({
+        severity: "warning",
+        code: "buttonScaleLostInMove",
+        params: { clip: warningContext.clipLabel },
+        message: `Clip ${warningContext.clipLabel}: button static scale is ignored by bas.js during x/y animation when bound to a parent clip`,
+        clipId: originalClip.id,
+        property: "scale"
+      });
+    } else {
+      const rigName = `${varName}${BUTTON_SCALE_RIG_SUFFIX}`;
+      rigCode = compileButtonScaleRig(clip, resource, rigName);
+      const rigKeys: readonly string[] = BUTTON_SCALE_RIG_KEYS;
+      clip = { ...clip, keyframes: filterKeyframeKeys(clip.keyframes, key => !rigKeys.includes(key)) };
+      const { zIndex: _zIndex, ...child } = resource;
       resource = { ...child, x: "0%", y: "0%", scale: 1, parentId: rigName } as AnyDanmu;
     }
   }
@@ -1173,7 +1221,7 @@ const compileResolvedClip = (
   }
   const definition = compileDanmuDefinition(resource, varName, clip.duration, clip.startTime);
   return (
-    cameraRig +
+    rigCode +
     definition +
     finalChains
       .flat()
@@ -1213,6 +1261,7 @@ function describeClip(tracks: TimelineTrack[], id: string) {
 export type BasDiagnosticSeverity = "error" | "warning";
 
 export type BasWarningCode =
+  | "buttonScaleLostInMove"
   | "emptyInstantText"
   | "parentContentChange"
   | "smallFontSizeWithAnchor"
@@ -1221,6 +1270,7 @@ export type BasWarningCode =
 
 export interface BasDiagnostic {
   message: string;
+  params?: Record<string, string | number>;
   severity?: BasDiagnosticSeverity;
   code?: BasWarningCode;
   clipId?: string;

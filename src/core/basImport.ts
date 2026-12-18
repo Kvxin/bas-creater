@@ -711,6 +711,15 @@ export const convertParsedBas = (
 
   for (const node of parsed.sets ?? []) expandSetNode(node as RawBasSet, 0, segments, warnings);
 
+  type ValidDefEntry = {
+    type: "text" | "button" | "path";
+    name: string;
+    attrs: Record<string, unknown>;
+    parentName: string | null;
+  };
+  const validDefs: ValidDefEntry[] = [];
+  const parentRefCounts = new Map<string, number>();
+
   for (const rawDef of parsed.defs ?? []) {
     const def = rawDef as RawBasDef;
     const type = def.obj_type;
@@ -718,9 +727,78 @@ export const convertParsedBas = (
       warnings.push({ code: "unknownObject", params: { object: String(def.name ?? "") } });
       continue;
     }
-
-    const name = typeof def.name === "string" && def.name ? def.name : `${type}_${objects.length + 1}`;
+    const name = typeof def.name === "string" && def.name ? def.name : `${type}_${validDefs.length + 1}`;
     const attrs = def.attrs ?? {};
+    const rawParent = readBasStringValue(attrs.parent);
+    const parentName = rawParent ? decodeBasText(rawParent) : null;
+    if (parentName) {
+      parentRefCounts.set(parentName, (parentRefCounts.get(parentName) ?? 0) + 1);
+    }
+    validDefs.push({ type, name, attrs, parentName });
+  }
+
+  const defByName = new Map(validDefs.map(entry => [entry.name, entry]));
+  const isZeroOrAbsent = (raw: unknown) => {
+    if (raw === undefined || raw === null) return true;
+    const numeric = readBasNumericValue(raw);
+    return numeric !== null && numeric.value === 0;
+  };
+  const isOneOrAbsent = (raw: unknown) => {
+    if (raw === undefined || raw === null) return true;
+    const numeric = readBasNumericValue(raw);
+    return numeric !== null && numeric.value === 1;
+  };
+  const segmentKeysForTarget = (targetName: string) => {
+    const keys = new Set<string>();
+    for (const segment of segments) {
+      if (segment.targetName !== targetName) continue;
+      for (const basKey of Object.keys(segment.attrs)) {
+        if (RESERVED_ATTRIBUTES.has(basKey)) continue;
+        keys.add(toObjectKey(basKey));
+      }
+    }
+    return keys;
+  };
+
+  // 识别并折叠编译器为保留按钮静态 scale 而生成的隐藏 `<name>_scale` def text 支架，
+  // 避免导出再导入时凭空多出 `\u200b` 幽灵文本片段。
+  const foldedRigNames = new Set<string>();
+  const foldedRigByChildName = new Map<string, ValidDefEntry>();
+  for (const rigEntry of validDefs) {
+    if (rigEntry.type !== "text" || rigEntry.parentName !== null || !rigEntry.name.endsWith("_scale")) continue;
+    if (parentRefCounts.get(rigEntry.name) !== 1) continue;
+    const rigContent = readBasStringValue(rigEntry.attrs.content);
+    if (rigContent === null || decodeBasText(rigContent) !== "\u200b") continue;
+    if (readBasNumericValue(rigEntry.attrs.textShadow)?.value !== 0) continue;
+
+    const childName = rigEntry.name.slice(0, -"_scale".length);
+    if (!childName) continue;
+    const childEntry = defByName.get(childName);
+    if (!childEntry || childEntry.type !== "button" || childEntry.parentName !== rigEntry.name) continue;
+    if (
+      !isZeroOrAbsent(childEntry.attrs.x) ||
+      !isZeroOrAbsent(childEntry.attrs.y) ||
+      !isOneOrAbsent(childEntry.attrs.scale) ||
+      !isZeroOrAbsent(childEntry.attrs.zIndex)
+    ) {
+      continue;
+    }
+
+    const rigKeys = segmentKeysForTarget(rigEntry.name);
+    const childKeys = segmentKeysForTarget(childEntry.name);
+    const rigOnlyMoves = [...rigKeys].every(key => key === "x" || key === "y");
+    const childHasMove = childKeys.has("x") || childKeys.has("y");
+    if (!rigOnlyMoves || childHasMove) continue;
+
+    foldedRigNames.add(rigEntry.name);
+    foldedRigByChildName.set(childEntry.name, rigEntry);
+  }
+
+  for (const entry of validDefs) {
+    if (foldedRigNames.has(entry.name)) continue;
+
+    const { type, name, attrs } = entry;
+    const foldedRig = foldedRigByChildName.get(name);
     const fields: readonly string[] = IMPORTABLE_FIELDS_BY_TYPE[type];
     const resource: Record<string, unknown> = { type };
 
@@ -730,32 +808,46 @@ export const convertParsedBas = (
       if (attribute.value !== null) resource[attribute.key] = attribute.value;
     }
 
+    if (foldedRig) {
+      for (const rigKey of ["x", "y", "scale", "zIndex"] as const) {
+        const rawValue = foldedRig.attrs[rigKey];
+        if (rawValue === undefined) continue;
+        const attribute = readAttribute(rigKey, rawValue);
+        if (attribute && attribute.value !== null) resource[attribute.key] = attribute.value;
+      }
+    }
+
     if (type === "button") {
       const target = convertTargetValue(attrs.target, name, warnings);
       if (target) resource.target = target;
     }
 
     const rawDeclaredDuration = readSegmentDuration(attrs.duration);
-    const declaredDuration = rawDeclaredDuration > 0 ? roundKeyframeTime(rawDeclaredDuration) : BAS_DEFAULT_DURATION_MS;
+    const rawRigDuration = foldedRig ? readSegmentDuration(foldedRig.attrs.duration) : 0;
+    const declaredDuration = Math.max(
+      rawDeclaredDuration > 0 ? roundKeyframeTime(rawDeclaredDuration) : BAS_DEFAULT_DURATION_MS,
+      rawRigDuration > 0 ? roundKeyframeTime(rawRigDuration) : 0
+    );
     const allowedKeys = new Set<string>(ANIMATABLE_KEYS_BY_TYPE[type]);
+    const targetNames = foldedRig ? new Set([name, foldedRig.name]) : new Set([name]);
     const { keyframes, animatedEndMs } = buildKeyframesFromSegments({
       name,
       resource,
-      segments: segments.filter(segment => segment.targetName === name),
+      segments: segments.filter(segment => targetNames.has(segment.targetName)),
       allowedKeys,
       warnings,
       roundSampleTime: roundKeyframeTime,
       readAttribute
     });
 
-    const parentName = readBasStringValue(attrs.parent);
+    const parentName = foldedRig ? null : entry.parentName;
 
     objects.push({
       name,
       resource: resource as BasImportResource,
       durationMs: Math.max(declaredDuration, animatedEndMs),
       keyframes,
-      ...(parentName ? { parentName: decodeBasText(parentName) } : {})
+      ...(parentName ? { parentName } : {})
     });
   }
 

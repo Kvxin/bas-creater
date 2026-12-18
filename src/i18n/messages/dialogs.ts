@@ -96,6 +96,7 @@ const zhCN = {
       smallFontSizeWithAnchor: '{clip}：字号关键帧小于 12px 且存在非零锚点时，bas.js 会覆盖锚点偏移变换',
       smallFontSizeScaleResidue: '{clip}：字号从 <12px 切回 ≥12px 时，bas.js 不会清除残留缩放',
       concurrentTransienceOrder: '{clip}：存在无法重排的并发动画，瞬时属性切换时机可能受影响',
+      buttonScaleLostInMove: '片段 {clip} 已绑定父级，bas.js 会在 x/y 位移动画期间忽略按钮静态缩放（scale）',
     },
   },
   subtitleImport: {
@@ -204,6 +205,7 @@ const en: typeof zhCN = {
       smallFontSizeWithAnchor: '{clip}: keyframe fontSize < 12px with non-zero anchor overwrites anchor transform in bas.js',
       smallFontSizeScaleResidue: '{clip}: switching fontSize from < 12px back to >= 12px leaves scale() residue in bas.js',
       concurrentTransienceOrder: '{clip}: concurrent animations could not be deterministically ordered for instant transitions',
+      buttonScaleLostInMove: 'Clip {clip} has a parent clip; bas.js ignores static button scale during x/y movement animations',
     },
   },
   subtitleImport: {
@@ -312,6 +314,7 @@ const ja: typeof zhCN = {
       smallFontSizeWithAnchor: '{clip}: 12px 未満の fontSize キーフレームはアンカー位置の transform を上書きします',
       smallFontSizeScaleResidue: '{clip}: fontSize を 12px 未満から 12px 以上へ戻しても scale() が残ります',
       concurrentTransienceOrder: '{clip}: 並行アニメーションの順序を確定できず瞬間切替のタイミングがずれる可能性があります',
+      buttonScaleLostInMove: 'クリップ {clip} は親クリップに紐づいているため、bas.js では x/y 移動アニメーション中にボタンの静的スケールが無視されます',
     },
   },
   subtitleImport: {
