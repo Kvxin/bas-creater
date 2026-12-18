@@ -17,6 +17,7 @@ import SettingsView from "@/views/SettingsView.vue";
 import { registerUpdatePreparation } from "@/services/updatePreparation";
 import { useProjectAutoSave } from "@/composables/useProjectAutoSave";
 import { useTimelineStore } from "@/stores/timeline";
+import { useAudioStore } from "@/stores/audio";
 import { useAppDialogStore } from "@/stores/appDialog";
 import { isDesktopApp } from "@/utils/desktop";
 import { formatErrorMessage, resolveStructuredErrorMessage } from "@/utils/errorMessage";
@@ -40,6 +41,7 @@ const isReady = ref(false);
 const loadFailed = ref(false);
 const isLeaving = ref(false);
 const timelineStore = useTimelineStore();
+const audioStore = useAudioStore();
 const appDialog = useAppDialogStore();
 const isExportDialogOpen = ref(false);
 const isBundleDialogOpen = ref(false);
@@ -117,6 +119,8 @@ onBeforeUnmount(() => {
   unmounted = true;
   unlistenClose?.();
   stopResize();
+  timelineStore.isPlaying = false;
+  audioStore.clear();
 });
 
 const closeProject = async () => {

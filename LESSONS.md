@@ -113,5 +113,4 @@
 - `src-tauri/src/project_files.rs` vs `src/core/errors.ts`：`INVALID_ASSET_DIRECTORY` 与 `BACKUP_TIMESTAMP_OVERFLOW` 尚未加入 `APP_ERROR_CODES` 与三语 `errors` 译文。
 - `src/core/basImport.ts`：`FALLBACK_INITIAL_VALUES` 漏了 `color`（应与 `BAS_TEXT_DEFAULTS.color` 对齐）。
 - `src/stores/counter.ts`（`useCounterStore`）与 `src/stores/danmu.ts` 中的 `viewport` 相关方法：全仓零引用，属于早期重构遗留代码。
-- `src/utils/audio/audio-engine.ts` 与 `src/utils/audio/waveform-cache.ts`：`invalidateBuffer`/`clearBufferCache` 与 `waveformCache.invalidate`/`clear` 目前零调用，移除音频或切换工程时解码缓冲未随 `URL.revokeObjectURL` 同步清理。
 - `src/components/editor/AssetBundleDialog.vue`、`EditorLayout.vue`、`useProjectAutoSave.ts`、`browserProjectFile.ts` 中存在少量绕过 `src/i18n/messages/` 的内联多语或硬编码文案；`browserMediaFile.ts` 音频扩展名列表相比桌面端缺少 `.opus`。
