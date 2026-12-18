@@ -480,14 +480,15 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
       onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
     });
     if (measurement) measurement.compileMs = performance.now() - compileStart;
-    if (diagnostics.length) {
+    const blockingDiagnostics = diagnostics.filter(diag => diag.severity !== "warning");
+    if (blockingDiagnostics.length) {
       if (revision !== previewRevision || previewUnmounted) {
         if (measurement) measurement.outcome = "superseded";
         return false;
       }
       if (measurement) measurement.outcome = "error";
       measurePreviewPaint(measurement);
-      previewErrors.value = diagnostics;
+      previewErrors.value = blockingDiagnostics;
       needsRecompile.value = true;
       return false;
     }
