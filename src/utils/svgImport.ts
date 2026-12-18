@@ -1,13 +1,14 @@
 import type { CoordinateReferenceSize } from "@/core/coordinates";
 import {
-  composeSimpleTransforms,
-  IDENTITY_SIMPLE_TRANSFORM,
+  composeSvgTransforms,
+  IDENTITY_SVG_TRANSFORM,
+  isSvgTransformMatrixInvertible,
   normalizeSvgImportElements,
-  parseSimpleSvgTransform,
+  parseSvgTransform,
   type RawSvgShapeDescriptor,
-  type SimpleSvgTransform,
   type SvgImportResult,
-  type SvgImportWarning
+  type SvgImportWarning,
+  type SvgTransformMatrix
 } from "@/core/svgPath";
 
 const SHAPE_TAGS = new Set<RawSvgShapeDescriptor["tag"]>([
@@ -145,7 +146,7 @@ export const parseSvgMarkup = (
     }
   };
 
-  const walk = (el: Element, inherited: InheritedSvgStyle, parentTransform: SimpleSvgTransform) => {
+  const walk = (el: Element, inherited: InheritedSvgStyle, parentTransform: SvgTransformMatrix) => {
     const tag = el.localName.toLowerCase();
     const inline = parseInlineStyle(el.getAttribute("style"));
     if (inline.display === "none" || el.getAttribute("display") === "none") return;
@@ -161,7 +162,7 @@ export const parseSvgMarkup = (
       return;
     }
 
-    const parsedTransform = parseSimpleSvgTransform(el.getAttribute("transform") ?? undefined);
+    const parsedTransform = parseSvgTransform(el.getAttribute("transform") ?? undefined);
     if (!parsedTransform.supported) {
       if (!reportedUnsupportedTransform) {
         reportedUnsupportedTransform = true;
@@ -170,7 +171,14 @@ export const parseSvgMarkup = (
       return;
     }
 
-    const nextTransform = composeSimpleTransforms(parentTransform, parsedTransform.transform);
+    const nextTransform = composeSvgTransforms(parentTransform, parsedTransform.transform);
+    if (!isSvgTransformMatrixInvertible(nextTransform)) {
+      if (!reportedUnsupportedTransform) {
+        reportedUnsupportedTransform = true;
+        warnings.push({ code: "unsupportedTransform" });
+      }
+      return;
+    }
     const nextStyle = mergeInheritedStyle(inherited, el);
 
     if (SHAPE_TAGS.has(tag as RawSvgShapeDescriptor["tag"])) {
@@ -201,7 +209,7 @@ export const parseSvgMarkup = (
     }
   };
 
-  walk(root, {}, IDENTITY_SIMPLE_TRANSFORM);
+  walk(root, {}, IDENTITY_SVG_TRANSFORM);
 
   return normalizeSvgImportElements({
     shapes,
