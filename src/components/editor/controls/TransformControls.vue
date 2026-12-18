@@ -4,7 +4,7 @@ import type { CSSProperties } from 'vue'
 import type { AnyDanmu } from '@/types/danmu'
 import { useI18n } from 'vue-i18n'
 import { RotateCw } from "lucide-vue-next";
-import { basNameForClip } from '@/core/compiler'
+import { basNameForClip, buttonScaleRigNameForClip } from '@/core/compiler'
 import {
   computeCanvasAlignment,
   type CanvasAlignAction,
@@ -180,6 +180,16 @@ const parentReferenceBoxStyle = ref<CSSProperties | null>(null)
 const overlayElements = new Map<string, HTMLElement>()
 const actualElements = new Map<string, HTMLElement>()
 const actualInnerElements = new Map<string, HTMLElement>()
+const gestureInlineTransformBackups = new Map<
+  string,
+  {
+    element: HTMLElement
+    transform: string
+    priority: string
+    animationName: string
+    animationNamePriority: string
+  }
+>()
 
 let mutationObserver: MutationObserver | null = null
 let mounted = false
@@ -671,6 +681,11 @@ const findDanmakuElement = (clipId: string) => {
   return container.querySelector(`.bas-danmaku-item--${basNameForClip(clipId)}`) as HTMLElement | null
 }
 
+const findButtonScaleRigElement = (clipId: string) => {
+  const container = overlayRootRef.value?.parentElement ?? document
+  return container.querySelector(`.bas-danmaku-item--${buttonScaleRigNameForClip(clipId)}`) as HTMLElement | null
+}
+
 function childDragGeometry(item: TransformOverlayItem, element: HTMLElement | null) {
   if (!item.parentClipId || !element || typeof DOMMatrix === 'undefined') return null
   const reference = timelineStore.parentReferenceSizes[item.parentClipId]
@@ -720,14 +735,47 @@ const buildInnerTransform = (anchorX: number, anchorY: number) => {
   return `translate(${round(-anchorX * 100)}%, ${round(-anchorY * 100)}%)`
 }
 
+const restoreGestureInlineTransforms = () => {
+  for (const backup of gestureInlineTransformBackups.values()) {
+    if (backup.transform) {
+      backup.element.style.setProperty('transform', backup.transform, backup.priority)
+    } else {
+      backup.element.style.removeProperty('transform')
+    }
+    if (backup.animationName) {
+      backup.element.style.setProperty('animation-name', backup.animationName, backup.animationNamePriority)
+    } else {
+      backup.element.style.removeProperty('animation-name')
+    }
+  }
+  gestureInlineTransformBackups.clear()
+}
+
 const applyDraftToActualElement = (clipId: string) => {
   const draft = getDraft(clipId)
   const item = itemByClipId.value.get(clipId)
   const actualElement = actualElements.get(clipId)
   if (!draft || !item || !actualElement) return
 
+  if (activeGesture.value && !gestureInlineTransformBackups.has(clipId)) {
+    gestureInlineTransformBackups.set(clipId, {
+      element: actualElement,
+      transform: actualElement.style.getPropertyValue('transform'),
+      priority: actualElement.style.getPropertyPriority('transform'),
+      animationName: actualElement.style.getPropertyValue('animation-name'),
+      animationNamePriority: actualElement.style.getPropertyPriority('animation-name'),
+    })
+  }
   actualElement.style.transformOrigin = '0 0'
-  actualElement.style.transform = buildActualElementTransform(item.danmu, draft)
+  if (activeGesture.value) {
+    // 含 x/y 关键帧或 _scale 支架的节点挂有 @keyframes 动画，手势预览期间需暂时屏蔽 animation-name。
+    actualElement.style.setProperty('animation-name', 'none', 'important')
+  }
+  actualElement.style.setProperty(
+    'transform',
+    buildActualElementTransform(item.danmu, draft),
+    activeGesture.value ? 'important' : ''
+  )
 
   const innerElement = actualInnerElements.get(clipId)
   if (innerElement) {
@@ -777,15 +825,19 @@ const syncStageState = async () => {
   const overlayRect = overlayRootRef.value?.getBoundingClientRect()
 
   for (const item of props.items) {
-    const actualElement = findDanmakuElement(item.clipId)
-    // 按钮弹幕在 BAS 中外层就是按钮容器（带 padding、背景、圆角），需直接测量 actualElement
+    const danmakuElement = findDanmakuElement(item.clipId)
+    const scaleRigElement = item.danmu.type === 'button' && !item.parentClipId && !item.cameraRig
+      ? findButtonScaleRigElement(item.clipId)
+      : null
+    const actualElement = scaleRigElement ?? danmakuElement
+    // 按钮弹幕在 BAS 中外层就是按钮容器（带 padding、背景、圆角），需直接测量 danmakuElement
     const measurementTarget = item.danmu.type === 'button'
-      ? actualElement
-      : ((actualElement?.querySelector('.bas-danmaku-item-inner') as HTMLElement | null) ?? actualElement)
+      ? danmakuElement
+      : ((danmakuElement?.querySelector('.bas-danmaku-item-inner') as HTMLElement | null) ?? danmakuElement)
     const currentDraft = drafts.value[item.clipId]
     const rect = resolveElementRect(item, measurementTarget, currentDraft)
 
-    const childGeometry = item.parentClipId ? childDragGeometry(item, actualElement) : null
+    const childGeometry = item.parentClipId ? childDragGeometry(item, danmakuElement) : null
     const unsupported = isDanmuCanvasTransformUnsupported(item.danmu, {
       hasParentWithoutGeometry: Boolean(item.parentClipId && !childGeometry),
       cameraRig: Boolean(item.cameraRig),
@@ -794,7 +846,7 @@ const syncStageState = async () => {
     if (unsupported || item.parentClipId) {
       if (unsupported) nextUnsupported.add(item.clipId)
       const visualTarget = item.danmu.type === 'path'
-        ? ((actualElement?.querySelector('svg') as Element | null) ?? measurementTarget)
+        ? ((danmakuElement?.querySelector('svg') as Element | null) ?? measurementTarget)
         : measurementTarget
       const targetRect = visualTarget?.getBoundingClientRect()
       const scale = getCanvasScale()
@@ -995,12 +1047,13 @@ function commitDrafts(
     )
   }
 
-  if (!updates.size) return
+  if (!updates.size) return false
 
   emit(
     'commit',
     Array.from(updates.entries()).map(([clipId, changes]) => ({ clipId, changes }))
   )
+  return true
 }
 
 function capturePointer(pointerId: number) {
@@ -1314,42 +1367,49 @@ function finishGesture(event?: PointerEvent) {
   if (gesture.type === 'drag') {
     if (event?.type === 'pointercancel') {
       for (const snapshot of gesture.snapshots) applyGestureDraft(snapshot.clipId, cloneDraft(snapshot))
+      restoreGestureInlineTransforms()
       return
     }
-    if (gesture.moved) {
-      commitDrafts(
-        gesture.snapshots.map((snapshot) => snapshot.clipId),
-        ['x', 'y'],
-        new Map(gesture.snapshots.map((snapshot) => [snapshot.clipId, snapshot]))
-      )
-    }
+    const committed = gesture.moved
+      ? commitDrafts(
+          gesture.snapshots.map((snapshot) => snapshot.clipId),
+          ['x', 'y'],
+          new Map(gesture.snapshots.map((snapshot) => [snapshot.clipId, snapshot]))
+        )
+      : false
+    if (!committed) restoreGestureInlineTransforms()
+    else gestureInlineTransformBackups.clear()
     return
   }
 
   if (event?.type === 'pointercancel') {
     applyGestureDraft(gesture.clipId, cloneDraft(gesture.startDraft))
+    restoreGestureInlineTransforms()
     return
   }
 
+  let committed = false
   if (gesture.type === 'scale') {
-    commitDrafts(
+    committed = commitDrafts(
       [gesture.clipId],
       ['x', 'y', 'scale'],
       new Map([[gesture.clipId, gesture.startDraft]])
     )
   } else if (gesture.type === 'rotate') {
-    commitDrafts(
+    committed = commitDrafts(
       [gesture.clipId],
       ['rotateZ'],
       new Map([[gesture.clipId, gesture.startDraft]])
     )
   } else {
-    commitDrafts(
+    committed = commitDrafts(
       [gesture.clipId],
       ['x', 'y', 'anchorX', 'anchorY'],
       new Map([[gesture.clipId, gesture.startDraft]])
     )
   }
+  if (!committed) restoreGestureInlineTransforms()
+  else gestureInlineTransformBackups.clear()
 }
 
 function onTargetPointerDown(event: PointerEvent, clipId: string) {
@@ -1601,6 +1661,7 @@ onBeforeUnmount(() => {
       }
     }
   }
+  restoreGestureInlineTransforms()
   if (syncFrame) {
     cancelAnimationFrame(syncFrame)
   }

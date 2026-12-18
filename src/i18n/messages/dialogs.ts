@@ -89,6 +89,10 @@ const zhCN = {
     saveFile: '导出文件',
     locateClip: '定位片段',
     errorCount: '发现 {n} 处问题，修复后方可复制或保存：',
+    warningCount: '{n} 条兼容提示（不阻塞导出）：',
+    warnings: {
+      buttonScaleLostInMove: '片段 {clip} 已绑定父级，bas.js 会在 x/y 位移动画期间忽略按钮静态缩放（scale）',
+    },
   },
   subtitleImport: {
     title: '导入字幕 / 歌词',
@@ -189,6 +193,10 @@ const en: typeof zhCN = {
     saveFile: 'Export file',
     locateClip: 'Locate clip',
     errorCount: '{n} issues found — fix them before copying or saving:',
+    warningCount: '{n} compatibility notices (export still available):',
+    warnings: {
+      buttonScaleLostInMove: 'Clip {clip} has a parent clip; bas.js ignores static button scale during x/y movement animations',
+    },
   },
   subtitleImport: {
     title: 'Import subtitles / lyrics',
@@ -289,6 +297,10 @@ const ja: typeof zhCN = {
     saveFile: 'ファイルに書き出す',
     locateClip: 'クリップへ移動',
     errorCount: '{n} 件の問題があります（修正後にコピー・保存できます）:',
+    warningCount: '{n} 件の互換性に関する注意（書き出しは可能）:',
+    warnings: {
+      buttonScaleLostInMove: 'クリップ {clip} は親クリップに紐づいているため、bas.js では x/y 移動アニメーション中にボタンの静的スケールが無視されます',
+    },
   },
   subtitleImport: {
     title: '字幕 / 歌詞をインポート',

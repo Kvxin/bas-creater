@@ -20,7 +20,7 @@
     "test:effects": "node --import tsx --test tests/effect-plugins.test.ts",
     "test:updater": "node --import tsx --test tests/updater-manifest.test.mjs tests/app-update.test.ts",
     "test:window-controls": "node --import tsx --test tests/window-preferences.test.ts",
-    "test:compiler": "node --import tsx --test tests/danmu-properties.test.ts tests/canvas-transform.test.ts tests/compiler-golden.test.ts tests/bas-import-golden.test.ts tests/bas-import.test.ts tests/button-targets.test.ts tests/easing.test.ts tests/svg-path.test.ts tests/bas-export-diagnostics.test.ts tests/subtitle-import.test.ts tests/legacy-animation-migration.test.ts tests/camera.test.ts",
+    "test:compiler": "node --import tsx --test tests/danmu-properties.test.ts tests/canvas-transform.test.ts tests/compiler-golden.test.ts tests/bas-import-golden.test.ts tests/bas-import.test.ts tests/button-targets.test.ts tests/button-scale-rig.test.ts tests/easing.test.ts tests/svg-path.test.ts tests/bas-export-diagnostics.test.ts tests/subtitle-import.test.ts tests/legacy-animation-migration.test.ts tests/camera.test.ts",
     "test:architecture": "node --import tsx --test tests/architecture.test.ts",
     "test:guards": "node --import tsx --test tests/agent-guards.test.ts",
     "test:e2e:unit": "node --import tsx --test tests/e2e-shared.test.ts",

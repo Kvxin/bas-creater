@@ -61,12 +61,17 @@ const clearCopyTimer = () => {
 onBeforeUnmount(clearCopyTimer);
 
 const stats = computed(() => computeBasCodeStats(compiledCode.value));
+const errorDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity !== "warning"));
+const warningDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity === "warning"));
 const isEmptyTimeline = computed(
-  () => !validating.value && diagnostics.value.length === 0 && !compiledCode.value.trim()
+  () => !validating.value && errorDiagnostics.value.length === 0 && !compiledCode.value.trim()
 );
 const canExport = computed(
-  () => !validating.value && diagnostics.value.length === 0 && Boolean(compiledCode.value.trim())
+  () => !validating.value && errorDiagnostics.value.length === 0 && Boolean(compiledCode.value.trim())
 );
+
+const formatDiagnosticMessage = (diag: BasDiagnostic) =>
+  diag.code ? t(`dialogs.basExport.warnings.${diag.code}`, diag.params ?? {}) : diag.message;
 
 const runCompileAndValidate = async () => {
   const rev = ++compileRevision;
@@ -84,7 +89,7 @@ const runCompileAndValidate = async () => {
     onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
   });
 
-  if (nextDiagnostics.length === 0 && code.trim()) {
+  if (!nextDiagnostics.some(diag => diag.severity !== "warning") && code.trim()) {
     try {
       await parseBasDSL(code);
     } catch (error) {
@@ -203,21 +208,21 @@ const handleLocateDiagnostic = (clipId: string | undefined) => {
         </div>
 
         <div
-          v-else-if="diagnostics.length > 0"
+          v-else-if="errorDiagnostics.length > 0"
           role="alert"
           data-ui="bas-export-errors"
           class="space-y-2 rounded-sm border border-destructive/40 bg-destructive/10 p-3 text-xs"
         >
           <p class="font-medium text-destructive">
-            {{ t("dialogs.basExport.errorCount", { n: diagnostics.length }) }}
+            {{ t("dialogs.basExport.errorCount", { n: errorDiagnostics.length }) }}
           </p>
           <ul class="max-h-40 space-y-1.5 overflow-y-auto">
             <li
-              v-for="(diag, index) in diagnostics"
+              v-for="(diag, index) in errorDiagnostics"
               :key="`${diag.clipId ?? 'err'}-${index}`"
               class="flex items-start justify-between gap-2 rounded-sm bg-panel/70 px-2 py-1.5"
             >
-              <span class="min-w-0 break-words font-mono text-destructive">{{ diag.message }}</span>
+              <span class="min-w-0 break-words font-mono text-destructive">{{ formatDiagnosticMessage(diag) }}</span>
               <button
                 v-if="diag.clipId"
                 type="button"
@@ -240,27 +245,59 @@ const handleLocateDiagnostic = (clipId: string | undefined) => {
           {{ t("dialogs.basExport.empty") }}
         </div>
 
-        <div v-else class="space-y-1.5">
-          <div class="flex items-center justify-between text-xs">
-            <span class="text-muted-foreground">{{ t("dialogs.codePreview") }}</span>
-            <span data-ui="bas-export-stats" class="font-mono tabular-nums text-muted-foreground">
-              {{
-                t("dialogs.basExport.stats", {
-                  objects: stats.objectCount,
-                  lines: stats.lineCount,
-                  chars: stats.charCount
-                })
-              }}
-            </span>
+        <template v-else>
+          <div
+            v-if="warningDiagnostics.length > 0"
+            role="status"
+            data-ui="bas-export-warnings"
+            class="space-y-2 rounded-sm border border-caution/40 bg-caution/10 p-3 text-xs"
+          >
+            <p class="font-medium text-caution">
+              {{ t("dialogs.basExport.warningCount", { n: warningDiagnostics.length }) }}
+            </p>
+            <ul class="max-h-32 space-y-1.5 overflow-y-auto">
+              <li
+                v-for="(diag, index) in warningDiagnostics"
+                :key="`${diag.clipId ?? 'warn'}-${index}`"
+                class="flex items-start justify-between gap-2 rounded-sm bg-panel/70 px-2 py-1.5"
+              >
+                <span class="min-w-0 break-words font-mono text-caution">{{ formatDiagnosticMessage(diag) }}</span>
+                <button
+                  v-if="diag.clipId"
+                  type="button"
+                  data-ui="locate-diagnostic-clip"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border bg-surface px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent transition-colors"
+                  @click="handleLocateDiagnostic(diag.clipId)"
+                >
+                  <CornerUpRight class="size-3" />
+                  {{ t("dialogs.basExport.locateClip") }}
+                </button>
+              </li>
+            </ul>
           </div>
-          <Textarea
-            data-ui="bas-export-preview"
-            :model-value="compiledCode"
-            readonly
-            spellcheck="false"
-            class="h-56 resize-y font-mono text-xs leading-relaxed bg-input/60"
-          />
-        </div>
+
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-muted-foreground">{{ t("dialogs.codePreview") }}</span>
+              <span data-ui="bas-export-stats" class="font-mono tabular-nums text-muted-foreground">
+                {{
+                  t("dialogs.basExport.stats", {
+                    objects: stats.objectCount,
+                    lines: stats.lineCount,
+                    chars: stats.charCount
+                  })
+                }}
+              </span>
+            </div>
+            <Textarea
+              data-ui="bas-export-preview"
+              :model-value="compiledCode"
+              readonly
+              spellcheck="false"
+              class="h-56 resize-y font-mono text-xs leading-relaxed bg-input/60"
+            />
+          </div>
+        </template>
 
         <p v-if="actionError" role="alert" class="break-words text-xs text-destructive">
           {{ actionError }}
