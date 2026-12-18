@@ -66,7 +66,43 @@ export interface SimpleSvgTransform {
   ty: number;
 }
 
+/**
+ * 2D 仿射变换矩阵，对应 SVG `matrix(a, b, c, d, e, f)`：
+ * x' = a * x + c * y + e
+ * y' = b * x + d * y + f
+ */
+export interface SvgTransformMatrix {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+export type SvgTransformInput = SvgTransformMatrix | SimpleSvgTransform;
+
 export const IDENTITY_SIMPLE_TRANSFORM: SimpleSvgTransform = { scale: 1, tx: 0, ty: 0 };
+
+export const IDENTITY_SVG_TRANSFORM: SvgTransformMatrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+
+export const toSvgTransformMatrix = (transform: SvgTransformInput): SvgTransformMatrix =>
+  "a" in transform
+    ? transform
+    : { a: transform.scale, b: 0, c: 0, d: transform.scale, e: transform.tx, f: transform.ty };
+
+export const isSvgTransformMatrixInvertible = (matrix: SvgTransformMatrix): boolean => {
+  const entries = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f];
+  if (entries.some((value) => !Number.isFinite(value))) return false;
+  const det = matrix.a * matrix.d - matrix.b * matrix.c;
+  return Number.isFinite(det) && Math.abs(det) > 1e-9;
+};
+
+export const getSvgTransformScaleFactor = (transform: SvgTransformInput): number => {
+  const m = toSvgTransformMatrix(transform);
+  const det = Math.abs(m.a * m.d - m.b * m.c);
+  return Number.isFinite(det) ? Math.sqrt(det) : 1;
+};
 
 export const composeSimpleTransforms = (
   outer: SimpleSvgTransform,
@@ -75,6 +111,18 @@ export const composeSimpleTransforms = (
   scale: outer.scale * inner.scale,
   tx: outer.scale * inner.tx + outer.tx,
   ty: outer.scale * inner.ty + outer.ty
+});
+
+export const composeSvgTransforms = (
+  outer: SvgTransformMatrix,
+  inner: SvgTransformMatrix
+): SvgTransformMatrix => ({
+  a: outer.a * inner.a + outer.c * inner.b,
+  b: outer.b * inner.a + outer.d * inner.b,
+  c: outer.a * inner.c + outer.c * inner.d,
+  d: outer.b * inner.c + outer.d * inner.d,
+  e: outer.a * inner.e + outer.c * inner.f + outer.e,
+  f: outer.b * inner.e + outer.d * inner.f + outer.f
 });
 
 // ============================================================================
@@ -287,13 +335,49 @@ export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
   return result;
 };
 
-/** 仅支持平移与正均匀缩放（含等价 matrix）；遇到旋转、错切、非均匀或负缩放返回 supported: false。 */
-export const parseSimpleSvgTransform = (
-  raw: string | undefined
-): { supported: true; transform: SimpleSvgTransform } | { supported: false } => {
-  if (!raw || !raw.trim()) return { supported: true, transform: IDENTITY_SIMPLE_TRANSFORM };
+const parseTransformNumberList = (rawArgs: string): number[] | null => {
+  const s = rawArgs.trim();
+  if (!s) return null;
+  const nums: number[] = [];
+  let pos = 0;
 
-  let current: SimpleSvgTransform = IDENTITY_SIMPLE_TRANSFORM;
+  const skipSpaces = () => {
+    while (pos < s.length && /\s/.test(s[pos]!)) pos += 1;
+  };
+
+  while (pos < s.length) {
+    if (nums.length > 0) {
+      const beforeSep = pos;
+      skipSpaces();
+      if (s[pos] === ",") {
+        pos += 1;
+        skipSpaces();
+        if (pos >= s.length) return null;
+      } else if (pos === beforeSep && s[pos] !== "+" && s[pos] !== "-") {
+        return null;
+      }
+    }
+    const match = s.slice(pos).match(/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i);
+    if (!match) return null;
+    const val = Number(match[0]);
+    if (!Number.isFinite(val)) return null;
+    nums.push(val);
+    pos += match[0].length;
+  }
+
+  return nums.length > 0 ? nums : null;
+};
+
+/**
+ * 解析完整 SVG 2D 仿射变换（translate / scale / rotate / skewX / skewY / matrix）。
+ * 遇到非法语法、不支持的函数或奇异不可逆矩阵时返回 supported: false。
+ */
+export const parseSvgTransform = (
+  raw: string | undefined
+): { supported: true; transform: SvgTransformMatrix } | { supported: false } => {
+  if (!raw || !raw.trim()) return { supported: true, transform: IDENTITY_SVG_TRANSFORM };
+
+  let current: SvgTransformMatrix = IDENTITY_SVG_TRANSFORM;
   const trimmed = raw.trim();
   const fnRe = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
   let consumedLength = 0;
@@ -304,106 +388,279 @@ export const parseSimpleSvgTransform = (
     consumedLength = (match.index ?? 0) + match[0].length;
 
     const fnName = match[1]!.toLowerCase();
-    const nums = parsePointNumbers(match[2]!);
+    const nums = parseTransformNumberList(match[2]!);
+    if (!nums) return { supported: false };
 
+    let step: SvgTransformMatrix | null = null;
     if (fnName === "translate") {
-      if (nums.length < 1 || nums.length > 2) return { supported: false };
-      current = composeSimpleTransforms(current, { scale: 1, tx: nums[0]!, ty: nums[1] ?? 0 });
-    } else if (fnName === "scale") {
-      if (nums.length < 1 || nums.length > 2) return { supported: false };
-      const sx = nums[0]!;
-      const sy = nums[1] ?? sx;
-      if (sx <= 0 || Math.abs(sx - sy) > 1e-6) return { supported: false };
-      current = composeSimpleTransforms(current, { scale: sx, tx: 0, ty: 0 });
-    } else if (fnName === "matrix") {
-      if (nums.length !== 6) return { supported: false };
-      const [a, b, c, dVal, e, f] = nums;
-      if (Math.abs(b!) > 1e-6 || Math.abs(c!) > 1e-6 || a! <= 0 || Math.abs(a! - dVal!) > 1e-6) {
-        return { supported: false };
+      if (nums.length >= 1 && nums.length <= 2) {
+        step = { a: 1, b: 0, c: 0, d: 1, e: nums[0]!, f: nums[1] ?? 0 };
       }
-      current = composeSimpleTransforms(current, { scale: a!, tx: e!, ty: f! });
-    } else {
-      return { supported: false };
+    } else if (fnName === "scale") {
+      if (nums.length >= 1 && nums.length <= 2) {
+        const sx = nums[0]!;
+        const sy = nums[1] ?? sx;
+        step = { a: sx, b: 0, c: 0, d: sy, e: 0, f: 0 };
+      }
+    } else if (fnName === "rotate") {
+      if (nums.length === 1 || nums.length === 3) {
+        const rad = (nums[0]! * Math.PI) / 180;
+        const cos = Math.cos(rad);
+        const sin = Math.sin(rad);
+        const cx = nums.length === 3 ? nums[1]! : 0;
+        const cy = nums.length === 3 ? nums[2]! : 0;
+        step = {
+          a: cos,
+          b: sin,
+          c: -sin,
+          d: cos,
+          e: cx * (1 - cos) + cy * sin,
+          f: cy * (1 - cos) - cx * sin
+        };
+      }
+    } else if (fnName === "skewx") {
+      if (nums.length === 1) {
+        const rad = (nums[0]! * Math.PI) / 180;
+        if (Math.abs(Math.cos(rad)) < 1e-6) return { supported: false };
+        step = { a: 1, b: 0, c: Math.tan(rad), d: 1, e: 0, f: 0 };
+      }
+    } else if (fnName === "skewy") {
+      if (nums.length === 1) {
+        const rad = (nums[0]! * Math.PI) / 180;
+        if (Math.abs(Math.cos(rad)) < 1e-6) return { supported: false };
+        step = { a: 1, b: Math.tan(rad), c: 0, d: 1, e: 0, f: 0 };
+      }
+    } else if (fnName === "matrix") {
+      if (nums.length === 6) {
+        const [a, b, c, dVal, e, f] = nums;
+        step = { a: a!, b: b!, c: c!, d: dVal!, e: e!, f: f! };
+      }
     }
+
+    if (!step) return { supported: false };
+    current = composeSvgTransforms(current, step);
   }
 
   if (trimmed.slice(consumedLength).trim().length > 0) return { supported: false };
+  if (!isSvgTransformMatrixInvertible(current)) return { supported: false };
   return { supported: true, transform: current };
 };
 
-export const applySimpleTransformToPathD = (d: string, transform: SimpleSvgTransform): string => {
-  const { scale, tx, ty } = transform;
-  if (Math.abs(scale - 1) < 1e-9 && Math.abs(tx) < 1e-9 && Math.abs(ty) < 1e-9) {
+/** 仅支持平移与正均匀缩放（含等价 matrix）；遇到旋转、错切、非均匀或负缩放返回 supported: false。 */
+export const parseSimpleSvgTransform = (
+  raw: string | undefined
+): { supported: true; transform: SimpleSvgTransform } | { supported: false } => {
+  const parsed = parseSvgTransform(raw);
+  if (!parsed.supported) return { supported: false };
+  const { a, b, c, d, e, f } = parsed.transform;
+  if (Math.abs(b) > 1e-6 || Math.abs(c) > 1e-6 || a <= 0 || Math.abs(a - d) > 1e-6) {
+    return { supported: false };
+  }
+  return { supported: true, transform: { scale: a, tx: e, ty: f } };
+};
+
+const transformArcByMatrix = (
+  x0: number,
+  y0: number,
+  rxIn: number,
+  ryIn: number,
+  xAxisRotDeg: number,
+  largeArc: number,
+  sweep: number,
+  x1: number,
+  y1: number,
+  m: SvgTransformMatrix,
+  det: number,
+  tx: (x: number, y: number) => number,
+  ty: (x: number, y: number) => number
+): string => {
+  const x1pStr = formatNum(tx(x1, y1));
+  const y1pStr = formatNum(ty(x1, y1));
+  let rx = Math.abs(rxIn);
+  let ry = Math.abs(ryIn);
+  if (rx < 1e-9 || ry < 1e-9) {
+    return `L${x1pStr} ${y1pStr}`;
+  }
+
+  const phi0 = (xAxisRotDeg * Math.PI) / 180;
+  const cosPhi0 = Math.cos(phi0);
+  const sinPhi0 = Math.sin(phi0);
+  const dx2 = (x0 - x1) / 2;
+  const dy2 = (y0 - y1) / 2;
+  const x1Local = cosPhi0 * dx2 + sinPhi0 * dy2;
+  const y1Local = -sinPhi0 * dx2 + cosPhi0 * dy2;
+  const lambda = (x1Local * x1Local) / (rx * rx) + (y1Local * y1Local) / (ry * ry);
+  if (lambda > 1) {
+    const scale = Math.sqrt(lambda);
+    rx *= scale;
+    ry *= scale;
+  }
+
+  // 对局部旋转并缩放后的椭圆轴矩阵 J = A * R(phi0) * diag(rx, ry) 做 SVD（求 J * J^T 特征分解）
+  const j00 = (m.a * cosPhi0 + m.c * sinPhi0) * rx;
+  const j01 = (-m.a * sinPhi0 + m.c * cosPhi0) * ry;
+  const j10 = (m.b * cosPhi0 + m.d * sinPhi0) * rx;
+  const j11 = (-m.b * sinPhi0 + m.d * cosPhi0) * ry;
+
+  const p = j00 * j00 + j01 * j01;
+  const q = j00 * j10 + j01 * j11;
+  const r = j10 * j10 + j11 * j11;
+
+  const trace = p + r;
+  const diff = p - r;
+  const disc = Math.hypot(diff, 2 * q);
+  const newRx = Math.sqrt(Math.max(0, (trace + disc) / 2));
+  const newRy = Math.sqrt(Math.max(0, (trace - disc) / 2));
+
+  if (newRx < 1e-9 || newRy < 1e-9) {
+    return `L${x1pStr} ${y1pStr}`;
+  }
+
+  const newRotDeg =
+    Math.abs(q) < 1e-12 && Math.abs(diff) < 1e-12 ? 0 : (Math.atan2(2 * q, diff) * 180) / (2 * Math.PI);
+  const newSweep = det < 0 ? (sweep ? 0 : 1) : sweep;
+
+  return `A${formatNum(newRx)} ${formatNum(newRy)} ${formatNum(newRotDeg)} ${largeArc} ${newSweep} ${x1pStr} ${y1pStr}`;
+};
+
+/**
+ * 将任意 2D 仿射变换矩阵应用于 SVG `d` 路径：
+ * 先逐指令还原为绝对坐标（保证首指令 `m` 等相对命令先对齐原点后再映射），再应用矩阵并输出绝对指令。
+ */
+export const applyTransformToPathD = (d: string, transform: SvgTransformInput): string => {
+  const m = toSvgTransformMatrix(transform);
+  if (
+    Math.abs(m.a - 1) < 1e-9 &&
+    Math.abs(m.b) < 1e-9 &&
+    Math.abs(m.c) < 1e-9 &&
+    Math.abs(m.d - 1) < 1e-9 &&
+    Math.abs(m.e) < 1e-9 &&
+    Math.abs(m.f) < 1e-9
+  ) {
     return d.trim();
   }
+
   const commands = parseSvgPathCommands(d);
   if (commands.length === 0) return d.trim();
 
-  const txAbs = (v: number) => formatNum(v * scale + tx);
-  const tyAbs = (v: number) => formatNum(v * scale + ty);
-  const tRel = (v: number) => formatNum(v * scale);
+  const isAxisAligned = Math.abs(m.b) < 1e-9 && Math.abs(m.c) < 1e-9;
+  const det = m.a * m.d - m.b * m.c;
+  const tx = (x: number, y: number) => m.a * x + m.c * y + m.e;
+  const ty = (x: number, y: number) => m.b * x + m.d * y + m.f;
 
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
   const out: string[] = [];
+
   for (const { code, args } of commands) {
-    switch (code) {
-      case "M":
-      case "L":
-      case "T":
-        out.push(`${code}${txAbs(args[0]!)} ${tyAbs(args[1]!)}`);
+    const isRel = code === code.toLowerCase();
+    const upper = code.toUpperCase();
+    switch (upper) {
+      case "M": {
+        cx = isRel ? cx + args[0]! : args[0]!;
+        cy = isRel ? cy + args[1]! : args[1]!;
+        sx = cx;
+        sy = cy;
+        out.push(`M${formatNum(tx(cx, cy))} ${formatNum(ty(cx, cy))}`);
         break;
-      case "m":
-      case "l":
-      case "t":
-        out.push(`${code}${tRel(args[0]!)} ${tRel(args[1]!)}`);
+      }
+      case "L": {
+        cx = isRel ? cx + args[0]! : args[0]!;
+        cy = isRel ? cy + args[1]! : args[1]!;
+        out.push(`L${formatNum(tx(cx, cy))} ${formatNum(ty(cx, cy))}`);
         break;
-      case "H":
-        out.push(`H${txAbs(args[0]!)}`);
+      }
+      case "T": {
+        cx = isRel ? cx + args[0]! : args[0]!;
+        cy = isRel ? cy + args[1]! : args[1]!;
+        out.push(`T${formatNum(tx(cx, cy))} ${formatNum(ty(cx, cy))}`);
         break;
-      case "h":
-        out.push(`h${tRel(args[0]!)}`);
+      }
+      case "H": {
+        cx = isRel ? cx + args[0]! : args[0]!;
+        if (isAxisAligned) {
+          out.push(`H${formatNum(tx(cx, cy))}`);
+        } else {
+          out.push(`L${formatNum(tx(cx, cy))} ${formatNum(ty(cx, cy))}`);
+        }
         break;
-      case "V":
-        out.push(`V${tyAbs(args[0]!)}`);
+      }
+      case "V": {
+        cy = isRel ? cy + args[0]! : args[0]!;
+        if (isAxisAligned) {
+          out.push(`V${formatNum(ty(cx, cy))}`);
+        } else {
+          out.push(`L${formatNum(tx(cx, cy))} ${formatNum(ty(cx, cy))}`);
+        }
         break;
-      case "v":
-        out.push(`v${tRel(args[0]!)}`);
-        break;
+      }
       case "Q":
-      case "S":
-        out.push(`${code}${txAbs(args[0]!)} ${tyAbs(args[1]!)} ${txAbs(args[2]!)} ${tyAbs(args[3]!)}`);
-        break;
-      case "q":
-      case "s":
-        out.push(`${code}${tRel(args[0]!)} ${tRel(args[1]!)} ${tRel(args[2]!)} ${tRel(args[3]!)}`);
-        break;
-      case "C":
+      case "S": {
+        const x1 = isRel ? cx + args[0]! : args[0]!;
+        const y1 = isRel ? cy + args[1]! : args[1]!;
+        const nx = isRel ? cx + args[2]! : args[2]!;
+        const ny = isRel ? cy + args[3]! : args[3]!;
+        cx = nx;
+        cy = ny;
         out.push(
-          `C${txAbs(args[0]!)} ${tyAbs(args[1]!)} ${txAbs(args[2]!)} ${tyAbs(args[3]!)} ${txAbs(args[4]!)} ${tyAbs(args[5]!)}`
+          `${upper}${formatNum(tx(x1, y1))} ${formatNum(ty(x1, y1))} ${formatNum(tx(nx, ny))} ${formatNum(ty(nx, ny))}`
         );
         break;
-      case "c":
+      }
+      case "C": {
+        const x1 = isRel ? cx + args[0]! : args[0]!;
+        const y1 = isRel ? cy + args[1]! : args[1]!;
+        const x2 = isRel ? cx + args[2]! : args[2]!;
+        const y2 = isRel ? cy + args[3]! : args[3]!;
+        const nx = isRel ? cx + args[4]! : args[4]!;
+        const ny = isRel ? cy + args[5]! : args[5]!;
+        cx = nx;
+        cy = ny;
         out.push(
-          `c${tRel(args[0]!)} ${tRel(args[1]!)} ${tRel(args[2]!)} ${tRel(args[3]!)} ${tRel(args[4]!)} ${tRel(args[5]!)}`
+          `C${formatNum(tx(x1, y1))} ${formatNum(ty(x1, y1))} ${formatNum(tx(x2, y2))} ${formatNum(ty(x2, y2))} ${formatNum(tx(nx, ny))} ${formatNum(ty(nx, ny))}`
         );
         break;
-      case "A":
+      }
+      case "A": {
+        const nx = isRel ? cx + args[5]! : args[5]!;
+        const ny = isRel ? cy + args[6]! : args[6]!;
         out.push(
-          `A${tRel(args[0]!)} ${tRel(args[1]!)} ${formatNum(args[2]!)} ${args[3]} ${args[4]} ${txAbs(args[5]!)} ${tyAbs(args[6]!)}`
+          transformArcByMatrix(
+            cx,
+            cy,
+            args[0]!,
+            args[1]!,
+            args[2]!,
+            args[3]!,
+            args[4]!,
+            nx,
+            ny,
+            m,
+            det,
+            tx,
+            ty
+          )
         );
+        cx = nx;
+        cy = ny;
         break;
-      case "a":
-        out.push(
-          `a${tRel(args[0]!)} ${tRel(args[1]!)} ${formatNum(args[2]!)} ${args[3]} ${args[4]} ${tRel(args[5]!)} ${tRel(args[6]!)}`
-        );
-        break;
-      case "Z":
-      case "z":
+      }
+      case "Z": {
+        cx = sx;
+        cy = sy;
         out.push("Z");
         break;
+      }
     }
   }
+
   return out.join(" ");
 };
+
+export const applySimpleTransformToPathD = (d: string, transform: SimpleSvgTransform): string =>
+  applyTransformToPathD(d, transform);
 
 const addQuadraticExtrema = (
   p0: number,
@@ -900,7 +1157,7 @@ export interface RawSvgShapeDescriptor {
   strokeOpacity?: string;
   strokeWidth?: string;
   opacity?: string;
-  transform?: SimpleSvgTransform;
+  transform?: SvgTransformInput;
 }
 
 export interface SvgImportedPathItem {
@@ -995,8 +1252,9 @@ export const normalizeSvgImportElements = (input: {
     const rawD = convertRawShapeToD(shape);
     if (!rawD) continue;
 
-    const transform = shape.transform ?? IDENTITY_SIMPLE_TRANSFORM;
-    const transformedD = applySimpleTransformToPathD(rawD, transform);
+    const transform = shape.transform ?? IDENTITY_SVG_TRANSFORM;
+    const transformedD = applyTransformToPathD(rawD, transform);
+    const strokeScale = getSvgTransformScaleFactor(transform);
     const baseOpacity = parseSvgAlpha(shape.opacity, 1);
 
     // SVG 规范：未显式声明 fill 时默认为黑色 #000000；line 默认无填充。
@@ -1027,12 +1285,12 @@ export const normalizeSvgImportElements = (input: {
         reportedUrlPaint = true;
         warnings.push({ code: "unsupportedPaint" });
       }
-      borderWidth = Number(((parseOptionalNumber(shape.strokeWidth) ?? 1) * transform.scale).toFixed(4));
+      borderWidth = Number(((parseOptionalNumber(shape.strokeWidth) ?? 1) * strokeScale).toFixed(4));
       borderAlpha = Number(clamp01(baseOpacity * parseSvgAlpha(shape.strokeOpacity, 1)).toFixed(4));
     } else if (strokeParsed?.kind === "color") {
       borderColor = strokeParsed.color;
       const rawStrokeW = parseOptionalNumber(shape.strokeWidth) ?? 1;
-      borderWidth = rawStrokeW > 0 ? Number((rawStrokeW * transform.scale).toFixed(4)) : 0;
+      borderWidth = rawStrokeW > 0 ? Number((rawStrokeW * strokeScale).toFixed(4)) : 0;
       borderAlpha = Number(
         clamp01(strokeParsed.alpha * baseOpacity * parseSvgAlpha(shape.strokeOpacity, 1)).toFixed(4)
       );
