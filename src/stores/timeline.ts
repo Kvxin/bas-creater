@@ -41,11 +41,17 @@ import { findEffectTimingConflict } from "@/core/compiler";
 import type { CanvasAlignAction } from "@/core/canvasAlign";
 import { splitCameraClip, splitClipAnimation } from "@/core/splitClip";
 import {
+  filterCompatibleBatchOverrides,
+  resolveBatchEditableTargets,
+  SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE
+} from "@/core/batchClipProperties";
+import {
   createTimelineId,
   findClipGroupPath,
   getTimelineDuration,
   getTrackLanes,
   updateGroupDurations,
+  visitTimelineClipEntries,
   visitTimelineClips
 } from "@/core/timelineGroups";
 import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, roundKeyframeTime } from "@/core/keyframes";
@@ -734,6 +740,138 @@ export const useTimelineStore = defineStore("timeline", () => {
         return;
       }
     }
+  };
+
+  /**
+   * 同步批量更新多个未锁定弹幕片段的 `overrides` 与/或 `duration`（跳过锁定轨道、子轨锁定、音频、分组与摄像机片段）。
+   * 仅修改片段自身覆盖与时长，不修改共享资源母版，且保持当前多选状态以便单步撤销。
+   */
+  const batchUpdateResourceClips = (
+    clipIds: readonly string[],
+    patch: { overrides?: Record<string, unknown>; duration?: number }
+  ): number => {
+    const hasOverrides = Boolean(patch.overrides && Object.keys(patch.overrides).length > 0);
+    const hasDuration = patch.duration !== undefined && Number.isFinite(patch.duration);
+    if ((!hasOverrides && !hasDuration) || clipIds.length === 0) return 0;
+
+    const { editable } = resolveBatchEditableTargets(tracks.value, useDanmuStore().danmus, clipIds);
+    if (editable.length === 0) return 0;
+
+    let updatedCount = 0;
+    for (const { clip, resource } of editable) {
+      const updates: Partial<TimelineResourceClip> = {};
+      if (hasOverrides) {
+        const compatible = filterCompatibleBatchOverrides(resource.type, patch.overrides!);
+        const compatibleEntries = Object.entries(compatible);
+        if (compatibleEntries.length > 0) {
+          const nextOverrides = { ...clip.overrides } as Record<string, unknown>;
+          for (const [key, value] of compatibleEntries) {
+            if (value === undefined) delete nextOverrides[key];
+            else nextOverrides[key] = value;
+          }
+          updates.overrides =
+            Object.keys(nextOverrides).length > 0 ? (nextOverrides as Partial<AnyDanmu>) : undefined;
+        }
+      }
+      if (hasDuration) {
+        updates.duration = Math.max(0, patch.duration!);
+      }
+      if (Object.keys(updates).length > 0) {
+        applyClipUpdates(clip, updates);
+        updatedCount += 1;
+      }
+    }
+
+    if (hasDuration && updatedCount > 0) {
+      recalculateDuration();
+    }
+    return updatedCount;
+  };
+
+  /**
+   * 将参考片段的样式与几何属性同步到同一共享资源的其余未锁定实例 `overrides`（保留各自文本内容与锁定实例）。
+   */
+  const syncClipStyleToUnlockedInstances = (sourceClipId: string): number => {
+    let sourceClip: TimelineResourceClip | null = null;
+    visitTimelineClipEntries(rootTracks.value, (entry) => {
+      if (!sourceClip && entry.clip.kind === "resource" && entry.clip.id === sourceClipId) {
+        sourceClip = entry.clip;
+      }
+    });
+    if (!sourceClip) return 0;
+    const resolvedSource = sourceClip as TimelineResourceClip;
+
+    const resource = useDanmuStore().danmus.find((item) => item.id === resolvedSource.resourceId);
+    if (!resource) return 0;
+
+    const fields = SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE[resource.type];
+    const sourceEffective = { ...resource, ...resolvedSource.overrides } as Record<string, unknown>;
+    const resourceRecord = resource as unknown as Record<string, unknown>;
+    let syncedCount = 0;
+
+    visitTimelineClipEntries(rootTracks.value, (entry) => {
+      if (entry.locked || entry.clip.kind !== "resource") return;
+      if (entry.clip.id === resolvedSource.id || entry.clip.resourceId !== resource.id) return;
+
+      const nextOverrides = { ...entry.clip.overrides } as Record<string, unknown>;
+      let changed = false;
+      for (const key of fields) {
+        const targetValue = sourceEffective[key];
+        const masterValue = resourceRecord[key];
+        if (targetValue === undefined || Object.is(targetValue, masterValue)) {
+          if (key in nextOverrides) {
+            delete nextOverrides[key];
+            changed = true;
+          }
+        } else if (!Object.is(nextOverrides[key], targetValue)) {
+          nextOverrides[key] = targetValue;
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        applyClipUpdates(entry.clip, {
+          overrides: Object.keys(nextOverrides).length > 0 ? (nextOverrides as Partial<AnyDanmu>) : undefined
+        });
+        syncedCount += 1;
+      }
+    });
+
+    return syncedCount;
+  };
+
+  /**
+   * 清除指定共享资源全部未锁定实例的样式与几何覆盖，使其对齐母版样式（保留各自内容与锁定实例）。
+   */
+  const clearUnlockedStyleOverrides = (resourceId: string): number => {
+    const resource = useDanmuStore().danmus.find((item) => item.id === resourceId);
+    if (!resource) return 0;
+
+    const syncFields = new Set(SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE[resource.type]);
+    let clearedCount = 0;
+
+    visitTimelineClipEntries(rootTracks.value, (entry) => {
+      if (entry.locked || entry.clip.kind !== "resource" || entry.clip.resourceId !== resourceId) return;
+      if (!entry.clip.overrides) return;
+
+      const nextOverrides = { ...entry.clip.overrides } as Record<string, unknown>;
+      let changed = false;
+      for (const key of Object.keys(nextOverrides)) {
+        if (syncFields.has(key)) {
+          delete nextOverrides[key];
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        applyClipUpdates(entry.clip, {
+          overrides: Object.keys(nextOverrides).length > 0 ? (nextOverrides as Partial<AnyDanmu>) : undefined
+        });
+        clearedCount += 1;
+      }
+    });
+
+    return clearedCount;
   };
 
   /**
@@ -1573,6 +1711,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     removeClip,
     removeClipsByResourceId,
     updateClip,
+    batchUpdateResourceClips,
+    syncClipStyleToUnlockedInstances,
+    clearUnlockedStyleOverrides,
     shiftClipsStartTime,
     trimClip,
     moveClipToTrack,
