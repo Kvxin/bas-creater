@@ -2,6 +2,7 @@ import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
 import { useClipDetailsStore } from "@/stores/clipDetails";
 import { useBasImportStore } from "@/stores/basImport";
+import { findTrackLocation } from "@/core/timelineTracks";
 import { runSplitAction } from "@/utils/splitAction";
 
 /**
@@ -62,13 +63,16 @@ import { runSplitAction } from "@/utils/splitAction";
 // 定义菜单项结构
 export interface MenuItem {
   id: string;
-  labelKey: string; // 显示文字对应的 i18n 消息键 (渲染时翻译，分隔线用空字符串)
+  labelKey: string | ((data: any) => string); // 显示文字对应的 i18n 消息键 (渲染时翻译，分隔线用空字符串)
   action?: string; // 要执行的命令键 (如果有子菜单，通常不需要 action)
   disabled?: boolean | ((data: any) => boolean);
   separator?: boolean;
   class?: string;
   children?: MenuItem[]; // 支持嵌套菜单结构
 }
+
+const isTrackOwnLocked = (data: any): boolean =>
+  typeof data?.id === "string" && Boolean(findTrackLocation(useTimelineStore().tracks, data.id)?.track.locked);
 
 export interface MenuConfig {
   labelKey?: string; // 可选的分组标签的 i18n 消息键 (例如 "menus.clipActions")
@@ -88,11 +92,17 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         action: "camera.addToTrack",
         disabled: (data) => !useTimelineStore().canAddCameraToTrack(data?.id)
       },
+      {
+        id: "toggleLock",
+        labelKey: (data) => (isTrackOwnLocked(data) ? "menus.trackUnlock" : "menus.trackLock"),
+        action: "track.toggleLock"
+      },
       { id: "sep0", separator: true, labelKey: "" },
       {
         id: "del",
         labelKey: "menus.trackDelete",
         action: "track.delete",
+        disabled: (data) => useTimelineStore().isTrackLocked(data?.id),
         class: "text-destructive",
       },
     ],
@@ -101,9 +111,16 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "subtrack-header": {
     items: [
       {
+        id: "toggleLock",
+        labelKey: (data) => (isTrackOwnLocked(data) ? "menus.trackUnlock" : "menus.trackLock"),
+        action: "track.toggleLock"
+      },
+      { id: "sep0", separator: true, labelKey: "" },
+      {
         id: "del",
         labelKey: "menus.subTrackDelete",
         action: "track.delete",
+        disabled: (data) => useTimelineStore().isTrackLocked(data?.id),
         class: "text-destructive",
       },
     ],
@@ -255,6 +272,11 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   "track.delete": (data) => {
     const store = useTimelineStore();
     store.removeTrack(data.id);
+  },
+  "track.toggleLock": (data) => {
+    if (typeof data?.id === "string") {
+      useTimelineStore().toggleTrackLock(data.id);
+    }
   },
   "track.add": () => {
     const store = useTimelineStore();

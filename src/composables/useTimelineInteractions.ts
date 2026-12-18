@@ -1,9 +1,10 @@
-import { computed, getCurrentScope, onScopeDispose, reactive, ref, type Ref } from "vue";
+import { computed, getCurrentScope, onScopeDispose, reactive, ref, shallowRef, type Ref } from "vue";
 import { roundKeyframeTime } from "@/core/keyframes";
 import { isTrackEmpty } from "@/core/timelineTracks";
 import {
   collectTimelineSnapCandidates,
   getMinClipDurationMs,
+  resolveBatchClipDragDelta,
   resolveTimelineSnap,
   roundTimelineMs
 } from "@/core/timeline";
@@ -60,6 +61,37 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const dragTargetGroupId = ref<string | null>(null);
   const draggedClipType = ref<TimelineTrackType | null>(null);
   const isAltDragCopy = ref(false);
+  const isBatchDraggingClips = ref(false);
+  const batchDragDeltaMs = ref(0);
+  const batchDragInitialStarts = shallowRef<ReadonlyMap<string, number>>(new Map());
+  let batchDragMinStartMs = 0;
+  let batchDragMovedPx = false;
+  let suppressNextClipClick = false;
+  let suppressClipClickTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearSuppressedClipClick = () => {
+    suppressNextClipClick = false;
+    if (suppressClipClickTimer !== null) {
+      clearTimeout(suppressClipClickTimer);
+      suppressClipClickTimer = null;
+    }
+  };
+
+  const armSuppressNextClipClick = () => {
+    clearSuppressedClipClick();
+    suppressNextClipClick = true;
+    suppressClipClickTimer = setTimeout(() => {
+      suppressNextClipClick = false;
+      suppressClipClickTimer = null;
+    }, 0);
+  };
+
+  /** 若刚刚完成实际位移的多选批量拖动，消费同一手势紧随其后的 `click` 以保留选区。 */
+  const consumeSuppressedClipClick = (): boolean => {
+    if (!suppressNextClipClick) return false;
+    clearSuppressedClipClick();
+    return true;
+  };
 
   // ---- Clip 调整大小逻辑 (Resize) ----
   const isResizingClip = ref(false);
@@ -81,12 +113,17 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const dragKeyframeStartX = ref(0);
   const tempKeyframeTime = ref(0);
 
-  const buildSnapCandidates = (excludeClipId?: string | null, excludeKeyframeId?: string | null) =>
+  const buildSnapCandidates = (
+    excludeClipId?: string | null,
+    excludeKeyframeId?: string | null,
+    excludeClipIds?: ReadonlySet<string>
+  ) =>
     collectTimelineSnapCandidates({
       tracks: timelineStore.tracks,
       markers: timelineStore.markers,
       playheadTimeMs: timelineStore.currentTime,
       excludeClipId,
+      excludeClipIds,
       excludeKeyframeId
     });
 
@@ -146,8 +183,11 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     timelineStore.canMoveClipIntoGroup(draggedClipId.value, groupId);
 
   const canDropDraggedClipOnTrack = (track: TimelineTrack) => {
-    if (!isDraggingClip.value || !draggedClipId.value || !draggedClipType.value) return false;
+    if (!isDraggingClip.value || isBatchDraggingClips.value || !draggedClipId.value || !draggedClipType.value) {
+      return false;
+    }
     if (track.id === originalClipTrackId.value) return true;
+    if (timelineStore.isTrackLocked(track.id)) return false;
 
     const targetType = getTrackType(track);
     if (targetType && targetType !== draggedClipType.value) return false;
@@ -172,16 +212,33 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     );
   };
 
+  const getClipDisplayStartMs = (clip: TimelineClip) => {
+    if (isDraggingClip.value) {
+      if (isBatchDraggingClips.value) {
+        const batchInitialStart = batchDragInitialStarts.value.get(clip.id);
+        if (batchInitialStart !== undefined) {
+          return roundTimelineMs(batchInitialStart + batchDragDeltaMs.value);
+        }
+      } else if (draggedClipId.value === clip.id) {
+        return tempState.startTime;
+      }
+    } else if (isResizingClip.value && resizingClipId.value === clip.id) {
+      return tempState.startTime;
+    }
+    return clip.startTime;
+  };
+
   const getClipStyle = (clip: TimelineClip) => {
-    let startTime = clip.startTime;
+    const startTime = getClipDisplayStartMs(clip);
     let duration = clip.duration;
     let zIndex = 1;
 
-    if (isDraggingClip.value && draggedClipId.value === clip.id) {
-      startTime = tempState.startTime;
+    if (
+      isDraggingClip.value &&
+      (isBatchDraggingClips.value ? batchDragInitialStarts.value.has(clip.id) : draggedClipId.value === clip.id)
+    ) {
       zIndex = 100;
     } else if (isResizingClip.value && resizingClipId.value === clip.id) {
-      startTime = tempState.startTime;
       duration = tempState.duration;
       zIndex = 100;
     }
@@ -208,10 +265,35 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   };
 
   const onDragClip = (e: MouseEvent) => {
-    if (!isDraggingClip.value || !draggedClipId.value) return;
+    if (!isDraggingClip.value || !draggedClipId.value || pixelsPerSecond.value <= 0) return;
 
     const deltaX = e.clientX - dragStartX.value;
     const deltaMs = (deltaX / pixelsPerSecond.value) * 1000;
+
+    if (isBatchDraggingClips.value) {
+      if (Math.abs(deltaX) >= 3) batchDragMovedPx = true;
+      const resolved = resolveBatchClipDragDelta({
+        rawDeltaMs: deltaMs,
+        anchorStartMs: initialClipStartTime.value,
+        anchorDurationMs: tempState.duration,
+        minStartMs: batchDragMinStartMs,
+        candidates: activeSnapCandidates,
+        pixelsPerSecond: pixelsPerSecond.value,
+        mode: timelineStore.timeDisplayMode,
+        fps: timelineStore.fps,
+        snapEnabled: timelineStore.snapEnabled,
+        disableSnap: Boolean(e.shiftKey)
+      });
+      batchDragDeltaMs.value = resolved.deltaMs;
+      tempState.startTime = resolved.anchorStartTimeMs;
+      interactionSnapKind.value = resolved.kind;
+      isAltDragCopy.value = false;
+      document.body.style.cursor = "move";
+      tooltipPosition.x = e.clientX + 15;
+      tooltipPosition.y = e.clientY + 15;
+      return;
+    }
+
     const rawStartTime = Math.max(0, initialClipStartTime.value + deltaMs);
     const snapped = snapTime(rawStartTime, Boolean(e.shiftKey), tempState.duration);
 
@@ -239,6 +321,11 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     dragTargetGroupId.value = null;
     draggedClipType.value = null;
     isAltDragCopy.value = false;
+    isBatchDraggingClips.value = false;
+    batchDragDeltaMs.value = 0;
+    batchDragInitialStarts.value = new Map();
+    batchDragMinStartMs = 0;
+    batchDragMovedPx = false;
     interactionSnapKind.value = null;
     activeSnapCandidates = [];
     if (typeof window !== "undefined") {
@@ -252,6 +339,20 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
 
   const stopDragClip = () => {
     if (isDraggingClip.value && draggedClipId.value) {
+      if (isBatchDraggingClips.value) {
+        const deltaMs = batchDragDeltaMs.value;
+        const clipIds = [...batchDragInitialStarts.value.keys()];
+        const didMove = deltaMs !== 0 || batchDragMovedPx;
+        if (deltaMs !== 0 && clipIds.length > 0) {
+          timelineStore.shiftClipsStartTime(clipIds, deltaMs);
+        }
+        if (didMove) {
+          armSuppressNextClipClick();
+        }
+        cancelDragClip();
+        return;
+      }
+
       if (dragTargetGroupId.value) {
         if (isAltDragCopy.value) {
           timelineStore.copyClipIntoGroup(draggedClipId.value, dragTargetGroupId.value);
@@ -296,6 +397,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   };
 
   const startDragClip = (e: MouseEvent, clip: TimelineClip) => {
+    clearSuppressedClipClick();
     if (e.button !== 0) return;
     if (e.ctrlKey || e.metaKey || e.shiftKey || editingGroupId.value === clip.id) return;
     if (timelineStore.isTrackLocked(clip.trackId)) return;
@@ -307,17 +409,39 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
 
     if (!timelineStore.selectedClipIds.includes(clip.id)) timelineStore.setSelectedClip(clip.id);
 
+    const movableStarts = new Map<string, number>();
+    let selectedInScopeCount = 0;
+    if (timelineStore.selectedClipIds.length > 1) {
+      const selectedSet = new Set(timelineStore.selectedClipIds);
+      for (const track of timelineStore.trackLanes) {
+        const locked = timelineStore.isTrackLocked(track.id);
+        for (const item of track.clips) {
+          if (!selectedSet.has(item.id)) continue;
+          selectedInScopeCount += 1;
+          if (!locked) movableStarts.set(item.id, item.startTime);
+        }
+      }
+    }
+    const isBatch = selectedInScopeCount > 1 && movableStarts.size > 0;
+
     isDraggingClip.value = true;
     draggedClipId.value = clip.id;
     initialClipStartTime.value = clip.startTime;
     dragStartX.value = e.clientX;
     originalClipTrackId.value = clip.trackId;
-    dragTargetTrackId.value = clip.trackId;
+    dragTargetTrackId.value = isBatch ? null : clip.trackId;
     dragTargetGroupId.value = null;
     draggedClipType.value = getClipTimelineType(clip);
     isAltDragCopy.value = false;
+    isBatchDraggingClips.value = isBatch;
+    batchDragDeltaMs.value = 0;
+    batchDragInitialStarts.value = isBatch ? movableStarts : new Map();
+    batchDragMinStartMs = isBatch ? Math.min(...movableStarts.values()) : clip.startTime;
+    batchDragMovedPx = false;
     interactionSnapKind.value = null;
-    activeSnapCandidates = buildSnapCandidates(clip.id);
+    activeSnapCandidates = isBatch
+      ? buildSnapCandidates(null, null, new Set(movableStarts.keys()))
+      : buildSnapCandidates(clip.id);
 
     tempState.startTime = clip.startTime;
     tempState.duration = clip.duration;
@@ -565,6 +689,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   };
 
   const cancelAllInteractions = () => {
+    clearSuppressedClipClick();
     cancelDragClip();
     cancelResizeClip();
     cancelDragKeyframe();
@@ -584,6 +709,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     dragTargetTrackId,
     dragTargetGroupId,
     isAltDragCopy,
+    isBatchDraggingClips,
     draggedClip,
     isResizingClip,
     resizingClipId,
@@ -597,8 +723,10 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     isDragTargetTrack,
     isInvalidDragTargetTrack,
     isDraggedClipLeavingTrack,
+    getClipDisplayStartMs,
     getClipStyle,
     getDragGhostClipStyle,
+    consumeSuppressedClipClick,
     startDragClip,
     stopDragClip,
     cancelDragClip,

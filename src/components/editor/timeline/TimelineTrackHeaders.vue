@@ -13,7 +13,8 @@ import {
   VolumeX,
   Captions,
   Music2,
-  Video,
+  Lock,
+  Unlock,
   Camera,
   ListTree
 } from "lucide-vue-next";
@@ -42,6 +43,7 @@ const props = defineProps<{
   isChannelKeyframeActiveAtPlayhead: (track: TimelineTrack, channel: PropertyKeyframeChannelId) => boolean;
   canSeekChannelKeyframe: (track: TimelineTrack, channel: PropertyKeyframeChannelId, direction: -1 | 1) => boolean;
   canEditTrackChannel: (track: TimelineTrack) => boolean;
+  isTrackLocked: (trackId: string) => boolean;
 }>();
 
 const emit = defineEmits<{
@@ -51,6 +53,7 @@ const emit = defineEmits<{
   (e: "toggle-expand", trackId: string): void;
   (e: "toggle-visibility", trackId: string): void;
   (e: "toggle-mute", trackId: string): void;
+  (e: "toggle-lock", trackId: string): void;
   (e: "remove-track", trackId: string): void;
   (e: "toggle-sub-tracks", trackId: string): void;
   (e: "add-track"): void;
@@ -144,10 +147,12 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
           class="relative grid grid-cols-[1rem_minmax(0,1fr)_1.25rem_1.25rem_1.25rem_1.25rem_1.25rem] items-center gap-0.5 px-2 text-xs group border-b border-divider hover:bg-accent/50 transition-colors shrink-0"
           :class="{
             'text-muted-foreground/55': !track.visible,
+            'bg-caution/[0.06]': track.locked && props.selectedTrackId !== track.id,
             'bg-secondary': props.selectedTrackId === track.id
           }"
           :id="`timeline-track-header-${track.id}`"
           :data-track-header-id="track.id"
+          :data-track-locked="track.locked ? 'true' : undefined"
           :style="{ height: `${getTrackHeight(track.id)}px` }"
           @contextmenu="emit('track-contextmenu', $event, track.id)"
         >
@@ -193,6 +198,18 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
           </button>
           <button
             type="button"
+            class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+            :class="{ 'text-caution bg-caution/15': track.locked }"
+            :aria-label="track.locked ? t('timeline.track.unlock') : t('timeline.track.lock')"
+            :title="track.locked ? t('timeline.track.unlock') : t('timeline.track.lock')"
+            :aria-pressed="Boolean(track.locked)"
+            data-ui="track-lock-toggle"
+            @click.stop="emit('toggle-lock', track.id)"
+          >
+            <component :is="track.locked ? Lock : Unlock" class="size-3" />
+          </button>
+          <button
+            type="button"
             class="size-5 inline-flex items-center justify-center gap-px rounded-sm border text-[9px] font-semibold tracking-tight transition-colors"
             :class="
               props.getTrackEffectCount(track) > 0
@@ -219,15 +236,9 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
           >
             <component :is="getTrackTypeIcon(track)" class="size-3" />
           </span>
-          <span
-            class="size-5 inline-flex items-center justify-center rounded-sm border border-border/50 bg-background/50 text-muted-foreground/45"
-            :title="t('timeline.track.videoPlaceholder')"
-            :aria-label="t('timeline.track.videoPlaceholder')"
-          >
-            <Video class="size-3" />
-          </span>
           <button
-            class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-opacity"
+            class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-30 size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-opacity"
+            :disabled="track.locked"
             :aria-label="t('timeline.track.remove')"
             :title="t('timeline.track.remove')"
             @click.stop="emit('remove-track', track.id)"
@@ -324,13 +335,15 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
       <CollapsibleContent v-if="track.subTracks?.length" class="contents">
         <template v-for="(subTrack, subIndex) in track.subTracks" :key="subTrack.id">
           <div
-            class="relative grid grid-cols-[1rem_minmax(0,1fr)_1.25rem_1.25rem] items-center gap-0.5 pl-6 pr-2 text-xs group border-b border-divider bg-muted/15 hover:bg-accent/50 transition-colors shrink-0"
+            class="relative grid grid-cols-[1rem_minmax(0,1fr)_1.25rem_1.25rem_1.25rem] items-center gap-0.5 pl-6 pr-2 text-xs group border-b border-divider bg-muted/15 hover:bg-accent/50 transition-colors shrink-0"
             :class="{
               'text-muted-foreground/55': !subTrack.visible || !track.visible,
+              'bg-caution/[0.06]': props.isTrackLocked(subTrack.id) && props.selectedTrackId !== subTrack.id,
               'bg-secondary': props.selectedTrackId === subTrack.id
             }"
             :id="`timeline-track-header-${subTrack.id}`"
             :data-track-header-id="subTrack.id"
+            :data-track-locked="props.isTrackLocked(subTrack.id) ? 'true' : undefined"
             :data-sub-track-kind="subTrack.kind"
             :style="{ height: `${getTrackHeight(subTrack.id)}px` }"
             @contextmenu="emit('track-contextmenu', $event, subTrack.id)"
@@ -370,7 +383,32 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
               <component :is="subTrack.visible ? Eye : EyeOff" class="size-3" />
             </button>
             <button
-              class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-opacity"
+              type="button"
+              class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+              :class="
+                subTrack.locked
+                  ? 'text-caution bg-caution/15'
+                  : track.locked
+                    ? 'text-caution/70 bg-caution/10'
+                    : ''
+              "
+              :aria-label="subTrack.locked ? t('timeline.track.unlock') : t('timeline.track.lock')"
+              :title="
+                subTrack.locked
+                  ? t('timeline.track.unlock')
+                  : track.locked
+                    ? t('timeline.track.lockedByParent')
+                    : t('timeline.track.lock')
+              "
+              :aria-pressed="Boolean(subTrack.locked)"
+              data-ui="track-lock-toggle"
+              @click.stop="emit('toggle-lock', subTrack.id)"
+            >
+              <component :is="subTrack.locked || track.locked ? Lock : Unlock" class="size-3" />
+            </button>
+            <button
+              class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-30 size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-opacity"
+              :disabled="props.isTrackLocked(subTrack.id)"
               :aria-label="t('menus.subTrackDelete')"
               :title="t('menus.subTrackDelete')"
               @click.stop="emit('remove-track', subTrack.id)"

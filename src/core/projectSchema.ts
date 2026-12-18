@@ -1,4 +1,5 @@
 import type { BasProjectData } from "@/types/storage";
+import { isValidBvid } from "@/core/buttonTarget";
 import { CAMERA_TRANSFORM_KEYS } from "@/core/camera";
 import { isValidEasing } from "@/core/easing";
 import { MAX_CLIP_EFFECTS, validateInstance } from "@/core/effects";
@@ -47,8 +48,16 @@ const validateButtonTarget = (target: unknown) => {
   }
 
   if (kind === "av") {
-    if (typeof payload.av !== "number" || !Number.isFinite(payload.av) || payload.av < 0) {
+    const hasAv = payload.av !== undefined;
+    const hasBvid = payload.bvid !== undefined;
+    if (!hasAv && !hasBvid) {
       throw new Error("Invalid button av target");
+    }
+    if (hasAv && (typeof payload.av !== "number" || !Number.isFinite(payload.av) || payload.av < 0)) {
+      throw new Error("Invalid button av target");
+    }
+    if (hasBvid && !isValidBvid(payload.bvid)) {
+      throw new Error("Invalid button av bvid");
     }
     if (payload.page !== undefined && (typeof payload.page !== "number" || !Number.isFinite(payload.page) || payload.page < 1)) {
       throw new Error("Invalid button av page");
@@ -57,7 +66,7 @@ const validateButtonTarget = (target: unknown) => {
       throw new Error("Invalid button av time");
     }
     for (const key of Object.keys(payload)) {
-      if (!["av", "page", "timeMs"].includes(key)) throw new Error("Invalid button av target");
+      if (!["av", "bvid", "page", "timeMs"].includes(key)) throw new Error("Invalid button av target");
     }
     return;
   }

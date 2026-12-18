@@ -2,7 +2,13 @@ import {
   DEFAULT_TIMELINE_FPS,
   formatTimelineTime
 } from "@/core/timeline";
+import {
+  PREVIEW_RULE_OF_THIRDS_PERCENTS,
+  PREVIEW_SAFE_AREA_INSETS
+} from "@/core/canvasSnap";
 import type { TimelineDisplayMode } from "@/types/timeline";
+
+export { PREVIEW_RULE_OF_THIRDS_PERCENTS, PREVIEW_SAFE_AREA_INSETS };
 
 // ---- 画布分辨率预设（快捷预设，用户可自定义任意宽高） ----
 export const CANVAS_PRESETS = [

@@ -100,11 +100,12 @@ export const resolveDanmuDefaults = <T extends AnyDanmu>(
   } as ResolvedDanmu<T>;
 };
 
-const normalizeColor = (value: unknown): number | null => {
+export const normalizeColor = (value: unknown): number | null => {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value !== "string") return null;
 
   const trimmed = value.trim();
+  if (!trimmed) return null;
   const hex = trimmed.match(/^(?:#|0x)([\da-f]{3}|[\da-f]{6})$/i)?.[1];
   if (hex) {
     const expanded =

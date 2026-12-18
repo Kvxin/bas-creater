@@ -44,8 +44,9 @@ const zhCN = {
     unmute: '取消静音轨道',
     hide: '隐藏轨道',
     show: '显示轨道',
-    /** Disabled video track slot on every track header. */
-    videoPlaceholder: '视频轨道占位，暂未启用',
+    lock: '锁定轨道',
+    unlock: '解锁轨道',
+    lockedByParent: '已随父轨道锁定（点击可单独锁定子轨道）',
     /** Track type labels, derived from the resource first placed on the track. */
     type: {
       audio: '音频轨道',
@@ -64,6 +65,8 @@ const zhCN = {
     },
     fpsLabel: '参考帧率',
     customFps: '自定义帧率',
+    jumpLabel: '跳转到时间',
+    jumpConfirm: '跳转',
   },
   markers: {
     toggleAtPlayhead: '在游标处添加/移除标记点 (M)',
@@ -133,7 +136,9 @@ const en: typeof zhCN = {
     unmute: 'Unmute track',
     hide: 'Hide track',
     show: 'Show track',
-    videoPlaceholder: 'Video track placeholder, not enabled yet',
+    lock: 'Lock track',
+    unlock: 'Unlock track',
+    lockedByParent: 'Locked by parent track (click to lock sub-track independently)',
     type: {
       audio: 'Audio track',
       danmu: 'Danmaku track',
@@ -151,6 +156,8 @@ const en: typeof zhCN = {
     },
     fpsLabel: 'Reference FPS',
     customFps: 'Custom FPS',
+    jumpLabel: 'Jump to time',
+    jumpConfirm: 'Go',
   },
   markers: {
     toggleAtPlayhead: 'Add/remove marker at playhead (M)',
@@ -217,7 +224,9 @@ const ja: typeof zhCN = {
     unmute: 'トラックのミュートを解除',
     hide: 'トラックを非表示',
     show: 'トラックを表示',
-    videoPlaceholder: '動画トラックのプレースホルダー（未対応）',
+    lock: 'トラックをロック',
+    unlock: 'トラックのロックを解除',
+    lockedByParent: '親トラックによりロック中（クリックでサブトラックを個別にロック）',
     type: {
       audio: '音声トラック',
       danmu: '弾幕トラック',
@@ -235,6 +244,8 @@ const ja: typeof zhCN = {
     },
     fpsLabel: '基準フレームレート',
     customFps: 'カスタム FPS',
+    jumpLabel: '指定時刻へ移動',
+    jumpConfirm: '移動',
   },
   markers: {
     toggleAtPlayhead: '再生ヘッド位置にマーカーを追加/削除 (M)',

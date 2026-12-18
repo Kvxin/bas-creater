@@ -1,6 +1,16 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import type { AudioResource } from "@/types/resource";
+import { getAudioEngine } from "@/utils/audio/audio-engine";
+import { waveformCache } from "@/utils/audio/waveform-cache";
+
+/** 释放运行时音频 URL 并同步清理播放与波形解码缓存。 */
+export function releaseAudioResourceUrl(url: string): void {
+  if (!url) return;
+  getAudioEngine().invalidateBuffer(url);
+  waveformCache.invalidate(url);
+  URL.revokeObjectURL(url);
+}
 
 export const useAudioStore = defineStore("audio", () => {
   const audioResources = ref<AudioResource[]>([]);
@@ -30,8 +40,28 @@ export const useAudioStore = defineStore("audio", () => {
     if (idx === -1) return;
     const resource = audioResources.value[idx];
     if (!resource) return;
-    URL.revokeObjectURL(resource.url);
+    releaseAudioResourceUrl(resource.url);
     audioResources.value.splice(idx, 1);
+  };
+
+  const replaceAll = (nextResources: AudioResource[]) => {
+    const keepUrls = new Set(nextResources.map((resource) => resource.url));
+    for (const resource of audioResources.value) {
+      if (!keepUrls.has(resource.url)) {
+        releaseAudioResourceUrl(resource.url);
+      }
+    }
+    audioResources.value = nextResources;
+  };
+
+  const clear = () => {
+    for (const resource of audioResources.value) {
+      URL.revokeObjectURL(resource.url);
+    }
+    getAudioEngine().stopAll();
+    getAudioEngine().clearBufferCache();
+    waveformCache.clear();
+    audioResources.value = [];
   };
 
   const getById = (id: string) => {
@@ -44,6 +74,8 @@ export const useAudioStore = defineStore("audio", () => {
     add,
     updateName,
     remove,
+    replaceAll,
+    clear,
     getById,
   };
 });

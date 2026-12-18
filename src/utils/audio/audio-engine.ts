@@ -30,10 +30,21 @@ export class AudioEngine {
     { source: AudioBufferSourceNode; gainNode: GainNode }
   > = new Map();
   private bufferCache = new Map<string, AudioBuffer>();
+  private pendingLoads = new Map<string, Promise<AudioBuffer>>();
+  private clearEpoch = 0;
+  private urlEpochs = new Map<string, number>();
   private _isDisposed = false;
 
   get isDisposed(): boolean {
     return this._isDisposed;
+  }
+
+  hasCachedBuffer(url: string): boolean {
+    return this.bufferCache.has(url);
+  }
+
+  get cachedBufferCount(): number {
+    return this.bufferCache.size;
   }
 
   // ---- 初始化 ----
@@ -62,18 +73,44 @@ export class AudioEngine {
 
   // ---- 音频加载 ----
 
-  /** 加载音频文件为 AudioBuffer（带缓存） */
-  async loadAudioBuffer(url: string): Promise<AudioBuffer> {
+  /** 加载音频文件为 AudioBuffer（带缓存与并发去重） */
+  loadAudioBuffer(url: string): Promise<AudioBuffer> {
+    if (this._isDisposed) {
+      return Promise.reject(new Error("AudioEngine has been disposed"));
+    }
+
     const cached = this.bufferCache.get(url);
-    if (cached) return cached;
+    if (cached) return Promise.resolve(cached);
 
-    const ctx = this.getContext();
-    const response = await fetch(url);
-    const arrayBuffer = await response.arrayBuffer();
-    const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+    const pending = this.pendingLoads.get(url);
+    if (pending) return pending;
 
-    this.bufferCache.set(url, audioBuffer);
-    return audioBuffer;
+    const startClearEpoch = this.clearEpoch;
+    const startUrlEpoch = this.urlEpochs.get(url) ?? 0;
+
+    const loadPromise = (async () => {
+      const ctx = this.getContext();
+      const response = await fetch(url);
+      const arrayBuffer = await response.arrayBuffer();
+      const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+
+      // 仅在未被 invalidate/clear/dispose 取代时写入缓存，避免旧解码回填已失效 URL
+      const stillValid =
+        !this._isDisposed &&
+        this.clearEpoch === startClearEpoch &&
+        (this.urlEpochs.get(url) ?? 0) === startUrlEpoch;
+      if (stillValid) {
+        this.bufferCache.set(url, audioBuffer);
+      }
+      return audioBuffer;
+    })();
+
+    this.pendingLoads.set(url, loadPromise);
+    return loadPromise.finally(() => {
+      if (this.pendingLoads.get(url) === loadPromise) {
+        this.pendingLoads.delete(url);
+      }
+    });
   }
 
   /** 从已解码的 ArrayBuffer 创建 AudioBuffer */
@@ -225,11 +262,24 @@ export class AudioEngine {
 
   /** 清除缓冲区缓存 */
   clearBufferCache(): void {
+    this.clearEpoch += 1;
+    this.urlEpochs.clear();
+    this.pendingLoads.clear();
     this.bufferCache.clear();
   }
 
-  /** 移除指定 URL 的缓冲区缓存 */
+  /** 移除指定 URL 的缓冲区缓存并停止该缓冲对应的在播片段 */
   invalidateBuffer(url: string): void {
+    const cached = this.bufferCache.get(url);
+    if (cached) {
+      for (const [clipId, entry] of [...this.activeSourceNodes.entries()]) {
+        if (entry.source.buffer === cached) {
+          this.stopClip(clipId);
+        }
+      }
+    }
+    this.urlEpochs.set(url, (this.urlEpochs.get(url) ?? 0) + 1);
+    this.pendingLoads.delete(url);
     this.bufferCache.delete(url);
   }
 
@@ -237,9 +287,9 @@ export class AudioEngine {
   dispose(): void {
     this._isDisposed = true;
     this.stopAll();
-    this.bufferCache.clear();
+    this.clearBufferCache();
     if (this.audioContext && this.audioContext.state !== "closed") {
-      this.audioContext.close();
+      void this.audioContext.close();
     }
     this.audioContext = null;
     this.masterGain = null;

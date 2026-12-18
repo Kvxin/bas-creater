@@ -1,3 +1,4 @@
+import { isValidBvid } from "@/core/buttonTarget";
 import { DEFAULT_COORDINATE_REFERENCE, isCoordinateField, toPercentCoordinate } from "@/core/coordinates";
 import type { CoordinateReferenceSize } from "@/core/coordinates";
 import type { AnyDanmu, ButtonDanmu } from "@/types/danmu";
@@ -241,43 +242,53 @@ const convertTargetValue = (
   const readNumber = (value: unknown) => readBasNumericValue(value)?.value;
   const objType = typeof target.objType === "string" ? target.objType : null;
   const time = readNumber(target.time);
+  const safeTime = time !== undefined && time >= 0 ? time : undefined;
+  const av = readNumber(target.av);
+  const hasBvid = target.bvid !== undefined && target.bvid !== null;
+  const seasonId = readNumber(target.seasonId);
+  const episodeId = readNumber(target.episodeId);
 
-  if (objType === "seek") {
-    // bas.js 解析 `seek { time = 0s }` 会因 0 为 falsy 丢弃 time 字段，安全还原为 0ms。
-    const timeMs = time !== undefined && time >= 0 ? time : 0;
-    return { seek: { timeMs } };
-  }
-
-  if (objType === "av") {
-    const av = readNumber(target.av);
-    if (av === undefined) {
+  // public/bas.js 在缺少 page / av 时会把 bvid 误判为 objType = "seek"，必须先于 seek 分支识别。
+  if (objType === "av" || hasBvid) {
+    const rawBvid = hasBvid ? readBasStringValue(target.bvid)?.trim() : undefined;
+    const bvid = rawBvid !== undefined && isValidBvid(rawBvid) ? rawBvid : undefined;
+    if (hasBvid && bvid === undefined) {
+      warnings.push({ code: "unsupportedTarget", params: { object: objectName } });
+      return undefined;
+    }
+    const safeAv = av !== undefined && av >= 0 ? av : undefined;
+    if (bvid === undefined && safeAv === undefined) {
       warnings.push({ code: "unsupportedTarget", params: { object: objectName } });
       return undefined;
     }
     const page = readNumber(target.page);
     return {
       av: {
-        av,
-        ...(page !== undefined ? { page } : {}),
-        ...(time !== undefined ? { timeMs: time } : {})
+        ...(bvid !== undefined ? { bvid } : {}),
+        ...(safeAv !== undefined ? { av: safeAv } : {}),
+        ...(page !== undefined && page >= 1 ? { page } : {}),
+        ...(safeTime !== undefined ? { timeMs: safeTime } : {})
       }
     };
   }
 
   if (objType === "bangumi") {
-    const seasonId = readNumber(target.seasonId);
-    if (seasonId === undefined) {
+    if (seasonId === undefined || seasonId < 0) {
       warnings.push({ code: "unsupportedTarget", params: { object: objectName } });
       return undefined;
     }
-    const episodeId = readNumber(target.episodeId);
     return {
       bangumi: {
         seasonId,
-        ...(episodeId !== undefined ? { episodeId } : {}),
-        ...(time !== undefined ? { timeMs: time } : {})
+        ...(episodeId !== undefined && episodeId >= 0 ? { episodeId } : {}),
+        ...(safeTime !== undefined ? { timeMs: safeTime } : {})
       }
     };
+  }
+
+  if (objType === "seek" && av === undefined && seasonId === undefined && episodeId === undefined) {
+    // bas.js 解析 `seek { time = 0s }` 会因 0 为 falsy 丢弃 time 字段，安全还原为 0ms。
+    return { seek: { timeMs: safeTime ?? 0 } };
   }
 
   warnings.push({ code: "unsupportedTarget", params: { object: objectName } });

@@ -40,7 +40,7 @@
 4. **v5 → v6+**：为特效补齐 `span: [0, clip.duration]` 并迁移旧 `patch.style`；
 5. **早期 v7 → 现行 v7**：`moveCameraClipsToSubTracks` 将主轨道摄像机片段迁入 `subTracks` 并规范旧 `scope: "below"` 为 `"composition"`。
 
-校验阶段强制：全工程 ID 唯一、`bins` 无环、分组内无音频轨道/片段、`parentClipId` 合法无环、相对资源路径禁止绝对路径与 `..` 遍历、按钮 `target`（`seek`/`av`/`bangumi`）与关键帧 `easing`（`isValidEasing`）格式合法；所有内部校验失败统一包装为 `AppError("INVALID_PROJECT_SCHEMA", { reason })`。
+校验阶段强制：全工程 ID 唯一、`bins` 无环、分组内无音频轨道/片段、`parentClipId` 合法无环、相对资源路径禁止绝对路径与 `..` 遍历、按钮 `target`（`seek`/`av`/`bangumi`，其中 `av` 分支要求至少含非负 `av` 或符合 `BVID_PATTERN` 的 `bvid`，兼容历史 `{ av: { av: 0 } }` 草稿）与关键帧 `easing`（`isValidEasing`）格式合法；所有内部校验失败统一包装为 `AppError("INVALID_PROJECT_SCHEMA", { reason })`。
 
 ---
 
