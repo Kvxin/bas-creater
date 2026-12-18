@@ -11,7 +11,8 @@
 | **抽象关键帧通道与片段适配器** | `src/core/keyframeChannels.ts`（`KEYFRAME_CHANNEL_SPECS`、`ClipKeyframeAdapter`、`CLIP_KEYFRAME_ADAPTERS`、`getClipKeyframeAdapter`、`isClipKeyframeable`、`getSupportedChannelsForClip`、`getSupportedChannelsForTrack`、`getChannelLabelKeyForTrack`、`moveChannelKeyframeWithAdapter`、`removeChannelKeyframeWithAdapter`、`moveClipChannelKeyframe`、`removeClipChannelKeyframe`、`snapshotChannelPropertiesAtTime`、`findAdjacentChannelKeyframe`、`formatChannelKeyframeSummary`）、`src/utils/keyframeChannelUi.ts`、`src/components/editor/properties/KeyframeChannelFilterBar.vue` | 面向所有可入轨对象的抽象关键帧能力层：资源属性归属由 `src/core/danmuProperties.ts`（`DANMU_PROPERTY_CHANNEL_MAP`）自动派生，摄像机由 `src/core/camera.ts`（`CAMERA_PROPERTY_CHANNEL_MAP`）声明，未来任何新入轨片段只需注册适配器即可复用全套 AE 通道与单通道拆分/删除能力 |
 | **轨道树、子轨道、裁剪、父子诊断与克隆** | `src/core/timelineTracks.ts`（`areSubTracksExpanded`、`getVisibleTrackLanes`、`isTrackEmpty`、`clearTrackTypeIfEmpty`、`canTrackHoldClip`、`applyClipUpdates`、`collectResourceClipIdsFromClip`、`collectResourceClipIdsFromTrack`、`diagnoseParentClipLink`、`collectParentClipCandidates`、`buildParentClipLabelMap`、`cloneClipsWithRemap`、`cloneClip`） | 负责主/子轨道展开、类型隔离、非破坏性裁剪、级联引用收集、跨嵌套分组的父子全局生命周期/可见性诊断与单/多片段深拷贝 ID/引用重映射 |
 | **画布多选对齐与等距分布** | `src/core/canvasAlign.ts`（`CanvasAlignAction`、`CanvasBoundsItem`、`CanvasPositionDelta`、`isCanvasDistributeAction`、`getMinCanvasAlignItems`、`computeCanvasAlignment`）、`src/components/editor/PropertiesPanel.vue` | 纯函数计算 6 项视觉包围盒对齐（`>= 2` 项）与 2 项首尾固定等间隙分布（`>= 3` 项），经 `TransformControls` 与 `PreviewPanel.handleTransformCommit` 同步批量写入实现单步撤销，兼容 `anchorX/Y`、`scale`、`rotateZ`、`autoKeyframe` 与 3D 摄像机 |
-| **分组遍历与展平** | `src/core/timelineGroups.ts`（`createTimelineId`、`getTimelineDuration`、`updateGroupDurations`、`visitTimelineClips`、`flattenTimelineClips`、`findClipGroupPath`、`getTrackLanes`） | 后序重算嵌套分组时长；仅展平 `visible` 轨道并跳过 `camera`；`findClipGroupPath` 支撑跨嵌套分组定位片段 |
+| **多选批量属性与上下文绑定** | `src/core/batchClipProperties.ts`（`COMMON_BATCH_TRANSFORM_FIELDS`、`BATCH_STYLE_FIELDS_BY_TYPE`、`SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE`、`resolveBoundResourceClip`、`resolveBatchEditableTargets`、`summarizeBatchClipFields`、`filterCompatibleBatchOverrides`）、`src/components/editor/properties/BatchClipProperties.vue` | 分离未锁定可编辑弹幕片段与锁定/音频/分组/摄像机片段，按同类型或混选汇总一致/混合值，并隔离属性面板与无关时间轴片段的上下文绑定 |
+| **分组遍历与展平** | `src/core/timelineGroups.ts`（`createTimelineId`、`getTimelineDuration`、`updateGroupDurations`、`visitTimelineClips`、`visitTimelineClipEntries`、`countResourceReferences`、`flattenTimelineClips`、`findClipGroupPath`、`getTrackLanes`） | 后序重算嵌套分组时长；`visitTimelineClips` / `visitTimelineClipEntries` / `countResourceReferences` 遍历含隐藏轨在内的全部实例与嵌套锁态；`flattenTimelineClips` 仅展平 `visible` 轨道并跳过 `camera`；`findClipGroupPath` 支撑跨嵌套分组定位片段 |
 | **片段拆分** | `src/core/splitClip.ts`（`splitClipAnimation`）、`src/utils/splitAction.ts` | 无损切分资源片段关键帧与偏移，不污染共享资源 |
 | **自适应胶片条** | `src/core/filmstrip.ts`（`CLIP_FILMSTRIP_HEIGHT_THRESHOLD`、`isClipFilmstripExpanded`、`computeFilmstripLayout`、`sampleClipDanmusAtTime`）、`src/utils/danmuFilmstripRenderer.ts`（`renderFilmstripCanvas`） | 仅渲染视口交集瓦片；采样异常安全降级为默认值 |
 
@@ -52,7 +53,7 @@
 ## Verification
 
 ```sh
-node --import tsx --test tests/timeline-store.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts
+node --import tsx --test tests/timeline-store.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts tests/batch-clip-properties.test.ts
 pnpm test:storage
 pnpm test:architecture
 pnpm type-check
