@@ -26,7 +26,7 @@
     "test:e2e:unit": "node --import tsx --test tests/e2e-shared.test.ts",
     "test:e2e:web": "playwright test",
     "test:e2e:tauri": "node --import tsx e2e/shared/tauriRunner.ts",
-    "test:storage": "node --import tsx --test tests/app-errors.test.ts tests/browser-project-file.test.ts tests/folder-project-storage.test.ts tests/desktop-recent-projects.test.ts tests/project-asset-migration.test.ts tests/clip-instances.test.ts tests/audio-clip.test.ts tests/asset-bins.test.ts tests/danmu-store.test.ts tests/timeline-store.test.ts tests/timeline-batch-drag.test.ts tests/timeline-clipboard.test.ts tests/canvas-align.test.ts tests/canvas-snap.test.ts tests/parent-hierarchy.test.ts tests/filmstrip.test.ts tests/keyframe-channels.test.ts"
+    "test:storage": "node --import tsx --test tests/app-errors.test.ts tests/browser-project-file.test.ts tests/folder-project-storage.test.ts tests/desktop-recent-projects.test.ts tests/project-asset-migration.test.ts tests/clip-instances.test.ts tests/audio-clip.test.ts tests/asset-bins.test.ts tests/danmu-store.test.ts tests/timeline-store.test.ts tests/timeline-batch-drag.test.ts tests/timeline-clipboard.test.ts tests/canvas-align.test.ts tests/canvas-snap.test.ts tests/parent-hierarchy.test.ts tests/filmstrip.test.ts tests/keyframe-channels.test.ts tests/keyframe-multi-select-stretch.test.ts"
   },
   "dependencies": {
     "@dantheman827/taglib-ts": "^0.1.5",

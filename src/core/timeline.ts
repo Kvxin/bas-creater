@@ -317,6 +317,7 @@ export function collectTimelineSnapCandidates(options: {
   excludeClipId?: string | null;
   excludeClipIds?: ReadonlySet<string>;
   excludeKeyframeId?: string | null;
+  excludeKeyframeIds?: ReadonlySet<string>;
   maxTimeMs?: number;
 }): TimelineSnapCandidate[] {
   const maxTime = options.maxTimeMs ?? Number.POSITIVE_INFINITY;
@@ -343,13 +344,13 @@ export function collectTimelineSnapCandidates(options: {
         addCandidate(clip.startTime, "clipStart");
         addCandidate(clip.startTime + clip.duration, "clipEnd");
       }
-      if (!excluded || (clip.id === options.excludeClipId && Boolean(options.excludeKeyframeId))) {
+      if (!excluded || (clip.id === options.excludeClipId && Boolean(options.excludeKeyframeId || options.excludeKeyframeIds?.size))) {
         const baseTimeMs = getBaseKeyframeTimeMs(clip);
         if (baseTimeMs > 0 && baseTimeMs <= clip.duration) {
           addCandidate(clip.startTime + baseTimeMs, "keyframe");
         }
         for (const keyframe of normalizeKeyframes(clip.keyframes)) {
-          if (keyframe.id === options.excludeKeyframeId) continue;
+          if (keyframe.id === options.excludeKeyframeId || options.excludeKeyframeIds?.has(keyframe.id)) continue;
           if (keyframe.timeMs < 0 || keyframe.timeMs > clip.duration) continue;
           addCandidate(clip.startTime + keyframe.timeMs, "keyframe");
         }
