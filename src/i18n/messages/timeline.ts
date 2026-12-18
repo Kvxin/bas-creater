@@ -99,6 +99,9 @@ const zhCN = {
   /** Auto generated name of a new track; `n` is the 1-based track index. */
   defaultTrackName: '轨道 {n}',
   clipParentBadge: '父级：{name}',
+  zoom: {
+    fitToTimeline: '适配全长',
+  },
 }
 
 const en: typeof zhCN = {
@@ -187,6 +190,9 @@ const en: typeof zhCN = {
   },
   defaultTrackName: 'Track {n}',
   clipParentBadge: 'Parent: {name}',
+  zoom: {
+    fitToTimeline: 'Fit timeline',
+  },
 }
 
 const ja: typeof zhCN = {
@@ -275,6 +281,9 @@ const ja: typeof zhCN = {
   },
   defaultTrackName: 'トラック {n}',
   clipParentBadge: '親: {name}',
+  zoom: {
+    fitToTimeline: '全体を表示',
+  },
 }
 
 export default { 'zh-CN': zhCN, en, ja }
