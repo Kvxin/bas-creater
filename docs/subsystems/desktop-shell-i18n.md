@@ -39,6 +39,8 @@
 
 ## Verification
 
+> CI（`.github/workflows/ci.yml`）通过 `scripts/detect-ci-changes.mjs` 按变更门控 `Backend Checks`：仅改动 `src-tauri/`、`rust-toolchain.toml`、`.github/workflows/ci.yml`、`scripts/detect-ci-changes.mjs`、`package.json` 的 `version` 字段、或手动 `workflow_dispatch`（及无法读取基线提交时的保守回退）才运行三端 Rust 检查；macOS 侧暂用 `macos-15-intel` 以规避托管 arm64 池（`macos-latest`）排队 15 分钟超时取消（预计 2027-11-29 退役前再切回 arm64）。
+
 ```sh
 pnpm test:updater          # 更新状态机与 latest.json 生成器测试
 pnpm test:window-controls  # 跨平台窗口偏好与 Web 回退测试

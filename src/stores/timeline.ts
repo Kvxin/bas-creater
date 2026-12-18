@@ -63,6 +63,7 @@ import {
   getKeyframeToleranceMs,
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
+  parseTimelineJumpInput,
   roundTimelineMs,
   stepFrameTimeMs
 } from "@/core/timeline";
@@ -735,6 +736,37 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   };
 
+  /**
+   * 同步批量平移多个未锁定片段的起始时间（跳过锁定轨道及父轨锁定的子轨）。
+   * 按实际可移动片段的最早起点钳制负偏移，保证相对间距不变且全部 `startTime >= 0`；
+   * 一次批量修改并单次重算时长，使 `useProjectHistory` 将整次拖拽合并为单步撤销。
+   */
+  const shiftClipsStartTime = (clipIds: readonly string[], deltaMs: number): boolean => {
+    if (!Number.isFinite(deltaMs) || deltaMs === 0 || clipIds.length === 0) return false;
+    const movable: Array<{ track: { clips: TimelineClip[] }; clip: TimelineClip }> = [];
+    for (const clipId of new Set(clipIds)) {
+      const location = findClipLocation(clipId);
+      if (!location || location.track.locked || location.parentTrack?.locked) continue;
+      movable.push({ track: location.track, clip: location.clip });
+    }
+    if (movable.length === 0) return false;
+
+    const minStart = Math.min(...movable.map((entry) => entry.clip.startTime));
+    const safeDelta = Math.max(-minStart, deltaMs);
+    if (safeDelta === 0) return false;
+
+    const touchedTracks = new Set<{ clips: TimelineClip[] }>();
+    for (const { track, clip } of movable) {
+      clip.startTime = roundTimelineMs(clip.startTime + safeDelta);
+      touchedTracks.add(track);
+    }
+    for (const track of touchedTracks) {
+      track.clips.sort((a, b) => a.startTime - b.startTime);
+    }
+    recalculateDuration();
+    return true;
+  };
+
   /** 镜头面板和场景手柄共用播放头写入规则。一次拖动只提交变化的轴。 */
   const editCameraAtPlayhead = (clipId: string, changes: CameraTransformProperties) => {
     const clip = findClipLocation(clipId)?.clip;
@@ -1059,6 +1091,20 @@ export const useTimelineStore = defineStore("timeline", () => {
   // 更新当前时间
   const setCurrentTime = (time: number) => {
     currentTime.value = Math.max(0, Math.min(time, duration.value));
+  };
+
+  /**
+   * 按当前时间码模式与参考帧率解析用户输入并跳转播放头；输入非法时保持当前位置不变。
+   */
+  const jumpToTimecode = (input: string): boolean => {
+    const targetMs = parseTimelineJumpInput(input, {
+      mode: timeDisplayMode.value,
+      fps: fps.value,
+      durationMs: duration.value
+    });
+    if (targetMs === null) return false;
+    setCurrentTime(targetMs);
+    return true;
   };
 
   const setSelectedClip = (id: string | null) => {
@@ -1527,6 +1573,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     removeClip,
     removeClipsByResourceId,
     updateClip,
+    shiftClipsStartTime,
     trimClip,
     moveClipToTrack,
     copyClipToTrack,
@@ -1535,6 +1582,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     splitClipLeft,
     splitClipRight,
     setCurrentTime,
+    jumpToTimecode,
     setSelectedClip,
     locateAndSelectClip,
     setSelectedKeyframe,

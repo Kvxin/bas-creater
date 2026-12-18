@@ -42,6 +42,11 @@
   --timeline: #f1f1f4;
   --track-header: #fafafa;
   --preview: #e2e2e7;
+  --guide-canvas: rgb(255 255 255 / 0.78);
+  --guide-smart: #e11d48;
+  --guide-safe: #d97706;
+  --guide-safe-tint: rgb(217 119 6 / 0.14);
+  --guide-thirds: rgb(255 255 255 / 0.24);
   --clip-text: #365e55;
   --clip-text-border: #538474;
   --clip-button: #644350;
@@ -104,6 +109,11 @@
   --timeline: #0e0e11;
   --track-header: #141417;
   --preview: #0e0e11;
+  --guide-canvas: rgb(255 255 255 / 0.78);
+  --guide-smart: #fb7185;
+  --guide-safe: #f59e0b;
+  --guide-safe-tint: rgb(245 158 11 / 0.14);
+  --guide-thirds: rgb(255 255 255 / 0.22);
 }
 
 .panel {

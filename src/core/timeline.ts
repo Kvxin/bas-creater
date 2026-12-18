@@ -1,3 +1,4 @@
+import { parseStartTimeInput } from "@/core/basImport";
 import { getBaseKeyframeTimeMs, normalizeKeyframes } from "@/core/keyframes";
 import { getTrackLanes } from "@/core/timelineGroups";
 import type {
@@ -314,11 +315,14 @@ export function collectTimelineSnapCandidates(options: {
   markers?: TimelineMarker[];
   playheadTimeMs?: number;
   excludeClipId?: string | null;
+  excludeClipIds?: ReadonlySet<string>;
   excludeKeyframeId?: string | null;
   maxTimeMs?: number;
 }): TimelineSnapCandidate[] {
   const maxTime = options.maxTimeMs ?? Number.POSITIVE_INFINITY;
   const candidates = new Map<string, TimelineSnapCandidate>();
+  const isExcludedClip = (clipId: string) =>
+    clipId === options.excludeClipId || Boolean(options.excludeClipIds?.has(clipId));
   const addCandidate = (timeMs: number, kind: TimelineSnapCandidate["kind"]) => {
     const clamped = Math.min(Math.max(0, roundTimelineMs(timeMs)), maxTime);
     if (!Number.isFinite(clamped)) return;
@@ -334,11 +338,12 @@ export function collectTimelineSnapCandidates(options: {
   }
   for (const track of getTrackLanes(options.tracks)) {
     for (const clip of track.clips) {
-      if (clip.id !== options.excludeClipId) {
+      const excluded = isExcludedClip(clip.id);
+      if (!excluded) {
         addCandidate(clip.startTime, "clipStart");
         addCandidate(clip.startTime + clip.duration, "clipEnd");
       }
-      if (clip.id !== options.excludeClipId || options.excludeKeyframeId) {
+      if (!excluded || (clip.id === options.excludeClipId && Boolean(options.excludeKeyframeId))) {
         const baseTimeMs = getBaseKeyframeTimeMs(clip);
         if (baseTimeMs > 0 && baseTimeMs <= clip.duration) {
           addCandidate(clip.startTime + baseTimeMs, "keyframe");
@@ -456,9 +461,140 @@ export function resolveTimelineSnap(
   });
 }
 
+function roundSignedTimelineMs(deltaMs: number): number {
+  if (!Number.isFinite(deltaMs)) return 0;
+  const rounded = Math.round(deltaMs * 10) / 10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
+ * 计算多选片段同步水平平移的共享时间差：
+ * - 按 `minStartMs` 钳制 `deltaMs >= -minStartMs`，保证全部可移动片段保持相对间距且 `startTime >= 0`；
+ * - 启用磁吸时按主拖拽片段首尾对齐语义候选/帧网格，若吸附结果越界则回退到 `-minStartMs` 并清除 `kind`。
+ */
+export function resolveBatchClipDragDelta(options: {
+  rawDeltaMs: number;
+  anchorStartMs: number;
+  anchorDurationMs?: number;
+  minStartMs: number;
+  candidates?: TimelineSnapCandidate[];
+  pixelsPerSecond: number;
+  mode?: TimelineDisplayMode;
+  fps?: number;
+  snapEnabled?: boolean;
+  disableSnap?: boolean;
+  screenThresholdPx?: number;
+}): { deltaMs: number; anchorStartTimeMs: number; kind: TimelineSnapKind | null } {
+  const safeMinStart = Math.max(0, Number.isFinite(options.minStartMs) ? options.minStartMs : 0);
+  const safeAnchorStart = Math.max(safeMinStart, Number.isFinite(options.anchorStartMs) ? options.anchorStartMs : 0);
+  const minDeltaMs = roundSignedTimelineMs(-safeMinStart);
+  const rawDelta = Number.isFinite(options.rawDeltaMs) ? options.rawDeltaMs : 0;
+  const clampedRawDelta = Math.max(minDeltaMs, rawDelta);
+
+  if (options.disableSnap || options.snapEnabled === false || options.pixelsPerSecond <= 0) {
+    const deltaMs = Math.max(minDeltaMs, roundSignedTimelineMs(clampedRawDelta));
+    return {
+      deltaMs: Object.is(deltaMs, -0) ? 0 : deltaMs,
+      anchorStartTimeMs: roundTimelineMs(safeAnchorStart + deltaMs),
+      kind: null
+    };
+  }
+
+  const snapped = resolveTimelineSnap(safeAnchorStart + clampedRawDelta, {
+    candidates: options.candidates,
+    pixelsPerSecond: options.pixelsPerSecond,
+    mode: options.mode,
+    fps: options.fps,
+    snapEnabled: options.snapEnabled,
+    disableSnap: options.disableSnap,
+    screenThresholdPx: options.screenThresholdPx,
+    clipDurationMs: options.anchorDurationMs
+  });
+
+  // 向左拖至 0 边界且仅命中帧网格时，允许最早片段紧贴 0ms 而不被帧网格回弹。
+  if (rawDelta <= minDeltaMs && snapped.kind === "frame") {
+    return {
+      deltaMs: minDeltaMs,
+      anchorStartTimeMs: roundTimelineMs(safeAnchorStart + minDeltaMs),
+      kind: null
+    };
+  }
+
+  const snappedDelta = roundSignedTimelineMs(snapped.timeMs - safeAnchorStart);
+  if (snappedDelta < minDeltaMs) {
+    return {
+      deltaMs: minDeltaMs,
+      anchorStartTimeMs: roundTimelineMs(safeAnchorStart + minDeltaMs),
+      kind: null
+    };
+  }
+
+  return {
+    deltaMs: snappedDelta,
+    anchorStartTimeMs: roundTimelineMs(safeAnchorStart + snappedDelta),
+    kind: snapped.kind
+  };
+}
+
 /**
  * 计算两个时间的差（毫秒）
  */
 export function durationMs(startMs: number, endMs: number): number {
   return Math.max(0, roundTimelineMs(endMs - startMs));
+}
+
+/**
+ * 解析时间轴/预览时间码直达输入，并量化、钳制到 `[0, durationMs]`。
+ *
+ * 支持：
+ * - 帧时间码：`HH:MM:SS:FF`（双模式均按帧时间码解析）与 `MM:SS:FF`（`frames` 模式下优先按分:秒:帧解析）；
+ * - 帧号：`f120` / `120f`，以及 `frames` 模式下的纯整数帧号（如 `75`）；
+ * - 时长与时钟文本：复用 `parseStartTimeInput`（`5`、`5.5s`、`500ms`、`1m30s`、`00:05.500`、`01:00:05.000`）。
+ */
+export function parseTimelineJumpInput(
+  input: string,
+  options: {
+    mode?: TimelineDisplayMode;
+    fps?: number;
+    durationMs?: number;
+  } = {}
+): number | null {
+  const text = input.trim();
+  if (!text) return null;
+
+  const mode = options.mode ?? "frames";
+  const safeFps = clampTimelineFps(options.fps);
+  const nominalFps = Math.max(1, Math.round(safeFps));
+  const maxDurationMs =
+    options.durationMs !== undefined && Number.isFinite(options.durationMs)
+      ? Math.max(0, roundTimelineMs(options.durationMs))
+      : Number.POSITIVE_INFINITY;
+
+  const clampResult = (rawMs: number): number | null => {
+    if (!Number.isFinite(rawMs) || rawMs < 0) return null;
+    return Math.min(roundTimelineMs(rawMs), maxDurationMs);
+  };
+
+  const frameIndexMatch = text.match(/^(?:f(\d+)|(\d+)f)$/i);
+  if (frameIndexMatch) {
+    const frames = Number(frameIndexMatch[1] ?? frameIndexMatch[2]);
+    return clampResult((frames * 1000) / safeFps);
+  }
+
+  if (mode === "frames" && /^\d+$/.test(text)) {
+    const frames = Number(text);
+    return clampResult((frames * 1000) / safeFps);
+  }
+
+  const frameTimecodeMatch = text.match(/^(?:(\d+):)?(\d{1,3}):(\d{1,2}):(\d{1,3})$/);
+  if (frameTimecodeMatch && (frameTimecodeMatch[1] !== undefined || mode === "frames")) {
+    const [, hoursText, minutesText, secondsText, framesText] = frameTimecodeMatch;
+    const totalSeconds = Number(hoursText ?? 0) * 3600 + Number(minutesText) * 60 + Number(secondsText);
+    const totalFrames = totalSeconds * nominalFps + Number(framesText);
+    return clampResult((totalFrames * 1000) / safeFps);
+  }
+
+  const parsedMs = parseStartTimeInput(text);
+  if (parsedMs === null) return null;
+  return clampResult(parsedMs);
 }

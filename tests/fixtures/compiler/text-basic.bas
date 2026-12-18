@@ -5,6 +5,6 @@ def text obj_c1 {
     color = 0xff0000
     fontSize = 5%
     strokeWidth = 2
-    strokeColor = 0x000000
+    strokeColor = 0x000001
     duration = 3s
 }

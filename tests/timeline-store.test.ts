@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import type { TimelineClip, TimelineGroupClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import type { BasImportObject } from "../src/core/basImport";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
+import { formatFrameTimecode, parseTimelineJumpInput } from "../src/core/timeline";
 import { GLOBAL_COMMANDS, MENU_REGISTRY } from "../src/config/menus";
 import { i18n } from "../src/i18n";
 import { useAssetsStore } from "../src/stores/assets";
@@ -595,6 +596,63 @@ test("renameTrack renames both regular tracks and sub-tracks and rejects empty n
   assert.equal(timeline.tracks[0]!.name, "主弹幕轨道");
 
   assert.equal(timeline.renameTrack("missing_track", "新名称"), false);
+});
+
+test("parseTimelineJumpInput supports frame timecodes, frame numbers, compound durations, and clamps bounds", () => {
+  assert.equal(parseTimelineJumpInput("00:02:15", { mode: "frames", fps: 30, durationMs: 120000 }), 2500);
+  assert.equal(parseTimelineJumpInput("00:00:02:15", { mode: "frames", fps: 30, durationMs: 120000 }), 2500);
+  assert.equal(parseTimelineJumpInput("f120", { mode: "frames", fps: 30, durationMs: 120000 }), 4000);
+  assert.equal(parseTimelineJumpInput("120F", { mode: "frames", fps: 30, durationMs: 120000 }), 4000);
+  assert.equal(parseTimelineJumpInput("f1", { mode: "frames", fps: 30, durationMs: 120000 }), 33.3);
+  assert.equal(parseTimelineJumpInput("75", { mode: "frames", fps: 30, durationMs: 120000 }), 2500);
+  assert.equal(parseTimelineJumpInput("0", { mode: "frames", fps: 30, durationMs: 120000 }), 0);
+  assert.equal(parseTimelineJumpInput("1m30s", { mode: "frames", fps: 30, durationMs: 120000 }), 90000);
+  assert.equal(parseTimelineJumpInput("45.5s", { mode: "frames", fps: 30, durationMs: 120000 }), 45500);
+  assert.equal(parseTimelineJumpInput("45.5", { mode: "frames", fps: 30, durationMs: 120000 }), 45500);
+  assert.equal(parseTimelineJumpInput("500ms", { mode: "frames", fps: 30, durationMs: 120000 }), 500);
+  assert.equal(parseTimelineJumpInput("00:02.500", { mode: "frames", fps: 30, durationMs: 120000 }), 2500);
+  assert.equal(parseTimelineJumpInput("99:99:00", { mode: "frames", fps: 30, durationMs: 120000 }), 120000);
+  assert.equal(parseTimelineJumpInput("00:02:15", { mode: "frames", fps: 30, durationMs: 0 }), 0);
+
+  // High FPS (3-digit frame field) and fractional FPS round-trip
+  assert.equal(parseTimelineJumpInput("00:01:060", { mode: "frames", fps: 120, durationMs: 120000 }), 1500);
+  const formatted2997 = formatFrameTimecode(5000, 29.97);
+  const parsed2997 = parseTimelineJumpInput(formatted2997, { mode: "frames", fps: 29.97, durationMs: 120000 });
+  assert.ok(parsed2997 !== null);
+  assert.equal(formatFrameTimecode(parsed2997, 29.97), formatted2997);
+
+  // Milliseconds mode
+  assert.equal(parseTimelineJumpInput("00:00:02:15", { mode: "milliseconds", fps: 30, durationMs: 300000 }), 2500);
+  assert.equal(parseTimelineJumpInput("00:02:15", { mode: "milliseconds", fps: 30, durationMs: 300000 }), 135000);
+  assert.equal(parseTimelineJumpInput("00:02.500", { mode: "milliseconds", fps: 30, durationMs: 300000 }), 2500);
+  assert.equal(parseTimelineJumpInput("5", { mode: "milliseconds", fps: 30, durationMs: 300000 }), 5000);
+  assert.equal(parseTimelineJumpInput("f60", { mode: "milliseconds", fps: 30, durationMs: 300000 }), 2000);
+
+  // Invalid inputs
+  for (const invalid of ["", "   ", "abc", "-5", "-00:01:00", "1:2:3:4:5", "10s extra"]) {
+    assert.equal(parseTimelineJumpInput(invalid, { mode: "frames", fps: 30, durationMs: 120000 }), null);
+  }
+});
+
+test("timeline.jumpToTimecode seeks playhead and rejects invalid input without moving", () => {
+  const { timeline } = setup();
+  timeline.loadTimeline([track("t", [textClip("c", "t", 0, { duration: 100000 })])]);
+
+  assert.equal(timeline.jumpToTimecode("00:02:15"), true);
+  assert.equal(timeline.currentTime, 2500);
+
+  assert.equal(timeline.jumpToTimecode("1m30s"), true);
+  assert.equal(timeline.currentTime, 90000);
+
+  assert.equal(timeline.jumpToTimecode("99:99:00"), true);
+  assert.equal(timeline.currentTime, 100000);
+
+  assert.equal(timeline.jumpToTimecode("not-a-timecode"), false);
+  assert.equal(timeline.currentTime, 100000);
+
+  timeline.setTimeDisplayMode("milliseconds");
+  assert.equal(timeline.jumpToTimecode("00:05.250"), true);
+  assert.equal(timeline.currentTime, 5250);
 });
 
 test("toggleTrackLock toggles regular and sub-track locks and enforces lock guards on sub-tracks, audio, and menus", () => {
