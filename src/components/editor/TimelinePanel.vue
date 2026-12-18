@@ -12,14 +12,17 @@ import { DEFAULT_COORDINATE_REFERENCE } from "@/core/coordinates";
 import { CLIP_FILMSTRIP_HEADER_HEIGHT, isClipFilmstripExpanded } from "@/core/filmstrip";
 import {
   collectTimelineSnapCandidates,
+  computeFitTimelineZoom,
   formatTime,
   formatTimelineTime,
   getKeyframeToleranceMs,
   getMinClipDurationMs,
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
+  resolvePlayheadFollowScrollLeft,
   resolveTimelineSnap,
-  roundTimelineMs
+  roundTimelineMs,
+  roundTimelineZoom
 } from "@/core/timeline";
 import { getItemName } from "@/utils/resourceUtils";
 import { useTimelineStore } from "@/stores/timeline";
@@ -116,6 +119,9 @@ const confirmRenameTrack = () => {
 const timelineContentRef = ref<HTMLElement | null>(null);
 const trackHeadersRef = ref<InstanceType<typeof TimelineTrackHeaders> | null>(null);
 const scrollLeft = ref(0);
+const isPlayheadFollowSuppressed = ref(false);
+let programmaticScrollTargetLeft: number | null = null;
+let programmaticScrollTimer: number | null = null;
 const trackHeights = reactive(new Map<string, number>());
 
 const getTrackHeight = (trackId: string) => trackHeights.get(trackId) ?? DEFAULT_TRACK_HEIGHT;
@@ -306,10 +312,65 @@ const handleContextMenu = (e: MouseEvent, type: "track" | "clip" | "background",
   }
 };
 
+const clearProgrammaticScrollGuard = () => {
+  programmaticScrollTargetLeft = null;
+  if (programmaticScrollTimer !== null && typeof window !== "undefined") {
+    window.clearTimeout(programmaticScrollTimer);
+    programmaticScrollTimer = null;
+  }
+};
+
+const setProgrammaticScrollLeft = (container: HTMLElement, nextLeft: number) => {
+  const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+  const clampedLeft = Math.max(0, Math.min(nextLeft, maxScrollLeft));
+  if (Math.abs(container.scrollLeft - clampedLeft) < 0.5) {
+    scrollLeft.value = container.scrollLeft;
+    timelineStore.timelineScroll = { left: container.scrollLeft, top: container.scrollTop };
+    return;
+  }
+  clearProgrammaticScrollGuard();
+  container.scrollLeft = clampedLeft;
+  programmaticScrollTargetLeft = container.scrollLeft;
+  scrollLeft.value = container.scrollLeft;
+  timelineStore.timelineScroll = { left: container.scrollLeft, top: container.scrollTop };
+  if (typeof window !== "undefined") {
+    programmaticScrollTimer = window.setTimeout(() => {
+      programmaticScrollTargetLeft = null;
+      programmaticScrollTimer = null;
+    }, 120);
+  }
+};
+
+const followPlayheadIfNeeded = () => {
+  if (!timelineStore.isPlaying || isPlayheadFollowSuppressed.value || isDraggingPlayhead.value) return;
+  const container = timelineContentRef.value;
+  if (!container) return;
+  const nextScrollLeft = resolvePlayheadFollowScrollLeft({
+    playheadTimeMs: timelineStore.currentTime,
+    pixelsPerSecond: pixelsPerSecond.value,
+    scrollLeft: container.scrollLeft,
+    viewportWidthPx: container.clientWidth,
+    contentWidthPx: container.scrollWidth
+  });
+  if (nextScrollLeft === null) return;
+  setProgrammaticScrollLeft(container, nextScrollLeft);
+};
+
 const handleScroll = (e: Event) => {
   const target = e.target as HTMLElement;
-  scrollLeft.value = target.scrollLeft;
-  timelineStore.timelineScroll = { left: target.scrollLeft, top: target.scrollTop };
+  const nextLeft = target.scrollLeft;
+  const deltaFromProgrammatic =
+    programmaticScrollTargetLeft !== null ? Math.abs(nextLeft - programmaticScrollTargetLeft) : Infinity;
+  if (deltaFromProgrammatic <= 2) {
+    clearProgrammaticScrollGuard();
+  } else {
+    clearProgrammaticScrollGuard();
+    if (timelineStore.isPlaying && Math.abs(nextLeft - scrollLeft.value) > 1) {
+      isPlayheadFollowSuppressed.value = true;
+    }
+  }
+  scrollLeft.value = nextLeft;
+  timelineStore.timelineScroll = { left: nextLeft, top: target.scrollTop };
   trackHeadersRef.value?.setScrollTop(target.scrollTop);
   effectTrackMenu.value = null;
 };
@@ -322,42 +383,75 @@ const handleTrackHeaderScroll = (scrollTop: number) => {
   trackHeadersRef.value?.setScrollTop(content.scrollTop);
 };
 
-// 缩放控制：缩放前后保持 Playhead 在视口中的横向位置不变。
-const setTimelineZoom = async (nextZoom: number) => {
+// 缩放控制：常规缩放保持 Playhead 在视口中的横向位置不变；适配全长时将 scrollLeft 归零。
+const setTimelineZoom = async (nextZoom: number, options: { anchor?: "playhead" | "start" } = {}) => {
   const container = timelineContentRef.value;
+  const anchor = options.anchor ?? "playhead";
   const previousPixelsPerSecond = pixelsPerSecond.value;
   const currentScrollLeft = container?.scrollLeft ?? scrollLeft.value;
   const playheadOffset = (timelineStore.currentTime / 1000) * previousPixelsPerSecond - currentScrollLeft;
-  const clampedZoom = Math.max(MIN_TIMELINE_ZOOM, Math.min(MAX_TIMELINE_ZOOM, Math.round(nextZoom)));
+  const clampedZoom = roundTimelineZoom(Math.max(MIN_TIMELINE_ZOOM, Math.min(MAX_TIMELINE_ZOOM, nextZoom)));
+  const zoomChanged = clampedZoom !== timelineStore.zoomScale;
 
-  if (clampedZoom === timelineStore.zoomScale) return;
-
-  timelineStore.zoomScale = clampedZoom;
-  await nextTick();
+  if (zoomChanged) {
+    timelineStore.zoomScale = clampedZoom;
+    await nextTick();
+  }
 
   if (!container) return;
 
+  if (anchor === "start") {
+    setProgrammaticScrollLeft(container, 0);
+    return;
+  }
+
+  if (!zoomChanged) return;
   const nextScrollLeft = (timelineStore.currentTime / 1000) * pixelsPerSecond.value - playheadOffset;
-  const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
-  container.scrollLeft = Math.max(0, Math.min(nextScrollLeft, maxScrollLeft));
-  scrollLeft.value = container.scrollLeft;
+  setProgrammaticScrollLeft(container, nextScrollLeft);
 };
 
-const getZoomStep = (currentZoom: number) => (currentZoom >= 200 ? 40 : currentZoom >= 100 ? 20 : 10);
+const getZoomStep = (currentZoom: number, direction: 1 | -1) => {
+  if (direction > 0) {
+    if (currentZoom >= 200) return 40;
+    if (currentZoom >= 100) return 20;
+    if (currentZoom >= 10) return 10;
+    if (currentZoom >= 2) return 2;
+    return 0.5;
+  }
+  if (currentZoom > 200) return 40;
+  if (currentZoom > 100) return 20;
+  if (currentZoom > 10) return 10;
+  if (currentZoom > 2) return 2;
+  return 0.5;
+};
 
 const zoomIn = () => {
-  void setTimelineZoom(timelineStore.zoomScale + getZoomStep(timelineStore.zoomScale));
+  void setTimelineZoom(timelineStore.zoomScale + getZoomStep(timelineStore.zoomScale, 1));
 };
 
 const zoomOut = () => {
-  void setTimelineZoom(timelineStore.zoomScale - getZoomStep(timelineStore.zoomScale));
+  void setTimelineZoom(timelineStore.zoomScale - getZoomStep(timelineStore.zoomScale, -1));
+};
+
+const zoomToFit = () => {
+  const viewportWidth = timelineContentRef.value?.clientWidth || timelineViewportWidth.value;
+  const fitZoom = computeFitTimelineZoom(timelineStore.duration, viewportWidth, {
+    tracks: timelineStore.tracks
+  });
+  isPlayheadFollowSuppressed.value = false;
+  void setTimelineZoom(fitZoom, { anchor: "start" });
 };
 
 const handleTimelineWheel = (event: WheelEvent) => {
-  if (!event.ctrlKey && !event.metaKey) return;
+  if (!event.ctrlKey && !event.metaKey) {
+    if (timelineStore.isPlaying && (Math.abs(event.deltaX) > 0 || (event.shiftKey && Math.abs(event.deltaY) > 0))) {
+      isPlayheadFollowSuppressed.value = true;
+    }
+    return;
+  }
   event.preventDefault();
-  const direction = event.deltaY < 0 ? 1 : -1;
-  void setTimelineZoom(timelineStore.zoomScale + direction * getZoomStep(timelineStore.zoomScale));
+  const direction: 1 | -1 = event.deltaY < 0 ? 1 : -1;
+  void setTimelineZoom(timelineStore.zoomScale + direction * getZoomStep(timelineStore.zoomScale, direction));
 };
 
 const formatActiveTime = (timeMs: number) =>
@@ -914,6 +1008,11 @@ const handleKeyDown = (e: KeyboardEvent) => {
       return;
     }
   }
+  if (e.code === "KeyZ" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+    e.preventDefault();
+    zoomToFit();
+    return;
+  }
   if (e.code === "KeyM" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
     e.preventDefault();
     timelineStore.toggleMarkerAtCurrentTime();
@@ -990,8 +1089,29 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener("keydown", handleKeyDown);
   window.removeEventListener("mousedown", handleDocumentMouseDown);
+  clearProgrammaticScrollGuard();
   stopDragEffect();
 });
+
+watch(
+  () => timelineStore.isPlaying,
+  isPlayingNow => {
+    isPlayheadFollowSuppressed.value = false;
+    if (isPlayingNow) {
+      void nextTick(followPlayheadIfNeeded);
+    }
+  },
+  { flush: "sync" }
+);
+
+watch(
+  () => timelineStore.currentTime,
+  () => {
+    if (timelineStore.isPlaying) {
+      followPlayheadIfNeeded();
+    }
+  }
+);
 
 watch(
   () => timelineStore.navigationRevision,
@@ -1003,9 +1123,8 @@ watch(
     stopDragEffect();
     await nextTick();
     if (timelineContentRef.value) {
-      timelineContentRef.value.scrollLeft = timelineStore.timelineScroll.left;
       timelineContentRef.value.scrollTop = timelineStore.timelineScroll.top;
-      scrollLeft.value = timelineContentRef.value.scrollLeft;
+      setProgrammaticScrollLeft(timelineContentRef.value, timelineStore.timelineScroll.left);
     }
   }
 );
@@ -1072,7 +1191,12 @@ function handleVolumeSelect(clipId: string) {
 <template>
   <div class="panel workbench-panel h-full w-full overflow-hidden flex flex-col select-none" data-ui="timeline-panel">
     <p v-if="effectDropError" role="alert" class="px-3 py-1 text-xs text-destructive">{{ effectDropError }}</p>
-    <TimelineToolbar :current-time-display="currentTimeDisplay" @zoom-in="zoomIn" @zoom-out="zoomOut" />
+    <TimelineToolbar
+      :current-time-display="currentTimeDisplay"
+      @zoom-in="zoomIn"
+      @zoom-out="zoomOut"
+      @zoom-fit="zoomToFit"
+    />
 
     <!-- 头部区域 (Header Row) -->
     <div class="flex h-8 shrink-0 bg-track-header border-b border-divider">
