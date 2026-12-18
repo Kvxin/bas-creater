@@ -154,8 +154,16 @@ interface CacheEntry {
   promise: Promise<SourceWaveformSummary> | null;
 }
 
-class WaveformCache {
+export class WaveformCache {
   private cache = new Map<string, CacheEntry>();
+
+  has(audioUrl: string): boolean {
+    return Boolean(this.cache.get(audioUrl)?.summary);
+  }
+
+  get size(): number {
+    return this.cache.size;
+  }
 
   /** 解码音频文件并构建波形摘要（带缓存） */
   async getSourceSummary(audioUrl: string): Promise<SourceWaveformSummary> {
@@ -170,11 +178,15 @@ class WaveformCache {
 
     try {
       const summary = await promise;
-      this.cache.set(audioUrl, { summary, promise: null });
+      // 仅在仍对应当前挂起条目时回填，防止 invalidate/clear 后的并发解码复活幽灵缓存
+      if (this.cache.get(audioUrl)?.promise === promise) {
+        this.cache.set(audioUrl, { summary, promise: null });
+      }
       return summary;
     } catch (err) {
-      // 加载失败，移除缓存条目，下次可重试
-      this.cache.delete(audioUrl);
+      if (this.cache.get(audioUrl)?.promise === promise) {
+        this.cache.delete(audioUrl);
+      }
       throw err;
     }
   }
@@ -187,7 +199,7 @@ class WaveformCache {
       const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
       return buildSourceWaveformSummary(audioUrl, audioBuffer);
     } finally {
-      audioContext.close();
+      void audioContext.close();
     }
   }
 

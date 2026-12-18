@@ -63,6 +63,7 @@ import {
   getKeyframeToleranceMs,
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
+  parseTimelineJumpInput,
   roundTimelineMs,
   stepFrameTimeMs
 } from "@/core/timeline";
@@ -1092,6 +1093,20 @@ export const useTimelineStore = defineStore("timeline", () => {
     currentTime.value = Math.max(0, Math.min(time, duration.value));
   };
 
+  /**
+   * 按当前时间码模式与参考帧率解析用户输入并跳转播放头；输入非法时保持当前位置不变。
+   */
+  const jumpToTimecode = (input: string): boolean => {
+    const targetMs = parseTimelineJumpInput(input, {
+      mode: timeDisplayMode.value,
+      fps: fps.value,
+      durationMs: duration.value
+    });
+    if (targetMs === null) return false;
+    setCurrentTime(targetMs);
+    return true;
+  };
+
   const setSelectedClip = (id: string | null) => {
     selectedClipIds.value = id ? [id] : [];
     if (selectedClipId.value !== id) {
@@ -1552,6 +1567,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     splitClipLeft,
     splitClipRight,
     setCurrentTime,
+    jumpToTimecode,
     setSelectedClip,
     locateAndSelectClip,
     setSelectedKeyframe,

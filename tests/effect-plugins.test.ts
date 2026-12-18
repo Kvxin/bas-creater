@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createPinia, setActivePinia } from "pinia";
 import fade from "../src/effects/plugins/fade-in";
+import fadeOut from "../src/effects/plugins/fade-out";
+import fadeInOut from "../src/effects/plugins/fade-in-out";
 import { discoverEffects } from "../src/effects/registry";
 import { assertPlugin, defineEffect, resolveEffectPreviewPatch, sampleEffectPreview } from "../src/core/effects";
 import { matchesEffect, type EffectInstance } from "../src/effects/types";
@@ -666,4 +668,157 @@ test("declarative effect preview resolves real patches, samples animation progre
 
   assert.throws(() => assertPlugin({ ...fade, preview: { sampleAt: 1.5 } }), /preview sampleAt/);
   assert.throws(() => assertPlugin({ ...outline, preview: { params: { width: 999 } } }), /invalid parameter/);
+});
+
+test("core.fade-out fades opacity to 0 at clip end across targets, partial spans, splits, and previews", async () => {
+  assert.equal(fadeOut.id, "core.fade-out");
+  assert.equal(fadeOut.category, "animation");
+  assert.deepEqual(fadeOut.targets, ["text", "button", "path"]);
+
+  const { timeline, get, compile } = setup(
+    [
+      track([
+        instance("a", { startTime: 1000, duration: 2000 }),
+        instance("btn", { resourceId: "btnRes", startTime: 0, duration: 2000 }),
+        instance("pth", { resourceId: "pathRes", startTime: 0, duration: 2000 })
+      ])
+    ],
+    [
+      resource,
+      { type: "button", id: "btnRes", text: "按钮" },
+      { type: "path", id: "pathRes", d: "M0 0 L10 10" }
+    ]
+  );
+
+  const fadeOutId = timeline.attachEffect("a", fadeOut);
+  timeline.attachEffect("btn", fadeOut);
+  timeline.attachEffect("pth", fadeOut);
+
+  const graph = await render(compile());
+  for (const [time, expected] of [
+    [1, 1],
+    [2.5, 1],
+    [2.75, 0.5],
+    [3, 0]
+  ]) {
+    close(sample(graph, "obj_a", time!), expected!);
+  }
+  close(sample(graph, "obj_btn", 1.75), 0.5);
+  close(sample(graph, "obj_pth", 1.75), 0.5);
+
+  // percent = 100 collapses to a 2-point curve from 1 -> 0
+  timeline.updateEffect("a", fadeOutId, fadeOut, { percent: 100 });
+  assert.deepEqual(get("a").effects![0]!.patch.opacityLimit, [
+    { at: 0, value: 1 },
+    { at: 1, value: 0 }
+  ]);
+  close(sample(await render(compile()), "obj_a", 2), 0.5);
+
+  // Partial span fades out over [500, 1500] and restores to 1 afterwards
+  timeline.updateEffect("a", fadeOutId, fadeOut, { percent: 50 });
+  timeline.updateEffectSpan("a", fadeOutId, [500, 1500]);
+  const partialGraph = await render(compile());
+  for (const [time, expected] of [
+    [1.75, 1],
+    [2, 1],
+    [2.25, 0.5],
+    [2.49, 0.02],
+    [2.5, 1],
+    [2.75, 1]
+  ]) {
+    close(sample(partialGraph, "obj_a", time!), expected!);
+  }
+
+  // getEffectiveDanmuAtTime and declarative preview match compiled curve
+  const effective = getEffectiveDanmuAtTime(resource, get("a"), 2250);
+  close(effective.opacity ?? 1, 0.5);
+  const preview = resolveEffectPreviewPatch(fadeOut);
+  assert.equal(preview.animated, true);
+  close(sampleEffectPreview(preview.patch, 0).opacity, 1);
+  close(sampleEffectPreview(preview.patch, preview.sampleAt).opacity, 0.56);
+  close(sampleEffectPreview(preview.patch, 1).opacity, 0);
+
+  // Splitting at 2500ms (1500ms into the clip) preserves the remaining fade-out range
+  timeline.updateEffectSpan("a", fadeOutId, [0, 2000]);
+  timeline.updateEffect("a", fadeOutId, fadeOut, { percent: 50 });
+  const right = timeline.splitClip("a", 2500);
+  assert.ok(right?.kind === "resource");
+  assert.deepEqual(get("a").effects![0]!.range, [0, 0.75]);
+  assert.deepEqual(right.effects![0]!.range, [0.75, 1]);
+  close(sample(await render(compile()), basNameForClip(right.id), 2.75), 0.25);
+});
+
+test("core.fade-in-out handles default plateau, overlapping normalization, composition, and previews", async () => {
+  assert.equal(fadeInOut.id, "core.fade-in-out");
+  assert.equal(fadeInOut.category, "animation");
+  assert.deepEqual(fadeInOut.targets, ["text", "button", "path"]);
+
+  const { timeline, get, compile } = setup(
+    [
+      track([
+        instance("a", { startTime: 500, duration: 2000 }),
+        instance("stacked", { startTime: 0, duration: 2000 })
+      ])
+    ],
+    [resource]
+  );
+
+  const fxId = timeline.attachEffect("a", fadeInOut);
+  timeline.attachEffect("stacked", fade);
+  timeline.attachEffect("stacked", fadeOut);
+
+  const graph = await render(compile());
+  for (const [time, expected] of [
+    [0.5, 0],
+    [0.7, 0.5],
+    [0.9, 1],
+    [1.5, 1],
+    [2.1, 1],
+    [2.3, 0.5],
+    [2.5, 0]
+  ]) {
+    close(sample(graph, "obj_a", time!), expected!);
+  }
+  close(sample(graph, "obj_stacked", 0.25), 0.5);
+  close(sample(graph, "obj_stacked", 1), 1);
+  close(sample(graph, "obj_stacked", 1.75), 0.5);
+
+  // inPercent + outPercent === 100 collapses plateau into single peak point
+  timeline.updateEffect("a", fxId, fadeInOut, { inPercent: 30, outPercent: 70 });
+  assert.deepEqual(get("a").effects![0]!.patch.opacityLimit, [
+    { at: 0, value: 0 },
+    { at: 0.3, value: 1 },
+    { at: 1, value: 0 }
+  ]);
+  const exactGraph = await render(compile());
+  close(sample(exactGraph, "obj_a", 1.1), 1);
+  close(sample(exactGraph, "obj_a", 1.8), 0.5);
+
+  // inPercent + outPercent > 100 normalizes proportionally to keep `at` strictly increasing
+  for (const [inPercent, outPercent] of [
+    [80, 20],
+    [100, 100],
+    [100, 1],
+    [1, 100]
+  ] as const) {
+    timeline.updateEffect("a", fxId, fadeInOut, { inPercent, outPercent });
+    const curve = get("a").effects![0]!.patch.opacityLimit!;
+    assert.equal(curve.length, 3);
+    assert.equal(curve[0]!.at, 0);
+    assert.equal(curve[2]!.at, 1);
+    assert.ok(curve[1]!.at > 0 && curve[1]!.at < 1);
+    close(curve[1]!.at, inPercent / (inPercent + outPercent));
+  }
+
+  timeline.updateEffect("a", fxId, fadeInOut, { inPercent: 75, outPercent: 75 });
+  const overlapGraph = await render(compile());
+  close(sample(overlapGraph, "obj_a", 1.5), 1);
+  close(sample(overlapGraph, "obj_a", 1), 0.5);
+  close(sample(overlapGraph, "obj_a", 2), 0.5);
+
+  const preview = resolveEffectPreviewPatch(fadeInOut);
+  assert.equal(preview.animated, true);
+  close(sampleEffectPreview(preview.patch, 0).opacity, 0);
+  close(sampleEffectPreview(preview.patch, preview.sampleAt).opacity, 0.6);
+  close(sampleEffectPreview(preview.patch, 1).opacity, 0);
 });

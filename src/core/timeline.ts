@@ -1,3 +1,4 @@
+import { parseStartTimeInput } from "@/core/basImport";
 import { getBaseKeyframeTimeMs, normalizeKeyframes } from "@/core/keyframes";
 import { getTrackLanes } from "@/core/timelineGroups";
 import type {
@@ -540,4 +541,60 @@ export function resolveBatchClipDragDelta(options: {
  */
 export function durationMs(startMs: number, endMs: number): number {
   return Math.max(0, roundTimelineMs(endMs - startMs));
+}
+
+/**
+ * 解析时间轴/预览时间码直达输入，并量化、钳制到 `[0, durationMs]`。
+ *
+ * 支持：
+ * - 帧时间码：`HH:MM:SS:FF`（双模式均按帧时间码解析）与 `MM:SS:FF`（`frames` 模式下优先按分:秒:帧解析）；
+ * - 帧号：`f120` / `120f`，以及 `frames` 模式下的纯整数帧号（如 `75`）；
+ * - 时长与时钟文本：复用 `parseStartTimeInput`（`5`、`5.5s`、`500ms`、`1m30s`、`00:05.500`、`01:00:05.000`）。
+ */
+export function parseTimelineJumpInput(
+  input: string,
+  options: {
+    mode?: TimelineDisplayMode;
+    fps?: number;
+    durationMs?: number;
+  } = {}
+): number | null {
+  const text = input.trim();
+  if (!text) return null;
+
+  const mode = options.mode ?? "frames";
+  const safeFps = clampTimelineFps(options.fps);
+  const nominalFps = Math.max(1, Math.round(safeFps));
+  const maxDurationMs =
+    options.durationMs !== undefined && Number.isFinite(options.durationMs)
+      ? Math.max(0, roundTimelineMs(options.durationMs))
+      : Number.POSITIVE_INFINITY;
+
+  const clampResult = (rawMs: number): number | null => {
+    if (!Number.isFinite(rawMs) || rawMs < 0) return null;
+    return Math.min(roundTimelineMs(rawMs), maxDurationMs);
+  };
+
+  const frameIndexMatch = text.match(/^(?:f(\d+)|(\d+)f)$/i);
+  if (frameIndexMatch) {
+    const frames = Number(frameIndexMatch[1] ?? frameIndexMatch[2]);
+    return clampResult((frames * 1000) / safeFps);
+  }
+
+  if (mode === "frames" && /^\d+$/.test(text)) {
+    const frames = Number(text);
+    return clampResult((frames * 1000) / safeFps);
+  }
+
+  const frameTimecodeMatch = text.match(/^(?:(\d+):)?(\d{1,3}):(\d{1,2}):(\d{1,3})$/);
+  if (frameTimecodeMatch && (frameTimecodeMatch[1] !== undefined || mode === "frames")) {
+    const [, hoursText, minutesText, secondsText, framesText] = frameTimecodeMatch;
+    const totalSeconds = Number(hoursText ?? 0) * 3600 + Number(minutesText) * 60 + Number(secondsText);
+    const totalFrames = totalSeconds * nominalFps + Number(framesText);
+    return clampResult((totalFrames * 1000) / safeFps);
+  }
+
+  const parsedMs = parseStartTimeInput(text);
+  if (parsedMs === null) return null;
+  return clampResult(parsedMs);
 }

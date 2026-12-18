@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { BASE_KEYFRAME_ID } from "../../src/core/keyframes";
+import { computePathBoundingBox } from "../../src/core/svgPath";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
 import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
@@ -387,6 +388,52 @@ test.describe("DanmakuCut SVG Path (#24), Native Easing (#25), and Button Target
 
     // 暂停恢复编辑态
     await page.locator('[data-ui="preview-panel"] button[title="暂停"]').click();
+    await holdEndFrame();
+
+    expect(pageErrors).toEqual([]);
+    expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();
+  });
+
+  test("Issue #48: SVG import bakes nested 2D affine transforms & initial relative m without warnings", async ({
+    page
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err));
+
+    await createFreshProject(page, `e2e-svg-affine-${Date.now()}`, "SVG 仿射变换演示");
+
+    const affineSvg = [
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">',
+      '  <g transform="translate(10, 20) scale(2)">',
+      '    <path id="abs_tri" d="M1 2 L3 4 H1 Z" fill="#00a1d6" />',
+      '    <path id="rel_tri" d="m1 2 l2 2 h-2 z" fill="#fb7299" />',
+      "  </g>",
+      '  <g transform="translate(60, 50) rotate(30)">',
+      '    <rect id="skewed_box" x="-10" y="-5" width="20" height="10" transform="skewX(15)" fill="#ffd700" />',
+      '    <circle id="mirrored_dot" cx="12" cy="0" r="6" transform="scale(-1, 1)" fill="#ffffff" stroke="#112233" stroke-width="2" />',
+      "  </g>",
+      "</svg>"
+    ].join("\n");
+
+    await page.locator('[data-ui="import-svg-input"]').setInputFiles({
+      name: "affine-shapes.svg",
+      mimeType: "image/svg+xml",
+      buffer: Buffer.from(affineSvg, "utf8")
+    });
+
+    await expect(page.locator('[data-ui="timeline-tracks"] [data-clip-kind="group"]')).toHaveCount(1);
+    await expect(page.locator('[data-ui="resources-list"] .resource-item')).toHaveCount(4);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await pauseForVideo();
+
+    const exportedBas = await exportBasFromEditor(page, "svg-affine-check");
+    const parsed = parseBas(exportedBas);
+    expect(parsed.defs.length).toBe(4);
+    const absBox = computePathBoundingBox(String(parsed.defs[0]!.attrs.d));
+    const relBox = computePathBoundingBox(String(parsed.defs[1]!.attrs.d));
+    expect(relBox).toEqual(absBox);
+    expect(relBox).toEqual({ minX: 12, minY: 24, maxX: 16, maxY: 28, width: 4, height: 4 });
     await holdEndFrame();
 
     expect(pageErrors).toEqual([]);

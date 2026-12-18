@@ -27,10 +27,10 @@
 - **防护方式**：统一由 `BasService` 内部可冻结的 `VirtualClock` 驱动 `timeSyncFunc`，`play`/`pause`/`seek` 同步维护虚拟时钟，并在 `seek`/`play` 保留 `seekEpsilonSec = 1e-6` 避免临界帧遗漏。
 - **Seen**: 1×（历史排障沉淀）
 
-**绝不生成跨并行 `set` 链修改同一 CSS 通道的 BAS 代码，也不要用 `parent = "cam"` 虚拟父节点实现 3D 摄像机。**
-- **原因与证据**：① `public/bas.js` 的 `setsIntervals` 将 `x/y/scale/rotateX/rotateY/rotateZ` 全部归入 `"transform"` 通道，`alpha` 与 `color` 各自独占通道；并联 `set` 链区间重叠会导致 `bas.js` 直接丢弃整组动画。② `bas.js` 弹幕容器没有 `transform-style: preserve-3d`，且空文案父节点 `measureText` 宽高坍缩为 0、`alpha = 0` 会被子元素继承。（见 `docs/subsystems/camera-3d.md`、`src/core/compiler.ts` 的 `composeOpacity` / `findEffectTimingConflict` / `compileCameraRig`）
-- **防护方式**：同一通道的宿主关键帧、特效曲线与摄像机烘焙必须在编译期合流为唯一串联 `set ... then set ...` 链，且所有新增编译器输出必须经 `tests/helpers/basParser.ts` 的真实 `parseBas` 校验。
-- **Seen**: 1×（3D 摄像机与特效合流沉淀）
+**绝不生成跨并行 `set` 链修改同一 CSS 通道的 BAS 代码，也不要用 `parent = "cam"` 虚拟父节点实现 3D 摄像机；含瞬时属性（`content`/`text`/`fontSize`）的并发链必须按结束时刻单调保序。**
+- **原因与证据**：① `public/bas.js` 的 `setsIntervals` 将 `x/y/scale/rotateX/rotateY/rotateZ` 全部归入 `"transform"` 通道，`alpha` 与 `color` 各自独占通道；并联 `set` 链区间重叠会导致 `bas.js` 直接丢弃整组动画。② `bas.js` 弹幕容器没有 `transform-style: preserve-3d`，且空文案父节点 `measureText` 宽高坍缩为 0、`alpha = 0` 会被子元素继承。③ `public/bas.js` `animationCallback` 在任意一条 CSS 动画触发 `animationend` 时直接递增共享计数 `endProgress[t]++` 并调用 `transience(t)` 读取 `def2set[t][endProgress[t]]`，若 `other` 链含 `0s` 瞬时属性而紧跟其后的 `alpha`/`color` 链存在更早结束的段，短动画结束就会提前触发 `content`/`text`/`fontSize` 切换；此外 `transience` 还会跳过空串 `""`、用 `.innerHTML` 清空父文本子节点，并在 `fontSize < 12` 时覆盖/残留 `scale()`。（见 `docs/subsystems/camera-3d.md`、`docs/subsystems/bas-compiler-import.md`、`src/core/compiler.ts` 的 `composeOpacityChains` / `resolveTransienceSafeChains` / `mergeChainsIntoSerial` / `collectTransienceWarnings` / `findEffectTimingConflict` / `compileCameraRig`）
+- **防护方式**：同一通道的宿主关键帧、特效曲线与摄像机烘焙必须在编译期合流为唯一串联 `set ... then set ...` 链；含瞬时属性的并发链必须经 `resolveTransienceSafeChains` 合并或重排并满足 `isTransienceScheduleSafe`，对 `transience` 硬限制通过 `BasDiagnostic`（`severity: "warning"`）发出非阻塞警告；且所有新增编译器输出必须经 `tests/helpers/basParser.ts` 与 `tests/compiler-transience.test.ts` 的真实 `public/bas.js` 校验。
+- **Seen**: 2×（3D 摄像机合流沉淀；2026-12-18 Issue #41 瞬时属性与淡入/颜色并发触发缺陷）
 
 **编译 `def button` 的 `seek` 目标不要输出 `time = 0s`，仅含 `bvid` 时必须输出 `page`，并省略 `av`/`seasonId`/`episodeId` 的 `0` 值；编译 `def path` 的 `viewBox` 必须输出单空格 4 数且宽度 `>= 1`。**
 - **原因与证据**：① `public/bas.js` 解析 `target` 时以 `m[1].value && m[1].value.value` 解包数值并默认 `objType = "seek"`：`seek { time = 0s }` 会丢失 `time` 导致 `player.seek(NaN)`；`av = 0`、`seasonId = 0`、`episodeId = 0`、`page = 0` 会泄漏原始 `{ numType: "number", value: 0 }` 对象，点击拼出 `av[object Object]` / `#[object Object]`；仅含 `bvid` 且缺少 `av`/`page` 时会被误判为 `objType = "seek"`；同时点击 `av`/`bangumi` 按钮会直接调用 `window.open`。② `public/bas.js` 的 `DefPath` 用 `viewBox.split(" ")[2]` 经 `parseInt(..., 10)` 计算未显式设宽时的基础尺寸，逗号/多空格会产生 `NaN`，`width < 1` 会被截断为 `0` 导致路径不可见；且 `viewBox` 为空时 `width`/`height` 不生效。（见 `src/core/compiler.ts`、`src/core/buttonTarget.ts`、`src/core/basImport.ts`、`src/core/svgPath.ts`、`src/components/editor/PreviewPanel.vue`、`docs/subsystems/bas-compiler-import.md`）
@@ -118,5 +118,4 @@
 - `src-tauri/src/project_files.rs` vs `src/core/errors.ts`：`INVALID_ASSET_DIRECTORY` 与 `BACKUP_TIMESTAMP_OVERFLOW` 尚未加入 `APP_ERROR_CODES` 与三语 `errors` 译文。
 - `src/core/basImport.ts`：`FALLBACK_INITIAL_VALUES` 漏了 `color`（应与 `BAS_TEXT_DEFAULTS.color` 对齐）。
 - `src/stores/counter.ts`（`useCounterStore`）与 `src/stores/danmu.ts` 中的 `viewport` 相关方法：全仓零引用，属于早期重构遗留代码。
-- `src/utils/audio/audio-engine.ts` 与 `src/utils/audio/waveform-cache.ts`：`invalidateBuffer`/`clearBufferCache` 与 `waveformCache.invalidate`/`clear` 目前零调用，移除音频或切换工程时解码缓冲未随 `URL.revokeObjectURL` 同步清理。
 - `src/components/editor/AssetBundleDialog.vue`、`EditorLayout.vue`、`useProjectAutoSave.ts`、`browserProjectFile.ts` 中存在少量绕过 `src/i18n/messages/` 的内联多语或硬编码文案；`browserMediaFile.ts` 音频扩展名列表相比桌面端缺少 `.opus`。

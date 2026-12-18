@@ -299,4 +299,81 @@ test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () 
     expect(pageErrors, "Page must not throw uncaught runtime errors").toEqual([]);
     expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();
   });
+
+  test("discovers and exports built-in fade-out and fade-in-out effects including overlapping fade lengths", async ({
+    page
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const workspaceName = `e2e-fade-fx-${Date.now()}`;
+    await installWebDirectoryPickerBridge(page, workspaceName);
+
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err));
+
+    await page.goto("./");
+    await expect(page.locator('[data-ui="projects-shell"]')).toBeVisible();
+
+    await page.getByRole("button", { name: "新建项目" }).first().click();
+    await page.locator("#project-name").fill("淡出与淡入淡出验证");
+    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await expect(page.getByText(workspaceName)).toBeVisible();
+    await page.getByRole("button", { name: "创建项目" }).click();
+
+    const editorShell = page.locator('[data-ui="editor-shell"]');
+    await expect(editorShell).toBeVisible();
+
+    // 添加文本弹幕并上轨
+    await page.locator('[data-ui="resources-header"] button[title="添加文本弹幕"]').click();
+    const resourceRow = page.locator('[data-ui="resources-list"] .resource-item').first();
+    await expect(resourceRow).toBeVisible();
+    await resourceRow.hover();
+    await resourceRow.locator('button[aria-label="添加到新轨道"]').click();
+    await expect(page.locator('[data-ui="timeline-tracks"] [data-clip-id]').first()).toBeVisible();
+
+    // 切到特效库与「动画」分类，确认首批三个内置动画特效全部可见
+    await page.locator('[data-ui="resources-tabs"] button[aria-label="特效"]').click();
+    await page.locator('[data-effect-category="animation"]').click();
+    await expect(page.locator('[data-effect-plugin="core.fade-in"]')).toBeVisible();
+    const fadeOutCard = page.locator('[data-effect-plugin="core.fade-out"]');
+    const fadeInOutCard = page.locator('[data-effect-plugin="core.fade-in-out"]');
+    await expect(fadeOutCard).toBeVisible();
+    await expect(fadeInOutCard).toBeVisible();
+
+    // 附加淡入淡出并调整为重叠边界 60% + 60%，再叠加淡出
+    await fadeInOutCard.hover();
+    await fadeInOutCard.locator('[data-attach-effect="core.fade-in-out"]').click();
+    const fxList = page.locator("#properties-tab-effects [data-effect-instance]");
+    await expect(fxList).toHaveCount(1);
+
+    const firstFx = fxList.first();
+    await firstFx.locator('input[id$="-inPercent"]').fill("60");
+    await firstFx.locator('input[id$="-outPercent"]').fill("60");
+    await firstFx.getByRole("button", { name: "应用参数" }).click();
+    await expect(firstFx.locator('[role="alert"]')).toHaveCount(0);
+
+    await fadeOutCard.hover();
+    await fadeOutCard.locator('[data-attach-effect="core.fade-out"]').click();
+    await expect(fxList).toHaveCount(2);
+    await pauseForVideo();
+
+    // 导出 BAS 并通过真实 public/bas.js 解析校验
+    await editorShell.getByRole("button", { name: "导出" }).click();
+    const exportDialog = page.getByRole("dialog");
+    await exportDialog.locator("#export-file-name").fill("fade-effects-check");
+    const downloadPromise = page.waitForEvent("download");
+    await exportDialog.getByRole("button", { name: "导出" }).click();
+    const download = await downloadPromise;
+    const downloadedPath = await download.path();
+    expect(downloadedPath).toBeTruthy();
+    const exportedBas = fs.readFileSync(downloadedPath!, "utf8");
+    expect(exportedBas).toContain("alpha = 0");
+    expect(exportedBas).toContain("alpha = 1");
+
+    const parsed = parseBas(exportedBas);
+    expect(parsed.defs.length).toBe(1);
+    await holdEndFrame();
+
+    expect(pageErrors, "Page must not throw uncaught runtime errors").toEqual([]);
+    expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();
+  });
 });

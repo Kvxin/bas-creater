@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { onClickOutside, useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   ArrowLeft,
   Bookmark,
@@ -21,6 +23,7 @@ import {
   ZoomOut
 } from "lucide-vue-next";
 import {
+  formatTimelineTime,
   getKeyframeToleranceMs,
   MAX_TIMELINE_FPS,
   MIN_TIMELINE_FPS,
@@ -56,6 +59,8 @@ const popoverRef = ref<HTMLDivElement | null>(null);
 const popoverPosition = ref({ left: 8, top: 44 });
 
 const customFpsInput = ref<number | string>(timelineStore.fps);
+const jumpTimeInput = ref(props.currentTimeDisplay);
+const jumpInputRef = ref<InstanceType<typeof Input> | null>(null);
 
 watch(
   () => timelineStore.fps,
@@ -64,12 +69,23 @@ watch(
   }
 );
 
+watch(
+  () => props.currentTimeDisplay,
+  value => {
+    if (!isTimebaseOpen.value) return;
+    if (document.activeElement !== jumpInputRef.value?.el) {
+      jumpTimeInput.value = value;
+    }
+  }
+);
+
 const updatePopoverPosition = () => {
   const rect = triggerRef.value?.getBoundingClientRect();
   if (!rect) return;
   const width = 280;
+  const height = popoverRef.value?.offsetHeight || 260;
   const maxLeft = Math.max(8, window.innerWidth - width - 8);
-  const maxTop = Math.max(8, window.innerHeight - 200);
+  const maxTop = Math.max(8, window.innerHeight - height - 8);
   popoverPosition.value = {
     left: Math.min(Math.max(8, rect.left), maxLeft),
     top: Math.min(rect.bottom + 4, maxTop)
@@ -78,7 +94,11 @@ const updatePopoverPosition = () => {
 
 const toggleTimebasePopover = () => {
   isTimebaseOpen.value = !isTimebaseOpen.value;
-  if (isTimebaseOpen.value) updatePopoverPosition();
+  if (isTimebaseOpen.value) {
+    jumpTimeInput.value = props.currentTimeDisplay;
+    updatePopoverPosition();
+    void nextTick(updatePopoverPosition);
+  }
 };
 
 onClickOutside(
@@ -123,6 +143,29 @@ const commitCustomFps = () => {
     timelineStore.setFps(parsed);
   }
   customFpsInput.value = timelineStore.fps;
+};
+
+const formatCurrentTimeDisplay = () =>
+  formatTimelineTime(timelineStore.currentTime, {
+    mode: timelineStore.timeDisplayMode,
+    fps: timelineStore.fps
+  });
+
+const commitJumpTime = () => {
+  const jumped = timelineStore.jumpToTimecode(jumpTimeInput.value);
+  jumpTimeInput.value = formatCurrentTimeDisplay();
+  if (jumped) {
+    isTimebaseOpen.value = false;
+  }
+};
+
+const resetJumpTimeInput = () => {
+  jumpTimeInput.value = formatCurrentTimeDisplay();
+};
+
+const cancelJumpTimeInput = () => {
+  resetJumpTimeInput();
+  isTimebaseOpen.value = false;
 };
 </script>
 
@@ -425,6 +468,40 @@ const commitCustomFps = () => {
             @change="commitCustomFps"
             @keydown.enter.stop="($event.target as HTMLInputElement).blur()"
           />
+        </div>
+      </div>
+
+      <div class="my-2.5 h-px bg-divider"></div>
+
+      <!-- 3. 跳转到指定时间码 -->
+      <div class="space-y-1.5">
+        <span class="block text-[11px] font-medium text-muted-foreground">{{
+          t("timeline.timebase.jumpLabel")
+        }}</span>
+        <div class="flex items-center gap-1.5">
+          <Input
+            ref="jumpInputRef"
+            v-model="jumpTimeInput"
+            type="text"
+            :aria-label="t('timeline.timebase.jumpLabel')"
+            :placeholder="props.currentTimeDisplay"
+            class="h-7 min-w-0 flex-1 px-2 font-mono text-xs tabular-nums select-text"
+            data-ui="timebase-jump-input"
+            @keydown.enter.prevent.stop="commitJumpTime"
+            @keydown.esc.prevent.stop="cancelJumpTimeInput"
+            @blur="resetJumpTimeInput"
+          />
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            class="h-7 shrink-0 px-2.5 text-xs"
+            data-ui="timebase-jump-submit"
+            @mousedown.prevent
+            @click="commitJumpTime"
+          >
+            {{ t("timeline.timebase.jumpConfirm") }}
+          </Button>
         </div>
       </div>
     </div>
