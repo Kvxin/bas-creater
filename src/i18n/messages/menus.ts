@@ -18,6 +18,8 @@
  *   '资源操作', '添加到轨道', '未定义的菜单: {menuId}'
  */
 const zhCN = {
+  trackLock: '锁定轨道',
+  trackUnlock: '解锁轨道',
   trackDelete: '删除轨道',
   /** Track context menu: opens the BAS import dialog for that track. */
   trackImportBas: '导入 BAS 弹幕',
@@ -42,6 +44,8 @@ const zhCN = {
 }
 
 const en: typeof zhCN = {
+  trackLock: 'Lock track',
+  trackUnlock: 'Unlock track',
   trackDelete: 'Delete track',
   trackImportBas: 'Import BAS danmaku',
   clipActions: 'Clip actions',
@@ -63,6 +67,8 @@ const en: typeof zhCN = {
 }
 
 const ja: typeof zhCN = {
+  trackLock: 'トラックをロック',
+  trackUnlock: 'トラックのロックを解除',
   trackDelete: 'トラックを削除',
   trackImportBas: 'BAS 弾幕をインポート',
   clipActions: 'クリップの操作',

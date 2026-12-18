@@ -2,7 +2,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { useElementSize } from "@vueuse/core";
-import { Camera, FolderOpen, Link2, Sparkles } from "lucide-vue-next";
+import { Camera, FolderOpen, Link2, Lock, Sparkles } from "lucide-vue-next";
 import TimeRuler from "./TimeRuler.vue";
 import TimelineToolbar from "./timeline/TimelineToolbar.vue";
 import TimelineTrackHeaders from "./timeline/TimelineTrackHeaders.vue";
@@ -438,7 +438,7 @@ const selectEffect = (clip: TimelineClip, effect: EffectInstance, trackId = clip
 };
 
 const handleEffectMouseDown = (e: MouseEvent, track: TimelineTrack, clip: TimelineClip, effect: EffectInstance) => {
-  if (!track.locked && isDynamicEffect(effect)) {
+  if (!timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)) {
     startDragEffect(e, clip, effect, "move");
     return;
   }
@@ -523,10 +523,11 @@ const toggleTrackEffectMenu = (event: MouseEvent, track: TimelineTrack) => {
 };
 
 const startDragEffect = (e: MouseEvent, clip: TimelineClip, effect: EffectInstance, mode: "move" | "left" | "right") => {
+  const ownerTrack = timelineStore.trackLanes.find(track => track.clips.some(item => item.id === clip.id));
   if (
     clip.kind !== "resource" ||
     !isDynamicEffect(effect) ||
-    timelineStore.trackLanes.find(track => track.clips.some(item => item.id === clip.id))?.locked
+    timelineStore.isTrackLocked(ownerTrack?.id)
   ) {
     return;
   }
@@ -1121,12 +1122,14 @@ function handleVolumeSelect(clipId: string) {
         :is-channel-keyframe-active-at-playhead="isChannelKeyframeActiveAtPlayhead"
         :can-seek-channel-keyframe="canSeekChannelKeyframe"
         :can-edit-track-channel="canEditTrackChannel"
+        :is-track-locked="timelineStore.isTrackLocked"
         @select-track="timelineStore.selectTrack"
         @rename-track="openRenameTrackDialog"
         @toggle-track-effect-menu="toggleTrackEffectMenu"
         @toggle-expand="timelineStore.toggleTrackExpand"
         @toggle-visibility="timelineStore.toggleTrackVisibility"
         @toggle-mute="timelineStore.toggleTrackMute"
+        @toggle-lock="timelineStore.toggleTrackLock"
         @remove-track="timelineStore.removeTrack"
         @toggle-sub-tracks="timelineStore.toggleSubTracksCollapsed"
         @add-track="timelineStore.addTrack"
@@ -1164,6 +1167,7 @@ function handleVolumeSelect(clipId: string) {
               class="relative transition-colors border-b border-divider"
               :class="{
                 'opacity-45 saturate-50': !isLaneVisible(track),
+                'timeline-track-locked': timelineStore.isTrackLocked(track.id),
                 'bg-muted/15': laneParents.has(track.id),
                 'bg-primary/10 ring-1 ring-inset ring-primary/35':
                   isDragTargetTrack(track) && canDropDraggedClipOnTrack(track),
@@ -1171,6 +1175,7 @@ function handleVolumeSelect(clipId: string) {
               }"
               :id="`timeline-track-row-${track.id}`"
               :data-timeline-track-id="track.id"
+              :data-track-locked="timelineStore.isTrackLocked(track.id) ? 'true' : undefined"
               :style="{ height: `${getTrackHeight(track.id)}px` }"
               @dragover="trackDragOver"
               @drop="handleDrop($event, track.id)"
@@ -1179,8 +1184,9 @@ function handleVolumeSelect(clipId: string) {
               <div
                 v-for="clip in track.clips"
                 :key="clip.id"
-                class="absolute top-1 bottom-1 rounded-sm border text-xs text-white overflow-visible cursor-move select-none transition-[filter,outline-color] hover:brightness-110 group/audio"
+                class="absolute top-1 bottom-1 rounded-sm border text-xs text-white overflow-visible select-none transition-[filter,outline-color] hover:brightness-110 group/audio"
                 :class="[
+                  timelineStore.isTrackLocked(track.id) ? 'cursor-default' : 'cursor-move',
                   isClipFilmstripMode(track, clip) ? 'flex flex-col' : 'flex items-center px-2',
                   {
                     'outline outline-1 outline-primary outline-offset-0 z-10': timelineStore.selectedClipIds.includes(
@@ -1238,6 +1244,12 @@ function handleVolumeSelect(clipId: string) {
                   :style="isClipFilmstripMode(track, clip) ? { height: `${CLIP_FILMSTRIP_HEADER_HEIGHT}px` } : undefined"
                   data-clip-header
                 >
+                  <Lock
+                    v-if="timelineStore.isTrackLocked(track.id)"
+                    class="size-2.5 shrink-0 mr-1 text-white/80 pointer-events-none"
+                    aria-hidden="true"
+                    data-ui="clip-locked-icon"
+                  />
                   <FolderOpen v-if="clip.kind === 'group'" class="size-3 shrink-0 mr-1" />
                   <Camera v-else-if="clip.kind === 'camera'" class="size-3 shrink-0 mr-1" />
                   <span
@@ -1336,14 +1348,14 @@ function handleVolumeSelect(clipId: string) {
                         isEditingEffect(clip, effect)
                           ? [
                               'z-20 border-primary bg-primary/55 text-primary-foreground shadow-sm ring-1 ring-inset ring-primary/50',
-                              !track.locked && isDynamicEffect(effect)
+                              !timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)
                                 ? 'cursor-grab active:cursor-grabbing'
                                 : 'cursor-default'
                             ]
                           : [
                               isDynamicEffect(effect) ? 'z-15' : 'z-10',
                               'border-primary/50 bg-primary/30 text-white/90 hover:z-18 hover:border-primary/85 hover:bg-primary/45 hover:text-white',
-                              !track.locked && isDynamicEffect(effect)
+                              !timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)
                                 ? 'cursor-grab active:cursor-grabbing'
                                 : 'cursor-pointer'
                             ]
@@ -1365,7 +1377,7 @@ function handleVolumeSelect(clipId: string) {
                       >
                         {{ getEffectSpanLabel(clip, effect) }}
                       </span>
-                      <template v-if="!track.locked && isDynamicEffect(effect)">
+                      <template v-if="!timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)">
                         <span
                           class="group/fx-handle absolute inset-y-0 left-0 flex w-2 cursor-w-resize items-center justify-center hover:bg-white/25"
                           :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
@@ -1406,6 +1418,7 @@ function handleVolumeSelect(clipId: string) {
                   v-if="isAudioClip(clip)"
                   :clip-id="clip.id"
                   :current-volume="getClipVolume(clip)"
+                  :locked="timelineStore.isTrackLocked(track.id)"
                   @volume-change="(db: number) => handleVolumeChange(clip.id, db)"
                   @volume-commit="(db: number) => handleVolumeCommit(clip.id, db)"
                   @volume-discard="handleVolumeDiscard()"
@@ -1418,7 +1431,7 @@ function handleVolumeSelect(clipId: string) {
                     clip.kind !== 'group' &&
                     timelineStore.selectedClipIds.length === 1 &&
                     timelineStore.selectedClipId === clip.id &&
-                    !track.locked
+                    !timelineStore.isTrackLocked(track.id)
                   "
                 >
                   <div
@@ -1470,6 +1483,7 @@ function handleVolumeSelect(clipId: string) {
               class="h-8 relative bg-muted/25 border-b border-divider"
               :class="{
                 'opacity-45 saturate-50': !isLaneVisible(track),
+                'timeline-track-locked': timelineStore.isTrackLocked(track.id),
                 'bg-primary/5':
                   timelineStore.selectedTrackId === track.id && timelineStore.selectedKeyframeChannel === channel,
                 'bg-primary/10': isDragTargetTrack(track) && canDropDraggedClipOnTrack(track),
@@ -1477,6 +1491,7 @@ function handleVolumeSelect(clipId: string) {
               }"
               :data-timeline-track-id="track.id"
               :data-timeline-channel="channel"
+              :data-track-locked="timelineStore.isTrackLocked(track.id) ? 'true' : undefined"
             >
               <!-- Property Keyframe Channel Lane -->
               <template v-if="isPropertyKeyframeChannel(channel)">
@@ -1536,14 +1551,14 @@ function handleVolumeSelect(clipId: string) {
                       isEditingEffect(clip, effect)
                         ? [
                             'z-30 border-primary bg-primary/55 text-primary-foreground shadow-sm ring-1 ring-inset ring-primary/50',
-                            !track.locked && isDynamicEffect(effect)
+                            !timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)
                               ? 'cursor-grab active:cursor-grabbing'
                               : 'cursor-default'
                           ]
                         : [
                             isDynamicEffect(effect) ? 'z-25' : 'z-10',
                             'border-primary/50 bg-primary/30 text-foreground hover:z-30 hover:border-primary/85 hover:bg-primary/45',
-                            !track.locked && isDynamicEffect(effect)
+                            !timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)
                               ? 'cursor-grab active:cursor-grabbing'
                               : 'cursor-pointer'
                           ]
@@ -1565,7 +1580,7 @@ function handleVolumeSelect(clipId: string) {
                     >
                       {{ getEffectSpanLabel(clip, effect) }}
                     </span>
-                    <template v-if="!track.locked && isDynamicEffect(effect)">
+                    <template v-if="!timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)">
                       <span
                         class="group/fx-handle absolute inset-y-0 left-0 flex w-2 cursor-w-resize items-center justify-center hover:bg-white/25"
                         :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
@@ -1740,6 +1755,15 @@ function handleVolumeSelect(clipId: string) {
 <style scoped>
 .timeline-track-surface {
   min-height: 100%;
+}
+.timeline-track-locked {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 6px,
+    color-mix(in oklab, var(--caution) 6%, transparent) 6px,
+    color-mix(in oklab, var(--caution) 6%, transparent) 12px
+  );
 }
 .timeline-marker-guide {
   border-left: 1px dashed color-mix(in oklab, var(--caution) 45%, transparent);

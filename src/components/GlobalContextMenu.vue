@@ -44,7 +44,7 @@ const currentMenu = computed(() => {
           :disabled="typeof item.disabled === 'function' ? item.disabled(store.data) : item.disabled"
           @click="item.action && store.execute(item.action)"
         >
-          {{ t(item.labelKey) }}
+          {{ t(typeof item.labelKey === 'function' ? item.labelKey(store.data) : item.labelKey) }}
         </ContextMenuItem>
       </template>
     </template>

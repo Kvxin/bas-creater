@@ -187,6 +187,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
       return false;
     }
     if (track.id === originalClipTrackId.value) return true;
+    if (timelineStore.isTrackLocked(track.id)) return false;
 
     const targetType = getTrackType(track);
     if (targetType && targetType !== draggedClipType.value) return false;

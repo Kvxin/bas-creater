@@ -44,8 +44,9 @@ const zhCN = {
     unmute: '取消静音轨道',
     hide: '隐藏轨道',
     show: '显示轨道',
-    /** Disabled video track slot on every track header. */
-    videoPlaceholder: '视频轨道占位，暂未启用',
+    lock: '锁定轨道',
+    unlock: '解锁轨道',
+    lockedByParent: '已随父轨道锁定（点击可单独锁定子轨道）',
     /** Track type labels, derived from the resource first placed on the track. */
     type: {
       audio: '音频轨道',
@@ -135,7 +136,9 @@ const en: typeof zhCN = {
     unmute: 'Unmute track',
     hide: 'Hide track',
     show: 'Show track',
-    videoPlaceholder: 'Video track placeholder, not enabled yet',
+    lock: 'Lock track',
+    unlock: 'Unlock track',
+    lockedByParent: 'Locked by parent track (click to lock sub-track independently)',
     type: {
       audio: 'Audio track',
       danmu: 'Danmaku track',
@@ -221,7 +224,9 @@ const ja: typeof zhCN = {
     unmute: 'トラックのミュートを解除',
     hide: 'トラックを非表示',
     show: 'トラックを表示',
-    videoPlaceholder: '動画トラックのプレースホルダー（未対応）',
+    lock: 'トラックをロック',
+    unlock: 'トラックのロックを解除',
+    lockedByParent: '親トラックによりロック中（クリックでサブトラックを個別にロック）',
     type: {
       audio: '音声トラック',
       danmu: '弾幕トラック',

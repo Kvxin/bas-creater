@@ -263,7 +263,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (
       !location ||
       location.clip.kind !== "resource" ||
-      location.track.locked ||
+      isTrackLocked(location.track.id) ||
       location.track.type === "audio" ||
       effectScopeLocked.value
     )
@@ -570,7 +570,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     const location = findTrackLocation(tracks.value, hostId);
     if (!location) return null;
     const parent = location.parentTrack ?? location.track;
-    if (visibleOnly && !parent.visible) return null;
+    if (parent.locked || parent.type === "audio" || (visibleOnly && !parent.visible)) return null;
     const targetTrack =
       location.track.kind === "camera" &&
       !location.track.locked &&
@@ -706,7 +706,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   // 更新片段
   const updateClip = (clipId: string, updates: Partial<TimelineClip>) => {
     for (const track of getTrackLanes(tracks.value)) {
-      if (track.locked) continue;
+      if (isTrackLocked(track.id)) continue;
       const clip = track.clips.find((c) => c.id === clipId);
       if (clip) {
         if (clip.kind === "resource" && updates.parentClipId !== undefined) {
@@ -798,7 +798,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     const location = findClipLocation(clipId);
     if (
       !location ||
-      location.track.locked ||
+      isTrackLocked(location.track.id) ||
       effectScopeLocked.value ||
       !Number.isFinite(startTime) ||
       startTime < 0 ||
@@ -978,7 +978,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (
       !location ||
       location.clip.kind === "group" ||
-      location.track.locked ||
+      isTrackLocked(location.track.id) ||
       selectedClipIds.value.length > 1
     )
       return false;
@@ -1462,6 +1462,21 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   };
 
+  const toggleTrackLock = (trackId: string) => {
+    const location = findTrackLocation(tracks.value, trackId);
+    if (!location) return;
+    location.track.locked = !location.track.locked;
+    if (location.track.locked && editingEffectId.value) {
+      const editingLoc = selectedClipId.value ? findClipLocation(selectedClipId.value) : null;
+      if (
+        editingLoc &&
+        (editingLoc.track.id === location.track.id || editingLoc.parentTrack?.id === location.track.id)
+      ) {
+        editingEffectId.value = null;
+      }
+    }
+  };
+
   const renameTrack = (trackId: string, name: string): boolean => {
     const trimmed = name.trim();
     if (!trimmed) return false;
@@ -1580,6 +1595,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     toggleTrackExpand,
     toggleTrackVisibility,
     toggleTrackMute,
+    toggleTrackLock,
     renameTrack
   };
 });
