@@ -12,6 +12,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && 1 || 0 }}
+
+      - name: Check backend-impacting files
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: node scripts/detect-ci-changes.mjs
+
   frontend:
     name: Frontend Checks
     runs-on: ubuntu-latest
@@ -98,12 +117,16 @@ jobs:
 
   backend:
     name: Backend Checks (${{ matrix.os }})
+    needs: changes
+    if: ${{ needs.changes.outputs.backend == 'true' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        # macos-latest 指向 macos-26-arm64，托管 arm64 池容量紧张时常在排队 15 分钟后被自动取消；
+        # src-tauri 无架构专属代码，CI 暂用独立容量的 macos-15-intel 池（预计 2027-11-29 退役前再切回 arm64）。
+        os: [ubuntu-22.04, windows-latest, macos-15-intel]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
