@@ -24,8 +24,19 @@ import {
   normalizeMeasuredDanmuRect,
   resolveCanvasDraftTransformFields
 } from '@/core/canvasTransform'
-import { parseViewBox } from '@/core/svgPath'
+import {
+  constrainPathDragPoint,
+  parseEditableSvgPath,
+  parseViewBox,
+  projectPathPointToCanvas,
+  unprojectCanvasPointToPath,
+  updateSvgPathPoint,
+  type PathCanvasViewport,
+  type SvgPathPoint,
+  type SvgPathPointRole
+} from '@/core/svgPath'
 import { useTimelineStore } from '@/stores/timeline'
+import { isEditableEventTarget } from '@/utils/keyboard'
 
 const { t } = useI18n()
 const timelineStore = useTimelineStore()
@@ -39,7 +50,7 @@ const ROTATION_SNAP_STEP = 90
 const ROTATION_SNAP_THRESHOLD = 5
 
 type Corner = 'nw' | 'ne' | 'se' | 'sw'
-type ActiveGesture = DragGesture | ChildDragGesture | ScaleGesture | RotateGesture | AnchorGesture | null
+type ActiveGesture = DragGesture | ChildDragGesture | ScaleGesture | RotateGesture | AnchorGesture | PathNodeGesture | null
 
 interface TransformOverlayItem {
   clipId: string
@@ -142,10 +153,27 @@ interface AnchorGesture extends CapturedGesture {
   pointerOffset: Point
 }
 
+interface PathNodeGesture extends CapturedGesture {
+  type: 'path-node'
+  clipId: string
+  segmentIndex: number
+  role: SvgPathPointRole
+  viewport: PathCanvasViewport
+  startD: string
+  startPathPoint: SvgPathPoint
+  startPointer: Point
+  moved: boolean
+}
+
 interface TextEditorState {
   clipId: string
   field: 'content' | 'text'
   value: string
+}
+
+interface PathEditorState {
+  clipId: string
+  draftD: string
 }
 
 interface MarqueeState {
@@ -179,6 +207,8 @@ const drafts = ref<Record<string, DraftTransform>>({})
 const unsupportedTransforms = ref<Set<string>>(new Set())
 const marquee = ref<MarqueeState | null>(null)
 const textEditor = ref<TextEditorState | null>(null)
+const pathEditor = ref<PathEditorState | null>(null)
+const pathSvgRects = ref<Record<string, { left: number; top: number; width: number; height: number }>>({})
 const snapLines = ref<CanvasSnapLine[]>([])
 const parentReferenceBoxStyle = ref<CSSProperties | null>(null)
 
@@ -561,9 +591,68 @@ function getCornerCursor(corner: Corner, rotateZ: number) {
   return 'nwse-resize'
 }
 
+function canEditPathNodes(clipId: string): boolean {
+  const item = itemByClipId.value.get(clipId)
+  if (!item || item.danmu.type !== 'path') return false
+  if (item.parentClipId || item.cameraRig || item.trackLocked || item.activeAtPlayhead === false) return false
+  if (unsupportedTransforms.value.has(clipId)) return false
+  return parseEditableSvgPath(item.danmu.d ?? '').nodes.length > 0
+}
+
+function resolvePathCanvasViewport(clipId: string): PathCanvasViewport | null {
+  const item = itemByClipId.value.get(clipId)
+  if (!item || item.danmu.type !== 'path') return null
+  const draft = getDraft(clipId)
+  const svgRect = pathSvgRects.value[clipId]
+  const box = svgRect ?? (draft
+    ? {
+        left: draft.x,
+        top: draft.y,
+        width: Math.max(1, draft.width * draft.scale),
+        height: Math.max(1, draft.height * draft.scale),
+      }
+    : null)
+  if (!box) return null
+  const viewBox = item.danmu.viewBox ? parseViewBox(item.danmu.viewBox) : null
+  return {
+    ...box,
+    viewBox,
+    fallbackScale: draft?.scale ?? item.danmu.scale ?? 1,
+  }
+}
+
+const pathNodeView = computed(() => {
+  const editor = pathEditor.value
+  if (!editor || textEditor.value) return null
+  if (!canEditPathNodes(editor.clipId)) return null
+  const viewport = resolvePathCanvasViewport(editor.clipId)
+  if (!viewport) return null
+  const model = parseEditableSvgPath(editor.draftD)
+  if (!model.nodes.length) return null
+
+  return {
+    clipId: editor.clipId,
+    d: editor.draftD,
+    viewport,
+    nodes: model.nodes.map((node) => ({
+      ...node,
+      canvas: projectPathPointToCanvas({ x: node.x, y: node.y }, viewport),
+    })),
+    handles: model.handles.map((handle) => ({
+      ...handle,
+      canvas: projectPathPointToCanvas({ x: handle.x, y: handle.y }, viewport),
+      anchorCanvas: projectPathPointToCanvas({ x: handle.anchorX, y: handle.anchorY }, viewport),
+      secondaryAnchorCanvas:
+        handle.secondaryAnchorX !== undefined && handle.secondaryAnchorY !== undefined
+          ? projectPathPointToCanvas({ x: handle.secondaryAnchorX, y: handle.secondaryAnchorY }, viewport)
+          : undefined,
+    })),
+  }
+})
+
 const cornerEntries = computed(() => {
   const draft = selectedDraft.value
-  if (!draft || textEditor.value || !selectedTransformSupported.value) return []
+  if (!draft || textEditor.value || pathNodeView.value || !selectedTransformSupported.value) return []
   const corners = getDraftCorners(draft)
   return (Object.entries(corners) as Array<[Corner, Point]>).map(([corner, point]) => ({
     corner,
@@ -574,18 +663,18 @@ const cornerEntries = computed(() => {
 
 const selectedBoundsStyle = computed(() => {
   const draft = selectedDraft.value
-  return draft && !textEditor.value ? getBoundsStyle(draft) : null
+  return draft && !textEditor.value && !pathNodeView.value ? getBoundsStyle(draft) : null
 })
 
 const anchorPoint = computed(() => {
   const draft = selectedDraft.value
-  return draft && !textEditor.value ? { x: draft.x, y: draft.y } : null
+  return draft && !textEditor.value && !pathNodeView.value ? { x: draft.x, y: draft.y } : null
 })
 
 const anchorHandlePoint = computed(() => {
   const draft = selectedDraft.value
   const point = anchorPoint.value
-  if (!draft || !point || textEditor.value || !selectedSupportsTextTransform.value || !selectedTransformSupported.value) return null
+  if (!draft || !point || textEditor.value || pathNodeView.value || !selectedSupportsTextTransform.value || !selectedTransformSupported.value) return null
 
   const corners = Object.values(getDraftCorners(draft))
   const overlapThreshold = HANDLE_HIT_SCREEN_SIZE * getInverseCanvasScale()
@@ -609,7 +698,7 @@ const anchorHandlePoint = computed(() => {
 
 const rotationHandlePoint = computed(() => {
   const draft = selectedDraft.value
-  if (!draft || textEditor.value || !selectedSupportsTextTransform.value || !selectedTransformSupported.value) return null
+  if (!draft || textEditor.value || pathNodeView.value || !selectedSupportsTextTransform.value || !selectedTransformSupported.value) return null
 
   const center = getDraftCenter(draft)
   const topCenter = getDraftPoint(draft, 0.5, 0)
@@ -624,7 +713,7 @@ const rotationHandlePoint = computed(() => {
 })
 
 const groupBoundsStyle = computed(() => {
-  if (selectedClipIds.value.length <= 1 || textEditor.value) return null
+  if (selectedClipIds.value.length <= 1 || textEditor.value || pathNodeView.value) return null
 
   const boxes = selectedClipIds.value
     .map((clipId) => getDraft(clipId))
@@ -827,10 +916,24 @@ const syncStageState = async () => {
   const nextActualElements = new Map<string, HTMLElement>()
   const nextActualInnerElements = new Map<string, HTMLElement>()
   const nextUnsupported = new Set<string>()
+  const nextPathSvgRects: Record<string, { left: number; top: number; width: number; height: number }> = {}
   const overlayRect = overlayRootRef.value?.getBoundingClientRect()
+  const canvasScale = getCanvasScale()
 
   for (const item of props.items) {
     const danmakuElement = findDanmakuElement(item.clipId)
+    if (item.danmu.type === 'path' && overlayRect && canvasScale > 0) {
+      const svgEl = danmakuElement?.querySelector('svg') as SVGSVGElement | null
+      const svgBox = svgEl?.getBoundingClientRect()
+      if (svgBox && svgBox.width > 0 && svgBox.height > 0) {
+        nextPathSvgRects[item.clipId] = {
+          left: (svgBox.left - overlayRect.left) / canvasScale,
+          top: (svgBox.top - overlayRect.top) / canvasScale,
+          width: svgBox.width / canvasScale,
+          height: svgBox.height / canvasScale,
+        }
+      }
+    }
     const scaleRigElement = item.danmu.type === 'button' && !item.parentClipId && !item.cameraRig
       ? findButtonScaleRigElement(item.clipId)
       : null
@@ -905,6 +1008,11 @@ const syncStageState = async () => {
 
   unsupportedTransforms.value = nextUnsupported
   drafts.value = nextDrafts
+  pathSvgRects.value = nextPathSvgRects
+
+  if (activeGesture.value?.type === 'path-node' && pathEditor.value?.clipId === activeGesture.value.clipId) {
+    applyLivePathDomD(pathEditor.value.clipId, pathEditor.value.draftD)
+  }
 
   // 选中同一父级的子片段且父级为纯 2D 变换（is2D）时，绘制父级 0%–100% 局部参照框；含 3D 旋转时跳过避免失真。
   let nextParentBox: CSSProperties | null = null
@@ -1142,6 +1250,102 @@ function onCornerPointerDown(event: PointerEvent, corner: Corner) {
   capturePointer(event.pointerId)
 }
 
+function applyLivePathDomD(clipId: string, d: string) {
+  const pathEl = findDanmakuElement(clipId)?.querySelector('svg path')
+  if (pathEl) {
+    pathEl.setAttribute('d', d)
+  }
+}
+
+function startPathNodeEdit(clipId: string) {
+  if (!canEditPathNodes(clipId)) return
+  const item = itemByClipId.value.get(clipId)
+  if (!item || item.danmu.type !== 'path') return
+  if (textEditor.value) {
+    commitTextEdit()
+  }
+  emitSelection([clipId], clipId)
+  pathEditor.value = {
+    clipId,
+    draftD: item.danmu.d ?? '',
+  }
+  if (timelineStore.pathNodeEditClipId !== clipId) {
+    timelineStore.setPathNodeEditClip(clipId)
+  }
+}
+
+function exitPathNodeEdit() {
+  if (activeGesture.value?.type === 'path-node') {
+    const gesture = activeGesture.value
+    releasePointer(gesture.pointerId)
+    applyLivePathDomD(gesture.clipId, gesture.startD)
+    activeGesture.value = null
+  }
+  pathEditor.value = null
+  if (timelineStore.pathNodeEditClipId) {
+    timelineStore.setPathNodeEditClip(null)
+  }
+}
+
+function onPathPointPointerDown(
+  event: PointerEvent,
+  segmentIndex: number,
+  role: SvgPathPointRole,
+  startPathPoint: SvgPathPoint
+) {
+  if (event.button !== 0 || event.altKey || !pathEditor.value) return
+  const clipId = pathEditor.value.clipId
+  if (!canEditPathNodes(clipId)) {
+    exitPathNodeEdit()
+    return
+  }
+  const viewport = resolvePathCanvasViewport(clipId)
+  const pointer = screenToCanvas(event.clientX, event.clientY)
+  if (!viewport || !pointer) return
+
+  event.preventDefault()
+  event.stopPropagation()
+
+  activeGesture.value = {
+    type: 'path-node',
+    pointerId: event.pointerId,
+    clipId,
+    segmentIndex,
+    role,
+    viewport,
+    startD: pathEditor.value.draftD,
+    startPathPoint: { x: startPathPoint.x, y: startPathPoint.y },
+    startPointer: pointer,
+    moved: false,
+  }
+  capturePointer(event.pointerId)
+}
+
+function updatePathNodeGesture(gesture: PathNodeGesture, point: Point, event: PointerEvent) {
+  if (!pathEditor.value || pathEditor.value.clipId !== gesture.clipId) return
+  const dx = point.x - gesture.startPointer.x
+  const dy = point.y - gesture.startPointer.y
+  gesture.moved = gesture.moved || Math.abs(dx) > 0.25 || Math.abs(dy) > 0.25
+
+  const startInPath = unprojectCanvasPointToPath(gesture.startPointer, gesture.viewport)
+  const currInPath = unprojectCanvasPointToPath(point, gesture.viewport)
+  const rawTarget: SvgPathPoint = {
+    x: gesture.startPathPoint.x + (currInPath.x - startInPath.x),
+    y: gesture.startPathPoint.y + (currInPath.y - startInPath.y),
+  }
+  const nextPoint = constrainPathDragPoint(gesture.startPathPoint, rawTarget, event.shiftKey)
+  const nextD = updateSvgPathPoint(
+    gesture.startD,
+    { segmentIndex: gesture.segmentIndex, role: gesture.role },
+    nextPoint
+  )
+  pathEditor.value = {
+    clipId: gesture.clipId,
+    draftD: nextD,
+  }
+  applyLivePathDomD(gesture.clipId, nextD)
+}
+
 function onRotatePointerDown(event: PointerEvent) {
   const clipId = primarySelectedClipId.value
   const draft = clipId ? getDraft(clipId) : null
@@ -1368,6 +1572,21 @@ function finishGesture(event?: PointerEvent) {
     return
   }
 
+  if (gesture.type === 'path-node') {
+    const currentEditor = pathEditor.value
+    if (event?.type === 'pointercancel') {
+      if (currentEditor?.clipId === gesture.clipId) {
+        pathEditor.value = { clipId: gesture.clipId, draftD: gesture.startD }
+      }
+      applyLivePathDomD(gesture.clipId, gesture.startD)
+      return
+    }
+    if (gesture.moved && currentEditor && currentEditor.clipId === gesture.clipId && currentEditor.draftD !== gesture.startD) {
+      emit('commit', [{ clipId: gesture.clipId, changes: { d: currentEditor.draftD } as Partial<AnyDanmu> }])
+    }
+    return
+  }
+
   if (event?.type === 'pointercancel') {
     applyGestureDraft(gesture.clipId, cloneDraft(gesture.startDraft))
     restoreGestureInlineTransforms()
@@ -1407,6 +1626,9 @@ function onTargetPointerDown(event: PointerEvent, clipId: string) {
   if (textEditor.value && textEditor.value.clipId !== clipId) {
     commitTextEdit()
   }
+  if (pathEditor.value && pathEditor.value.clipId !== clipId) {
+    exitPathNodeEdit()
+  }
 
   const additive = event.shiftKey || event.ctrlKey || event.metaKey
   const isSelected = selectedClipIdSet.value.has(clipId)
@@ -1429,6 +1651,11 @@ function onTargetPointerDown(event: PointerEvent, clipId: string) {
 }
 
 function onTargetDoubleClick(clipId: string) {
+  const item = itemByClipId.value.get(clipId)
+  if (item?.danmu.type === 'path') {
+    startPathNodeEdit(clipId)
+    return
+  }
   startTextEdit(clipId)
 }
 
@@ -1439,6 +1666,7 @@ function onStagePointerDown(event: PointerEvent) {
   const target = event.target as HTMLElement | null
   if (
     target?.closest('.transform-handle') ||
+    target?.closest('.transform-path-handle') ||
     target?.closest('.transform-target') ||
     target?.closest('.transform-text-editor')
   ) {
@@ -1447,6 +1675,11 @@ function onStagePointerDown(event: PointerEvent) {
 
   if (textEditor.value) {
     commitTextEdit()
+  }
+
+  if (pathEditor.value) {
+    exitPathNodeEdit()
+    return
   }
 
   const point = screenToCanvas(event.clientX, event.clientY, true)
@@ -1515,6 +1748,8 @@ function onWindowPointerMove(event: PointerEvent) {
       updateScaleGesture(gesture, point)
     } else if (gesture.type === 'rotate') {
       updateRotateGesture(gesture, point, event)
+    } else if (gesture.type === 'path-node') {
+      updatePathNodeGesture(gesture, point, event)
     } else {
       updateAnchorGesture(gesture, point)
     }
@@ -1602,6 +1837,30 @@ function onTextEditorKeydown(event: KeyboardEvent) {
   }
 }
 
+function onWindowKeyDown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (activeGesture.value?.type === 'path-node') {
+    const gesture = activeGesture.value
+    event.preventDefault()
+    event.stopPropagation()
+    releasePointer(gesture.pointerId)
+    if (pathEditor.value?.clipId === gesture.clipId) {
+      pathEditor.value = { clipId: gesture.clipId, draftD: gesture.startD }
+    }
+    applyLivePathDomD(gesture.clipId, gesture.startD)
+    activeGesture.value = null
+    return
+  }
+  if (!pathEditor.value) return
+  const targetNode = event.target instanceof Node ? event.target : null
+  if (isEditableEventTarget(event.target) && (!targetNode || !overlayRootRef.value?.contains(targetNode))) {
+    return
+  }
+  event.preventDefault()
+  event.stopPropagation()
+  exitPathNodeEdit()
+}
+
 function observeStageMutations() {
   mutationObserver?.disconnect()
   mutationObserver = null
@@ -1631,6 +1890,7 @@ onMounted(() => {
   window.addEventListener('pointermove', onWindowPointerMove)
   window.addEventListener('pointerup', onWindowPointerUp)
   window.addEventListener('pointercancel', onWindowPointerUp)
+  window.addEventListener('keydown', onWindowKeyDown)
 })
 
 onBeforeUnmount(() => {
@@ -1638,6 +1898,12 @@ onBeforeUnmount(() => {
   timelineStore.registerCanvasAlignHandler(null)
   timelineStore.setCanvasAlignTargetIds([])
   const gesture = activeGesture.value
+  if (gesture?.type === 'path-node') {
+    applyLivePathDomD(gesture.clipId, gesture.startD)
+  }
+  if (timelineStore.pathNodeEditClipId) {
+    timelineStore.setPathNodeEditClip(null)
+  }
   if (gesture?.type === 'child-drag') {
     for (const snapshot of gesture.snapshots) {
       if (snapshot.inlineTransform) {
@@ -1657,6 +1923,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onWindowPointerUp)
   window.removeEventListener('pointercancel', onWindowPointerUp)
+  window.removeEventListener('keydown', onWindowKeyDown)
 })
 
 watch(
@@ -1678,8 +1945,43 @@ watch(
 )
 
 watch(
+  () => timelineStore.pathNodeEditClipId,
+  (clipId) => {
+    if (!clipId) {
+      if (pathEditor.value) {
+        if (activeGesture.value?.type === 'path-node') {
+          releasePointer(activeGesture.value.pointerId)
+          applyLivePathDomD(activeGesture.value.clipId, activeGesture.value.startD)
+          activeGesture.value = null
+        }
+        pathEditor.value = null
+      }
+      return
+    }
+    if (pathEditor.value?.clipId === clipId) return
+    if (canEditPathNodes(clipId)) {
+      startPathNodeEdit(clipId)
+    } else {
+      timelineStore.setPathNodeEditClip(null)
+    }
+  },
+  { immediate: true }
+)
+
+watch(
   () => props.items,
   () => {
+    if (pathEditor.value) {
+      const clipId = pathEditor.value.clipId
+      if (!canEditPathNodes(clipId) || selectedClipIds.value.length !== 1 || selectedClipIds.value[0] !== clipId) {
+        exitPathNodeEdit()
+      } else if (activeGesture.value?.type !== 'path-node') {
+        const item = itemByClipId.value.get(clipId)
+        if (item?.danmu.type === 'path') {
+          pathEditor.value = { clipId, draftD: item.danmu.d ?? '' }
+        }
+      }
+    }
     scheduleStageSync()
   },
   { deep: true, immediate: true }
@@ -1714,7 +2016,8 @@ watch(
       class="transform-target absolute"
       :class="{
         'transform-target--selected': selectedClipIdSet.has(item.clipId),
-        'transform-target--editing': textEditor?.clipId === item.clipId,
+        'transform-target--editing': textEditor?.clipId === item.clipId || pathNodeView?.clipId === item.clipId,
+        'transform-target--path-editing': pathNodeView?.clipId === item.clipId,
       }"
       :data-clip-id="item.clipId"
       :title="
@@ -1730,8 +2033,107 @@ watch(
       @pointerdown="(event) => onTargetPointerDown(event, item.clipId)"
       @dblclick.stop="onTargetDoubleClick(item.clipId)"
     >
-      <div v-if="!selectedBoundsStyle || !selectedClipIdSet.has(item.clipId)" class="transform-target__chrome" />
+      <div v-if="(!selectedBoundsStyle && pathNodeView?.clipId !== item.clipId) || !selectedClipIdSet.has(item.clipId)" class="transform-target__chrome" />
     </div>
+
+    <svg
+      v-if="pathNodeView"
+      data-ui="path-node-overlay"
+      class="transform-path-overlay pointer-events-none absolute inset-0 overflow-visible"
+      :viewBox="`0 0 ${containerWidth} ${containerHeight}`"
+      :width="containerWidth"
+      :height="containerHeight"
+    >
+      <svg
+        v-if="pathNodeView.viewport.viewBox"
+        :x="pathNodeView.viewport.left"
+        :y="pathNodeView.viewport.top"
+        :width="pathNodeView.viewport.width"
+        :height="pathNodeView.viewport.height"
+        :viewBox="pathNodeView.viewport.viewBox.join(' ')"
+        class="overflow-visible"
+      >
+        <path
+          :d="pathNodeView.d"
+          class="transform-path-overlay__wire"
+          fill="none"
+          vector-effect="non-scaling-stroke"
+        />
+      </svg>
+      <g
+        v-else
+        :transform="`translate(${pathNodeView.viewport.left}, ${pathNodeView.viewport.top}) scale(${pathNodeView.viewport.fallbackScale ?? 1})`"
+      >
+        <path
+          :d="pathNodeView.d"
+          class="transform-path-overlay__wire"
+          fill="none"
+          vector-effect="non-scaling-stroke"
+        />
+      </g>
+      <template v-for="handle in pathNodeView.handles" :key="`stem-${handle.id}`">
+        <line
+          class="transform-path-overlay__stem"
+          :x1="handle.anchorCanvas.x"
+          :y1="handle.anchorCanvas.y"
+          :x2="handle.canvas.x"
+          :y2="handle.canvas.y"
+        />
+        <line
+          v-if="handle.secondaryAnchorCanvas"
+          class="transform-path-overlay__stem"
+          :x1="handle.secondaryAnchorCanvas.x"
+          :y1="handle.secondaryAnchorCanvas.y"
+          :x2="handle.canvas.x"
+          :y2="handle.canvas.y"
+        />
+      </template>
+    </svg>
+
+    <template v-if="pathNodeView">
+      <button
+        v-for="handle in pathNodeView.handles"
+        :key="handle.id"
+        type="button"
+        data-ui="path-control-handle"
+        :data-segment-index="handle.segmentIndex"
+        :data-handle-role="handle.role"
+        class="transform-handle transform-path-handle transform-path-handle--control absolute"
+        :class="{
+          'transform-handle--engaged':
+            activeGesture?.type === 'path-node' &&
+            activeGesture.segmentIndex === handle.segmentIndex &&
+            activeGesture.role === handle.role,
+        }"
+        :style="getHandlePositionStyle(handle.canvas, 16)"
+        :aria-label="t('preview.transform.pathControlHandle')"
+        @pointerdown="(event) => onPathPointPointerDown(event, handle.segmentIndex, handle.role, { x: handle.x, y: handle.y })"
+      >
+        <span class="transform-handle__cap" />
+      </button>
+
+      <button
+        v-for="(node, nodeIdx) in pathNodeView.nodes"
+        :key="node.id"
+        type="button"
+        data-ui="path-node-handle"
+        :data-segment-index="node.segmentIndex"
+        :data-command="node.command"
+        class="transform-handle transform-path-handle transform-path-handle--node absolute"
+        :class="{
+          'transform-path-handle--start': node.command === 'M',
+          'transform-handle--engaged':
+            activeGesture?.type === 'path-node' &&
+            activeGesture.segmentIndex === node.segmentIndex &&
+            activeGesture.role === 'anchor',
+        }"
+        :style="getHandlePositionStyle(node.canvas, 18)"
+        :aria-label="t('preview.transform.pathNodeHandle', { index: nodeIdx + 1 })"
+        @pointerdown="(event) => onPathPointPointerDown(event, node.segmentIndex, 'anchor', { x: node.x, y: node.y })"
+      >
+        <span class="transform-handle__cap" />
+      </button>
+    </template>
 
     <div
       v-if="parentReferenceBoxStyle"
@@ -1877,6 +2279,63 @@ watch(
   border-color: transparent;
   background: transparent;
   z-index: 3;
+}
+
+.transform-target--path-editing {
+  pointer-events: none;
+}
+
+.transform-path-overlay {
+  z-index: 22;
+  pointer-events: none;
+}
+
+.transform-path-overlay__wire {
+  stroke: var(--transform-selection);
+  stroke-width: calc(1.25 * var(--transform-screen-pixel));
+  stroke-dasharray: calc(4 * var(--transform-screen-pixel)) calc(3 * var(--transform-screen-pixel));
+}
+
+.transform-path-overlay__stem {
+  stroke: var(--primary);
+  stroke-width: var(--transform-screen-pixel);
+  opacity: 0.85;
+}
+
+.transform-path-handle {
+  cursor: move;
+}
+
+.transform-path-handle--node {
+  z-index: 29;
+}
+
+.transform-path-handle--node .transform-handle__cap {
+  width: 9px;
+  height: 9px;
+  border-radius: 1.5px;
+  border: 1.5px solid var(--transform-ink);
+  background: var(--transform-selection);
+  box-shadow: 0 0 0 1px var(--transform-selection);
+}
+
+.transform-path-handle--start .transform-handle__cap {
+  border-radius: 2px;
+  background: var(--primary);
+  border-color: var(--primary-foreground);
+}
+
+.transform-path-handle--control {
+  z-index: 28;
+}
+
+.transform-path-handle--control .transform-handle__cap {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--primary);
+  background: var(--transform-ink);
+  box-shadow: 0 0 0 1px var(--transform-ink);
 }
 
 .transform-target__chrome {
