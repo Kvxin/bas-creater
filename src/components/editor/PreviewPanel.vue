@@ -803,6 +803,14 @@ const skipForward = () => {
 
   seekTimeline(targetTime);
 };
+
+const handleTimecodeJump = (timeMs: number) => {
+  if (timelineStore.isPlaying && isAtTimelineEnd(timeMs)) {
+    finishPlaybackAtEnd();
+    return;
+  }
+  seekTimeline(timeMs);
+};
 </script>
 
 <template>
@@ -1002,6 +1010,9 @@ const skipForward = () => {
       :zoom-percent="sceneMode ? sceneZoom : zoomPercent"
       :canvas-width="canvasWidth"
       :canvas-height="canvasHeight"
+      :fps="timelineStore.fps"
+      :time-display-mode="timelineStore.timeDisplayMode"
+      :duration-ms="timelineStore.duration"
       @play-from-start="playFromStart"
       @seek-to-start="seekToStart"
       @step-prev-frame="stepByFrames(-1)"
@@ -1009,6 +1020,7 @@ const skipForward = () => {
       @step-next-frame="stepByFrames(1)"
       @skip-forward="skipForward"
       @cycle-time-mode="timelineStore.cycleTimeDisplayMode()"
+      @seek-to-time="handleTimecodeJump"
       @fit-to-screen="fitView"
       @set-viewport-percent="changeZoom"
       @set-canvas-resolution="setCanvasResolution"
