@@ -7,7 +7,9 @@ import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { createPathDanmu } from "../src/core/danmuFactory";
 import {
   applySimpleTransformToPathD,
+  applyTransformToPathD,
   circleToPathD,
+  composeSvgTransforms,
   computeAutoPathViewBox,
   computePathBoundingBox,
   ellipseToPathD,
@@ -16,6 +18,7 @@ import {
   normalizeSvgImportElements,
   normalizeViewBoxString,
   parseSimpleSvgTransform,
+  parseSvgTransform,
   parseSvgColor,
   polygonToPathD,
   polylineToPathD,
@@ -228,5 +231,207 @@ test("timelineStore.importSvgPaths creates single clip or multi-path group atomi
     assert.equal(def.type, "DefPath");
     const vbWidth = Number.parseInt(String(def.attrs.viewBox).split(" ")[2]!, 10);
     assert.ok(Number.isFinite(vbWidth) && vbWidth >= 1);
+  }
+});
+
+test("svgPath treats initial lowercase m as absolute coordinates under transforms and matches uppercase M", () => {
+  const simple = parseSimpleSvgTransform("translate(10, 20) scale(2)");
+  assert.equal(simple.supported, true);
+  if (!simple.supported) return;
+
+  const absTransformed = applySimpleTransformToPathD("M1 2 L3 4 H1 Z", simple.transform);
+  const relTransformed = applySimpleTransformToPathD("m1 2 l2 2 h-2 z", simple.transform);
+  const absBox = computePathBoundingBox(absTransformed);
+  const relBox = computePathBoundingBox(relTransformed);
+  assert.deepEqual(relBox, absBox);
+  assert.deepEqual(relBox, { minX: 12, minY: 24, maxX: 16, maxY: 28, width: 4, height: 4 });
+
+  // Multi-subpath: second `m` after `Z` is relative to previous subpath start `(10, 10)`, not origin.
+  const multiSub = applySimpleTransformToPathD("M10 10 L20 10 L20 20 Z m5 5 l10 0 l0 10 z", simple.transform);
+  const multiBox = computePathBoundingBox(multiSub);
+  assert.deepEqual(multiBox, { minX: 30, minY: 40, maxX: 60, maxY: 70, width: 30, height: 30 });
+
+  // Relative vs absolute equivalence across all path commands (m/l/h/v/c/s/q/t/a/z) under general 2D affine matrix
+  const affine = parseSvgTransform("translate(25, -10) rotate(33, 10, 20) scale(-1.5, 0.8) skewX(12)");
+  assert.equal(affine.supported, true);
+  if (affine.supported) {
+    const absCmds = "M10 10 L20 15 H30 V25 C35 25 40 35 45 30 S55 20 60 30 Q65 40 70 30 T80 30 A12 6 20 0 1 92 40 Z";
+    const relCmds = "m10 10 l10 5 h10 v10 c5 0 10 10 15 5 s10 -10 15 0 q5 10 10 0 t10 0 a12 6 20 0 1 12 10 z";
+    assert.equal(applyTransformToPathD(relCmds, affine.transform), applyTransformToPathD(absCmds, affine.transform));
+    assert.deepEqual(
+      computePathBoundingBox(applyTransformToPathD(relCmds, affine.transform)),
+      computePathBoundingBox(applyTransformToPathD(absCmds, affine.transform))
+    );
+  }
+
+  // Full pipeline inside 0 0 100 100 viewBox -> timeline -> compile -> real bas.js parseBas
+  setActivePinia(createPinia());
+  const danmuStore = useDanmuStore();
+  const timelineStore = useTimelineStore();
+  const imported = normalizeSvgImportElements({
+    baseName: "rel-vs-abs",
+    rootViewBox: "0 0 100 100",
+    shapes: [
+      { tag: "path", name: "abs", attrs: { d: "M1 2 L3 4 H1 Z" }, transform: simple.transform, fill: "#ffffff" },
+      { tag: "path", name: "rel", attrs: { d: "m1 2 l2 2 h-2 z" }, transform: simple.transform, fill: "#ffffff" }
+    ]
+  });
+  assert.deepEqual(
+    computePathBoundingBox(imported.paths[1]!.resource.d),
+    computePathBoundingBox(imported.paths[0]!.resource.d)
+  );
+  timelineStore.importSvgPaths(imported.paths, { name: "rel-vs-abs", startTimeMs: 0 });
+  const parsed = parseBas(compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus));
+  assert.equal(parsed.defs.length, 2);
+  assert.deepEqual(
+    computePathBoundingBox(String(parsed.defs[1]!.attrs.d)),
+    computePathBoundingBox(String(parsed.defs[0]!.attrs.d))
+  );
+});
+
+test("svgPath parses and applies full 2D affine transforms (rotate, non-uniform/negative scale, skew, matrix) and compiles to BAS", () => {
+  const closeTo = (actual: number, expected: number, eps = 0.02) =>
+    assert.ok(Math.abs(actual - expected) <= eps, `Expected ${actual} to be within ${eps} of ${expected}`);
+
+  // 1. rotate(angle, cx, cy): center (50, 50) remains invariant; H/V expand to L
+  const rotCenter = parseSvgTransform("rotate(45, 50, 50)");
+  assert.equal(rotCenter.supported, true);
+  if (rotCenter.supported) {
+    const centerTransformed = applyTransformToPathD("M50 50 L60 50", rotCenter.transform);
+    assert.match(centerTransformed, /^M50 50 L/);
+
+    const rot90 = parseSvgTransform("rotate(90)");
+    assert.equal(rot90.supported, true);
+    if (rot90.supported) {
+      const rectD = applyTransformToPathD("M0 0 H10 V20 H0 Z", rot90.transform);
+      assert.equal(/[HVhv]/.test(rectD), false, "Rotated path must expand H/V to L");
+      const box = computePathBoundingBox(rectD)!;
+      closeTo(box.minX, -20);
+      closeTo(box.maxX, 0);
+      closeTo(box.minY, 0);
+      closeTo(box.maxY, 10);
+    }
+  }
+
+  // 2. Non-uniform scale + negative mirror (including A arc sweep flip when det < 0)
+  const nonUniform = parseSvgTransform("scale(2, 0.5)");
+  assert.equal(nonUniform.supported, true);
+  if (nonUniform.supported) {
+    const circleScaled = applyTransformToPathD("M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z", nonUniform.transform);
+    const box = computePathBoundingBox(circleScaled)!;
+    closeTo(box.minX, 0);
+    closeTo(box.maxX, 200);
+    closeTo(box.minY, 0);
+    closeTo(box.maxY, 50);
+  }
+
+  const mirrorX = parseSvgTransform("scale(-1, 1)");
+  assert.equal(mirrorX.supported, true);
+  if (mirrorX.supported) {
+    const mirroredArc = applyTransformToPathD("M0 50 A50 50 0 1 0 100 50", mirrorX.transform);
+    assert.match(mirroredArc, /A50 50 0 1 1 -100 50/, "Negative det must flip arc sweep flag");
+    const box = computePathBoundingBox(mirroredArc)!;
+    closeTo(box.minX, -100);
+    closeTo(box.maxX, 0);
+    closeTo(box.minY, 50);
+    closeTo(box.maxY, 100);
+  }
+
+  // Double negative mirror (det > 0) preserves sweep flag
+  const mirrorBoth = parseSvgTransform("scale(-1, -1)");
+  assert.equal(mirrorBoth.supported, true);
+  if (mirrorBoth.supported) {
+    const rotated180 = applyTransformToPathD("M0 50 A50 50 0 1 0 100 50", mirrorBoth.transform);
+    assert.match(rotated180, /A50 50 0 1 0 -100 -50/);
+  }
+
+  // 3. Skew + general matrix + nested transform composition
+  const skewX = parseSvgTransform("skewX(30)");
+  assert.equal(skewX.supported, true);
+  if (skewX.supported) {
+    const skewed = applyTransformToPathD("M0 0 H10 V10 H0 Z", skewX.transform);
+    const box = computePathBoundingBox(skewed)!;
+    closeTo(box.minX, 0);
+    closeTo(box.maxX, 10 + 10 * Math.tan((30 * Math.PI) / 180));
+    closeTo(box.minY, 0);
+    closeTo(box.maxY, 10);
+
+    // Skewing a circle transforms the ellipse smoothly and matches analytical bounds
+    const skewedArc = applyTransformToPathD("M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z", skewX.transform);
+    const arcBox = computePathBoundingBox(skewedArc)!;
+    const t30 = Math.tan((30 * Math.PI) / 180);
+    // For x' = 50 + 50 cos t + t30*(50 + 50 sin t), max/min offset is 50 * sqrt(1 + t30^2)
+    const expectedHalfWidth = 50 * Math.hypot(1, t30);
+    closeTo(arcBox.minX, 50 + 50 * t30 - expectedHalfWidth, 0.2);
+    closeTo(arcBox.maxX, 50 + 50 * t30 + expectedHalfWidth, 0.2);
+    closeTo(arcBox.minY, 0, 0.2);
+    closeTo(arcBox.maxY, 100, 0.2);
+  }
+
+  const nestedOuter = parseSvgTransform("translate(100, 50) rotate(90)");
+  const nestedInner = parseSvgTransform("scale(-2, 1)");
+  const combinedInline = parseSvgTransform("translate(100, 50) rotate(90) scale(-2, 1)");
+  assert.equal(nestedOuter.supported && nestedInner.supported && combinedInline.supported, true);
+  if (nestedOuter.supported && nestedInner.supported && combinedInline.supported) {
+    const composed = composeSvgTransforms(nestedOuter.transform, nestedInner.transform);
+    assert.equal(
+      applyTransformToPathD("m1 2 l3 4 h-2 z", composed),
+      applyTransformToPathD("m1 2 l3 4 h-2 z", combinedInline.transform)
+    );
+  }
+
+  // 4. borderWidth scales by sqrt(|det|) and compiles cleanly via real bas.js parseBas
+  const scaledNegative = parseSvgTransform("scale(-2, 2)");
+  const skewedUnit = parseSvgTransform("skewY(-20)");
+  assert.equal(scaledNegative.supported && skewedUnit.supported, true);
+  if (scaledNegative.supported && skewedUnit.supported) {
+    const normalized = normalizeSvgImportElements({
+      baseName: "affine-shapes",
+      rootViewBox: "-120 -120 240 240",
+      shapes: [
+        {
+          tag: "rect",
+          name: "mirrored-rect",
+          attrs: { x: "10", y: "10", width: "40", height: "20", rx: "5" },
+          fill: "#00a1d6",
+          stroke: "#ffffff",
+          strokeWidth: "3",
+          transform: scaledNegative.transform
+        },
+        {
+          tag: "ellipse",
+          name: "skewed-ellipse",
+          attrs: { cx: "30", cy: "30", rx: "20", ry: "10" },
+          fill: "#ff6699",
+          stroke: "#112233",
+          strokeWidth: "2",
+          transform: skewedUnit.transform
+        }
+      ]
+    });
+    assert.equal(normalized.paths[0]!.resource.borderWidth, 6);
+    assert.equal(normalized.paths[1]!.resource.borderWidth, 2);
+
+    setActivePinia(createPinia());
+    const danmuStore = useDanmuStore();
+    const timelineStore = useTimelineStore();
+    timelineStore.importSvgPaths(normalized.paths, { name: "affine-shapes", startTimeMs: 0 });
+    const parsed = parseBas(compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus));
+    assert.equal(parsed.defs.length, 2);
+  }
+
+  // 5. Invalid syntax or singular/degenerate matrices remain rejected
+  for (const invalid of [
+    "scale(0)",
+    "scale(2, 0)",
+    "rotate(45, 10)",
+    "rotate(45deg)",
+    "skewX(90)",
+    "skewY(-90)",
+    "matrix(1, 2, 2, 4, 0, 0)",
+    "translate(10,,20)",
+    "unknownFn(1, 2)"
+  ]) {
+    assert.equal(parseSvgTransform(invalid).supported, false, `Should reject invalid/singular transform: ${invalid}`);
   }
 });

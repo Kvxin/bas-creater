@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { onClickOutside } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import {
   Check,
   ChevronDown,
+  Pencil,
   Play,
   Pause,
   SkipBack,
@@ -13,6 +14,9 @@ import {
   StepForward,
   RotateCcw
 } from "lucide-vue-next";
+import { Input } from "@/components/ui/input";
+import { parseTimelineJumpInput } from "@/core/timeline";
+import type { TimelineDisplayMode } from "@/types/timeline";
 import {
   CANVAS_MAX_SIZE,
   CANVAS_MIN_SIZE,
@@ -31,6 +35,9 @@ const props = defineProps<{
   zoomPercent: number;
   canvasWidth: number;
   canvasHeight: number;
+  fps: number;
+  timeDisplayMode: TimelineDisplayMode;
+  durationMs: number;
 }>();
 
 const emit = defineEmits<{
@@ -41,6 +48,7 @@ const emit = defineEmits<{
   (e: "step-next-frame"): void;
   (e: "skip-forward"): void;
   (e: "cycle-time-mode"): void;
+  (e: "seek-to-time", timeMs: number): void;
   (e: "fit-to-screen"): void;
   (e: "set-viewport-percent", percent: number): void;
   (e: "set-canvas-resolution", width: number, height: number): void;
@@ -52,6 +60,70 @@ const isZoomMenuOpen = ref(false);
 const isResolutionMenuOpen = ref(false);
 const zoomMenuRef = ref<HTMLElement | null>(null);
 const resolutionMenuRef = ref<HTMLElement | null>(null);
+
+const isEditingTimecode = ref(false);
+const timecodeDraft = ref(props.currentTimecode);
+const timecodeInputRef = ref<InstanceType<typeof Input> | null>(null);
+const TIME_MODE_CLICK_DELAY_MS = 220;
+let timeModeClickTimer: ReturnType<typeof setTimeout> | null = null;
+
+const clearTimeModeClickTimer = () => {
+  if (timeModeClickTimer !== null) {
+    clearTimeout(timeModeClickTimer);
+    timeModeClickTimer = null;
+  }
+};
+
+onUnmounted(() => {
+  clearTimeModeClickTimer();
+});
+
+const handleTimecodeClick = (event: MouseEvent) => {
+  // 键盘触发（detail === 0）立即切换；鼠标单击延后至双击窗口外再切换，防止双击编辑时意外翻转显示模式。
+  if (event.detail === 0) {
+    clearTimeModeClickTimer();
+    emit("cycle-time-mode");
+    return;
+  }
+  if (event.detail > 1) {
+    clearTimeModeClickTimer();
+    return;
+  }
+  clearTimeModeClickTimer();
+  timeModeClickTimer = setTimeout(() => {
+    timeModeClickTimer = null;
+    emit("cycle-time-mode");
+  }, TIME_MODE_CLICK_DELAY_MS);
+};
+
+const startTimecodeEdit = () => {
+  clearTimeModeClickTimer();
+  timecodeDraft.value = props.currentTimecode;
+  isEditingTimecode.value = true;
+  nextTick(() => {
+    timecodeInputRef.value?.focus();
+    timecodeInputRef.value?.select();
+  });
+};
+
+const cancelTimecodeEdit = () => {
+  isEditingTimecode.value = false;
+  timecodeDraft.value = props.currentTimecode;
+};
+
+const commitTimecodeEdit = () => {
+  if (!isEditingTimecode.value) return;
+  const parsedMs = parseTimelineJumpInput(timecodeDraft.value, {
+    mode: props.timeDisplayMode,
+    fps: props.fps,
+    durationMs: props.durationMs
+  });
+  isEditingTimecode.value = false;
+  if (parsedMs !== null) {
+    emit("seek-to-time", parsedMs);
+  }
+  timecodeDraft.value = props.currentTimecode;
+};
 
 const editWidth = ref<number | string>(props.canvasWidth);
 const editHeight = ref<number | string>(props.canvasHeight);
@@ -99,18 +171,43 @@ const applyCustomResolution = () => {
     data-ui="preview-playback"
   >
     <!-- Left: Timecode -->
-    <div class="preview-timecode flex min-w-0 items-center gap-1.5 font-mono text-xs tabular-nums select-none">
+    <div class="preview-timecode flex min-w-0 items-center gap-1 font-mono text-xs tabular-nums select-none">
+      <Input
+        v-if="isEditingTimecode"
+        ref="timecodeInputRef"
+        v-model="timecodeDraft"
+        type="text"
+        :aria-label="t('preview.timecode.inputLabel')"
+        class="h-7 w-28 shrink-0 px-1.5 py-0.5 font-mono text-xs tabular-nums select-text"
+        data-ui="preview-timecode-input"
+        @keydown.enter.prevent.stop="commitTimecodeEdit"
+        @keydown.esc.prevent.stop="cancelTimecodeEdit"
+        @blur="commitTimecodeEdit"
+      />
       <button
+        v-else
         type="button"
-        @click="emit('cycle-time-mode')"
+        @click="handleTimecodeClick"
+        @dblclick.prevent="startTimecodeEdit"
         class="shrink-0 rounded-sm border border-transparent bg-surface px-1.5 py-1 font-medium text-foreground transition-colors hover:border-border hover:bg-accent"
-        :title="t('timeline.timebase.triggerTitle')"
+        :title="t('preview.timecode.triggerTitle')"
         data-ui="preview-timecode-mode"
       >
         {{ props.currentTimecode }}
       </button>
       <span class="text-muted-foreground/60">/</span>
       <span class="truncate text-muted-foreground" :title="props.durationTimecode">{{ props.durationTimecode }}</span>
+      <button
+        v-if="!isEditingTimecode"
+        type="button"
+        class="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        :title="t('preview.timecode.inputLabel')"
+        :aria-label="t('preview.timecode.inputLabel')"
+        data-ui="preview-timecode-edit"
+        @click="startTimecodeEdit"
+      >
+        <Pencil class="size-3" />
+      </button>
     </div>
 
     <!-- Center: Transport -->

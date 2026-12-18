@@ -30,6 +30,9 @@ const zhCN = {
     enter: '全屏',
     exit: '退出全屏',
   },
+  guides: {
+    toggle: '安全区与三分线参考线',
+  },
   playback: {
     play: '播放',
     pause: '暂停',
@@ -41,6 +44,12 @@ const zhCN = {
     nextFrame: '下一帧 (→)',
     /** Jump forward by a fixed step. */
     skipForward: '快进',
+  },
+  timecode: {
+    /** Tooltip on the preview timecode button. */
+    triggerTitle: '点击切换时间码格式，双击输入时间跳转',
+    /** Accessible label of the inline timecode jump input. */
+    inputLabel: '跳转到指定时间',
   },
   resolution: {
     /** Tooltip of the canvas resolution dropdown. */
@@ -81,6 +90,9 @@ const en: typeof zhCN = {
     enter: 'Fullscreen',
     exit: 'Exit fullscreen',
   },
+  guides: {
+    toggle: 'Safe area & rule-of-thirds guides',
+  },
   playback: {
     play: 'Play',
     pause: 'Pause',
@@ -89,6 +101,10 @@ const en: typeof zhCN = {
     prevFrame: 'Previous frame (←)',
     nextFrame: 'Next frame (→)',
     skipForward: 'Skip forward',
+  },
+  timecode: {
+    triggerTitle: 'Click to toggle timecode format, double-click to jump to time',
+    inputLabel: 'Jump to time',
   },
   resolution: {
     menu: 'Canvas resolution',
@@ -125,6 +141,9 @@ const ja: typeof zhCN = {
     enter: '全画面表示',
     exit: '全画面表示を終了',
   },
+  guides: {
+    toggle: 'セーフエリアと三分割ガイド',
+  },
   playback: {
     play: '再生',
     pause: '一時停止',
@@ -133,6 +152,10 @@ const ja: typeof zhCN = {
     prevFrame: '前のフレーム (←)',
     nextFrame: '次のフレーム (→)',
     skipForward: '早送り',
+  },
+  timecode: {
+    triggerTitle: 'クリックでタイムコード形式を切替、ダブルクリックで指定時刻へ移動',
+    inputLabel: '指定時刻へ移動',
   },
   resolution: {
     menu: 'キャンバス解像度',

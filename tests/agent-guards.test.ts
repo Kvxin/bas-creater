@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -106,6 +108,143 @@ test("every test file under tests/ is wired into package.json scripts and CI", (
     .sort();
   const missing = diskTests.filter((file) => !referencedTests.has(file));
   assert.deepEqual(missing, [], `Unwired test files not referenced in package.json test:* scripts`);
+});
+
+test("CI workflow gates backend checks via detect-ci-changes and avoids starved macos-latest pool", () => {
+  const ci = readText(".github/workflows/ci.yml");
+  assert.match(ci, /^\s{2}changes:\s*$/m, "ci.yml must define a `changes` job");
+  assert.match(ci, /node scripts\/detect-ci-changes\.mjs/, "ci.yml changes job must invoke scripts/detect-ci-changes.mjs");
+  assert.match(ci, /needs:\s*changes\b/, "ci.yml backend job must depend on `changes`");
+  assert.match(
+    ci,
+    /if:\s*\$\{\{\s*needs\.changes\.outputs\.backend\s*==\s*'true'\s*\}\}/,
+    "ci.yml backend job must run only when changes.outputs.backend == 'true'"
+  );
+  assert.match(
+    ci,
+    /os:\s*\[ubuntu-22\.04,\s*windows-latest,\s*macos-15-intel\]/,
+    "ci.yml backend matrix must run Linux, Windows, and macos-15-intel"
+  );
+});
+
+test("detect-ci-changes matches backend-impacting files, package version bumps, fail-safes, and PR merge commits", async () => {
+  const modPath = path.join(rootDir, "scripts", "detect-ci-changes.mjs");
+  assert.equal(fs.existsSync(modPath), true, "scripts/detect-ci-changes.mjs must exist");
+  const { detectBackendChanges, readPackageVersion, shouldRunBackendChecks } = (await import(
+    pathToFileURL(modPath).href
+  )) as {
+    readPackageVersion: (jsonText: string | null | undefined) => string | null;
+    shouldRunBackendChecks: (input: {
+      changedFiles: string[];
+      basePackageVersion?: string | null;
+      headPackageVersion?: string | null;
+    }) => { backend: boolean; reason: string };
+    detectBackendChanges: (input: {
+      eventName?: string;
+      prBaseSha?: string;
+      pushBeforeSha?: string;
+      cwd?: string;
+    }) => { backend: boolean; reason: string; changedFiles?: string[] };
+  };
+
+  assert.equal(readPackageVersion('{"version":"0.1.5"}'), "0.1.5");
+  assert.equal(readPackageVersion('{"version":"  "}'), null);
+  assert.equal(readPackageVersion("{invalid"), null);
+
+  assert.equal(shouldRunBackendChecks({ changedFiles: ["src/core/timeline.ts", "docs/README.md"] }).backend, false);
+  assert.equal(shouldRunBackendChecks({ changedFiles: ["e2e/web/editor.spec.ts", "LESSONS.md"] }).backend, false);
+  assert.equal(shouldRunBackendChecks({ changedFiles: ["src-tauri/src/lib.rs"] }).backend, true);
+  assert.equal(shouldRunBackendChecks({ changedFiles: ["src-tauri/中文.rs"] }).backend, true);
+  assert.equal(shouldRunBackendChecks({ changedFiles: ["rust-toolchain.toml"] }).backend, true);
+  assert.equal(shouldRunBackendChecks({ changedFiles: [".github/workflows/ci.yml"] }).backend, true);
+  assert.equal(shouldRunBackendChecks({ changedFiles: ["scripts/detect-ci-changes.mjs"] }).backend, true);
+  assert.equal(
+    shouldRunBackendChecks({ changedFiles: ["package.json"], basePackageVersion: "0.1.5", headPackageVersion: "0.1.5" })
+      .backend,
+    false
+  );
+  assert.equal(
+    shouldRunBackendChecks({ changedFiles: ["package.json"], basePackageVersion: "0.1.5", headPackageVersion: "0.1.6" })
+      .backend,
+    true
+  );
+  assert.equal(
+    shouldRunBackendChecks({ changedFiles: ["package.json"], basePackageVersion: "0.1.5", headPackageVersion: null })
+      .backend,
+    true
+  );
+
+  // Real git repository checks in an isolated temp directory
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "danmakucut-ci-changes-"));
+  const git = (args: string[]) =>
+    execFileSync("git", args, { cwd: tmpDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const writeAndCommit = (rel: string, content: string, message: string) => {
+    const full = path.join(tmpDir, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content, "utf8");
+    git(["add", rel]);
+    git(["commit", "-m", message]);
+    return git(["rev-parse", "HEAD"]);
+  };
+
+  try {
+    git(["init", "-b", "main"]);
+    git(["config", "user.name", "Test"]);
+    git(["config", "user.email", "test@example.com"]);
+
+    const base = writeAndCommit("package.json", '{"name":"demo","version":"0.1.5","scripts":{"a":"1"}}\n', "init");
+    git(["checkout", "-b", "pr-branch", base]);
+    writeAndCommit("src/app.ts", "export const x = 1;\n", "frontend change");
+    const prHead = writeAndCommit(
+      "package.json",
+      '{"name":"demo","version":"0.1.5","scripts":{"a":"2"}}\n',
+      "script-only package.json change"
+    );
+
+    // Advance main with an unrelated Rust change to simulate a stale PR base
+    git(["checkout", "main"]);
+    const newMain = writeAndCommit("src-tauri/src/lib.rs", "fn main() {}\n", "rust change on main");
+    assert.equal(
+      detectBackendChanges({ eventName: "push", pushBeforeSha: base, cwd: tmpDir }).backend,
+      true
+    );
+
+    // Simulate GitHub's refs/pull/N/merge commit (HEAD^1 = newMain, HEAD^2 = prHead)
+    git(["checkout", "--detach", newMain]);
+    git(["merge", "--no-ff", "--no-edit", prHead]);
+    const prMergeResult = detectBackendChanges({ eventName: "pull_request", prBaseSha: base, cwd: tmpDir });
+    assert.equal(prMergeResult.backend, false);
+    assert.deepEqual(prMergeResult.changedFiles?.sort(), ["package.json", "src/app.ts"]);
+
+    // Non-ASCII file inside src-tauri/ must still trigger backend checks
+    const beforeUnicode = git(["rev-parse", "HEAD"]);
+    writeAndCommit("src-tauri/测试.txt", "ok\n", "unicode path in src-tauri");
+    assert.equal(
+      detectBackendChanges({ eventName: "push", pushBeforeSha: beforeUnicode, cwd: tmpDir }).backend,
+      true
+    );
+
+    // package.json version bump triggers backend checks
+    const beforeBump = git(["rev-parse", "HEAD"]);
+    writeAndCommit("package.json", '{"name":"demo","version":"0.1.6","scripts":{"a":"2"}}\n', "bump version");
+    assert.equal(
+      detectBackendChanges({ eventName: "push", pushBeforeSha: beforeBump, cwd: tmpDir }).backend,
+      true
+    );
+
+    // Manual dispatch & unavailable base fail safe to true
+    assert.equal(detectBackendChanges({ eventName: "workflow_dispatch", cwd: tmpDir }).backend, true);
+    assert.equal(
+      detectBackendChanges({ eventName: "push", pushBeforeSha: "0".repeat(40), cwd: tmpDir }).backend,
+      true
+    );
+    assert.equal(
+      detectBackendChanges({ eventName: "push", pushBeforeSha: "deadbeef", cwd: tmpDir }).backend,
+      true
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("package.json, src-tauri/Cargo.toml, and tauri.conf.json versions stay in sync", () => {

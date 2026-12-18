@@ -31,18 +31,23 @@ import {
   getBaseKeyframeTimeMs,
   getEffectiveKeyframePropertiesAtTime,
   getKeyframeTimelinePoints,
+  interpolateValue,
   normalizeKeyframes,
   pickKeyframePropertiesForResource,
+  roundKeyframeTime,
   type KeyframeReferenceSize
 } from "@/core/keyframes";
 import { isDanmuFieldBasDefault, resolveDanmuDefaults } from "@/core/danmuDefaults";
 import {
   COLOR_PROPERTY_KEYS,
   DEFINITION_FIELDS_BY_TYPE,
+  INSTANT_PROPERTY_KEYS,
+  NUMERIC_INTERPOLATION_KEYS,
   NUMERIC_PROPERTY_KEYS,
   PERCENTAGE_PROPERTY_KEYS,
   toBasPropertyKey,
-  toEditorPropertyKey
+  toEditorPropertyKey,
+  type AnimatableKey
 } from "@/core/danmuProperties";
 import { flattenTimelineClips, visitTimelineClips } from "@/core/timelineGroups";
 import { normalizeViewBoxString } from "@/core/svgPath";
@@ -453,14 +458,15 @@ const isLimitUnattenuatedOn = (limitCurve: EffectPoint[], start: number, end: nu
 };
 
 // 将宿主已有的透明度与其他属性分开输出，让播放器只收到一条 alpha 链。
-function composeOpacity(
+function composeOpacityChains(
   clip: TimelineResourceClip,
   resource: AnyDanmu,
   units: BasUnit[],
   extraOpacityLimits?: EffectPoint[]
-) {
+): { initial: number; otherUnits: BasUnit[]; alphaUnits: BasUnit[] } {
   const base = resource.opacity ?? 1;
-  const output: BasUnit[] = [];
+  const otherUnits: BasUnit[] = [];
+  const alphaUnits: BasUnit[] = [];
   const unitCurve = applyOpacityLimits(
     [{ at: 0, value: 1 }, ...(clip.duration > 0 ? [{ at: clip.duration, value: 1 }] : [])],
     clip.effects ?? [],
@@ -514,10 +520,10 @@ function composeOpacity(
   }
   if (other.some(unit => Object.keys(unit.properties).length)) {
     if (clip.startTime > 0) {
-      output.push({ command: "set", properties: {}, duration: clip.startTime });
+      otherUnits.push({ command: "set", properties: {}, duration: clip.startTime });
       other[0]!.command = "then set";
     }
-    output.push(...other);
+    otherUnits.push(...other);
   }
   const end = opacityAt(alpha, clip.duration);
   alpha = [...alpha.filter(point => point.at <= clip.duration), { at: clip.duration, value: end }];
@@ -531,7 +537,7 @@ function composeOpacity(
   const initial = opacityAt(limited, 0);
   let command: BasUnit["command"] = "set";
   const writeAlpha = (properties: SetProperties, duration: number, easing?: string) => {
-    output.push({ command, properties, duration, ...(easing ? { easing } : {}) });
+    alphaUnits.push({ command, properties, duration, ...(easing ? { easing } : {}) });
     command = "then set";
   };
   if (clip.startTime > 0) {
@@ -551,8 +557,8 @@ function composeOpacity(
     previousPoint = point;
   }
   // def 的时长维持末值；零时长对象需要显式 set 才不会被播放器扩成 4 秒。
-  if (clip.duration === 0 && !output.length) writeAlpha({}, 0);
-  return { initial, units: output };
+  if (clip.duration === 0 && !otherUnits.length && !alphaUnits.length) writeAlpha({}, 0);
+  return { initial, otherUnits, alphaUnits };
 }
 
 // BAS 支持在 set 中通过 CSS @keyframes 动态切换 text 的 color；只覆盖部分区间的颜色特效用独立 set 链在边界切换。
@@ -660,12 +666,394 @@ const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: 
   );
 };
 
+const quantizeBasSeconds = (milliseconds: number): number =>
+  Number((Math.max(0, milliseconds) / 1000).toFixed(4));
+
+const isInstantUnit = (unit: BasUnit): boolean =>
+  Object.entries(unit.properties).some(
+    ([key, value]) => INSTANT_PROPERTY_KEYS.has(key) && value !== undefined
+  );
+
+const isTransienceScheduleSafe = (chains: BasUnit[][]): boolean => {
+  const schedule: Array<{ endSec: number; isInstant: boolean }> = [];
+  for (const chain of chains) {
+    let cursorSec = 0;
+    for (const unit of chain) {
+      const endSec = Number((cursorSec + quantizeBasSeconds(unit.duration)).toFixed(6));
+      schedule.push({ endSec, isInstant: isInstantUnit(unit) });
+      cursorSec = endSec;
+    }
+  }
+  for (let idx = 0; idx < schedule.length; idx += 1) {
+    const item = schedule[idx]!;
+    if (!item.isInstant) continue;
+    const targetSec = item.endSec;
+    const nBefore = schedule.filter(entry => entry.endSec < targetSec - 1e-9).length;
+    const kAt = schedule.filter(entry => Math.abs(entry.endSec - targetSec) <= 1e-9).length;
+    if (targetSec <= 1e-9) {
+      if (idx > kAt) return false;
+    } else if (idx < nBefore + 1 || idx > nBefore + kAt) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const doesContinuousSpanCrossBoundaries = (primaryChain: BasUnit[], otherChains: BasUnit[][]): boolean => {
+  const otherBoundaries = new Set<number>();
+  for (const chain of otherChains) {
+    let cursor = 0;
+    for (const unit of chain) {
+      otherBoundaries.add(roundKeyframeTime(cursor));
+      cursor = roundKeyframeTime(cursor + unit.duration);
+      otherBoundaries.add(cursor);
+    }
+  }
+  let cursor = 0;
+  for (const unit of primaryChain) {
+    const start = roundKeyframeTime(cursor);
+    const end = roundKeyframeTime(cursor + unit.duration);
+    const hasContinuousProps =
+      unit.duration > 0 &&
+      Object.entries(unit.properties).some(
+        ([key, value]) => !INSTANT_PROPERTY_KEYS.has(key) && value !== undefined
+      );
+    if (hasContinuousProps) {
+      for (const boundary of otherBoundaries) {
+        if (boundary > start + 1e-6 && boundary < end - 1e-6) return true;
+      }
+    }
+    cursor = end;
+  }
+  return false;
+};
+
+const canInterpolateSegmentProperty = (
+  key: string,
+  from: unknown,
+  to: unknown,
+  reference?: KeyframeReferenceSize
+): boolean => {
+  if (key === "color") return true;
+  if (!NUMERIC_INTERPOLATION_KEYS.has(key as AnimatableKey)) return false;
+  if (key === "x" || key === "y") {
+    const fromPercent = typeof from === "string" && from.trim().endsWith("%");
+    const toPercent = typeof to === "string" && to.trim().endsWith("%");
+    if (fromPercent !== toPercent) {
+      const size = key === "x" ? reference?.width : reference?.height;
+      return Boolean(size && Number.isFinite(size) && size > 0);
+    }
+  }
+  return true;
+};
+
+interface TimedChainSpan {
+  start: number;
+  end: number;
+  fromProps: Record<string, unknown>;
+  toProps: SetProperties;
+  easing: string;
+}
+
+const mergeChainsIntoSerial = (
+  chains: BasUnit[][],
+  resource: AnyDanmu,
+  startTimeMs: number,
+  reference?: KeyframeReferenceSize
+): BasUnit[] | null => {
+  const defaults = resolveDanmuDefaults(resource) as unknown as Record<string, unknown>;
+  const initialOpacity = startTimeMs > 0 ? 0 : ((resource.opacity as number | undefined) ?? 1);
+  const zeroEventsByTime = new Map<number, SetProperties>();
+  const chainSpans: TimedChainSpan[][] = [];
+  const boundaries = new Set<number>([0]);
+
+  for (const chain of chains) {
+    const currentProps: Record<string, unknown> = { ...defaults, opacity: initialOpacity };
+    const spans: TimedChainSpan[] = [];
+    let cursor = 0;
+    for (const unit of chain) {
+      const start = roundKeyframeTime(cursor);
+      const end = roundKeyframeTime(cursor + unit.duration);
+      boundaries.add(start);
+      boundaries.add(end);
+      if (unit.duration <= 0) {
+        const existing = zeroEventsByTime.get(start) ?? {};
+        zeroEventsByTime.set(start, { ...existing, ...unit.properties });
+        Object.assign(currentProps, unit.properties);
+      } else {
+        const fromProps: Record<string, unknown> = {};
+        for (const key of Object.keys(unit.properties)) {
+          fromProps[key] = currentProps[key];
+        }
+        spans.push({
+          start,
+          end,
+          fromProps,
+          toProps: unit.properties,
+          easing: canonicalizeEasing(unit.easing) ?? "linear"
+        });
+        Object.assign(currentProps, unit.properties);
+      }
+      cursor = end;
+    }
+    chainSpans.push(spans);
+  }
+
+  const sortedTimes = [...boundaries].sort((a, b) => a - b);
+  const result: BasUnit[] = [];
+  const pushUnit = (properties: SetProperties, duration: number, easing?: string) => {
+    result.push({
+      command: result.length ? "then set" : "set",
+      properties,
+      duration,
+      ...(easing && easing !== "linear" ? { easing } : {})
+    });
+  };
+
+  for (let i = 0; i < sortedTimes.length; i += 1) {
+    const t = sortedTimes[i]!;
+    const zeroProps = zeroEventsByTime.get(t);
+    if (zeroProps && Object.keys(zeroProps).length > 0) {
+      pushUnit(zeroProps, 0);
+    }
+    const tNext = sortedTimes[i + 1];
+    if (tNext === undefined) break;
+    const dt = roundKeyframeTime(tNext - t);
+    if (dt <= 0) continue;
+
+    const active: Array<{ span: TimedChainSpan; subEasing: string; subProps: SetProperties }> = [];
+    for (const spans of chainSpans) {
+      const span = spans.find(candidate => candidate.start <= t + 1e-6 && candidate.end >= tNext - 1e-6);
+      if (!span || Object.keys(span.toProps).length === 0) continue;
+      if (Math.abs(t - span.start) <= 1e-6 && Math.abs(tNext - span.end) <= 1e-6) {
+        active.push({ span, subEasing: span.easing, subProps: span.toProps });
+        continue;
+      }
+      const totalSpan = span.end - span.start;
+      const ratioStart = (t - span.start) / totalSpan;
+      const ratioEnd = (tNext - span.start) / totalSpan;
+      const easedEnd = evaluateEasing(span.easing, ratioEnd);
+      const subProps: Record<string, unknown> = {};
+      for (const [key, toVal] of Object.entries(span.toProps)) {
+        if (toVal === undefined) continue;
+        if (Math.abs(tNext - span.end) <= 1e-6) {
+          subProps[key] = toVal;
+        } else {
+          const fromVal = span.fromProps[key];
+          if (!canInterpolateSegmentProperty(key, fromVal, toVal, reference)) return null;
+          subProps[key] = interpolateValue(key as AnimatableKey, fromVal, toVal, easedEnd, reference, easedEnd);
+        }
+      }
+      const sliced = sliceEasingRange(span.easing, ratioStart, ratioEnd);
+      active.push({
+        span,
+        subEasing: sliced.easing ?? "linear",
+        subProps: subProps as SetProperties
+      });
+    }
+
+    if (active.length === 0) {
+      pushUnit({}, dt);
+      continue;
+    }
+
+    const firstEasing = active[0]!.subEasing;
+    if (active.every(entry => entry.subEasing === firstEasing)) {
+      const mergedProps: SetProperties = {};
+      for (const entry of active) {
+        Object.assign(mergedProps, entry.subProps);
+      }
+      pushUnit(mergedProps, dt, firstEasing);
+      continue;
+    }
+
+    // 同区间多属性缓动曲线不一致，按细分步长合并为线性分段以保序并避免跨链时序错位。
+    for (const entry of active) {
+      for (const [key, toVal] of Object.entries(entry.span.toProps)) {
+        if (toVal !== undefined && !canInterpolateSegmentProperty(key, entry.span.fromProps[key], toVal, reference)) {
+          return null;
+        }
+      }
+    }
+    const steps = Math.max(2, Math.ceil(dt / OPACITY_EASING_SAMPLE_STEP_MS));
+    let prevStepTime = t;
+    for (let step = 1; step <= steps; step += 1) {
+      const stepTime = step === steps ? tNext : roundKeyframeTime(t + (dt * step) / steps);
+      const stepDt = roundKeyframeTime(stepTime - prevStepTime);
+      if (stepDt <= 0) continue;
+      const stepProps: Record<string, unknown> = {};
+      for (const entry of active) {
+        const span = entry.span;
+        const ratio = (stepTime - span.start) / (span.end - span.start);
+        const eased = evaluateEasing(span.easing, ratio);
+        for (const [key, toVal] of Object.entries(span.toProps)) {
+          if (toVal === undefined) continue;
+          stepProps[key] =
+            Math.abs(stepTime - span.end) <= 1e-6
+              ? toVal
+              : interpolateValue(key as AnimatableKey, span.fromProps[key], toVal, eased, reference, eased);
+        }
+      }
+      pushUnit(stepProps as SetProperties, stepDt);
+      prevStepTime = stepTime;
+    }
+  }
+
+  return result;
+};
+
+const resolveTransienceSafeChains = (
+  otherUnits: BasUnit[],
+  alphaUnits: BasUnit[],
+  colorUnits: BasUnit[],
+  resource: AnyDanmu,
+  startTimeMs: number,
+  reference?: KeyframeReferenceSize
+): BasUnit[][] => {
+  const chains = [otherUnits, alphaUnits, colorUnits].filter(chain => chain.length > 0);
+  if (chains.length <= 1 || !otherUnits.some(isInstantUnit)) {
+    return chains;
+  }
+
+  if (!doesContinuousSpanCrossBoundaries(otherUnits, [alphaUnits, colorUnits])) {
+    const merged = mergeChainsIntoSerial(chains, resource, startTimeMs, reference);
+    if (merged && isTransienceScheduleSafe([merged])) {
+      return [merged];
+    }
+  }
+
+  const candidates: BasUnit[][][] = [
+    [alphaUnits, colorUnits, otherUnits],
+    [colorUnits, alphaUnits, otherUnits],
+    [alphaUnits, otherUnits, colorUnits],
+    [colorUnits, otherUnits, alphaUnits],
+    [otherUnits, alphaUnits, colorUnits]
+  ].map(order => order.filter(chain => chain.length > 0));
+
+  for (const candidate of candidates) {
+    if (isTransienceScheduleSafe(candidate)) {
+      return candidate;
+    }
+  }
+
+  const merged = mergeChainsIntoSerial(chains, resource, startTimeMs, reference);
+  if (merged && isTransienceScheduleSafe([merged])) {
+    return [merged];
+  }
+
+  return candidates[0]!;
+};
+
+const resolveFontSizePx = (value: unknown, reference?: KeyframeReferenceSize): number | null => {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.endsWith("%")) {
+      if (!reference?.width || !Number.isFinite(reference.width) || reference.width <= 0) return null;
+      const pct = Number.parseFloat(trimmed.slice(0, -1));
+      return Number.isFinite(pct) ? (pct * reference.width) / 100 : null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+};
+
+interface TransienceWarningContext {
+  clipId: string;
+  clipLabel: string;
+  hasChildren?: boolean;
+  onWarning?: (diagnostic: BasDiagnostic) => void;
+}
+
+const collectTransienceWarnings = (
+  chains: BasUnit[][],
+  resource: AnyDanmu,
+  reference: KeyframeReferenceSize | undefined,
+  context: TransienceWarningContext
+) => {
+  const { clipId, clipLabel, hasChildren, onWarning } = context;
+  if (!onWarning) return;
+
+  const emitted = new Set<BasWarningCode>();
+  const warn = (code: BasWarningCode, property: string | undefined, detail: string) => {
+    if (emitted.has(code)) return;
+    emitted.add(code);
+    onWarning({
+      message: `Clip ${clipLabel}: ${detail}`,
+      severity: "warning",
+      code,
+      clipId,
+      ...(property ? { property } : {})
+    });
+  };
+
+  if (chains.length >= 2 && chains.some(chain => chain.some(isInstantUnit)) && !isTransienceScheduleSafe(chains)) {
+    warn(
+      "concurrentTransienceOrder",
+      undefined,
+      "Concurrent animations cannot be deterministically ordered for BAS instant property transitions"
+    );
+  }
+
+  const defaults = resolveDanmuDefaults(resource) as {
+    anchorX?: number;
+    anchorY?: number;
+    fontSize?: number | string;
+  };
+  const hasNonZeroAnchor = (defaults.anchorX ?? 0) !== 0 || (defaults.anchorY ?? 0) !== 0;
+  let seenSmallFont = false;
+  const initialFontPx = resolveFontSizePx(defaults.fontSize, reference);
+  if (initialFontPx !== null && initialFontPx < 12) {
+    seenSmallFont = true;
+  }
+
+  for (const chain of chains) {
+    for (const unit of chain) {
+      const props = unit.properties as Record<string, unknown>;
+      if (props.content === "") {
+        warn("emptyInstantText", "content", 'BAS transience skips empty content ("") in keyframes');
+      }
+      if (props.text === "") {
+        warn("emptyInstantText", "text", 'BAS transience skips empty text ("") in keyframes');
+      }
+      if (hasChildren && props.content !== undefined) {
+        warn(
+          "parentContentChange",
+          "content",
+          "Animating content on a parent text clip overwrites innerHTML and clears child danmaku in bas.js"
+        );
+      }
+      if (props.fontSize !== undefined) {
+        const px = resolveFontSizePx(props.fontSize, reference);
+        if (px !== null && px < 12) {
+          seenSmallFont = true;
+          if (hasNonZeroAnchor) {
+            warn(
+              "smallFontSizeWithAnchor",
+              "fontSize",
+              "Keyframe fontSize < 12px overwrites anchorX/anchorY transform in bas.js"
+            );
+          }
+        } else if (px !== null && px >= 12 && seenSmallFont) {
+          warn(
+            "smallFontSizeScaleResidue",
+            "fontSize",
+            "Switching fontSize from < 12px back to >= 12px leaves scale() residue in bas.js"
+          );
+        }
+      }
+    }
+  }
+};
+
 const compileResolvedClip = (
   clip: TimelineResourceClip,
   resource: AnyDanmu,
   varName: string,
   reference?: KeyframeReferenceSize,
-  cameraScene?: CameraSceneContext
+  cameraScene?: CameraSceneContext,
+  warningContext?: TransienceWarningContext
 ): string => {
   const originalClip = clip;
   const originalResource = resource;
@@ -715,25 +1103,40 @@ const compileResolvedClip = (
   } as AnyDanmu;
   const hasCameraVisibility = cameraVisibilityPoints.some(point => point.value < 1);
   const usesOpacity = Boolean(clip.effects?.some(effect => effect.patch.opacityLimit) || hasCameraVisibility);
-  let units = hostSets(usesOpacity ? { ...clip, startTime: 0 } : clip, resource);
-  if (colorChain.hasAnimatedColor && hasHostAnimatedColor(units)) {
+  const host = hostSets(usesOpacity ? { ...clip, startTime: 0 } : clip, resource);
+  if (colorChain.hasAnimatedColor && hasHostAnimatedColor(host)) {
     throw new Error(`Effect timing conflicts with animated color on clip ${clip.id}`);
   }
+  let otherUnits = host;
+  let alphaUnits: BasUnit[] = [];
   if (usesOpacity) {
-    const composed = composeOpacity(
+    const composed = composeOpacityChains(
       clip,
       resource,
-      units,
+      host,
       hasCameraVisibility ? cameraVisibilityPoints : undefined
     );
-    units = composed.units;
+    otherUnits = composed.otherUnits;
+    alphaUnits = composed.alphaUnits;
     resource = { ...resource, opacity: composed.initial };
+  }
+  const finalChains = resolveTransienceSafeChains(
+    otherUnits,
+    alphaUnits,
+    colorChain.units,
+    resource,
+    clip.startTime,
+    reference
+  );
+  if (warningContext) {
+    collectTransienceWarnings(finalChains, resource, reference, warningContext);
   }
   const definition = compileDanmuDefinition(resource, varName, clip.duration, clip.startTime);
   return (
     cameraRig +
     definition +
-    [...units, ...colorChain.units]
+    finalChains
+      .flat()
       .map(unit => formatSetStatement(unit.command, varName, unit.properties, unit.duration, unit.easing))
       .join("")
   );
@@ -767,8 +1170,19 @@ function describeClip(tracks: TimelineTrack[], id: string) {
   return label;
 }
 
+export type BasDiagnosticSeverity = "error" | "warning";
+
+export type BasWarningCode =
+  | "emptyInstantText"
+  | "parentContentChange"
+  | "smallFontSizeWithAnchor"
+  | "smallFontSizeScaleResidue"
+  | "concurrentTransienceOrder";
+
 export interface BasDiagnostic {
   message: string;
+  severity?: BasDiagnosticSeverity;
+  code?: BasWarningCode;
   clipId?: string;
   property?: string;
   line?: number;
@@ -812,6 +1226,9 @@ export const compileTimelineToBas = (
     return "";
   }
   const names = new Map(clips.map(clip => [clip.id, basNameForClip(clip.id)]));
+  const parentClipIds = new Set(
+    clips.map(clip => clip.parentClipId).filter((id): id is string => Boolean(id))
+  );
   const resourceById = new Map<string, AnyDanmu>();
   for (const resource of resources) {
     if (!resourceById.has(resource.id)) resourceById.set(resource.id, resource);
@@ -837,7 +1254,21 @@ export const compileTimelineToBas = (
           parentId = parent.parentClipId;
         }
         resolved.parentId = clip.parentClipId ? names.get(clip.parentClipId) : undefined;
-        const code = compileResolvedClip(clip, resolved, names.get(clip.id)!, options.reference, cameraScene);
+        const code = compileResolvedClip(
+          clip,
+          resolved,
+          names.get(clip.id)!,
+          options.reference,
+          cameraScene,
+          options.onDiagnostic
+            ? {
+                clipId: clip.id,
+                clipLabel: describeClip(tracks, clip.id),
+                hasChildren: parentClipIds.has(clip.id),
+                onWarning: options.onDiagnostic
+              }
+            : undefined
+        );
         const lineCount = code.split("\n").length;
         options.onRange?.(clip.id, line, line + lineCount - 1);
         line += lineCount;
