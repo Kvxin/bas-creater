@@ -238,8 +238,15 @@ const selectedDraft = computed(() => {
   return clipId ? getDraft(clipId) : null
 })
 
+const isClipLocked = (clipId: string) => Boolean(allItemByClipId.value.get(clipId)?.trackLocked)
+
 const selectedTransformSupported = computed(() =>
-  activeSelectedClipIds.value.every((clipId) => !unsupportedTransforms.value.has(clipId) && !itemByClipId.value.get(clipId)?.parentClipId)
+  activeSelectedClipIds.value.every(
+    (clipId) =>
+      !unsupportedTransforms.value.has(clipId) &&
+      !itemByClipId.value.get(clipId)?.parentClipId &&
+      !isClipLocked(clipId)
+  )
 )
 
 const selectedSupportsTextTransform = computed(() => {
@@ -840,6 +847,22 @@ const scheduleStageSync = () => {
   })
 }
 
+const collectStageDanmakuElements = (): Map<string, HTMLElement> => {
+  const map = new Map<string, HTMLElement>()
+  const container = overlayRootRef.value?.parentElement
+  if (!container) return map
+  const elements = container.querySelectorAll<HTMLElement>('.bas-danmaku-item')
+  for (const el of elements) {
+    for (const cls of el.classList) {
+      if (cls.startsWith('bas-danmaku-item--')) {
+        map.set(cls.slice('bas-danmaku-item--'.length), el)
+        break
+      }
+    }
+  }
+  return map
+}
+
 const syncStageState = async () => {
   await nextTick()
 
@@ -848,11 +871,12 @@ const syncStageState = async () => {
   const nextActualInnerElements = new Map<string, HTMLElement>()
   const nextUnsupported = new Set<string>()
   const overlayRect = overlayRootRef.value?.getBoundingClientRect()
+  const stageElementsByName = collectStageDanmakuElements()
 
   for (const item of sortedActiveItems.value) {
-    const danmakuElement = findDanmakuElement(item.clipId)
+    const danmakuElement = stageElementsByName.get(basNameForClip(item.clipId)) ?? null
     const scaleRigElement = item.danmu.type === 'button' && !item.parentClipId && !item.cameraRig
-      ? findButtonScaleRigElement(item.clipId)
+      ? (stageElementsByName.get(buttonScaleRigNameForClip(item.clipId)) ?? null)
       : null
     const actualElement = scaleRigElement ?? danmakuElement
     // 按钮弹幕在 BAS 中外层就是按钮容器（带 padding、背景、圆角），需直接测量 danmakuElement
@@ -1023,7 +1047,7 @@ function commitDrafts(
   for (const clipId of clipIds) {
     const item = itemByClipId.value.get(clipId)
     const draft = getDraft(clipId)
-    if (!item || !draft) continue
+    if (!item || !draft || item.trackLocked) continue
 
     const initialDraft = initialDrafts?.get(clipId)
     const changedFields = initialDraft
@@ -1075,10 +1099,13 @@ function releasePointer(pointerId: number) {
 }
 
 function startDragGesture(event: PointerEvent, clipId: string) {
+  if (isClipLocked(clipId)) return
   const startPoint = screenToCanvas(event.clientX, event.clientY)
   if (!startPoint) return
 
-  const dragClipIds = activeSelectedClipIdSet.value.has(clipId) ? activeSelectedClipIds.value : [clipId]
+  const rawDragClipIds = activeSelectedClipIdSet.value.has(clipId) ? activeSelectedClipIds.value : [clipId]
+  const dragClipIds = rawDragClipIds.filter((id) => !isClipLocked(id))
+  if (!dragClipIds.length) return
   if (dragClipIds.some((id) => unsupportedTransforms.value.has(id))) return
   const childIds = dragClipIds.filter((id) => itemByClipId.value.get(id)?.parentClipId)
   if (childIds.length) {
@@ -1138,7 +1165,7 @@ function onCornerPointerDown(event: PointerEvent, corner: Corner) {
   const clipId = primarySelectedClipId.value
   const draft = clipId ? getDraft(clipId) : null
   const pointer = screenToCanvas(event.clientX, event.clientY)
-  if (!clipId || !draft || !pointer) return
+  if (!clipId || !draft || !pointer || isClipLocked(clipId)) return
 
   event.preventDefault()
   event.stopPropagation()
@@ -1165,7 +1192,7 @@ function onRotatePointerDown(event: PointerEvent) {
   const clipId = primarySelectedClipId.value
   const draft = clipId ? getDraft(clipId) : null
   const pointer = screenToCanvas(event.clientX, event.clientY)
-  if (!clipId || !draft || !pointer) return
+  if (!clipId || !draft || !pointer || isClipLocked(clipId)) return
 
   event.preventDefault()
   event.stopPropagation()
@@ -1188,7 +1215,7 @@ function onAnchorPointerDown(event: PointerEvent) {
   const clipId = primarySelectedClipId.value
   const draft = clipId ? getDraft(clipId) : null
   const pointer = screenToCanvas(event.clientX, event.clientY)
-  if (!clipId || !draft || !pointer) return
+  if (!clipId || !draft || !pointer || isClipLocked(clipId)) return
 
   event.preventDefault()
   event.stopPropagation()
@@ -1648,7 +1675,7 @@ function commitTextEdit() {
   const item = itemByClipId.value.get(currentEditor.clipId)
   textEditor.value = null
 
-  if (!item) return
+  if (!item || item.trackLocked) return
 
   emit('commit', [
     {
@@ -1670,7 +1697,7 @@ function cancelTextEdit() {
 
 function startTextEdit(clipId: string) {
   const item = itemByClipId.value.get(clipId)
-  if (!item) return
+  if (!item || item.trackLocked) return
   if (unsupportedTransforms.value.has(clipId)) return
   if (item.danmu.type !== 'text' && item.danmu.type !== 'button') return
 
@@ -1788,7 +1815,7 @@ watch(
   () => {
     scheduleStageSync()
   },
-  { deep: true, immediate: true }
+  { immediate: true }
 )
 
 watch(

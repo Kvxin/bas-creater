@@ -20,6 +20,7 @@ export type UseTimelinePlayheadParams = {
   scrollLeft: Ref<number>;
   timelineContentRef: Ref<HTMLElement | null>;
   setCurrentTime: (timeMs: number) => void;
+  onDragStart?: () => void;
   translate: (key: string) => string;
   markers?: Ref<TimelineMarker[]>;
   mode?: Ref<TimelineDisplayMode>;
@@ -40,6 +41,7 @@ export function useTimelinePlayhead(params: UseTimelinePlayheadParams) {
     scrollLeft,
     timelineContentRef,
     setCurrentTime,
+    onDragStart,
     translate,
     markers,
     mode,
@@ -51,6 +53,8 @@ export function useTimelinePlayhead(params: UseTimelinePlayheadParams) {
   const playheadSnapKind = ref<PlayheadSemanticSnapKind | null>(null);
   const playheadTooltipClientX = ref(0);
   const playheadTooltipTop = ref(0);
+  let dragRafId: number | null = null;
+  let pendingDragInput: { clientX: number; shiftKey: boolean } | null = null;
 
   const getPlayheadSnapText = (kind: PlayheadSemanticSnapKind) => {
     if (kind === "marker") return translate("timeline.snap.marker");
@@ -114,21 +118,66 @@ export function useTimelinePlayhead(params: UseTimelinePlayheadParams) {
     setCurrentTime(resolved.timeMs);
   };
 
-  const onDragPlayhead = (e: MouseEvent) => {
+  const cancelPendingDragFrame = () => {
+    pendingDragInput = null;
+    if (dragRafId !== null) {
+      if (typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(dragRafId);
+      }
+      dragRafId = null;
+    }
+  };
+
+  const applyDragInput = (input: { clientX: number; shiftKey: boolean }) => {
     if (!isDraggingPlayhead.value || !timelineContentRef.value) return;
 
     const rect = timelineContentRef.value.getBoundingClientRect();
-    const moveX = e.clientX - rect.left + scrollLeft.value;
+    const moveX = input.clientX - rect.left + scrollLeft.value;
     const rawTime = (moveX / pixelsPerSecond.value) * 1000;
-    const resolved = resolvePlayheadPosition(rawTime, e.shiftKey);
+    const resolved = resolvePlayheadPosition(rawTime, input.shiftKey);
 
     playheadSnapKind.value = resolved.kind;
-    playheadTooltipClientX.value = e.clientX;
+    playheadTooltipClientX.value = input.clientX;
     setCurrentTime(resolved.timeMs);
   };
 
-  const stopDragPlayhead = () => {
+  const flushPendingDragFrame = () => {
+    if (dragRafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(dragRafId);
+    }
+    dragRafId = null;
+    const input = pendingDragInput;
+    pendingDragInput = null;
+    if (input) {
+      applyDragInput(input);
+    }
+  };
+
+  const onDragPlayhead = (e: MouseEvent) => {
+    if (!isDraggingPlayhead.value || !timelineContentRef.value) return;
+
+    const nextInput = { clientX: e.clientX, shiftKey: Boolean(e.shiftKey) };
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      pendingDragInput = nextInput;
+      if (dragRafId === null) {
+        dragRafId = window.requestAnimationFrame(() => {
+          dragRafId = null;
+          const input = pendingDragInput;
+          pendingDragInput = null;
+          if (input) {
+            applyDragInput(input);
+          }
+        });
+      }
+      return;
+    }
+
+    applyDragInput(nextInput);
+  };
+
+  const clearDragListeners = () => {
     const wasActive = isDraggingPlayhead.value;
+    cancelPendingDragFrame();
     isDraggingPlayhead.value = false;
     playheadSnapKind.value = null;
     if (typeof window !== "undefined") {
@@ -140,8 +189,17 @@ export function useTimelinePlayhead(params: UseTimelinePlayheadParams) {
     }
   };
 
+  const stopDragPlayhead = () => {
+    if (isDraggingPlayhead.value && pendingDragInput) {
+      flushPendingDragFrame();
+    }
+    clearDragListeners();
+  };
+
   const startDragPlayhead = (e: MouseEvent) => {
     e.preventDefault();
+    cancelPendingDragFrame();
+    onDragStart?.();
     isDraggingPlayhead.value = true;
     playheadSnapKind.value = null;
     playheadTooltipClientX.value = e.clientX;
@@ -152,7 +210,7 @@ export function useTimelinePlayhead(params: UseTimelinePlayheadParams) {
   };
 
   if (getCurrentScope()) {
-    onScopeDispose(stopDragPlayhead);
+    onScopeDispose(clearDragListeners);
   }
 
   return {
