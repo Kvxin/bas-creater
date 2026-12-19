@@ -10,6 +10,7 @@ import { useDanmuStore } from "@/stores/danmu";
 import { useAudioStore } from "@/stores/audio";
 import { usePreviewViewport } from "@/composables/usePreviewViewport";
 import { isSafeSeekParsedTarget } from "@/core/buttonTarget";
+import { isAudioTrackAudible } from "@/core/timelineTracks";
 import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
 import {
   basNameForClip,
@@ -345,7 +346,7 @@ async function startAudioPlayback(startTimeMs: number) {
   const resourceById = new Map(audioStore.audioResources.map(resource => [resource.id, resource]));
   const scheduleTracks = (tracks: typeof timelineStore.tracks, offsetMs = 0) => {
     for (const track of tracks) {
-      if (track.muted || (track.type !== "audio" && !track.visible)) continue;
+      if (!isAudioTrackAudible(tracks, track)) continue;
       for (const clip of track.clips) {
         const clipStart = offsetMs + clip.startTime;
         if (clip.kind === "group") {

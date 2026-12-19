@@ -38,7 +38,7 @@ import type {
 import { VOLUME_STEP } from "@/utils/audio/constants";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { flattenTimelineClips } from "@/core/timelineGroups";
-import { collectParentClipCandidates, diagnoseParentClipLink } from "@/core/timelineTracks";
+import { collectParentClipCandidates, diagnoseParentClipLink, isAudioTrackAudible } from "@/core/timelineTracks";
 import {
   BASE_KEYFRAME_ID,
   clampKeyframeTime,
@@ -143,6 +143,13 @@ const audioVolumeDb = computed(() => {
 const audioClipMuted = computed(() => {
   if (!selectedAudioClip.value) return false;
   return timelineStore.isClipMuted(selectedAudioClip.value);
+});
+
+const selectedAudioTrackAudible = computed(() => {
+  const clip = selectedAudioClip.value;
+  if (!clip) return true;
+  const track = timelineStore.tracks.find((item) => item.clips.some((c) => c.id === clip.id));
+  return track ? isAudioTrackAudible(timelineStore.tracks, track) : true;
 });
 
 const updateAudioVolume = (db: number) => {
@@ -720,6 +727,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
       :resource="selectedAudioResource"
       :volume-db="audioVolumeDb"
       :muted="audioClipMuted"
+      :track-audible="selectedAudioTrackAudible"
       @update-volume="updateAudioVolume"
       @toggle-mute="toggleAudioClipMuted"
     />

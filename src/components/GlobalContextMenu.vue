@@ -17,6 +17,24 @@ const store = useContextMenuStore();
 const currentMenu = computed(() => {
   return MENU_REGISTRY[store.menuId] || null;
 });
+
+const visibleItems = computed(() => {
+  const menu = currentMenu.value;
+  if (!menu) return [];
+  const filtered = menu.items.filter((item) => {
+    if (item.separator) return true;
+    const isHidden = typeof item.hidden === "function" ? item.hidden(store.data) : Boolean(item.hidden);
+    return !isHidden;
+  });
+  // Collapse leading, trailing, and consecutive separators.
+  return filtered.filter((item, index, list) => {
+    if (!item.separator) return true;
+    const hasPrevAction = list.slice(0, index).some((entry) => !entry.separator);
+    const prevIsSeparator = index > 0 && Boolean(list[index - 1]?.separator);
+    const hasNextAction = list.slice(index + 1).some((entry) => !entry.separator);
+    return hasPrevAction && !prevIsSeparator && hasNextAction;
+  });
+});
 </script>
 
 <template>
@@ -33,7 +51,7 @@ const currentMenu = computed(() => {
       </ContextMenuLabel>
       
       <!-- 循环渲染菜单项 -->
-      <template v-for="item in currentMenu.items" :key="item.id">
+      <template v-for="item in visibleItems" :key="item.id">
         <!-- 分割线 -->
         <ContextMenuSeparator v-if="item.separator" />
         

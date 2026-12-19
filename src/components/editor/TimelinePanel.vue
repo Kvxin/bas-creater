@@ -39,7 +39,7 @@ import {
   SHORTCUT_CODE_TO_CHANNEL
 } from "@/core/keyframeChannels";
 import { getChannelDiamondClass, getTrackChannelLabel } from "@/utils/keyframeChannelUi";
-import { buildParentClipLabelMap, getVisibleTrackLanes } from "@/core/timelineTracks";
+import { buildParentClipLabelMap, getVisibleTrackLanes, isAudioTrackAudible } from "@/core/timelineTracks";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
@@ -1037,9 +1037,9 @@ function buildGainSamples(clip: TimelineClip): number[] {
   const muted = isClipMuted(clip);
 
   const track = timelineStore.trackLanes.find(t => t.clips.some(c => c.id === clip.id));
-  const trackMuted = track?.muted === true;
+  const trackAudible = track ? isAudioTrackAudible(timelineStore.tracks, track) : false;
 
-  if (muted || trackMuted) {
+  if (muted || !trackAudible) {
     return new Array(WAVEFORM_GAIN_SAMPLE_COUNT).fill(0);
   }
 
@@ -1129,7 +1129,9 @@ function handleVolumeSelect(clipId: string) {
         @toggle-expand="timelineStore.toggleTrackExpand"
         @toggle-visibility="timelineStore.toggleTrackVisibility"
         @toggle-mute="timelineStore.toggleTrackMute"
+        @toggle-solo="timelineStore.toggleTrackSolo"
         @toggle-lock="timelineStore.toggleTrackLock"
+        @move-track="(trackId, targetIndex) => timelineStore.moveTrack(trackId, targetIndex)"
         @remove-track="timelineStore.removeTrack"
         @toggle-sub-tracks="timelineStore.toggleSubTracksCollapsed"
         @add-track="timelineStore.addTrack"

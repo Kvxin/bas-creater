@@ -70,6 +70,7 @@ import {
 import {
   applyClipUpdates,
   applyTrackType,
+  canMoveTrackInList,
   clearTrackTypeIfEmpty,
   collectResourceClipIdsFromClip,
   collectResourceClipIdsFromTrack,
@@ -78,7 +79,10 @@ import {
   findClipLocation as findClipLocationIn,
   findTrackLocation,
   getResourceTrackType,
-  isTrackEmpty
+  hasSoloAudioTrack,
+  isAudioTrackAudible,
+  isTrackEmpty,
+  moveTrackInList
 } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "@/stores/timeline/context";
 import { createTimelineClipboard } from "@/stores/timeline/clipboard";
@@ -1462,6 +1466,40 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   };
 
+  const hasSoloAudio = computed(() => hasSoloAudioTrack(tracks.value));
+
+  const isTrackAudible = (trackId: string): boolean => {
+    const location = findTrackLocation(tracks.value, trackId);
+    if (!location) return false;
+    if (location.parentTrack && !location.parentTrack.visible) return false;
+    return isAudioTrackAudible(tracks.value, location.track);
+  };
+
+  const toggleTrackSolo = (trackId: string) => {
+    const track = tracks.value.find((t) => t.id === trackId);
+    if (track && track.type === "audio") {
+      track.solo = !track.solo;
+    }
+  };
+
+  const canMoveTrack = (trackId: string | null | undefined, delta: number): boolean => {
+    if (!trackId || !Number.isInteger(delta) || delta === 0) return false;
+    const currentIndex = tracks.value.findIndex((t) => t.id === trackId);
+    if (currentIndex === -1) return false;
+    return canMoveTrackInList(tracks.value, trackId, currentIndex + delta);
+  };
+
+  const moveTrack = (trackId: string, targetIndex: number): boolean => {
+    return moveTrackInList(tracks.value, trackId, targetIndex);
+  };
+
+  const moveTrackBy = (trackId: string, delta: number): boolean => {
+    if (!Number.isInteger(delta) || delta === 0) return false;
+    const currentIndex = tracks.value.findIndex((t) => t.id === trackId);
+    if (currentIndex === -1) return false;
+    return moveTrackInList(tracks.value, trackId, currentIndex + delta);
+  };
+
   const toggleTrackLock = (trackId: string) => {
     const location = findTrackLocation(tracks.value, trackId);
     if (!location) return;
@@ -1595,6 +1633,12 @@ export const useTimelineStore = defineStore("timeline", () => {
     toggleTrackExpand,
     toggleTrackVisibility,
     toggleTrackMute,
+    hasSoloAudio,
+    isTrackAudible,
+    toggleTrackSolo,
+    canMoveTrack,
+    moveTrack,
+    moveTrackBy,
     toggleTrackLock,
     renameTrack
   };
