@@ -1,14 +1,35 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from "vue";
+import { onClickOutside } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
-import { Box, Camera, CornerUpRight, Grid3x3, Minus, Plus, Maximize, Minimize } from "lucide-vue-next";
+import {
+  Box,
+  Camera,
+  CornerUpRight,
+  Grid3x3,
+  Image as ImageIcon,
+  Maximize,
+  Minimize,
+  Minus,
+  Plus,
+  Trash2,
+  Upload
+} from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
 import CameraScene from "./preview/CameraScene.vue";
 import basService, { parseBasDSL } from "@/utils/bas";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
 import { useAudioStore } from "@/stores/audio";
 import { usePreviewViewport } from "@/composables/usePreviewViewport";
+import { usePreviewReference } from "@/composables/usePreviewReference";
+import {
+  PREVIEW_REFERENCE_MAX_OPACITY,
+  PREVIEW_REFERENCE_MIN_OPACITY
+} from "@/core/previewReference";
 import { isSafeSeekParsedTarget } from "@/core/buttonTarget";
 import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
 import {
@@ -275,6 +296,10 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
 const isPlaying = computed(() => timelineStore.isPlaying);
 const sceneMode = ref(false);
 const compositionGuidesEnabled = ref(false);
+const isReferenceMenuOpen = ref(false);
+const referencePopoverRef = ref<HTMLElement | null>(null);
+const referenceFileInputRef = ref<HTMLInputElement | null>(null);
+const referenceOffsetDraft = ref<string | number>(0);
 const scene = ref<InstanceType<typeof CameraScene>>();
 const sceneZoom = ref(100);
 const displayZoom = computed(() => sceneMode.value ? sceneZoom.value + "%" : zoomDisplayLabel.value);
@@ -314,6 +339,82 @@ let previewFrame: number | null = null;
 let previewUnmounted = false;
 let previewRequestedAt: number | undefined;
 let loadedCode: string | undefined;
+
+const {
+  backdropMode,
+  referenceMedia,
+  referenceOpacity,
+  referenceOffsetMs,
+  referenceMuted,
+  referenceVideoRef,
+  setBackdropMode,
+  setReferenceFile,
+  setReferenceOpacity,
+  setReferenceOffsetMs,
+  setReferenceMuted,
+  clearReferenceMedia,
+  handleReferenceVideoLoadedMetadata,
+  syncReferenceVideoNow,
+  dispose: disposeReference
+} = usePreviewReference({
+  timelineStore,
+  sceneMode,
+  isPublishingClock: () => publishingClock
+});
+
+watch(
+  referenceOffsetMs,
+  value => {
+    referenceOffsetDraft.value = value;
+  },
+  { immediate: true }
+);
+
+watch(sceneMode, inScene => {
+  if (inScene) isReferenceMenuOpen.value = false;
+});
+
+onClickOutside(referencePopoverRef, () => {
+  isReferenceMenuOpen.value = false;
+});
+
+const openReferenceFilePicker = () => {
+  referenceFileInputRef.value?.click();
+};
+
+const handleReferenceFileChange = (event: Event) => {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (file) {
+    setReferenceFile(file);
+  }
+  if (input) {
+    input.value = "";
+  }
+};
+
+const handleClearReferenceMedia = () => {
+  clearReferenceMedia();
+  if (referenceFileInputRef.value) {
+    referenceFileInputRef.value.value = "";
+  }
+};
+
+const handleReferenceOpacityChange = (values: number[] | undefined) => {
+  if (!values?.length) return;
+  setReferenceOpacity(values[0]!);
+};
+
+const commitReferenceOffsetDraft = () => {
+  const trimmed = String(referenceOffsetDraft.value ?? "").trim();
+  const parsed = Number(trimmed);
+  if (!trimmed || !Number.isFinite(parsed)) {
+    referenceOffsetDraft.value = referenceOffsetMs.value;
+    return;
+  }
+  setReferenceOffsetMs(parsed);
+  referenceOffsetDraft.value = referenceOffsetMs.value;
+};
 
 const schedulePreview = () => {
   if (previewFrame !== null || previewUnmounted) return;
@@ -431,6 +532,7 @@ function seekTimeline(timeMs: number) {
   timelineStore.setCurrentTime(timeMs);
   if (timelineStore.currentTime === previousTime && basInitialized.value) {
     basService.seek(timelineStore.currentTime / 1000, true);
+    syncReferenceVideoNow(true);
     if (timelineStore.isPlaying) void startAudioPlayback(timelineStore.currentTime);
   }
 }
@@ -721,6 +823,7 @@ onUnmounted(() => {
   timelineStore.parentReferenceSizes = {};
   document.removeEventListener("visibilitychange", onVisibilityChange);
   window.removeEventListener("keydown", handleGlobalPlaybackKeyDown);
+  disposeReference();
   stopPlayback();
 });
 
@@ -745,6 +848,7 @@ const togglePlay = async () => {
       if (!compiled || requestId !== playbackRequestId) return;
     }
 
+    sceneMode.value = false;
     basService.play();
     timelineStore.isPlaying = true;
     void startAudioPlayback(timelineStore.currentTime);
@@ -768,6 +872,7 @@ const playFromStart = async () => {
     if (!compiled || requestId !== playbackRequestId) return;
   }
 
+  sceneMode.value = false;
   basService.play();
   timelineStore.isPlaying = true;
   void startAudioPlayback(timelineStore.currentTime);
@@ -892,6 +997,158 @@ const handleTimecodeJump = (timeMs: number) => {
           <Grid3x3 class="size-3.5" />
         </button>
 
+        <div v-if="!sceneMode" ref="referencePopoverRef" class="relative">
+          <button
+            type="button"
+            data-ui="toggle-reference-popover"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-sm transition-colors"
+            :class="
+              isReferenceMenuOpen || backdropMode === 'checkerboard' || referenceMedia
+                ? 'bg-secondary text-secondary-foreground'
+                : 'bg-surface text-muted-foreground hover:bg-accent hover:text-foreground'
+            "
+            :aria-expanded="isReferenceMenuOpen"
+            :aria-label="t('preview.reference.toggle')"
+            :title="t('preview.reference.toggle')"
+            @click="isReferenceMenuOpen = !isReferenceMenuOpen"
+          >
+            <ImageIcon class="size-3.5" />
+          </button>
+
+          <input
+            ref="referenceFileInputRef"
+            type="file"
+            class="hidden"
+            accept="video/*,image/*"
+            data-ui="preview-reference-file-input"
+            @change="handleReferenceFileChange"
+          />
+
+          <div
+            v-if="isReferenceMenuOpen"
+            data-ui="preview-reference-popover"
+            class="preview-reference-popover absolute top-full right-0 z-30 mt-2 w-64 space-y-2.5 rounded-lg border border-border bg-popover p-2.5 text-xs text-popover-foreground select-none"
+            @mousedown.stop
+            @wheel.stop
+            @keydown.esc.stop="isReferenceMenuOpen = false"
+          >
+            <div class="grid grid-cols-2 gap-1 rounded-md bg-surface p-0.5">
+              <button
+                type="button"
+                data-ui="reference-backdrop-black"
+                class="h-7 rounded-sm px-2 text-xs font-medium transition-colors"
+                :class="
+                  backdropMode === 'black'
+                    ? 'bg-secondary text-secondary-foreground'
+                    : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                "
+                :aria-pressed="backdropMode === 'black'"
+                @click="setBackdropMode('black')"
+              >
+                {{ t("preview.reference.backdropBlack") }}
+              </button>
+              <button
+                type="button"
+                data-ui="reference-backdrop-checkerboard"
+                class="h-7 rounded-sm px-2 text-xs font-medium transition-colors"
+                :class="
+                  backdropMode === 'checkerboard'
+                    ? 'bg-secondary text-secondary-foreground'
+                    : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+                "
+                :aria-pressed="backdropMode === 'checkerboard'"
+                @click="setBackdropMode('checkerboard')"
+              >
+                {{ t("preview.reference.backdropCheckerboard") }}
+              </button>
+            </div>
+
+            <div class="flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-ui="reference-media-upload"
+                class="h-7 min-w-0 flex-1 justify-start gap-1.5 bg-surface px-2 text-xs"
+                :title="referenceMedia ? referenceMedia.name : t('preview.reference.chooseMedia')"
+                @click="openReferenceFilePicker"
+              >
+                <Upload class="size-3.5 shrink-0" />
+                <span class="min-w-0 truncate">
+                  {{ referenceMedia ? referenceMedia.name : t("preview.reference.chooseMedia") }}
+                </span>
+              </Button>
+              <Button
+                v-if="referenceMedia"
+                type="button"
+                variant="ghost"
+                size="icon"
+                data-ui="reference-media-clear"
+                class="shrink-0 text-muted-foreground hover:text-destructive"
+                :title="t('preview.reference.clearMedia')"
+                :aria-label="t('preview.reference.clearMedia')"
+                @click="handleClearReferenceMedia"
+              >
+                <Trash2 class="size-3.5" />
+              </Button>
+            </div>
+
+            <template v-if="referenceMedia">
+              <div class="space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-muted-foreground">{{ t("preview.reference.opacity") }}</span>
+                  <span class="font-mono text-foreground tabular-nums" data-ui="reference-opacity-value">
+                    {{ referenceOpacity }}%
+                  </span>
+                </div>
+                <Slider
+                  data-ui="reference-opacity-slider"
+                  :model-value="[referenceOpacity]"
+                  :min="PREVIEW_REFERENCE_MIN_OPACITY"
+                  :max="PREVIEW_REFERENCE_MAX_OPACITY"
+                  :step="1"
+                  :aria-label="t('preview.reference.opacity')"
+                  @update:model-value="handleReferenceOpacityChange"
+                />
+              </div>
+
+              <template v-if="referenceMedia.kind === 'video'">
+                <div class="flex items-center justify-between gap-2">
+                  <label for="preview-reference-offset" class="text-muted-foreground">
+                    {{ t("preview.reference.offsetMs") }}
+                  </label>
+                  <div class="flex items-center gap-1">
+                    <Input
+                      id="preview-reference-offset"
+                      v-model="referenceOffsetDraft"
+                      type="number"
+                      step="10"
+                      data-ui="reference-offset-input"
+                      class="h-7 w-24 px-2 font-mono text-xs tabular-nums"
+                      @change="commitReferenceOffsetDraft"
+                      @keydown.enter.prevent="commitReferenceOffsetDraft"
+                      @blur="commitReferenceOffsetDraft"
+                    />
+                    <span class="font-mono text-[11px] text-muted-foreground">ms</span>
+                  </div>
+                </div>
+
+                <div class="flex items-center justify-between gap-2">
+                  <label for="preview-reference-mute" class="text-muted-foreground">
+                    {{ t("preview.reference.muteVideo") }}
+                  </label>
+                  <Switch
+                    id="preview-reference-mute"
+                    data-ui="reference-mute-switch"
+                    :model-value="referenceMuted"
+                    @update:model-value="value => setReferenceMuted(Boolean(value))"
+                  />
+                </div>
+              </template>
+            </template>
+          </div>
+        </div>
+
         <div class="mx-0.5 h-4 border-l border-border"></div>
 
         <button @click="nudgeZoom(1)" class="ui-icon-button" :title="t('preview.zoom.in')">
@@ -927,10 +1184,43 @@ const handleTimecodeJump = (timeMs: number) => {
         <div
           ref="danmakuRef"
           id="danmaku"
-          class="preview-canvas group relative flex items-center justify-center border bg-black select-none"
+          class="preview-canvas group relative flex items-center justify-center border select-none"
+          :class="backdropMode === 'checkerboard' ? 'preview-canvas--checkerboard' : 'bg-black'"
           :style="{ width: canvasWidth + 'px', height: canvasHeight + 'px' }"
           @click.capture="handleDanmakuClickCapture"
         >
+          <!-- Session-only local reference image/video layer (below .bas-danmaku z-10) -->
+          <div
+            v-if="referenceMedia"
+            v-show="!sceneMode"
+            data-ui="preview-reference-layer"
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden"
+            :style="{ opacity: referenceOpacity / 100 }"
+          >
+            <img
+              v-if="referenceMedia.kind === 'image'"
+              :key="`ref-img-${referenceMedia.url}`"
+              data-ui="preview-reference-image"
+              :src="referenceMedia.url"
+              alt=""
+              draggable="false"
+              class="h-full w-full object-contain select-none"
+            />
+            <video
+              v-else
+              :key="`ref-vid-${referenceMedia.url}`"
+              ref="referenceVideoRef"
+              data-ui="preview-reference-video"
+              :src="referenceMedia.url"
+              :muted="referenceMuted"
+              playsinline
+              preload="auto"
+              class="h-full w-full object-contain select-none"
+              @loadedmetadata="handleReferenceVideoLoadedMetadata"
+            />
+          </div>
+
           <!-- BAS renders danmaku items here -->
 
           <!-- Safe Area & Rule-of-Thirds Overlay (inside scaled canvas, hidden in playback & 3D scene mode) -->
@@ -1043,10 +1333,25 @@ const handleTimecodeJump = (timeMs: number) => {
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.16), 0 8px 24px rgb(0 0 0 / 0.24);
 }
 
+.preview-canvas--checkerboard {
+  background-color: color-mix(in oklab, var(--muted-foreground) 38%, var(--background));
+  background-image: conic-gradient(
+    color-mix(in oklab, var(--muted-foreground) 52%, var(--background)) 90deg,
+    transparent 90deg 180deg,
+    color-mix(in oklab, var(--muted-foreground) 52%, var(--background)) 180deg 270deg,
+    transparent 270deg
+  );
+  background-size: 16px 16px;
+}
+
 .preview-view-tools {
   border-color: var(--border);
   background: var(--panel);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
+}
+
+.preview-reference-popover {
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.24);
 }
 
 .preview-view-tools button:focus-visible {
