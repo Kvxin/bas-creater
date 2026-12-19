@@ -65,6 +65,7 @@ export interface MenuItem {
   id: string;
   labelKey: string | ((data: any) => string); // 显示文字对应的 i18n 消息键 (渲染时翻译，分隔线用空字符串)
   action?: string; // 要执行的命令键 (如果有子菜单，通常不需要 action)
+  hidden?: boolean | ((data: any) => boolean);
   disabled?: boolean | ((data: any) => boolean);
   separator?: boolean;
   class?: string;
@@ -73,6 +74,15 @@ export interface MenuItem {
 
 const isTrackOwnLocked = (data: any): boolean =>
   typeof data?.id === "string" && Boolean(findTrackLocation(useTimelineStore().tracks, data.id)?.track.locked);
+
+const isAudioTrackHeader = (data: any): boolean => {
+  if (typeof data?.id !== "string") return false;
+  const location = findTrackLocation(useTimelineStore().tracks, data.id);
+  return Boolean(location && !location.parentTrack && location.track.type === "audio");
+};
+
+const isTrackSoloed = (data: any): boolean =>
+  typeof data?.id === "string" && Boolean(findTrackLocation(useTimelineStore().tracks, data.id)?.track.solo);
 
 export interface MenuConfig {
   labelKey?: string; // 可选的分组标签的 i18n 消息键 (例如 "menus.clipActions")
@@ -93,9 +103,28 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         disabled: (data) => !useTimelineStore().canAddCameraToTrack(data?.id)
       },
       {
+        id: "toggleSolo",
+        labelKey: (data) => (isTrackSoloed(data) ? "menus.trackUnsolo" : "menus.trackSolo"),
+        action: "track.toggleSolo",
+        hidden: (data) => !isAudioTrackHeader(data)
+      },
+      {
         id: "toggleLock",
         labelKey: (data) => (isTrackOwnLocked(data) ? "menus.trackUnlock" : "menus.trackLock"),
         action: "track.toggleLock"
+      },
+      { id: "sepMove", separator: true, labelKey: "" },
+      {
+        id: "moveUp",
+        labelKey: "menus.trackMoveUp",
+        action: "track.moveUp",
+        disabled: (data) => !useTimelineStore().canMoveTrack(data?.id, -1)
+      },
+      {
+        id: "moveDown",
+        labelKey: "menus.trackMoveDown",
+        action: "track.moveDown",
+        disabled: (data) => !useTimelineStore().canMoveTrack(data?.id, 1)
       },
       { id: "sep0", separator: true, labelKey: "" },
       {
@@ -276,6 +305,21 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   "track.toggleLock": (data) => {
     if (typeof data?.id === "string") {
       useTimelineStore().toggleTrackLock(data.id);
+    }
+  },
+  "track.toggleSolo": (data) => {
+    if (typeof data?.id === "string") {
+      useTimelineStore().toggleTrackSolo(data.id);
+    }
+  },
+  "track.moveUp": (data) => {
+    if (typeof data?.id === "string") {
+      useTimelineStore().moveTrackBy(data.id, -1);
+    }
+  },
+  "track.moveDown": (data) => {
+    if (typeof data?.id === "string") {
+      useTimelineStore().moveTrackBy(data.id, 1);
     }
   },
   "track.add": () => {

@@ -175,6 +175,7 @@ const zhCN = {
     duration: '时长: {value}s',
     volume: '音量',
     muteClip: '静音此片段',
+    silencedByTrack: '所属轨道当前已静音或被其他独奏轨道屏蔽',
   },
 }
 
@@ -326,6 +327,7 @@ const en: typeof zhCN = {
     duration: 'Duration: {value}s',
     volume: 'Volume',
     muteClip: 'Mute this clip',
+    silencedByTrack: 'Silenced by track mute or another soloed track',
   },
 }
 
@@ -477,6 +479,7 @@ const ja: typeof zhCN = {
     duration: '長さ: {value}s',
     volume: '音量',
     muteClip: 'このクリップをミュート',
+    silencedByTrack: '所属トラックがミュートまたは他トラックのソロにより消音されています',
   },
 }
 

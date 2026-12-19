@@ -24,6 +24,7 @@ export const applyTrackType = (track: TimelineTrack, type: TimelineTrackType) =>
     track.visible = true;
   } else {
     track.muted = false;
+    delete track.solo;
   }
 };
 
@@ -35,7 +36,47 @@ export const clearTrackTypeIfEmpty = (track: TimelineTrack) => {
     track.type = undefined;
     track.visible = true;
     track.muted = false;
+    delete track.solo;
   }
+};
+
+/** 判断当前轨道列表是否存在激活独奏（Solo）的音频轨道。 */
+export const hasSoloAudioTrack = (tracks: ReadonlyArray<TimelineTrack>): boolean =>
+  tracks.some((track) => track.type === "audio" && Boolean(track.solo));
+
+/**
+ * 统一轨道有效可听性判断：
+ * - `muted` 轨道始终静音；
+ * - 音频轨道在当前层级存在任意 `solo` 音轨时，仅 `solo && !muted` 出声；
+ * - 非音频轨道沿用 `visible` 控制内嵌音/可见性。
+ */
+export const isAudioTrackAudible = (tracks: ReadonlyArray<TimelineTrack>, track: TimelineTrack): boolean => {
+  if (track.muted) return false;
+  if (track.type !== "audio") return track.visible;
+  if (hasSoloAudioTrack(tracks)) return Boolean(track.solo);
+  return true;
+};
+
+/** 判断普通轨道能否移动到当前层级的目标索引位置（子轨道不可独立移动）。 */
+export const canMoveTrackInList = (
+  tracks: ReadonlyArray<TimelineTrack>,
+  trackId: string,
+  targetIndex: number
+): boolean => {
+  const currentIndex = tracks.findIndex((track) => track.id === trackId);
+  if (currentIndex === -1) return false;
+  if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= tracks.length) return false;
+  return targetIndex !== currentIndex;
+};
+
+/** 将普通轨道移动到当前层级的目标索引位置，连同其 `subTracks` 一并移动。 */
+export const moveTrackInList = (tracks: TimelineTrack[], trackId: string, targetIndex: number): boolean => {
+  if (!canMoveTrackInList(tracks, trackId, targetIndex)) return false;
+  const currentIndex = tracks.findIndex((track) => track.id === trackId);
+  const [moved] = tracks.splice(currentIndex, 1);
+  if (!moved) return false;
+  tracks.splice(targetIndex, 0, moved);
+  return true;
 };
 
 export const findClipLocation = (tracks: TimelineTrack[], clipId: string): TimelineClipLocation | null => {

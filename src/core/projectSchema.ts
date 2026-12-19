@@ -336,6 +336,8 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
         typeof track.name !== "string" ||
         typeof track.visible !== "boolean" ||
         typeof track.locked !== "boolean" ||
+        (track.muted !== undefined && typeof track.muted !== "boolean") ||
+        (track.solo !== undefined && (subTrackOf || typeof track.solo !== "boolean")) ||
         (track.type !== undefined && track.type !== "audio" && track.type !== "danmu") ||
         (subTrackOf ? track.kind !== "camera" || track.subTracks !== undefined : track.kind !== undefined) ||
         (track.subTracksCollapsed !== undefined && (subTrackOf || typeof track.subTracksCollapsed !== "boolean"))

@@ -20,6 +20,10 @@
 const zhCN = {
   trackLock: '锁定轨道',
   trackUnlock: '解锁轨道',
+  trackSolo: '独奏音轨',
+  trackUnsolo: '取消独奏',
+  trackMoveUp: '上移轨道',
+  trackMoveDown: '下移轨道',
   trackDelete: '删除轨道',
   /** Track context menu: opens the BAS import dialog for that track. */
   trackImportBas: '导入 BAS 弹幕',
@@ -46,6 +50,10 @@ const zhCN = {
 const en: typeof zhCN = {
   trackLock: 'Lock track',
   trackUnlock: 'Unlock track',
+  trackSolo: 'Solo audio track',
+  trackUnsolo: 'Unsolo audio track',
+  trackMoveUp: 'Move track up',
+  trackMoveDown: 'Move track down',
   trackDelete: 'Delete track',
   trackImportBas: 'Import BAS danmaku',
   clipActions: 'Clip actions',
@@ -69,6 +77,10 @@ const en: typeof zhCN = {
 const ja: typeof zhCN = {
   trackLock: 'トラックをロック',
   trackUnlock: 'トラックのロックを解除',
+  trackSolo: '音声トラックをソロ',
+  trackUnsolo: 'ソロを解除',
+  trackMoveUp: 'トラックを上に移動',
+  trackMoveDown: 'トラックを下に移動',
   trackDelete: 'トラックを削除',
   trackImportBas: 'BAS 弾幕をインポート',
   clipActions: 'クリップの操作',
