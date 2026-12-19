@@ -197,6 +197,7 @@ const gestureInlineTransformBackups = new Map<
 >()
 
 let mutationObserver: MutationObserver | null = null
+let observedStageElement: HTMLElement | null = null
 let mounted = false
 let syncFrame = 0
 
@@ -1602,12 +1603,28 @@ function onTextEditorKeydown(event: KeyboardEvent) {
   }
 }
 
+const handleStageAnimationEnd = (event: AnimationEvent) => {
+  if (activeGesture.value) return
+  const target = event.target
+  if (target instanceof HTMLElement && target.classList.contains('bas-danmaku-item')) {
+    // bas.js transience 在 animationend 仅修改 style.fontSize/transform 时不会触发 childList 变更，须同步重测盒。
+    scheduleStageSync()
+  }
+}
+
 function observeStageMutations() {
   mutationObserver?.disconnect()
   mutationObserver = null
+  observedStageElement?.removeEventListener('animationend', handleStageAnimationEnd)
+  observedStageElement = null
 
   const stageElement = overlayRootRef.value?.parentElement
-  if (!stageElement || typeof MutationObserver === 'undefined') return
+  if (!stageElement) return
+
+  stageElement.addEventListener('animationend', handleStageAnimationEnd)
+  observedStageElement = stageElement
+
+  if (typeof MutationObserver === 'undefined') return
 
   mutationObserver = new MutationObserver(() => {
     scheduleStageSync()
@@ -1653,6 +1670,8 @@ onBeforeUnmount(() => {
   }
   mutationObserver?.disconnect()
   mutationObserver = null
+  observedStageElement?.removeEventListener('animationend', handleStageAnimationEnd)
+  observedStageElement = null
   document.fonts?.removeEventListener?.('loadingdone', scheduleStageSync)
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onWindowPointerUp)
