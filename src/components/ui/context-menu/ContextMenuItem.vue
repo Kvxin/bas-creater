@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { cn } from '@/lib/utils'
 
-defineProps<{
+const props = defineProps<{
   class?: string
   inset?: boolean
   disabled?: boolean
@@ -12,6 +12,10 @@ const emit = defineEmits<{
 }>()
 
 function handleClick(e: MouseEvent) {
+  if (props.disabled) {
+    e.preventDefault()
+    return
+  }
   if (!e.defaultPrevented) {
     emit('click', e)
   }
