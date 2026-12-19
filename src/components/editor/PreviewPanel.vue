@@ -29,6 +29,7 @@ import {
   toPreviewTimecode
 } from "./preview/previewConstants";
 import { getFrameDurationMs } from "@/core/timeline";
+import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip } from "@/types/timeline";
 import {
@@ -159,9 +160,7 @@ const previewTransformItems = computed(() => {
       continue;
     }
 
-    const activeAtPlayhead =
-      timelineStore.currentTime >= clip.startTime &&
-      timelineStore.currentTime <= clip.startTime + clip.duration;
+    const activeAtPlayhead = isClipActiveAtPlayhead(clip, timelineStore.currentTime);
 
     items.push({
       clipId: clip.id,
