@@ -466,6 +466,63 @@ test("60fps consecutive single-frame keyframes, sub-frame splits, and timeline m
     timeline.rootMarkers.map((marker) => marker.timeMs),
     [2750]
   );
+
+  // 回归校验（#73）：根时间轴含组前/组内/组后节拍时，进组仅映射组内拍点（不把负时间钳为 0），组内删改/重生成/清除节拍均保留组外标记
+  const { normalizeProjectData, serializeProjectData } = await import("../src/core/projectSchema");
+  const { useAssetsStore } = await import("../src/stores/assets");
+  const assets = useAssetsStore();
+  timeline.leaveGroup();
+  timeline.clearMarkers();
+  timeline.loadTimeline([track("r", [group("g", "r", 2000, [track("in", [textClip("ic", "in", 0)])])])]);
+  timeline.generateBeatMarkers({ bpm: 120, startOffsetMs: 250, endMs: 4250, subdivision: 1 });
+  assert.deepEqual(
+    timeline.rootMarkers.map((marker) => marker.timeMs),
+    [250, 750, 1250, 1750, 2250, 2750, 3250, 3750, 4250]
+  );
+  const roundTripped = normalizeProjectData(
+    serializeProjectData({
+      version: 7,
+      id: "proj_group_beats",
+      name: "group-beats",
+      assets: assets.assets,
+      bins: assets.bins,
+      tracks: timeline.rootTracks,
+      timeline: timeline.getTimelineSettings()
+    })
+  );
+  timeline.loadTimeline(roundTripped.tracks, roundTripped.timeline);
+  timeline.enterGroup("g");
+  assert.deepEqual(
+    timeline.markers.map((marker) => marker.timeMs),
+    [250, 750]
+  );
+  // 删除组内第一个拍点（250ms -> 根 2250ms），绝不误删组外 250ms
+  timeline.removeMarker(timeline.markers[0]!.id);
+  assert.deepEqual(
+    timeline.rootMarkers.map((marker) => marker.timeMs),
+    [250, 750, 1250, 1750, 2750, 3250, 3750, 4250]
+  );
+  // 组内放置手动标记并重生成节拍：组外节拍与手动标记均保留
+  timeline.addMarker(400, "inside-manual");
+  timeline.generateBeatMarkers({ bpm: 240, startOffsetMs: 0, endMs: 1000, subdivision: 1 });
+  assert.deepEqual(
+    timeline.markers.map((marker) => marker.timeMs),
+    [0, 250, 400, 500, 750, 1000]
+  );
+  assert.deepEqual(
+    timeline.rootMarkers.map((marker) => marker.timeMs),
+    [250, 750, 1250, 1750, 2000, 2250, 2400, 2500, 2750, 3000, 3250, 3750, 4250]
+  );
+  // 组内仅清除节拍：保留组内手动标记与全部组外节拍
+  timeline.clearBeatMarkers();
+  assert.deepEqual(
+    timeline.markers.map((marker) => marker.timeMs),
+    [400]
+  );
+  assert.deepEqual(
+    timeline.rootMarkers.map((marker) => marker.timeMs),
+    [250, 750, 1250, 1750, 2400, 3250, 3750, 4250]
+  );
 });
 
 test("non-destructive trim preserves out-of-bounds keyframes, shifts left trims, compiles to BAS, and round-trips schema", async () => {
