@@ -19,6 +19,7 @@ import {
 import type { EffectPoint } from "@/types/effects";
 import type {
   TimelineClip,
+  TimelineGroupClip,
   TimelineResourceClip,
   TimelineKeyframe,
   TimelineKeyframeProperties,
@@ -1119,7 +1120,8 @@ const compileResolvedClip = (
   varName: string,
   reference?: KeyframeReferenceSize,
   cameraScene?: CameraSceneContext,
-  warningContext?: TransienceWarningContext
+  warningContext?: TransienceWarningContext,
+  outputStartTimeMs?: number
 ): string => {
   const originalClip = clip;
   const originalResource = resource;
@@ -1152,13 +1154,20 @@ const compileResolvedClip = (
       resource = baked.resource;
     } else {
       const rigName = `${varName}_cam`;
-      rigCode = compileCameraRig(baked.clip, baked.resource, rigName);
+      const bakedRigClip =
+        outputStartTimeMs !== undefined ? { ...baked.clip, startTime: outputStartTimeMs } : baked.clip;
+      rigCode = compileCameraRig(bakedRigClip, baked.resource, rigName);
       usedCameraRig = true;
       const rigKeys: readonly string[] = CAMERA_RIG_KEYS;
       clip = { ...baked.clip, keyframes: filterKeyframeKeys(baked.clip.keyframes, key => !rigKeys.includes(key)) };
       const { zIndex: _zIndex, rotateX: _rx, rotateY: _ry, rotateZ: _rz, ...child } = baked.resource;
       resource = { ...child, x: "0%", y: "0%", scale: 1, parentId: rigName } as AnyDanmu;
     }
+  }
+
+  // 局部导出归零在完成原工程时刻的摄像机烘焙之后平移输出起点，保留原时间段内的透视运动轨迹。
+  if (outputStartTimeMs !== undefined) {
+    clip = { ...clip, startTime: outputStartTimeMs };
   }
 
   if (resource.type === "button" && !usedCameraRig && hasNonUnitScale(resource) && hasAnimatedPosition(clip)) {
@@ -1279,6 +1288,161 @@ export interface BasDiagnostic {
   sourceLine?: string;
 }
 
+export type BasExportScope = "project" | "currentGroup" | "selection";
+
+export interface BasExportScopeOptions {
+  scope?: BasExportScope;
+  activeGroupPath?: readonly string[];
+  selectedClipIds?: readonly string[];
+  rebaseToZero?: boolean;
+}
+
+interface ResolvedGroupTarget {
+  group: TimelineGroupClip;
+  offsetMs: number;
+  ancestorsVisible: boolean;
+}
+
+const collectAudioClipIds = (tracks: TimelineTrack[]): Set<string> => {
+  const audioIds = new Set<string>();
+  const walk = (scope: TimelineTrack[]) => {
+    for (const track of scope) {
+      for (const clip of track.clips) {
+        if (clip.kind === "group") walk(clip.tracks);
+        else if (clip.kind === "resource" && track.type === "audio") audioIds.add(clip.id);
+      }
+    }
+  };
+  walk(tracks);
+  return audioIds;
+};
+
+const resolveGroupTarget = (
+  rootTracks: TimelineTrack[],
+  activeGroupPath: readonly string[]
+): ResolvedGroupTarget | null => {
+  if (activeGroupPath.length === 0) return null;
+  let scopeTracks = rootTracks;
+  let offsetMs = 0;
+  let ancestorsVisible = true;
+  let currentGroup: TimelineGroupClip | null = null;
+  for (const groupId of activeGroupPath) {
+    let matchedTrack: TimelineTrack | null = null;
+    let matchedGroup: TimelineGroupClip | null = null;
+    for (const track of scopeTracks) {
+      const found = track.clips.find(
+        (clip): clip is TimelineGroupClip => clip.kind === "group" && clip.id === groupId
+      );
+      if (found) {
+        matchedTrack = track;
+        matchedGroup = found;
+        break;
+      }
+    }
+    if (!matchedTrack || !matchedGroup) return null;
+    if (!matchedTrack.visible) ancestorsVisible = false;
+    offsetMs += matchedGroup.startTime;
+    currentGroup = matchedGroup;
+    scopeTracks = matchedGroup.tracks;
+  }
+  return currentGroup ? { group: currentGroup, offsetMs, ancestorsVisible } : null;
+};
+
+const collectSelectedExportClips = (
+  scopeTracks: TimelineTrack[],
+  offsetMs: number,
+  selectedIds: ReadonlySet<string>,
+  audioClipIds: ReadonlySet<string>,
+  audioResourceIds: ReadonlySet<string>,
+  parentSelected = false
+): TimelineResourceClip[] => {
+  const collected: TimelineResourceClip[] = [];
+  for (const track of scopeTracks) {
+    if (!track.visible) continue;
+    for (const clip of track.clips) {
+      const startTime = offsetMs + clip.startTime;
+      const isSelected = parentSelected || selectedIds.has(clip.id);
+      if (clip.kind === "group") {
+        collected.push(
+          ...collectSelectedExportClips(
+            clip.tracks,
+            startTime,
+            selectedIds,
+            audioClipIds,
+            audioResourceIds,
+            isSelected
+          )
+        );
+      } else if (clip.kind === "resource" && isSelected) {
+        if (!audioClipIds.has(clip.id) && !audioResourceIds.has(clip.resourceId)) {
+          collected.push({ ...clip, startTime });
+        }
+      }
+    }
+  }
+  return collected;
+};
+
+const resolveScopedExportClips = (
+  tracks: TimelineTrack[],
+  options: BasExportScopeOptions & { audioResourceIds?: Iterable<string> } = {}
+): {
+  clips: TimelineResourceClip[];
+  rebaseOffsetMs: number;
+  fallbackGroupTarget: ResolvedGroupTarget | null;
+} => {
+  const audioClipIds = collectAudioClipIds(tracks);
+  const audioResourceIds = new Set(options.audioResourceIds);
+  const scope = options.scope ?? "project";
+  const activeGroupPath = options.activeGroupPath ?? [];
+  let clips: TimelineResourceClip[] = [];
+  let fallbackGroupTarget: ResolvedGroupTarget | null = null;
+
+  if (scope === "project") {
+    clips = flattenTimelineClips(tracks).filter(
+      clip => !audioClipIds.has(clip.id) && !audioResourceIds.has(clip.resourceId)
+    );
+  } else if (scope === "currentGroup") {
+    const target = resolveGroupTarget(tracks, activeGroupPath);
+    if (target) {
+      if (!target.ancestorsVisible) fallbackGroupTarget = target;
+      clips = flattenTimelineClips(target.group.tracks, target.offsetMs).filter(
+        clip => !audioClipIds.has(clip.id) && !audioResourceIds.has(clip.resourceId)
+      );
+    }
+  } else {
+    const selectedSet = new Set(options.selectedClipIds ?? []);
+    if (selectedSet.size > 0) {
+      if (activeGroupPath.length > 0) {
+        const target = resolveGroupTarget(tracks, activeGroupPath);
+        if (target) {
+          if (!target.ancestorsVisible) fallbackGroupTarget = target;
+          clips = collectSelectedExportClips(
+            target.group.tracks,
+            target.offsetMs,
+            selectedSet,
+            audioClipIds,
+            audioResourceIds
+          );
+        }
+      } else {
+        clips = collectSelectedExportClips(tracks, 0, selectedSet, audioClipIds, audioResourceIds);
+      }
+    }
+  }
+
+  const rebaseToZero = scope !== "project" && Boolean(options.rebaseToZero);
+  const rebaseOffsetMs =
+    rebaseToZero && clips.length > 0 ? Math.min(...clips.map(clip => Math.max(0, clip.startTime))) : 0;
+
+  return { clips, rebaseOffsetMs, fallbackGroupTarget };
+};
+
+export const countScopedExportClips = (
+  tracks: TimelineTrack[],
+  options: BasExportScopeOptions & { audioResourceIds?: Iterable<string> } = {}
+): number => resolveScopedExportClips(tracks, options).clips.length;
+
 export const compileTimelineToBas = (
   tracks: TimelineTrack[],
   resources: AnyDanmu[],
@@ -1286,6 +1450,10 @@ export const compileTimelineToBas = (
     audioResourceIds?: Iterable<string>;
     reference?: KeyframeReferenceSize;
     disableCamera?: boolean;
+    scope?: BasExportScope;
+    activeGroupPath?: readonly string[];
+    selectedClipIds?: readonly string[];
+    rebaseToZero?: boolean;
     onError?: (message: string, clipId?: string) => void;
     onDiagnostic?: (diagnostic: BasDiagnostic) => void;
     onRange?: (clipId: string, startLine: number, endLine: number) => void;
@@ -1296,20 +1464,27 @@ export const compileTimelineToBas = (
     options.onError?.(message, clipId);
     options.onDiagnostic?.({ message, ...(clipId ? { clipId } : {}) });
   };
-  const audioResourceIds = new Set(options.audioResourceIds);
-  const audioIds = new Set<string>();
-  const collectAudio = (scope: TimelineTrack[]) => {
-    for (const track of scope)
-      for (const clip of track.clips) {
-        if (clip.kind === "group") collectAudio(clip.tracks);
-        else if (clip.kind === "resource" && track.type === "audio") audioIds.add(clip.id);
-      }
-  };
-  collectAudio(tracks);
-  const cameraScene = buildCameraSceneContext(tracks, { disabled: options.disableCamera });
-  const clips = flattenTimelineClips(tracks).filter(
-    clip => !audioIds.has(clip.id) && !audioResourceIds.has(clip.resourceId)
-  );
+  const { clips, rebaseOffsetMs, fallbackGroupTarget } = resolveScopedExportClips(tracks, options);
+  const cameraTracks: TimelineTrack[] = fallbackGroupTarget
+    ? [
+        {
+          id: "__scoped_export_root__",
+          name: "",
+          type: "danmu",
+          visible: true,
+          muted: false,
+          locked: false,
+          clips: [
+            {
+              ...fallbackGroupTarget.group,
+              startTime: fallbackGroupTarget.offsetMs,
+              cameraPassthrough: false
+            }
+          ]
+        }
+      ]
+    : tracks;
+  const cameraScene = buildCameraSceneContext(cameraTracks, { disabled: options.disableCamera });
   const byId = new Map(clips.map(clip => [clip.id, clip]));
   if (byId.size !== clips.length) {
     reportError("Duplicate timeline clip ID");
@@ -1344,6 +1519,8 @@ export const compileTimelineToBas = (
           parentId = parent.parentClipId;
         }
         resolved.parentId = clip.parentClipId ? names.get(clip.parentClipId) : undefined;
+        const outputStartTimeMs =
+          rebaseOffsetMs > 0 ? roundKeyframeTime(Math.max(0, clip.startTime - rebaseOffsetMs)) : undefined;
         const code = compileResolvedClip(
           clip,
           resolved,
@@ -1357,7 +1534,8 @@ export const compileTimelineToBas = (
                 hasChildren: parentClipIds.has(clip.id),
                 onWarning: options.onDiagnostic
               }
-            : undefined
+            : undefined,
+          outputStartTimeMs
         );
         const lineCount = code.split("\n").length;
         options.onRange?.(clip.id, line, line + lineCount - 1);
