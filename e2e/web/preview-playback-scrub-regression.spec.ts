@@ -102,14 +102,47 @@ test.describe("DanmakuCut Preview Playback, Scrub Flicker & Locked Canvas Gestur
     ).toBeGreaterThan(0);
     expect(playingStats.firstAnimDuration).not.toContain("0.00001s");
 
-    // 4. 播放进行中直接拖动时间轴游标至 ~3s：应自动干净暂停播放，不发生播放循环与拖拽争抢
-    const playheadHit = page.locator(".timeline-playhead__hit-area");
-    const phBox = await playheadHit.boundingBox();
-    expect(phBox).toBeTruthy();
-    await page.mouse.move(phBox!.x + phBox!.width / 2, phBox!.y + 20);
-    await page.mouse.down();
-    await page.mouse.move(phBox!.x + phBox!.width / 2 + 280, phBox!.y + 20, { steps: 6 });
-    await page.mouse.up();
+    // 4. 播放进行中直接抓取时间轴游标并拖动至 ~3s：
+    // 在同一帧内读取移动中游标的热区坐标并派发 mousedown，避免 CI 默认 slowMo=250ms 期间游标继续前移脱靶
+    const scrubCoords = await page.evaluate(() => {
+      const hit = document.querySelector<HTMLElement>(".timeline-playhead__hit-area");
+      const tracks = document.querySelector<HTMLElement>('[data-ui="timeline-tracks"]');
+      if (!hit || !tracks) {
+        throw new Error("Missing timeline playhead hit area or tracks container");
+      }
+      const hitRect = hit.getBoundingClientRect();
+      const tracksRect = tracks.getBoundingClientRect();
+      const startX = hitRect.left + hitRect.width / 2;
+      const y = hitRect.top + 20;
+      hit.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          cancelable: true,
+          clientX: startX,
+          clientY: y,
+          button: 0
+        })
+      );
+      return {
+        targetX: tracksRect.left + 300,
+        y
+      };
+    });
+    await page.mouse.move(scrubCoords.targetX, scrubCoords.y, { steps: 6 });
+    await page.evaluate(
+      ({ x, y }) => {
+        window.dispatchEvent(
+          new MouseEvent("mouseup", {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            button: 0
+          })
+        );
+      },
+      { x: scrubCoords.targetX, y: scrubCoords.y }
+    );
 
     await expect(playButton).toHaveAttribute("title", "播放");
     // 在 ~3s 处 ONLY_AT_ZERO 已过其 1s 生命周期，舞台上只剩 LATER_ACTIVE
