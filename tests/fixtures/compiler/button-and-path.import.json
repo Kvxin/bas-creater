@@ -61,20 +61,13 @@
         "scale": 1,
         "width": "20%",
         "height": 80,
-        "opacity": 0
+        "opacity": 1
       },
-      "durationMs": 3000,
-      "keyframes": []
+      "durationMs": 1000,
+      "keyframes": [],
+      "startTimeOffsetMs": 2000
     }
   ],
   "durationMs": 5000,
-  "warnings": [
-    {
-      "code": "unsupportedAnimation",
-      "params": {
-        "object": "obj_cp",
-        "property": "alpha"
-      }
-    }
-  ]
+  "warnings": []
 }
