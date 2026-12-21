@@ -36,20 +36,13 @@
         "zIndex": 0,
         "scale": 1,
         "width": "15%",
-        "opacity": 0
+        "opacity": 1
       },
-      "durationMs": 3000,
-      "keyframes": []
+      "durationMs": 2500,
+      "keyframes": [],
+      "startTimeOffsetMs": 500
     }
   ],
   "durationMs": 3000,
-  "warnings": [
-    {
-      "code": "unsupportedAnimation",
-      "params": {
-        "object": "obj_c_circle",
-        "property": "alpha"
-      }
-    }
-  ]
+  "warnings": []
 }

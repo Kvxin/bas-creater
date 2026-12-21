@@ -32,6 +32,38 @@ const stripHeight = ref(0);
 
 let resizeObserver: ResizeObserver | null = null;
 let drawFrameId: number | null = null;
+let contentDirty = true;
+let lastRenderedLayoutKey = "";
+
+const hasThreeDContent = computed(() => {
+  if (props.clip.kind === "resource") return Boolean(props.clip.threeD);
+  if (props.clip.kind === "group") {
+    return flattenTimelineClips(props.clip.tracks, 0).some(child => Boolean(child.threeD));
+  }
+  return false;
+});
+
+const dependsOnTimelineOffset = computed(
+  () =>
+    Boolean(props.clip.kind === "resource" && props.clip.parentClipId) ||
+    (timelineStore.cameraPreviewEnabled && hasThreeDContent.value)
+);
+
+const relevantCameraSignature = computed(() => {
+  if (!timelineStore.cameraPreviewEnabled || !hasThreeDContent.value) return null;
+  return timelineStore.tracks.map((track, trackIndex) => ({
+    trackIndex,
+    trackId: track.id,
+    visible: track.visible,
+    subTracks: (track.subTracks ?? [])
+      .filter(sub => sub.kind === "camera")
+      .map(sub => ({
+        id: sub.id,
+        visible: sub.visible,
+        clips: sub.clips
+      }))
+  }));
+});
 
 // 只跟踪当前片段实际引用的弹幕资源，避免编辑其他弹幕时触发无关胶片条重绘。
 const referencedResourceIds = computed(() => {
@@ -103,11 +135,22 @@ const drawNow = () => {
     sourceDurationMs: props.clip.duration
   });
 
+  const dpr = window.devicePixelRatio || 1;
+  const firstTile = layout.tiles[0];
+  const lastTile = layout.tiles[layout.tiles.length - 1];
+  const layoutKey = `${layout.clipWidthPx}|${layout.visibleLeft}|${layout.visibleWidth}|${layout.frameWidth}|${layout.frameHeight}|${layout.tiles.length}|${firstTile?.index ?? -1}:${firstTile?.localTimeMs ?? 0}|${lastTile?.index ?? -1}:${lastTile?.localTimeMs ?? 0}|${props.canvasWidth}x${props.canvasHeight}@${dpr}`;
+
+  if (!contentDirty && !dependsOnTimelineOffset.value && layoutKey === lastRenderedLayoutKey) {
+    return;
+  }
+  contentDirty = false;
+  lastRenderedLayoutKey = layoutKey;
+
   const resourcesById = new Map<string, AnyDanmu>(referencedResources.value.map(item => [item.id, item]));
   const audioResourceIds = new Set(audioStore.audioResources.map(item => item.id));
   const reference = { width: props.canvasWidth, height: props.canvasHeight };
   const cameraScene = buildCameraSceneContext(timelineStore.tracks, {
-    disabled: !timelineStore.cameraPreviewEnabled
+    disabled: !timelineStore.cameraPreviewEnabled || !hasThreeDContent.value
   });
 
   renderFilmstripCanvas({
@@ -115,7 +158,7 @@ const drawNow = () => {
     layout,
     canvasWidth: props.canvasWidth,
     canvasHeight: props.canvasHeight,
-    dpr: window.devicePixelRatio || 1,
+    dpr,
     sampleFrame: localTimeMs =>
       sampleClipDanmusAtTime({
         clip: props.clip,
@@ -129,7 +172,8 @@ const drawNow = () => {
   });
 };
 
-const scheduleDraw = () => {
+const scheduleDraw = (markContentDirty = false) => {
+  if (markContentDirty) contentDirty = true;
   if (drawFrameId !== null) return;
   drawFrameId = requestAnimationFrame(() => {
     drawFrameId = null;
@@ -174,12 +218,12 @@ watch(
     props.canvasHeight,
     stripHeight.value
   ],
-  () => scheduleDraw()
+  () => scheduleDraw(false)
 );
 
 watch(
-  [() => props.clip, referencedResources, parentClips, () => timelineStore.cameraPreviewEnabled, () => timelineStore.tracks],
-  () => scheduleDraw(),
+  [() => props.clip, referencedResources, parentClips, () => timelineStore.cameraPreviewEnabled, relevantCameraSignature],
+  () => scheduleDraw(true),
   { deep: true }
 );
 </script>

@@ -253,6 +253,63 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
     ],
   },
+  // 预览画布元素右键菜单
+  "canvas-item": {
+    labelKey: "menus.canvasItemActions",
+    items: [
+      {
+        id: "bringToFront",
+        labelKey: "menus.bringToFront",
+        action: "canvas.bringToFront",
+        disabled: (data) => Boolean(data?.trackLocked) || !data?.canBringToFront,
+      },
+      {
+        id: "bringForward",
+        labelKey: "menus.bringForward",
+        action: "canvas.bringForward",
+        disabled: (data) => Boolean(data?.trackLocked) || !data?.canBringForward,
+      },
+      {
+        id: "sendBackward",
+        labelKey: "menus.sendBackward",
+        action: "canvas.sendBackward",
+        disabled: (data) => Boolean(data?.trackLocked) || !data?.canSendBackward,
+      },
+      {
+        id: "sendToBack",
+        labelKey: "menus.sendToBack",
+        action: "canvas.sendToBack",
+        disabled: (data) => Boolean(data?.trackLocked) || !data?.canSendToBack,
+      },
+      { id: "sepLayer", separator: true, labelKey: "" },
+      {
+        id: "selectLayerBelow",
+        labelKey: "menus.selectLayerBelow",
+        action: "canvas.selectLayerBelow",
+        disabled: (data) => !data?.canSelectLayerBelow,
+      },
+      {
+        id: "locateInTimeline",
+        labelKey: "menus.locateInTimeline",
+        action: "clip.locate",
+      },
+      { id: "sepEdit", separator: true, labelKey: "" },
+      { id: "copy", labelKey: "common.copy", action: "clip.copy" },
+      {
+        id: "cut",
+        labelKey: "common.cut",
+        action: "clip.cut",
+        disabled: (data) => Boolean(data?.trackLocked) || !useTimelineStore().canCutClip(data?.id),
+      },
+      {
+        id: "del",
+        labelKey: "common.delete",
+        action: "clip.delete",
+        disabled: (data) => Boolean(data?.trackLocked),
+        class: "text-destructive",
+      },
+    ],
+  },
 };
 
 // --- 2. 全局命令处理程序 (逻辑) ---
@@ -290,6 +347,12 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   "clip.viewDetails": (clip) => {
     const store = useClipDetailsStore();
     store.open(clip);
+  },
+  "clip.locate": (data) => {
+    const clipId = typeof data?.id === "string" ? data.id : typeof data?.clipId === "string" ? data.clipId : null;
+    if (clipId) {
+      useTimelineStore().locateAndSelectClip(clipId);
+    }
   },
   "clip.delete": (clip) => {
     const store = useTimelineStore();
