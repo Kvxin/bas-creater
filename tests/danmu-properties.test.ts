@@ -85,3 +85,48 @@ test("button and path definitions exclude unsupported BAS rotation fields (Issue
     assert.equal(DEFINITION_FIELDS_BY_TYPE.text.includes(rotKey), true);
   }
 });
+
+test("color hex input helpers parse #RGB/#RRGGBB/0xRRGGBB/decimal, format uppercase #RRGGBB, and reject invalid input (Issue #38)", async () => {
+  const {
+    formatColorHexInput,
+    handleColorInputChange,
+    parseColorHexInput,
+    toHtmlColor
+  } = await import("../src/components/editor/properties/propertyInputHelpers");
+
+  assert.equal(parseColorHexInput("#000000"), 0);
+  assert.equal(parseColorHexInput("#fff"), 0xffffff);
+  assert.equal(parseColorHexInput("#0a5"), 0x00aa55);
+  assert.equal(parseColorHexInput("0x00a1d6"), 0x00a1d6);
+  assert.equal(parseColorHexInput("0X0"), 0);
+  assert.equal(parseColorHexInput("16777215"), 0xffffff);
+  assert.equal(parseColorHexInput(16777215), 0xffffff);
+  assert.equal(parseColorHexInput(0), 0);
+
+  for (const invalid of ["", "   ", "#12", "#1234", "#1234567", "#gggggg", "0x1000000", "-1", "16777216", "12.5", "xyz"]) {
+    assert.equal(parseColorHexInput(invalid), null, `expected "${invalid}" to be rejected`);
+  }
+
+  assert.equal(formatColorHexInput(16777215), "#FFFFFF");
+  assert.equal(formatColorHexInput(0), "#000000");
+  assert.equal(formatColorHexInput("0x00a1d6"), "#00A1D6");
+  assert.equal(formatColorHexInput("#0a5"), "#00AA55");
+  assert.equal(formatColorHexInput(undefined), "");
+
+  assert.equal(toHtmlColor(16777215), "#ffffff");
+  assert.equal(toHtmlColor("#0a5"), "#00aa55");
+  assert.equal(toHtmlColor("0x00a1d6"), "#00a1d6");
+  assert.equal(toHtmlColor("bad"), "#000000");
+
+  // handleColorInputChange normalizes valid values and reverts invalid input
+  const committed: number[] = [];
+  const validInput = { value: "0x00a1d6", dataset: { originalValue: "#FFFFFF" } as Record<string, string> };
+  handleColorInputChange({ target: validInput } as unknown as Event, (v) => committed.push(v));
+  assert.deepEqual(committed, [0x00a1d6]);
+  assert.equal(validInput.value, "#00A1D6");
+
+  const invalidInput = { value: "not-a-color", dataset: { originalValue: "#00A1D6" } as Record<string, string> };
+  handleColorInputChange({ target: invalidInput } as unknown as Event, (v) => committed.push(v));
+  assert.deepEqual(committed, [0x00a1d6]);
+  assert.equal(invalidInput.value, "#00A1D6");
+});

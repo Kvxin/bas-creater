@@ -10,6 +10,8 @@ import type { AnyDanmu, PathDanmu } from "@/types/danmu";
 import type { ResolvedDanmu } from "@/core/danmuDefaults";
 import type { TimelineClip } from "@/types/timeline";
 import {
+  formatColorHexInput,
+  handleColorInputChange,
   handleNumericInputChange,
   handleNumericInputFocus,
   handleNumericInputKeydown,
@@ -134,11 +136,13 @@ const hasPathViewBox = computed(() => {
               <ColorPicker
                 :model-value="toHtmlColor((props.resolvedSelected as any)?.color)"
                 aria-label="Text color"
-                @update:model-value="value => updateColor('color', value, false)"
+                @update:model-value="value => updateColor('color', value, true)"
               />
               <Input
-                :model-value="(props.resolvedSelected as any)?.color"
-                @update:model-value="v => emit('update-field', 'color', v)"
+                :model-value="formatColorHexInput((props.resolvedSelected as any)?.color)"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleColorInputChange(e, v => emit('update-field', 'color', v))"
                 class="h-7 text-xs font-mono flex-1"
               />
             </div>
@@ -189,11 +193,13 @@ const hasPathViewBox = computed(() => {
               <ColorPicker
                 :model-value="toHtmlColor((props.resolvedSelected as any)?.strokeColor)"
                 aria-label="Stroke color"
-                @update:model-value="value => updateColor('strokeColor', value, false)"
+                @update:model-value="value => updateColor('strokeColor', value, true)"
               />
               <Input
-                :model-value="(props.resolvedSelected as any)?.strokeColor"
-                @update:model-value="v => emit('update-field', 'strokeColor', v)"
+                :model-value="formatColorHexInput((props.resolvedSelected as any)?.strokeColor)"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleColorInputChange(e, v => emit('update-field', 'strokeColor', v))"
                 class="h-7 text-xs font-mono flex-1"
               />
             </div>

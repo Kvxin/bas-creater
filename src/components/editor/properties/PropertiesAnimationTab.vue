@@ -53,10 +53,13 @@ import type {
 import {
   convertPercentagePropertyValue,
   formatAnimationSeconds,
+  formatColorHexInput,
+  handleColorInputChange,
   handleNumericInputChange,
   handleNumericInputFocus,
   handleNumericInputKeydown,
   isUnsetPropertyValue,
+  parseColorHexInput,
   toHtmlColor,
   type KeyframePercentageField
 } from "./propertyInputHelpers";
@@ -402,7 +405,9 @@ const updateKeyframeProperty = (key: keyof TimelineKeyframeProperties, value: st
 };
 
 const updateKeyframeColor = (key: keyof TimelineKeyframeProperties, htmlHex: string) => {
-  updateKeyframeProperty(key, "0x" + htmlHex.replace("#", ""), false);
+  const parsed = parseColorHexInput(htmlHex);
+  if (parsed === null) return;
+  updateKeyframeProperty(key, parsed, false);
 };
 
 const activeKeyframeText = computed(() =>
@@ -809,8 +814,10 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
               @update:model-value="value => updateKeyframeColor('color', value)"
             />
             <Input
-              :model-value="activeKeyframeProperties.color"
-              @update:model-value="v => updateKeyframeProperty('color', v, false)"
+              :model-value="formatColorHexInput(activeKeyframeProperties.color)"
+              @focus="handleNumericInputFocus"
+              @keydown="handleNumericInputKeydown"
+              @change="(e: Event) => handleColorInputChange(e, v => updateKeyframeProperty('color', v, false))"
               class="h-8 text-xs font-mono"
             />
           </div>

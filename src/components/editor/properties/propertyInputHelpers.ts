@@ -55,22 +55,67 @@ export const convertPercentagePropertyValue = (
   return enabled ? `${(numeric / size) * 100}%` : (numeric * size) / 100;
 };
 
-/** 将 `0xRRGGBB`、`#RRGGBB` 或数值转换为 `<input type="color">` 需要的 `#rrggbb`。 */
-export const toHtmlColor = (val: string | number | undefined): string => {
-  if (val === undefined) return "#000000";
-  let hexStr = "";
+/** 解析 `#RGB`、`#RRGGBB`、`0xRRGGBB` 或 24 位十进制颜色为 `[0, 0xffffff]` 整数，非法值返回 `null`。 */
+export const parseColorHexInput = (val: string | number | null | undefined): number | null => {
   if (typeof val === "number") {
-    hexStr = val.toString(16).padStart(6, "0");
-  } else if (typeof val === "string") {
-    if (val.startsWith("0x") || val.startsWith("0X")) {
-      hexStr = val.slice(2);
-    } else if (val.startsWith("#")) {
-      return val;
-    } else {
-      return "#000000";
-    }
+    return Number.isInteger(val) && val >= 0 && val <= 0xffffff ? val : null;
   }
-  return "#" + hexStr;
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith("#")) {
+    const hex = trimmed.slice(1);
+    if (/^[0-9a-fA-F]{3}$/.test(hex)) {
+      const expanded = `${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`;
+      return Number.parseInt(expanded, 16);
+    }
+    if (/^[0-9a-fA-F]{6}$/.test(hex)) {
+      return Number.parseInt(hex, 16);
+    }
+    return null;
+  }
+
+  if (/^0[xX][0-9a-fA-F]{1,6}$/.test(trimmed)) {
+    return Number.parseInt(trimmed.slice(2), 16);
+  }
+
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isInteger(parsed) && parsed >= 0 && parsed <= 0xffffff ? parsed : null;
+  }
+
+  return null;
+};
+
+/** 将任意合法颜色值规范格式化为大写 `#RRGGBB`（空值或非法值返回空串）。 */
+export const formatColorHexInput = (val: string | number | null | undefined): string => {
+  const parsed = parseColorHexInput(val);
+  if (parsed === null) return "";
+  return `#${parsed.toString(16).padStart(6, "0").toUpperCase()}`;
+};
+
+/** 提交文本颜色输入框变更：合法值规范显示为 `#RRGGBB` 并以 24 位整数提交，非法值还原焦点前内容。 */
+export const handleColorInputChange = (event: Event, commit: (colorInt: number) => void) => {
+  const input = event.target as HTMLInputElement;
+  if (input.dataset.cancelled) {
+    delete input.dataset.cancelled;
+    return;
+  }
+  const parsed = parseColorHexInput(input.value);
+  if (parsed === null) {
+    input.value = input.dataset.originalValue ?? "";
+    return;
+  }
+  input.value = formatColorHexInput(parsed);
+  commit(parsed);
+};
+
+/** 将 `0xRRGGBB`、`#RRGGBB`、`#RGB` 或数值转换为 `<input type="color">` 需要的 `#rrggbb`。 */
+export const toHtmlColor = (val: string | number | undefined): string => {
+  const parsed = parseColorHexInput(val);
+  if (parsed === null) return "#000000";
+  return `#${parsed.toString(16).padStart(6, "0")}`;
 };
 
 export const formatAnimationSeconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(2)}s`;

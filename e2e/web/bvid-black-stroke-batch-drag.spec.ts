@@ -176,18 +176,36 @@ test.describe("DanmakuCut Button BVID (#37), Black Stroke (#38), and Multi-Selec
     await transformInputs.nth(1).fill("40%");
     await transformInputs.nth(1).press("Enter");
 
-    // 2. 在样式页签设置字号 64、描边色 #000000、描边宽 2
+    // 2. 在样式页签验证默认文本色与描边色显示为大写 #FFFFFF（而非 16777215），设置字号 64、描边色 #000000、描边宽 2
     await page.getByRole("tab", { name: "样式" }).click();
     const fontSizeInput = page.locator('#properties-tab-style input[placeholder*="25px"]');
     await fontSizeInput.fill("64");
     await fontSizeInput.press("Enter");
 
+    const textColorPickerBtn = page.locator('#properties-tab-style button[aria-label="Text color"]');
+    const textColorInput = textColorPickerBtn.locator("..").locator("input");
+    await expect(textColorInput).toHaveValue("#FFFFFF");
+
+    // 输入非法颜色应回退，输入 0x00a1d6 应规范化为 #00A1D6，输入 #fff 应还原为 #FFFFFF
+    await textColorInput.fill("not-a-color");
+    await textColorInput.press("Enter");
+    await expect(textColorInput).toHaveValue("#FFFFFF");
+    await textColorInput.fill("0x00a1d6");
+    await textColorInput.press("Enter");
+    await expect(textColorInput).toHaveValue("#00A1D6");
+    await textColorInput.fill("#fff");
+    await textColorInput.press("Enter");
+    await expect(textColorInput).toHaveValue("#FFFFFF");
+
     const strokePickerBtn = page.locator('#properties-tab-style button[aria-label="Stroke color"]');
+    const strokeColorInput = strokePickerBtn.locator("..").locator("input");
+    await expect(strokeColorInput).toHaveValue("#FFFFFF");
     await strokePickerBtn.click();
     const hexInput = page.locator('input[aria-label="Hex color"]');
     await hexInput.fill("000000");
     await hexInput.press("Enter");
     await page.keyboard.press("Escape");
+    await expect(strokeColorInput).toHaveValue("#000000");
 
     const strokeWidthInput = page.locator('#properties-tab-style input[type="number"][step="0.5"]');
     await strokeWidthInput.fill("2");
@@ -214,7 +232,7 @@ test.describe("DanmakuCut Button BVID (#37), Black Stroke (#38), and Multi-Selec
     expect(exported).toContain("strokeColor = 0x000001");
     expect(exported).not.toContain("strokeColor = 0x000000");
 
-    // 4. 返回项目列表刷盘并刷新重开，验证持久化 .basproj 与取色器仍保持纯黑 #000000 / 0x000000
+    // 4. 返回项目列表刷盘并刷新重开，验证持久化 .basproj 与取色器仍保持纯黑 0 / #000000
     await editorShell.locator('button[aria-label="返回项目列表"]').click();
     await expect(page.locator('[data-ui="projects-shell"]')).toBeVisible();
 
@@ -234,7 +252,7 @@ test.describe("DanmakuCut Button BVID (#37), Black Stroke (#38), and Multi-Selec
       }
       return undefined;
     }, workspace);
-    expect(savedStrokeColor).toBe("0x000000");
+    expect(savedStrokeColor).toBe(0);
 
     await page.reload();
     await expect(page.locator('[data-ui="projects-shell"]')).toBeVisible();
@@ -244,7 +262,7 @@ test.describe("DanmakuCut Button BVID (#37), Black Stroke (#38), and Multi-Selec
     await page.getByRole("tab", { name: "样式" }).click();
 
     await expect(strokePickerBtn.locator("span")).toHaveCSS("background-color", "rgb(0, 0, 0)");
-    await expect(strokePickerBtn.locator("..").locator("input")).toHaveValue("0x000000");
+    await expect(strokeColorInput).toHaveValue("#000000");
     await expect(innerText).toHaveCSS("-webkit-text-stroke-color", "rgb(0, 0, 1)");
     await holdEndFrame();
 

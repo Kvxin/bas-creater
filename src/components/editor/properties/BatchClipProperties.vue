@@ -10,6 +10,8 @@ import { Switch } from "@/components/ui/switch";
 import ColorPicker from "@/components/ui/color-picker/ColorPicker.vue";
 import {
   convertPercentagePropertyValue,
+  formatColorHexInput,
+  handleColorInputChange,
   handleNumericInputChange,
   handleNumericInputFocus,
   handleNumericInputKeydown,
@@ -127,6 +129,12 @@ const colorPickerValue = (key: BatchEditableFieldKey) => {
   const entry = field(key);
   if (!entry || entry.mixed) return "#000000";
   return toHtmlColor(entry.value as string | number | undefined);
+};
+
+const displayColorInputValue = (key: BatchEditableFieldKey): string => {
+  const entry = field(key);
+  if (!entry || entry.mixed || entry.value === undefined || entry.value === null) return "";
+  return formatColorHexInput(entry.value as string | number);
 };
 
 const opacityPercentLabel = computed(() => {
@@ -295,15 +303,15 @@ const opacityPercentLabel = computed(() => {
                 :model-value="colorPickerValue('color')"
                 :mixed="Boolean(field('color')?.mixed)"
                 :aria-label="t('properties.style.textColor')"
-                @update:model-value="value => commitColorPicker('color', value, false)"
+                @update:model-value="value => commitColorPicker('color', value, true)"
               />
               <Input
                 data-ui="batch-field-color"
-                :model-value="displayInputValue('color')"
+                :model-value="displayColorInputValue('color')"
                 :placeholder="fieldPlaceholder('color')"
-                @focus="onTextFocus"
-                @change="(e: Event) => onTextCommit('color', e)"
-                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleColorInputChange(e, v => emit('update-override', 'color', v))"
                 class="h-7 text-xs font-mono flex-1"
               />
             </div>
@@ -361,15 +369,15 @@ const opacityPercentLabel = computed(() => {
                 :model-value="colorPickerValue('strokeColor')"
                 :mixed="Boolean(field('strokeColor')?.mixed)"
                 :aria-label="t('properties.style.strokeColor')"
-                @update:model-value="value => commitColorPicker('strokeColor', value, false)"
+                @update:model-value="value => commitColorPicker('strokeColor', value, true)"
               />
               <Input
                 data-ui="batch-field-strokeColor"
-                :model-value="displayInputValue('strokeColor')"
+                :model-value="displayColorInputValue('strokeColor')"
                 :placeholder="fieldPlaceholder('strokeColor')"
-                @focus="onTextFocus"
-                @change="(e: Event) => onTextCommit('strokeColor', e)"
-                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleColorInputChange(e, v => emit('update-override', 'strokeColor', v))"
                 class="h-7 min-w-0 text-xs font-mono flex-1"
               />
             </div>
