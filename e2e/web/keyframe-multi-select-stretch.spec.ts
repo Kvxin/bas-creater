@@ -178,6 +178,71 @@ test.describe("DanmakuCut Multi-Select Keyframes, Batch Move & Alt Time-Stretch 
     await expect(scaleLane.locator('[data-keyframe-base="false"]')).toHaveCount(1);
     await expect(rotLane.locator('[data-keyframe-base="false"]')).toHaveCount(1);
 
+    // 6. Issue #72：多选关键帧批量复制粘贴与一键时间反转（Reverse Keyframes）及单步撤销
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      const clip = timeline.tracks.flatMap((t: any) => t.clips)[0];
+      timeline.updateClipKeyframe(clip.id, "kf_2", { easing: "ease-in" });
+      timeline.setCurrentTime(3500);
+    });
+
+    await p1.click();
+    await p2.click({ modifiers: ["Shift"] });
+    await page.keyboard.press("ControlOrMeta+KeyC");
+    await page.keyboard.press("ControlOrMeta+KeyV");
+    await expect(posLane.locator('[data-keyframe-base="false"]')).toHaveCount(5);
+
+    // 切到属性面板「动画」页签，点击一键时间反转（仅反转当前选中的退场两帧 3500ms..4500ms）
+    await page.locator('[data-ui="properties-panel"] button[aria-controls="properties-tab-animation"]').click();
+    const reverseBtn = page.locator('[data-ui="animation-reverse-keyframes"]');
+    await expect(reverseBtn).toBeEnabled();
+    await reverseBtn.click();
+
+    const afterReverse = await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      const clip = timeline.tracks.flatMap((t: any) => t.clips)[0];
+      return clip.keyframes.slice(3).map((kf: any) => ({
+        timeMs: kf.timeMs,
+        easing: kf.easing,
+        x: kf.properties.x
+      }));
+    });
+    expect(afterReverse).toEqual([
+      { timeMs: 3500, easing: undefined, x: "60%" },
+      { timeMs: 4500, easing: "ease-out", x: "30%" }
+    ]);
+
+    // 单步 Ctrl/Cmd+Z 撤销反转
+    await page.keyboard.press("ControlOrMeta+KeyZ");
+    const afterUndoReverse = await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      const clip = timeline.tracks.flatMap((t: any) => t.clips)[0];
+      return clip.keyframes.slice(3).map((kf: any) => ({
+        timeMs: kf.timeMs,
+        easing: kf.easing,
+        x: kf.properties.x
+      }));
+    });
+    expect(afterUndoReverse).toEqual([
+      { timeMs: 3500, easing: undefined, x: "30%" },
+      { timeMs: 4500, easing: "ease-in", x: "60%" }
+    ]);
+
     await holdEndFrame();
     expect(pageErrors, "Page must not throw uncaught runtime errors").toEqual([]);
     expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();

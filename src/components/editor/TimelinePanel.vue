@@ -1280,15 +1280,97 @@ const resolveShortcutTargetTrackId = (): string | null => {
 const hasSelectedNonBaseKeyframe = (): boolean =>
   timelineStore.selectedClipIds.length === 1 &&
   Boolean(timelineStore.selectedClipId) &&
-  (timelineStore.selectedKeyframeKeys.length === 1 ||
-    (timelineStore.selectedKeyframeKeys.length === 0 &&
-      Boolean(timelineStore.selectedKeyframeId) &&
+  (timelineStore.selectedKeyframeKeys.length > 0 ||
+    (Boolean(timelineStore.selectedKeyframeId) &&
       timelineStore.selectedKeyframeId !== BASE_KEYFRAME_ID));
 
-const hasMultiSelectedKeyframes = (): boolean =>
-  timelineStore.selectedClipIds.length === 1 &&
-  Boolean(timelineStore.selectedClipId) &&
-  timelineStore.selectedKeyframeKeys.length > 1;
+const buildKeyframeMenuCallbacks = (
+  clipId: string,
+  channel: PropertyKeyframeChannelId,
+  localTimeMs?: number
+) => ({
+  "keyframe.paste": () => {
+    const res = timelineStore.pasteKeyframesFromClipboard(clipId, localTimeMs);
+    if (res.conflict) {
+      effectDropError.value = t("timeline.keyframesEasingConflict");
+    } else if (res.keyframes.length > 0) {
+      effectDropError.value = "";
+    }
+  },
+  "keyframe.reverse": () => {
+    const res = timelineStore.reverseKeyframesWithDetail({ clipId, channel });
+    if (res.conflict) {
+      effectDropError.value = t("properties.animation.reverseConflict");
+    } else if (res.reversed) {
+      effectDropError.value = "";
+    }
+  }
+});
+
+const handleKeyframeContextMenu = (
+  event: MouseEvent,
+  track: TimelineTrack,
+  clip: TimelineClip,
+  marker: { id: string; timeMs: number; isBase: boolean },
+  channel: PropertyKeyframeChannelId
+) => {
+  event.preventDefault();
+  event.stopPropagation();
+  if (!marker.isBase && !isChannelKeyframeSelected(clip, marker.id, channel)) {
+    timelineStore.selectChannelKeyframe(clip.id, marker.id, channel);
+  } else if (marker.isBase && timelineStore.selectedClipId !== clip.id) {
+    timelineStore.selectChannelKeyframe(clip.id, BASE_KEYFRAME_ID, channel);
+  }
+  contextMenu.show(
+    event,
+    "timeline-keyframe",
+    {
+      trackId: track.id,
+      clipId: clip.id,
+      keyframeId: marker.id,
+      channel,
+      isBase: marker.isBase,
+      localTimeMs: marker.timeMs
+    },
+    buildKeyframeMenuCallbacks(clip.id, channel, marker.timeMs)
+  );
+};
+
+const handleChannelLaneContextMenu = (
+  event: MouseEvent,
+  track: TimelineTrack,
+  channel: PropertyKeyframeChannelId
+) => {
+  event.preventDefault();
+  event.stopPropagation();
+  const container = timelineContentRef.value;
+  if (!container) return;
+  const rect = container.getBoundingClientRect();
+  const clickX = event.clientX - rect.left + scrollLeft.value;
+  const timelineTimeMs = Math.max(0, (clickX / pixelsPerSecond.value) * 1000);
+
+  const keyframeableClips = track.clips.filter(isClipKeyframeable);
+  const targetClip =
+    keyframeableClips.find(clip => timelineTimeMs >= clip.startTime && timelineTimeMs <= clip.startTime + clip.duration) ??
+    keyframeableClips.find(clip => clip.id === timelineStore.selectedClipId) ??
+    keyframeableClips[0] ??
+    null;
+  if (!targetClip) return;
+
+  const localTimeMs = timelineTimeMs - targetClip.startTime;
+  contextMenu.show(
+    event,
+    "timeline-keyframe",
+    {
+      trackId: track.id,
+      clipId: targetClip.id,
+      channel,
+      isBase: true,
+      localTimeMs
+    },
+    buildKeyframeMenuCallbacks(targetClip.id, channel, localTimeMs)
+  );
+};
 
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
@@ -1337,10 +1419,9 @@ const handleKeyDown = (e: KeyboardEvent) => {
       }
       return;
     }
-    // 复制：优先复制选中的非基态关键帧，否则复制选中片段（有文本选区时放行原生复制）
+    // 复制：优先复制选中的非基态关键帧（支持通道多选），否则复制选中片段（有文本选区时放行原生复制）
     if (!e.shiftKey && e.code === "KeyC" && !e.repeat) {
       if (window.getSelection?.()?.toString()) return;
-      if (hasMultiSelectedKeyframes()) return;
       if (hasSelectedNonBaseKeyframe() && timelineStore.copySelectedKeyframeToClipboard()) {
         e.preventDefault();
         return;
@@ -1351,9 +1432,8 @@ const handleKeyDown = (e: KeyboardEvent) => {
       }
       return;
     }
-    // 剪切：优先剪切选中的非基态关键帧，否则剪切选中片段
+    // 剪切：优先剪切选中的非基态关键帧（支持通道级剥离），否则剪切选中片段
     if (!e.shiftKey && e.code === "KeyX" && !e.repeat) {
-      if (hasMultiSelectedKeyframes()) return;
       if (hasSelectedNonBaseKeyframe()) {
         e.preventDefault();
         timelineStore.cutSelectedKeyframeToClipboard();
@@ -1366,12 +1446,17 @@ const handleKeyDown = (e: KeyboardEvent) => {
       }
       return;
     }
-    // 粘贴：根据最近剪贴板类型粘贴关键帧到播放头，或粘贴片段到匹配轨道的播放头时刻
+    // 粘贴：根据最近剪贴板类型粘贴单/多选关键帧到播放头，或粘贴片段到匹配轨道的播放头时刻
     if (!e.shiftKey && e.code === "KeyV" && !e.repeat) {
       if (timelineStore.clipboardKind === "keyframe" && timelineStore.hasClipboardKeyframe()) {
         if (timelineStore.selectedClipIds.length === 1 && timelineStore.selectedClipId) {
           e.preventDefault();
-          timelineStore.pasteKeyframeFromClipboard();
+          const res = timelineStore.pasteKeyframesFromClipboard();
+          if (res.conflict) {
+            effectDropError.value = t("timeline.keyframesEasingConflict");
+          } else if (res.keyframes.length > 0) {
+            effectDropError.value = "";
+          }
         }
         return;
       }
@@ -2039,6 +2124,9 @@ function handleVolumeSelect(clipId: string) {
               :data-timeline-track-id="track.id"
               :data-timeline-channel="channel"
               :data-track-locked="isTrackLocked(track.id) ? 'true' : undefined"
+              @contextmenu="
+                isPropertyKeyframeChannel(channel) ? handleChannelLaneContextMenu($event, track, channel) : undefined
+              "
             >
               <!-- Property Keyframe Channel Lane -->
               <template v-if="isPropertyKeyframeChannel(channel)">
@@ -2072,6 +2160,7 @@ function handleVolumeSelect(clipId: string) {
                       @click.stop="selectKeyframeMarker(clip, marker, $event, channel)"
                       @dblclick.stop="handleKeyframeDblClick(clip, marker)"
                       @mousedown.stop="startDragKeyframe($event, clip, marker, channel)"
+                      @contextmenu.prevent.stop="handleKeyframeContextMenu($event, track, clip, marker, channel)"
                     ></button>
                   </div>
                 </div>

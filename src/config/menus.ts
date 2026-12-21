@@ -369,6 +369,52 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
     ],
   },
+  // 时间轴属性通道与关键帧菱形右键菜单
+  "timeline-keyframe": {
+    labelKey: "menus.keyframeActions",
+    items: [
+      {
+        id: "copy",
+        labelKey: "common.copy",
+        action: "keyframe.copy",
+        disabled: (data) => Boolean(data?.isBase)
+      },
+      {
+        id: "cut",
+        labelKey: "common.cut",
+        action: "keyframe.cut",
+        disabled: (data) => Boolean(data?.isBase) || useTimelineStore().isTrackLocked(data?.trackId)
+      },
+      {
+        id: "paste",
+        labelKey: "common.paste",
+        action: "keyframe.paste",
+        disabled: (data) =>
+          !data?.clipId ||
+          useTimelineStore().isTrackLocked(data?.trackId) ||
+          !useTimelineStore().hasClipboardKeyframe()
+      },
+      { id: "sepReverse", separator: true, labelKey: "" },
+      {
+        id: "reverse",
+        labelKey: "menus.reverseKeyframes",
+        action: "keyframe.reverse",
+        disabled: (data) =>
+          !useTimelineStore().canReverseKeyframes(
+            data?.clipId ?? null,
+            data?.channel ? { channel: data.channel } : {}
+          )
+      },
+      { id: "sepDelete", separator: true, labelKey: "" },
+      {
+        id: "del",
+        labelKey: "common.delete",
+        action: "keyframe.delete",
+        disabled: (data) => Boolean(data?.isBase) || useTimelineStore().isTrackLocked(data?.trackId),
+        class: "text-destructive"
+      }
+    ]
+  },
 };
 
 // --- 2. 全局命令处理程序 (逻辑) ---
@@ -465,6 +511,39 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
     const time = data?.time ?? store.currentTime;
     if (!trackId || !store.hasClipboardClip()) return;
     store.pasteClipsFromClipboard({ trackId, startTime: time });
+  },
+
+  // 关键帧与通道命令
+  "keyframe.copy": () => {
+    useTimelineStore().copySelectedKeyframeToClipboard();
+  },
+  "keyframe.cut": () => {
+    useTimelineStore().cutSelectedKeyframeToClipboard();
+  },
+  "keyframe.paste": (data) => {
+    const store = useTimelineStore();
+    const clipId = typeof data?.clipId === "string" ? data.clipId : store.selectedClipId;
+    const localTimeMs = typeof data?.localTimeMs === "number" ? data.localTimeMs : undefined;
+    store.pasteKeyframesFromClipboard(clipId, localTimeMs);
+  },
+  "keyframe.reverse": (data) => {
+    const store = useTimelineStore();
+    store.reverseSelectedKeyframes({
+      ...(typeof data?.clipId === "string" ? { clipId: data.clipId } : {}),
+      ...(typeof data?.channel === "string" ? { channel: data.channel } : {})
+    });
+  },
+  "keyframe.delete": (data) => {
+    const store = useTimelineStore();
+    if (store.selectedKeyframeKeys.length > 0) {
+      store.removeSelectedKeyframes();
+    } else if (typeof data?.clipId === "string" && typeof data?.keyframeId === "string" && !data?.isBase) {
+      if (typeof data?.channel === "string") {
+        store.removeChannelKeyframe(data.clipId, data.keyframeId, data.channel);
+      } else {
+        store.removeClipKeyframe(data.clipId, data.keyframeId);
+      }
+    }
   },
 
   // 资源命令

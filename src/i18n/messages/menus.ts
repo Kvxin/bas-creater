@@ -56,6 +56,8 @@ const zhCN = {
   locateInTimeline: '在时间轴中定位',
   resourceActions: '资源操作',
   addToTrack: '添加到轨道',
+  keyframeActions: '关键帧操作',
+  reverseKeyframes: '时间反转关键帧',
   /** Fallback for a menu id that has no entry in MENU_REGISTRY. */
   undefined: '未定义的菜单: {menuId}',
 }
@@ -97,6 +99,8 @@ const en: typeof zhCN = {
   locateInTimeline: 'Locate in timeline',
   resourceActions: 'Resource actions',
   addToTrack: 'Add to track',
+  keyframeActions: 'Keyframe actions',
+  reverseKeyframes: 'Reverse keyframes',
   undefined: 'Undefined menu: {menuId}',
 }
 
@@ -137,6 +141,8 @@ const ja: typeof zhCN = {
   locateInTimeline: 'タイムラインで選択',
   resourceActions: 'リソースの操作',
   addToTrack: 'トラックに追加',
+  keyframeActions: 'キーフレームの操作',
+  reverseKeyframes: 'キーフレームを時間反転',
   undefined: '未定義のメニュー: {menuId}',
 }
 

@@ -26,6 +26,7 @@ import {
 import {
   applyBatchClipChannelKeyframes,
   batchRemoveClipChannelKeyframes,
+  canReverseClipKeyframes,
   computeClipKeyframeBatchMovePlan,
   computeClipKeyframeStretchPlan,
   findAdjacentChannelKeyframe,
@@ -36,6 +37,7 @@ import {
   keyframeHasChannel,
   moveClipChannelKeyframe,
   removeClipChannelKeyframe,
+  reverseClipKeyframes,
   snapshotChannelPropertiesAtTime,
   type KeyframeChannelSelectionEntry,
   type KeyframeChannelTargetItem
@@ -702,6 +704,108 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     return true;
   };
 
+  const resolveReverseContext = (
+    clipId?: string | null,
+    options: {
+      entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+      channel?: PropertyKeyframeChannelId | null;
+    } = {}
+  ) => {
+    const targetClipId = clipId ?? selectedClipId.value ?? selectedKeyframeKeys.value[0]?.clipId;
+    if (!targetClipId) return null;
+    const location = findClipLocation(targetClipId);
+    if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) return null;
+
+    const selectionEntries =
+      options.entries ??
+      selectedKeyframeKeys.value
+        .filter((item) => item.clipId === targetClipId && item.keyframeId !== BASE_KEYFRAME_ID)
+        .map((item) => ({ keyframeId: item.keyframeId, channel: item.channel }));
+
+    const fallbackChannel =
+      options.channel !== undefined
+        ? options.channel
+        : selectedKeyframeChannel.value && isPropertyKeyframeChannel(selectedKeyframeChannel.value)
+          ? selectedKeyframeChannel.value
+          : null;
+
+    return {
+      clipId: targetClipId,
+      location,
+      entries: selectionEntries,
+      channel: fallbackChannel
+    };
+  };
+
+  /** 判断当前选中（或指定）片段是否存在至少 2 个不同时刻的非基态关键帧且所属轨道未锁定，可供时间反转。 */
+  const canReverseKeyframes = (
+    clipId?: string | null,
+    options: {
+      entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+      channel?: PropertyKeyframeChannelId | null;
+    } = {}
+  ): boolean => {
+    const resolved = resolveReverseContext(clipId, options);
+    if (!resolved) return false;
+    return canReverseClipKeyframes(resolved.location.clip, {
+      entries: resolved.entries,
+      channel: resolved.channel
+    });
+  };
+
+  /** 执行关键帧时间反转并返回详细冲突状态（单次同步写回 -> 单步撤销）。 */
+  const reverseKeyframesWithDetail = (
+    options: {
+      clipId?: string;
+      entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+      channel?: PropertyKeyframeChannelId | null;
+    } = {}
+  ): { reversed: boolean; conflict: boolean } => {
+    const resolved = resolveReverseContext(options.clipId, options);
+    if (!resolved) return { reversed: false, conflict: false };
+
+    const clip = resolved.location.clip;
+    const resource =
+      clip.kind === "resource"
+        ? useDanmuStore().danmus.find((item) => item.id === clip.resourceId)
+        : undefined;
+    if (clip.kind === "resource" && !resource) {
+      return { reversed: false, conflict: false };
+    }
+
+    const result = reverseClipKeyframes(clip, {
+      entries: resolved.entries,
+      channel: resolved.channel,
+      toleranceMs: getKeyframeToleranceMs(fps.value),
+      resource,
+      reference: canvasReferenceSize.value ?? undefined
+    });
+    if (!result.ok) {
+      return {
+        reversed: false,
+        conflict: result.reason === "easing-conflict"
+      };
+    }
+
+    (clip as { keyframes?: unknown[] }).keyframes = result.keyframes;
+    const nextKeys: KeyframeSelectionKey[] = result.selectedEntries.map((entry) => ({
+      clipId: resolved.clipId,
+      keyframeId: entry.keyframeId,
+      channel: entry.channel
+    }));
+    syncSelectedKeyframes(nextKeys, nextKeys[nextKeys.length - 1] ?? null);
+    return { reversed: true, conflict: false };
+  };
+
+  /** 反转当前片段多选（或当前通道/整片段）非基态关键帧序列（单步撤销）。 */
+  const reverseSelectedKeyframes = (
+    options: {
+      clipId?: string;
+      entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+      channel?: PropertyKeyframeChannelId | null;
+    } = {}
+  ): boolean => reverseKeyframesWithDetail(options).reversed;
+
   return {
     selectChannelKeyframe,
     toggleKeyframeSelection,
@@ -716,6 +820,9 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     moveSelectedKeyframes,
     stretchSelectedKeyframes,
     removeSelectedKeyframes,
+    canReverseKeyframes,
+    reverseKeyframesWithDetail,
+    reverseSelectedKeyframes,
     toggleChannelKeyframeAtTime,
     seekAdjacentChannelKeyframe
   };

@@ -17,18 +17,28 @@ import {
   CAMERA_TRANSFORM_KEYS,
   createCameraKeyframeId,
   getCameraBaseKeyframeTimeMs,
+  getCameraKeyframeTimelinePoints,
   getEffectiveCameraTransformAtTime,
   normalizeCameraKeyframes,
   pickCameraTransformProperties
 } from "@/core/camera";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
-import { ANIMATABLE_KEYS_BY_TYPE, DANMU_PROPERTY_CHANNEL_MAP } from "@/core/danmuProperties";
+import {
+  ANIMATABLE_KEYS_BY_TYPE,
+  DANMU_PROPERTY_CHANNEL_MAP,
+  NUMERIC_INTERPOLATION_KEYS,
+  type AnimatableKey
+} from "@/core/danmuProperties";
+import { canonicalizeEasing, reverseEasing } from "@/core/easing";
 import {
   BASE_KEYFRAME_ID,
+  clampKeyframeTime,
   createKeyframeId,
   evaluateClipZAtTime,
   getBaseKeyframeTimeMs,
   getEffectiveKeyframePropertiesAtTime,
+  getKeyframeTimelinePoints,
+  interpolateValue,
   normalizeKeyframes,
   pickKeyframeProperties,
   pickKeyframePropertiesForResource,
@@ -1367,3 +1377,781 @@ export const formatChannelKeyframeSummary = (
     })
     .join(", ");
 };
+
+export interface KeyframeClipboardEntry<
+  TProps extends object = TimelineKeyframeProperties | CameraTransformProperties
+> {
+  relativeTimeMs: number;
+  channels: PropertyKeyframeChannelId[];
+  properties: TProps;
+  interpolation: KeyframeInterpolation;
+  easing?: string;
+}
+
+export type PasteClipKeyframesResult<TKeyframe> =
+  | {
+      ok: true;
+      keyframes: TKeyframe[];
+      pastedKeyframes: TKeyframe[];
+      selectedEntries: KeyframeChannelSelectionEntry[];
+    }
+  | {
+      ok: false;
+      reason: "empty" | "incompatible" | "easing-conflict";
+    };
+
+export type ReverseClipKeyframesResult<TKeyframe> =
+  | {
+      ok: true;
+      keyframes: TKeyframe[];
+      selectedEntries: KeyframeChannelSelectionEntry[];
+    }
+  | {
+      ok: false;
+      reason: "insufficient-keyframes" | "easing-conflict";
+    };
+
+/**
+ * 从单片段提取通道级或整帧级关键帧剪贴板载荷（按时间升序，首项 `relativeTimeMs === 0`）。
+ * 当传入 `entries` 时仅提取所选通道的属性子集；否则提取 `keyframeId` 所在非基态整帧。
+ */
+export function extractClipKeyframeClipboardEntries(
+  clip: TimelineClip,
+  options: {
+    entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+    keyframeId?: string | null;
+  }
+): KeyframeClipboardEntry[] | null {
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter) return null;
+
+  if (options.entries && options.entries.length > 0) {
+    const resolved = resolveSelectionEntries(adapter, clip, options.entries);
+    if (!resolved.length) return null;
+
+    const channelsByKfId = new Map<string, Set<PropertyKeyframeChannelId>>();
+    for (const item of resolved) {
+      let set = channelsByKfId.get(item.keyframe.id);
+      if (!set) {
+        set = new Set();
+        channelsByKfId.set(item.keyframe.id, set);
+      }
+      set.add(item.channel);
+    }
+
+    const orderedFrames = adapter.getKeyframes(clip).filter((kf) => channelsByKfId.has(kf.id));
+    if (!orderedFrames.length) return null;
+    const minTimeMs = Math.min(...orderedFrames.map((kf) => kf.timeMs));
+
+    const extracted: KeyframeClipboardEntry[] = [];
+    for (const kf of orderedFrames) {
+      const selectedChannels = channelsByKfId.get(kf.id)!;
+      const keysToPick: string[] = [];
+      const channels: PropertyKeyframeChannelId[] = [];
+      for (const ch of PROPERTY_KEYFRAME_CHANNEL_IDS) {
+        if (!selectedChannels.has(ch)) continue;
+        channels.push(ch);
+        keysToPick.push(...adapter.getChannelPropertyKeys(ch, clip));
+      }
+      const picked = adapter.pickProperties(pickChannelPropertiesFromKeys(kf.properties, keysToPick));
+      if (Object.keys(picked).length === 0) continue;
+      extracted.push({
+        relativeTimeMs: roundKeyframeTime(Math.max(0, kf.timeMs - minTimeMs)),
+        channels,
+        properties: JSON.parse(JSON.stringify(picked)) as TimelineKeyframeProperties | CameraTransformProperties,
+        interpolation: kf.interpolation ?? "linear",
+        ...(kf.easing ? { easing: kf.easing } : {})
+      });
+    }
+    return extracted.length > 0 ? extracted : null;
+  }
+
+  const kfId = options.keyframeId;
+  if (!kfId || kfId === BASE_KEYFRAME_ID) return null;
+  const keyframe = adapter.getKeyframes(clip).find((item) => item.id === kfId);
+  if (!keyframe) return null;
+
+  const picked = adapter.pickProperties({ ...keyframe.properties });
+  const channels = PROPERTY_KEYFRAME_CHANNEL_IDS.filter((ch) => keyframeHasChannel(picked, clip, ch));
+  return [
+    {
+      relativeTimeMs: 0,
+      channels,
+      properties: JSON.parse(JSON.stringify(picked)) as TimelineKeyframeProperties | CameraTransformProperties,
+      interpolation: keyframe.interpolation ?? "linear",
+      ...(keyframe.easing ? { easing: keyframe.easing } : {})
+    }
+  ];
+}
+
+interface UnifiedPrePastePoint {
+  id: string;
+  timeMs: number;
+  isBase: boolean;
+  interpolation: KeyframeInterpolation;
+  easing?: string;
+  properties: Record<string, unknown>;
+}
+
+interface PrePasteTimelineModel {
+  points: UnifiedPrePastePoint[];
+  continuousKeys: readonly string[];
+  sampleAt: (localTimeMs: number) => Record<string, unknown>;
+  interpolateProperty: (key: string, from: unknown, to: unknown, progress: number) => unknown;
+}
+
+const canonicalTransition = (interpolation?: KeyframeInterpolation, easing?: string) => {
+  const interp: KeyframeInterpolation = interpolation === "step" ? "step" : "linear";
+  const eas = interp === "step" ? "linear" : (canonicalizeEasing(easing) ?? "linear");
+  return {
+    interp,
+    eas,
+    isPureLinear: interp === "linear" && eas === "linear"
+  };
+};
+
+const buildPrePasteTimelineModel = (
+  clip: TimelineClip,
+  options: { resource?: AnyDanmu; reference?: KeyframeReferenceSize }
+): PrePasteTimelineModel | null => {
+  if (clip.kind === "camera") {
+    const rawPoints = getCameraKeyframeTimelinePoints(clip);
+    return {
+      points: rawPoints.map((pt) => ({
+        id: pt.id,
+        timeMs: pt.timeMs,
+        isBase: pt.isBase,
+        interpolation: pt.interpolation,
+        easing: pt.easing,
+        properties: { ...pt.properties }
+      })),
+      continuousKeys: CAMERA_TRANSFORM_KEYS,
+      sampleAt: (localTimeMs) => ({ ...getEffectiveCameraTransformAtTime(clip, localTimeMs) }),
+      interpolateProperty: (_key, from, to, progress) => {
+        const a = typeof from === "number" ? from : 0;
+        const b = typeof to === "number" ? to : a;
+        return a + (b - a) * progress;
+      }
+    };
+  }
+
+  if (clip.kind === "resource") {
+    const resource = options.resource;
+    if (!resource) return null;
+    const resolvedResource = resolveDanmuDefaults({
+      ...resource,
+      ...clip.overrides,
+      id: resource.id,
+      type: resource.type
+    } as AnyDanmu);
+    const rawPoints = getKeyframeTimelinePoints(resolvedResource, clip);
+    const continuousKeys: string[] = ANIMATABLE_KEYS_BY_TYPE[resource.type].filter(
+      (key) => key === "color" || NUMERIC_INTERPOLATION_KEYS.has(key)
+    );
+    if (clip.threeD) {
+      continuousKeys.push("z");
+    }
+    return {
+      points: rawPoints.map((pt) => ({
+        id: pt.id,
+        timeMs: pt.timeMs,
+        isBase: pt.isBase,
+        interpolation: pt.interpolation,
+        easing: pt.easing,
+        properties: {
+          ...pt.properties,
+          ...(clip.threeD ? { z: evaluateClipZAtTime(clip, pt.timeMs) } : {})
+        }
+      })),
+      continuousKeys,
+      sampleAt: (localTimeMs) => ({
+        ...getEffectiveKeyframePropertiesAtTime(resolvedResource, clip, localTimeMs, options.reference),
+        ...(clip.threeD ? { z: evaluateClipZAtTime(clip, localTimeMs) } : {})
+      }),
+      interpolateProperty: (key, from, to, progress) => {
+        if (key === "z") {
+          const a = typeof from === "number" ? from : 0;
+          const b = typeof to === "number" ? to : a;
+          return a + (b - a) * progress;
+        }
+        return interpolateValue(key as AnimatableKey, from, to, progress, options.reference);
+      }
+    };
+  }
+
+  return null;
+};
+
+/**
+ * 将剪贴板关键帧序列原子贴入单个目标片段：
+ * 1. 按目标片段类型过滤属性，全部不兼容时返回 `incompatible`；
+ * 2. 由于共享单条 `clip.keyframes` 分段时间线，粘贴前预检所有未选连续通道在目标时刻的过渡状态：
+ *    - 若未选连续通道正在执行非 `linear` 缓动，或新贴入帧自身为非 `linear` / `step` 且横跨未选通道过渡段，
+ *      或撞上既有帧但两侧需要的缓动不一致，则报 `easing-conflict` 并整批零写入中止；
+ *    - 若双方均为线性过渡，则从粘贴前时间线精确采样未选动画通道的中间值一并写入，保证未选通道在任意时刻求值不变。
+ */
+export function pasteClipKeyframeClipboardEntries(
+  clip: TimelineResourceClip,
+  entries: ReadonlyArray<KeyframeClipboardEntry>,
+  anchorLocalTimeMs: number,
+  options: {
+    toleranceMs: number;
+    resource?: AnyDanmu;
+    reference?: KeyframeReferenceSize;
+    clampAnchor?: boolean;
+  }
+): PasteClipKeyframesResult<TimelineKeyframe>;
+export function pasteClipKeyframeClipboardEntries(
+  clip: TimelineCameraClip,
+  entries: ReadonlyArray<KeyframeClipboardEntry>,
+  anchorLocalTimeMs: number,
+  options: {
+    toleranceMs: number;
+    resource?: AnyDanmu;
+    reference?: KeyframeReferenceSize;
+    clampAnchor?: boolean;
+  }
+): PasteClipKeyframesResult<TimelineCameraKeyframe>;
+export function pasteClipKeyframeClipboardEntries(
+  clip: TimelineClip,
+  entries: ReadonlyArray<KeyframeClipboardEntry>,
+  anchorLocalTimeMs: number,
+  options: {
+    toleranceMs: number;
+    resource?: AnyDanmu;
+    reference?: KeyframeReferenceSize;
+    clampAnchor?: boolean;
+  }
+): PasteClipKeyframesResult<TimelineKeyframe | TimelineCameraKeyframe>;
+export function pasteClipKeyframeClipboardEntries(
+  clip: TimelineClip,
+  entries: ReadonlyArray<KeyframeClipboardEntry>,
+  anchorLocalTimeMs: number,
+  options: {
+    toleranceMs: number;
+    resource?: AnyDanmu;
+    reference?: KeyframeReferenceSize;
+    clampAnchor?: boolean;
+  }
+): PasteClipKeyframesResult<TimelineKeyframe | TimelineCameraKeyframe> {
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter || !entries.length) {
+    return { ok: false, reason: "empty" };
+  }
+  const model = buildPrePasteTimelineModel(clip, options);
+  if (!model) {
+    return { ok: false, reason: "incompatible" };
+  }
+
+  const anchorTime =
+    options.clampAnchor === false
+      ? roundKeyframeTime(anchorLocalTimeMs)
+      : clampKeyframeTime(anchorLocalTimeMs, clip.duration);
+  const baseTimeMs = adapter.getBaseTimeMs(clip);
+
+  interface PlannedPasteFrame {
+    targetTimeMs: number;
+    pastedProps: Record<string, unknown>;
+    sampledUnselectedProps: Record<string, unknown>;
+    interpolation: KeyframeInterpolation;
+    easing?: string;
+    matchedExistingId: string | null;
+  }
+
+  const plannedByTime = new Map<number, PlannedPasteFrame>();
+  const orderedEntries = [...entries].sort((a, b) => a.relativeTimeMs - b.relativeTimeMs);
+
+  for (const entry of orderedEntries) {
+    const filtered =
+      clip.kind === "resource"
+        ? (pickKeyframePropertiesForResource(
+            options.resource!,
+            entry.properties as TimelineKeyframeProperties
+          ) as Record<string, unknown>)
+        : (pickCameraTransformProperties(entry.properties as CameraTransformProperties) as Record<string, unknown>);
+    if (Object.keys(filtered).length === 0) continue;
+
+    const targetTimeMs = resolveSafeMovedTime(
+      clip.startTime,
+      clip.duration,
+      baseTimeMs,
+      anchorTime + entry.relativeTimeMs
+    );
+    const existingPlanned = plannedByTime.get(targetTimeMs);
+    if (existingPlanned) {
+      existingPlanned.pastedProps = { ...existingPlanned.pastedProps, ...filtered };
+      existingPlanned.interpolation = entry.interpolation ?? "linear";
+      if (entry.easing && entry.easing !== "linear") existingPlanned.easing = entry.easing;
+      else delete existingPlanned.easing;
+    } else {
+      plannedByTime.set(targetTimeMs, {
+        targetTimeMs,
+        pastedProps: { ...filtered },
+        sampledUnselectedProps: {},
+        interpolation: entry.interpolation ?? "linear",
+        ...(entry.easing && entry.easing !== "linear" ? { easing: entry.easing } : {}),
+        matchedExistingId: null
+      });
+    }
+  }
+
+  const plannedFrames = [...plannedByTime.values()].sort((a, b) => a.targetTimeMs - b.targetTimeMs);
+  if (!plannedFrames.length) {
+    return { ok: false, reason: "incompatible" };
+  }
+
+  const batchPastedKeys = new Set<string>();
+  for (const frame of plannedFrames) {
+    for (const key of Object.keys(frame.pastedProps)) {
+      batchPastedKeys.add(key);
+    }
+  }
+
+  const stationaryList = adapter.getKeyframes(clip).map((kf) => ({
+    ...kf,
+    properties: { ...kf.properties }
+  }));
+
+  // 双向最近邻容差匹配：防止高密度多帧粘贴互相抢占静止帧；若静止帧含未选通道属性且非同刻，不拖拽静止帧时刻。
+  for (const frame of plannedFrames) {
+    let bestCand: (typeof stationaryList)[number] | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const cand of stationaryList) {
+      const dist = Math.abs(cand.timeMs - frame.targetTimeMs);
+      if (dist > options.toleranceMs) continue;
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestCand = cand;
+      }
+    }
+    if (!bestCand) continue;
+    const candHasUnselectedProps = Object.keys(bestCand.properties as Record<string, unknown>).some(
+      (key) => !batchPastedKeys.has(key)
+    );
+    if (candHasUnselectedProps && Math.abs(bestCand.timeMs - frame.targetTimeMs) > 1e-6) {
+      continue;
+    }
+    const closerOtherFrame = plannedFrames.some(
+      (other) => other !== frame && Math.abs(other.targetTimeMs - bestCand!.timeMs) < bestDist - 1e-9
+    );
+    if (!closerOtherFrame) {
+      frame.matchedExistingId = bestCand.id;
+    }
+  }
+
+  // 第一阶段预检：检查每个贴入时刻对未选连续通道的影响（全量通过后才修改，否则整批零写入退出）
+  for (const frame of plannedFrames) {
+    const frameTrans = canonicalTransition(frame.interpolation, frame.easing);
+
+    if (frame.matchedExistingId) {
+      const ptIdx = model.points.findIndex((pt) => pt.id === frame.matchedExistingId);
+      if (ptIdx > 0) {
+        const prevPt = model.points[ptIdx - 1]!;
+        const currPt = model.points[ptIdx]!;
+        const hasUnselectedTransition = model.continuousKeys.some(
+          (key) => !batchPastedKeys.has(key) && !Object.is(prevPt.properties[key], currPt.properties[key])
+        );
+        if (hasUnselectedTransition && currPt.interpolation !== "step") {
+          const existTrans = canonicalTransition(currPt.interpolation, currPt.easing);
+          if (existTrans.interp !== frameTrans.interp || existTrans.eas !== frameTrans.eas) {
+            return { ok: false, reason: "easing-conflict" };
+          }
+        }
+      }
+      continue;
+    }
+
+    // 新插入关键帧：查找严格包裹 `frame.targetTimeMs` 的既有时间轴区间 `[P_a, P_{a+1}]`
+    let enclosingStart: UnifiedPrePastePoint | null = null;
+    let enclosingEnd: UnifiedPrePastePoint | null = null;
+    for (let idx = 0; idx + 1 < model.points.length; idx += 1) {
+      const left = model.points[idx]!;
+      const right = model.points[idx + 1]!;
+      if (left.timeMs < frame.targetTimeMs && frame.targetTimeMs < right.timeMs) {
+        enclosingStart = left;
+        enclosingEnd = right;
+        break;
+      }
+    }
+
+    if (enclosingStart && enclosingEnd) {
+      const changingUnselectedKeys = model.continuousKeys.filter(
+        (key) =>
+          !batchPastedKeys.has(key) &&
+          !Object.is(enclosingStart!.properties[key], enclosingEnd!.properties[key])
+      );
+      if (changingUnselectedKeys.length > 0 && enclosingEnd.interpolation !== "step") {
+        const segTrans = canonicalTransition(enclosingEnd.interpolation, enclosingEnd.easing);
+        if (!segTrans.isPureLinear || !frameTrans.isPureLinear) {
+          return { ok: false, reason: "easing-conflict" };
+        }
+        try {
+          const sampled = model.sampleAt(frame.targetTimeMs);
+          for (const key of changingUnselectedKeys) {
+            if (sampled[key] !== undefined) {
+              frame.sampledUnselectedProps[key] = sampled[key];
+            }
+          }
+        } catch {
+          return { ok: false, reason: "easing-conflict" };
+        }
+      }
+    }
+  }
+
+  // 第二阶段预检：检查落在相邻两个贴入帧之间的未匹配静止关键帧，防止静止帧反向截断新贴入曲线
+  const matchedStationaryIds = new Set(
+    plannedFrames.map((f) => f.matchedExistingId).filter((id): id is string => id !== null)
+  );
+  const midStationarySamples = new Map<string, Record<string, unknown>>();
+  if (plannedFrames.length >= 2) {
+    let runningPastedState: Record<string, unknown> = {
+      ...model.sampleAt(plannedFrames[0]!.targetTimeMs),
+      ...plannedFrames[0]!.pastedProps
+    };
+    for (let idx = 1; idx < plannedFrames.length; idx += 1) {
+      const prevF = plannedFrames[idx - 1]!;
+      const currF = plannedFrames[idx]!;
+      const nextPastedState: Record<string, unknown> = {
+        ...runningPastedState,
+        ...currF.pastedProps
+      };
+      const span = currF.targetTimeMs - prevF.targetTimeMs;
+      if (span > 0) {
+        const changingPastedContinuous = model.continuousKeys.filter(
+          (key) =>
+            batchPastedKeys.has(key) && !Object.is(runningPastedState[key], nextPastedState[key])
+        );
+        if (changingPastedContinuous.length > 0) {
+          const currTrans = canonicalTransition(currF.interpolation, currF.easing);
+          for (const stat of stationaryList) {
+            if (matchedStationaryIds.has(stat.id)) continue;
+            if (stat.timeMs <= prevF.targetTimeMs || stat.timeMs >= currF.targetTimeMs) continue;
+            const statTrans = canonicalTransition(stat.interpolation, stat.easing);
+            if (currF.interpolation !== "step") {
+              if (!currTrans.isPureLinear || !statTrans.isPureLinear) {
+                return { ok: false, reason: "easing-conflict" };
+              }
+              const progress = (stat.timeMs - prevF.targetTimeMs) / span;
+              const patch = midStationarySamples.get(stat.id) ?? {};
+              try {
+                for (const key of changingPastedContinuous) {
+                  const statProps = stat.properties as Record<string, unknown>;
+                  if (statProps[key] === undefined) {
+                    patch[key] = model.interpolateProperty(
+                      key,
+                      runningPastedState[key],
+                      nextPastedState[key],
+                      progress
+                    );
+                  }
+                }
+              } catch {
+                return { ok: false, reason: "easing-conflict" };
+              }
+              midStationarySamples.set(stat.id, patch);
+            }
+          }
+        }
+      }
+      runningPastedState = nextPastedState;
+    }
+  }
+
+  // 第三阶段：所有冲突检查通过，单次构造最终关键帧数组与新选区
+  const stationaryById = new Map(stationaryList.map((kf) => [kf.id, kf] as const));
+  for (const [statId, patch] of midStationarySamples) {
+    const target = stationaryById.get(statId);
+    if (target) {
+      target.properties = adapter.pickProperties({
+        ...target.properties,
+        ...patch
+      });
+    }
+  }
+
+  const pastedKeyframes: Array<TimelineKeyframe | TimelineCameraKeyframe> = [];
+  const selectedRaw: Array<{ keyframeId: string; channel: PropertyKeyframeChannelId }> = [];
+
+  for (const frame of plannedFrames) {
+    const combinedProps = adapter.pickProperties({
+      ...frame.sampledUnselectedProps,
+      ...frame.pastedProps
+    });
+    let writtenFrame: TimelineKeyframe | TimelineCameraKeyframe;
+
+    if (frame.matchedExistingId) {
+      const existing = stationaryById.get(frame.matchedExistingId)!;
+      existing.timeMs = frame.targetTimeMs;
+      existing.properties = adapter.pickProperties({
+        ...existing.properties,
+        ...combinedProps
+      });
+      existing.interpolation = frame.interpolation;
+      if (frame.easing && frame.easing !== "linear") existing.easing = frame.easing;
+      else delete existing.easing;
+      writtenFrame = existing as TimelineKeyframe | TimelineCameraKeyframe;
+    } else {
+      const created = adapter.createKeyframe({
+        id: adapter.createKeyframeId(),
+        timeMs: frame.targetTimeMs,
+        interpolation: frame.interpolation,
+        ...(frame.easing && frame.easing !== "linear" ? { easing: frame.easing } : {}),
+        properties: combinedProps
+      }) as TimelineKeyframe | TimelineCameraKeyframe;
+      stationaryList.push(created);
+      writtenFrame = created;
+    }
+
+    pastedKeyframes.push(writtenFrame);
+    for (const ch of PROPERTY_KEYFRAME_CHANNEL_IDS) {
+      if (keyframeHasChannel(frame.pastedProps, clip, ch)) {
+        selectedRaw.push({ keyframeId: writtenFrame.id, channel: ch });
+      }
+    }
+  }
+
+  const normalized = adapter.normalizeKeyframes(stationaryList) as Array<
+    TimelineKeyframe | TimelineCameraKeyframe
+  >;
+  const normalizedById = new Map(normalized.map((kf) => [kf.id, kf] as const));
+  const resolvedPasted = pastedKeyframes.map((kf) => normalizedById.get(kf.id) ?? kf);
+
+  const selectedEntries: KeyframeChannelSelectionEntry[] = [];
+  const seenSel = new Set<string>();
+  for (const item of selectedRaw) {
+    const token = `${item.keyframeId}::${item.channel}`;
+    if (seenSel.has(token)) continue;
+    seenSel.add(token);
+    selectedEntries.push(item);
+  }
+
+  return {
+    ok: true,
+    keyframes: normalized,
+    pastedKeyframes: resolvedPasted,
+    selectedEntries
+  };
+}
+
+const collectCandidateReverseEntries = (
+  clip: TimelineClip,
+  options: {
+    entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+    channel?: PropertyKeyframeChannelId | null;
+  } = {}
+): KeyframeChannelSelectionEntry[] => {
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter) return [];
+
+  if (options.entries && options.entries.length > 0) {
+    const resolved = resolveSelectionEntries(adapter, clip, options.entries);
+    const distinctTimes = new Set(resolved.map((item) => item.sourceTimeMs));
+    if (distinctTimes.size >= 2) {
+      return resolved.map((item) => ({ keyframeId: item.keyframe.id, channel: item.channel }));
+    }
+  }
+
+  if (options.channel) {
+    return getClipChannelKeyframes(clip, options.channel).map((kf) => ({
+      keyframeId: kf.id,
+      channel: options.channel!
+    }));
+  }
+
+  const all: KeyframeChannelSelectionEntry[] = [];
+  for (const kf of adapter.getKeyframes(clip)) {
+    for (const ch of PROPERTY_KEYFRAME_CHANNEL_IDS) {
+      if (keyframeHasChannel(kf.properties, clip, ch)) {
+        all.push({ keyframeId: kf.id, channel: ch });
+      }
+    }
+  }
+  return all;
+};
+
+/** 判断指定片段（在给定多选或通道筛选上下文下）是否存在至少 2 个不同时刻的非基态关键帧可供时间反转。 */
+export const canReverseClipKeyframes = (
+  clip: TimelineClip | null | undefined,
+  options: {
+    entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+    channel?: PropertyKeyframeChannelId | null;
+  } = {}
+): boolean => {
+  if (!clip) return false;
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter) return false;
+  const candidates = collectCandidateReverseEntries(clip, options);
+  const resolved = resolveSelectionEntries(adapter, clip, candidates);
+  const distinctTimes = new Set(resolved.map((item) => item.sourceTimeMs));
+  return distinctTimes.size >= 2;
+};
+
+/**
+ * 关键帧时间反转（Reverse Keyframes）：
+ * - 针对所选多帧（或当前通道/整片段非基态关键帧，须含至少 2 个不同时间戳），在 `[tMin, tMax]` 上对称镜像时间与有效属性快照；
+ * - 将过渡段原本进入终点帧的 `interpolation` 与 `easing`（经 `reverseEasing` `[1 - x2, 1 - y2, 1 - x1, 1 - y1]` 反转）映射到反转后的目标帧；
+ * - 基态关键帧不参与改写与删除，未选通道保持原位且经 `pasteClipKeyframeClipboardEntries` 校验缓动冲突与采样保护。
+ */
+export function reverseClipKeyframes(
+  clip: TimelineResourceClip,
+  options: {
+    entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+    channel?: PropertyKeyframeChannelId | null;
+    toleranceMs: number;
+    resource?: AnyDanmu;
+    reference?: KeyframeReferenceSize;
+  }
+): ReverseClipKeyframesResult<TimelineKeyframe>;
+export function reverseClipKeyframes(
+  clip: TimelineCameraClip,
+  options: {
+    entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+    channel?: PropertyKeyframeChannelId | null;
+    toleranceMs: number;
+    resource?: AnyDanmu;
+    reference?: KeyframeReferenceSize;
+  }
+): ReverseClipKeyframesResult<TimelineCameraKeyframe>;
+export function reverseClipKeyframes(
+  clip: TimelineClip,
+  options: {
+    entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+    channel?: PropertyKeyframeChannelId | null;
+    toleranceMs: number;
+    resource?: AnyDanmu;
+    reference?: KeyframeReferenceSize;
+  }
+): ReverseClipKeyframesResult<TimelineKeyframe | TimelineCameraKeyframe>;
+export function reverseClipKeyframes(
+  clip: TimelineClip,
+  options: {
+    entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+    channel?: PropertyKeyframeChannelId | null;
+    toleranceMs: number;
+    resource?: AnyDanmu;
+    reference?: KeyframeReferenceSize;
+  }
+): ReverseClipKeyframesResult<TimelineKeyframe | TimelineCameraKeyframe> {
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter) return { ok: false, reason: "insufficient-keyframes" };
+
+  const candidates = collectCandidateReverseEntries(clip, options);
+  const resolved = resolveSelectionEntries(adapter, clip, candidates);
+  const distinctTimes = [...new Set(resolved.map((item) => item.sourceTimeMs))].sort((a, b) => a - b);
+  if (distinctTimes.length < 2) {
+    return { ok: false, reason: "insufficient-keyframes" };
+  }
+
+  const model = buildPrePasteTimelineModel(clip, options);
+  if (!model) {
+    return { ok: false, reason: "insufficient-keyframes" };
+  }
+
+  // 仅收集参与反转的通道中实际显式出现过的属性键，避免向 style 等多属性通道注入未动画字段（如 content/fontSize）
+  const relevantKeys = new Set<string>();
+  for (const item of resolved) {
+    const channelKeys = adapter.getChannelPropertyKeys(item.channel, clip);
+    const props = item.keyframe.properties as Record<string, unknown>;
+    for (const key of channelKeys) {
+      if (props[key] !== undefined) relevantKeys.add(key);
+    }
+  }
+  if (relevantKeys.size === 0) {
+    return { ok: false, reason: "insufficient-keyframes" };
+  }
+
+  const keyframesByTime = new Map<number, (typeof resolved)[number]["keyframe"]>();
+  for (const item of resolved) {
+    if (!keyframesByTime.has(item.sourceTimeMs)) {
+      keyframesByTime.set(item.sourceTimeMs, item.keyframe);
+    }
+  }
+
+  interface SourceSnapshot {
+    timeMs: number;
+    properties: Record<string, unknown>;
+    interpolation: KeyframeInterpolation;
+    easing?: string;
+  }
+
+  const sourceSnapshots: SourceSnapshot[] = [];
+  for (const t of distinctTimes) {
+    const kf = keyframesByTime.get(t)!;
+    let sampled: Record<string, unknown>;
+    try {
+      sampled = model.sampleAt(t);
+    } catch {
+      return { ok: false, reason: "easing-conflict" };
+    }
+    const picked: Record<string, unknown> = {};
+    for (const key of relevantKeys) {
+      if (sampled[key] !== undefined) picked[key] = sampled[key];
+    }
+    sourceSnapshots.push({
+      timeMs: t,
+      properties: picked,
+      interpolation: kf.interpolation ?? "linear",
+      ...(kf.easing ? { easing: kf.easing } : {})
+    });
+  }
+
+  const tMin = distinctTimes[0]!;
+  const tMax = distinctTimes[distinctTimes.length - 1]!;
+  const count = sourceSnapshots.length;
+
+  const reversedEntries: KeyframeClipboardEntry[] = [];
+  for (let j = 0; j < count; j += 1) {
+    const propSrc = sourceSnapshots[count - 1 - j]!;
+    const mirroredTimeMs = roundKeyframeTime(tMin + tMax - propSrc.timeMs);
+    const relativeTimeMs = roundKeyframeTime(mirroredTimeMs - tMin);
+    const transitionSrc = j === 0 ? sourceSnapshots[0]! : sourceSnapshots[count - j]!;
+    const interpolation = transitionSrc.interpolation;
+    const easing =
+      interpolation === "step"
+        ? undefined
+        : j === 0
+          ? transitionSrc.easing
+          : reverseEasing(transitionSrc.easing);
+    const channels = PROPERTY_KEYFRAME_CHANNEL_IDS.filter((ch) =>
+      keyframeHasChannel(propSrc.properties, clip, ch)
+    );
+    reversedEntries.push({
+      relativeTimeMs,
+      channels,
+      properties: propSrc.properties as TimelineKeyframeProperties | CameraTransformProperties,
+      interpolation,
+      ...(easing ? { easing } : {})
+    });
+  }
+
+  const removed = batchRemoveChannelKeyframesWithAdapter(
+    adapter,
+    clip,
+    resolved.map((item) => ({ keyframeId: item.keyframe.id, channel: item.channel }))
+  );
+  if (!removed) {
+    return { ok: false, reason: "insufficient-keyframes" };
+  }
+
+  const strippedClip = {
+    ...clip,
+    keyframes: removed.keyframes
+  } as TimelineClip;
+
+  const pasted = pasteClipKeyframeClipboardEntries(strippedClip, reversedEntries, tMin, {
+    toleranceMs: options.toleranceMs,
+    resource: options.resource,
+    reference: options.reference,
+    clampAnchor: false
+  });
+  if (!pasted.ok) {
+    return { ok: false, reason: "easing-conflict" };
+  }
+
+  return {
+    ok: true,
+    keyframes: pasted.keyframes,
+    selectedEntries: pasted.selectedEntries
+  };
+}

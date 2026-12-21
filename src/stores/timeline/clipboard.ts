@@ -9,9 +9,17 @@ import type {
   TimelineTrack,
   TimelineTrackType
 } from "@/types/timeline";
-import { pickCameraTransformProperties } from "@/core/camera";
-import { BASE_KEYFRAME_ID, clampKeyframeTime, pickKeyframePropertiesForResource } from "@/core/keyframes";
-import { getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
+import { BASE_KEYFRAME_ID } from "@/core/keyframes";
+import {
+  batchRemoveClipChannelKeyframes,
+  extractClipKeyframeClipboardEntries,
+  isClipKeyframeable,
+  isPropertyKeyframeChannel,
+  pasteClipKeyframeClipboardEntries,
+  type KeyframeChannelSelectionEntry,
+  type KeyframeClipboardEntry
+} from "@/core/keyframeChannels";
+import { getFrameDurationMs, getKeyframeToleranceMs, roundTimelineMs } from "@/core/timeline";
 import {
   applyTrackType,
   cloneClipsWithRemap,
@@ -36,9 +44,12 @@ export interface ClipboardClipEntry {
 
 export interface ClipboardKeyframeData {
   sourceKind: "resource" | "camera";
+  /** 首帧属性快照（向后兼容单关键帧读取方） */
   properties: TimelineKeyframeProperties | CameraTransformProperties;
   interpolation: KeyframeInterpolation;
   easing?: string;
+  /** 按相对时间升序排列的批量关键帧条目（首项 relativeTimeMs === 0） */
+  entries: KeyframeClipboardEntry[];
 }
 
 export type TimelineClipboardKind = "clips" | "keyframe" | null;
@@ -49,10 +60,13 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     activeGroupPath,
     fps,
     currentTime,
+    canvasReferenceSize,
     selectedClipIds,
     selectedClipId,
     selectedTrackId,
     selectedKeyframeId,
+    selectedKeyframeChannel,
+    selectedKeyframeKeys,
     findClipLocation,
     isTrackLocked,
     recalculateDuration,
@@ -60,7 +74,6 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     setSelectedClips,
     addTrack,
     removeClip,
-    upsertClipKeyframeAtTime,
     removeClipKeyframe,
     resolveClipTargetTrack
   } = ctx;
@@ -406,94 +419,196 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     return clonedClips;
   };
 
-  const resolveSelectedEditableKeyframe = (options: { unlockedOnly?: boolean } = {}) => {
-    const clipId = selectedClipId.value;
-    const kfId = selectedKeyframeId.value;
-    if (!clipId || !kfId || kfId === BASE_KEYFRAME_ID || selectedClipIds.value.length > 1) return null;
+  const resolveSelectedEditableKeyframes = (options: { unlockedOnly?: boolean } = {}): {
+    location: TimelineClipLocation;
+    channelEntries: KeyframeChannelSelectionEntry[];
+    wholeKeyframeId: string | null;
+  } | null => {
+    const clipId = selectedClipId.value ?? selectedKeyframeKeys.value[0]?.clipId ?? null;
+    if (!clipId || selectedClipIds.value.length > 1) return null;
     const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group") return null;
-    if (options.unlockedOnly && (location.track.locked || location.parentTrack?.locked)) return null;
-    const keyframe = location.clip.keyframes?.find((item) => item.id === kfId);
-    if (!keyframe) return null;
-    return { location, keyframe };
+    if (!location || !isClipKeyframeable(location.clip)) return null;
+    if (options.unlockedOnly && isTrackLocked(location.track.id)) return null;
+
+    const channelEntries = selectedKeyframeKeys.value
+      .filter((item) => item.clipId === clipId && item.keyframeId !== BASE_KEYFRAME_ID)
+      .map((item) => ({ keyframeId: item.keyframeId, channel: item.channel }));
+
+    if (channelEntries.length > 0) {
+      return {
+        location,
+        channelEntries,
+        wholeKeyframeId: null
+      };
+    }
+
+    const kfId = selectedKeyframeId.value;
+    if (!kfId || kfId === BASE_KEYFRAME_ID) return null;
+    const exists = location.clip.keyframes?.some((item) => item.id === kfId);
+    if (!exists) return null;
+    return {
+      location,
+      channelEntries: [],
+      wholeKeyframeId: kfId
+    };
   };
 
-  /** 复制当前选中的非基态关键帧到剪贴板（保留 properties、interpolation 与 easing）。 */
+  /** 复制当前单选或多选非基态关键帧到剪贴板（保留通道子集、相对时间偏移、interpolation 与 easing）。 */
   const copySelectedKeyframeToClipboard = (): boolean => {
-    const found = resolveSelectedEditableKeyframe();
-    if (!found) return false;
-    const { location, keyframe } = found;
+    const resolved = resolveSelectedEditableKeyframes();
+    if (!resolved) return false;
+    const { location, channelEntries, wholeKeyframeId } = resolved;
+    const entries = extractClipKeyframeClipboardEntries(
+      location.clip,
+      channelEntries.length > 0 ? { entries: channelEntries } : { keyframeId: wholeKeyframeId }
+    );
+    if (!entries || entries.length === 0) return false;
+    const first = entries[0]!;
     clipboardKeyframe.value = {
       sourceKind: location.clip.kind === "camera" ? "camera" : "resource",
-      properties: JSON.parse(JSON.stringify(keyframe.properties)) as
+      properties: JSON.parse(JSON.stringify(first.properties)) as
         | TimelineKeyframeProperties
         | CameraTransformProperties,
-      interpolation: keyframe.interpolation ?? "linear",
-      ...(keyframe.easing ? { easing: keyframe.easing } : {})
+      interpolation: first.interpolation,
+      ...(first.easing ? { easing: first.easing } : {}),
+      entries
     };
     clipboardKind.value = "keyframe";
     return true;
   };
 
-  /** 剪切当前选中的非基态关键帧（锁定轨道禁止剪切）。 */
+  /** 剪切当前单选或多选非基态关键帧（通道选区仅剥离所选通道属性，锁定轨道与父轨锁定均拦截）。 */
   const cutSelectedKeyframeToClipboard = (): boolean => {
-    const found = resolveSelectedEditableKeyframe({ unlockedOnly: true });
-    if (!found) return false;
-    const { location, keyframe } = found;
+    const resolved = resolveSelectedEditableKeyframes({ unlockedOnly: true });
+    if (!resolved) return false;
+    const { location, channelEntries, wholeKeyframeId } = resolved;
+    const entries = extractClipKeyframeClipboardEntries(
+      location.clip,
+      channelEntries.length > 0 ? { entries: channelEntries } : { keyframeId: wholeKeyframeId }
+    );
+    if (!entries || entries.length === 0) return false;
+
+    if (channelEntries.length > 0) {
+      const removed = batchRemoveClipChannelKeyframes(location.clip, channelEntries);
+      if (!removed) return false;
+      (location.clip as { keyframes?: unknown[] }).keyframes = removed.keyframes;
+      selectedKeyframeKeys.value = [];
+      selectedKeyframeId.value = BASE_KEYFRAME_ID;
+    } else if (wholeKeyframeId) {
+      removeClipKeyframe(location.clip.id, wholeKeyframeId);
+    } else {
+      return false;
+    }
+
+    const first = entries[0]!;
     clipboardKeyframe.value = {
       sourceKind: location.clip.kind === "camera" ? "camera" : "resource",
-      properties: JSON.parse(JSON.stringify(keyframe.properties)) as
+      properties: JSON.parse(JSON.stringify(first.properties)) as
         | TimelineKeyframeProperties
         | CameraTransformProperties,
-      interpolation: keyframe.interpolation ?? "linear",
-      ...(keyframe.easing ? { easing: keyframe.easing } : {})
+      interpolation: first.interpolation,
+      ...(first.easing ? { easing: first.easing } : {}),
+      entries
     };
     clipboardKind.value = "keyframe";
-    removeClipKeyframe(location.clip.id, keyframe.id);
     return true;
   };
 
-  /** 将剪贴板中的关键帧粘贴到目标片段的播放头局部时刻，自动按目标类型过滤可动画属性。 */
+  /**
+   * 批量将剪贴板关键帧贴入目标片段播放头局部时刻（单目标原子事务）：
+   * 自动过滤不兼容属性，采样保持未选通道线性中间值；若与未选通道存在缓动冲突则整批中止并返回 `conflict: true`。
+   */
+  const pasteKeyframesFromClipboard = (
+    targetClipId?: string | null,
+    localTimeMs?: number
+  ): {
+    keyframes: Array<TimelineKeyframe | TimelineCameraKeyframe>;
+    conflict: boolean;
+  } => {
+    const payload = clipboardKeyframe.value;
+    if (!payload) return { keyframes: [], conflict: false };
+
+    const clipId = targetClipId ?? selectedClipId.value;
+    if (!clipId) return { keyframes: [], conflict: false };
+    const location = findClipLocation(clipId);
+    if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) {
+      return { keyframes: [], conflict: false };
+    }
+
+    if (payload.sourceKind !== location.clip.kind) {
+      return { keyframes: [], conflict: false };
+    }
+
+    const resource =
+      location.clip.kind === "resource"
+        ? useDanmuStore().danmus.find((item) => item.id === location.clip.resourceId)
+        : undefined;
+    if (location.clip.kind === "resource" && !resource) {
+      return { keyframes: [], conflict: false };
+    }
+
+    const entries: KeyframeClipboardEntry[] =
+      payload.entries && payload.entries.length > 0
+        ? payload.entries
+        : [
+            {
+              relativeTimeMs: 0,
+              channels: [],
+              properties: payload.properties,
+              interpolation: payload.interpolation,
+              ...(payload.easing ? { easing: payload.easing } : {})
+            }
+          ];
+
+    const rawLocal = localTimeMs ?? currentTime.value - location.clip.startTime;
+    const pasted = pasteClipKeyframeClipboardEntries(location.clip, entries, rawLocal, {
+      toleranceMs: getKeyframeToleranceMs(fps.value),
+      resource,
+      reference: canvasReferenceSize.value ?? undefined
+    });
+
+    if (!pasted.ok) {
+      return {
+        keyframes: [],
+        conflict: pasted.reason === "easing-conflict"
+      };
+    }
+
+    (location.clip as { keyframes?: unknown[] }).keyframes = pasted.keyframes;
+    if (selectedClipId.value !== clipId || selectedClipIds.value.length !== 1) {
+      setSelectedClip(clipId);
+    }
+    selectedKeyframeKeys.value = pasted.selectedEntries.map((entry) => ({
+      clipId,
+      keyframeId: entry.keyframeId,
+      channel: entry.channel
+    }));
+    const lastPasted = pasted.pastedKeyframes[pasted.pastedKeyframes.length - 1];
+    if (lastPasted) {
+      selectedKeyframeId.value = lastPasted.id;
+    }
+    if (
+      selectedKeyframeChannel.value &&
+      isPropertyKeyframeChannel(selectedKeyframeChannel.value) &&
+      !pasted.selectedEntries.some((entry) => entry.channel === selectedKeyframeChannel.value)
+    ) {
+      selectedKeyframeChannel.value =
+        pasted.selectedEntries[pasted.selectedEntries.length - 1]?.channel ?? null;
+    }
+
+    return {
+      keyframes: pasted.pastedKeyframes,
+      conflict: false
+    };
+  };
+
+  /** 将剪贴板关键帧贴入目标片段播放头局部时刻（向后兼容返回首帧或 null）。 */
   const pasteKeyframeFromClipboard = (
     targetClipId?: string | null,
     localTimeMs?: number
   ): TimelineKeyframe | TimelineCameraKeyframe | null => {
-    const payload = clipboardKeyframe.value;
-    if (!payload) return null;
-
-    const clipId = targetClipId ?? selectedClipId.value;
-    if (!clipId) return null;
-    const location = findClipLocation(clipId);
-    if (!location || location.clip.kind === "group" || location.track.locked || location.parentTrack?.locked) {
-      return null;
-    }
-
-    if (payload.sourceKind !== location.clip.kind) return null;
-
-    const rawLocal = localTimeMs ?? currentTime.value - location.clip.startTime;
-    const targetTime = clampKeyframeTime(rawLocal, location.clip.duration);
-
-    if (location.clip.kind === "camera") {
-      const filtered = pickCameraTransformProperties(payload.properties as CameraTransformProperties);
-      if (Object.keys(filtered).length === 0) return null;
-      return upsertClipKeyframeAtTime(clipId, targetTime, filtered, {
-        interpolation: payload.interpolation,
-        easing: payload.easing
-      });
-    }
-
-    const resource = useDanmuStore().danmus.find((item) => item.id === location.clip.resourceId);
-    if (!resource) return null;
-    const filtered = pickKeyframePropertiesForResource(
-      resource,
-      payload.properties as TimelineKeyframeProperties
-    );
-    if (Object.keys(filtered).length === 0) return null;
-
-    return upsertClipKeyframeAtTime(clipId, targetTime, filtered, {
-      interpolation: payload.interpolation,
-      easing: payload.easing
-    });
+    const result = pasteKeyframesFromClipboard(targetClipId, localTimeMs);
+    return result.keyframes[0] ?? null;
   };
 
   /** 清空全部剪贴板内容（片段与关键帧）。 */
@@ -519,6 +634,7 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     duplicateSelectedClips,
     copySelectedKeyframeToClipboard,
     cutSelectedKeyframeToClipboard,
+    pasteKeyframesFromClipboard,
     pasteKeyframeFromClipboard,
     clearClipboard
   };

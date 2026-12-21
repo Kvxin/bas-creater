@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Plus, Trash2 } from "lucide-vue-next";
+import { ArrowLeftRight, Plus, Trash2 } from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -373,6 +373,30 @@ const removeSelectedKeyframe = () => {
   emit("remove-keyframe", props.selectedClip.id, activeKeyframeId.value);
 };
 
+const reverseError = ref("");
+
+watch(
+  () => [props.selectedClip?.id, activeChannel.value, props.selectedClip?.keyframes?.length],
+  () => {
+    reverseError.value = "";
+  }
+);
+
+const canReverseKeyframes = computed(() =>
+  props.selectedClip
+    ? timelineStore.canReverseKeyframes(props.selectedClip.id, { channel: activeChannel.value })
+    : false
+);
+
+const handleReverseKeyframes = () => {
+  if (!props.selectedClip) return;
+  const res = timelineStore.reverseKeyframesWithDetail({
+    clipId: props.selectedClip.id,
+    channel: activeChannel.value
+  });
+  reverseError.value = res.conflict ? t("properties.animation.reverseConflict") : "";
+};
+
 const updateKeyframeTime = (value: string | number) => {
   if (!props.selectedClip || activeKeyframeId.value === BASE_KEYFRAME_ID) return;
   const parsed = Number(value);
@@ -514,10 +538,26 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
       </div>
 
       <div class="space-y-2">
-        <div class="flex items-center justify-between">
+        <div class="flex items-center justify-between gap-2">
           <span class="text-xs text-muted-foreground font-medium">{{ t("properties.animation.keyframes") }}</span>
-          <span class="text-xs text-muted-foreground font-mono">{{ keyframeRows.length }}</span>
+          <div class="flex items-center gap-1.5">
+            <button
+              type="button"
+              :disabled="!canReverseKeyframes"
+              class="size-6 rounded-sm border border-border bg-accent hover:bg-primary/10 hover:text-primary transition-colors inline-flex items-center justify-center disabled:opacity-40 disabled:pointer-events-none"
+              data-ui="animation-reverse-keyframes"
+              :title="t('properties.animation.reverseKeyframes')"
+              :aria-label="t('properties.animation.reverseKeyframes')"
+              @click="handleReverseKeyframes"
+            >
+              <ArrowLeftRight class="size-3.5" />
+            </button>
+            <span class="text-xs text-muted-foreground font-mono tabular-nums">{{ keyframeRows.length }}</span>
+          </div>
         </div>
+        <p v-if="reverseError" role="alert" class="text-xs text-destructive">
+          {{ reverseError }}
+        </p>
 
         <button
           v-for="keyframe in keyframeRows"

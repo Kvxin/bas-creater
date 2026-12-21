@@ -84,6 +84,55 @@ export const easingToCubicBezier = (easing: string | undefined): CubicBezierPoin
   return parseCubicBezier(easing!);
 };
 
+export const reverseCubicBezier = (points: CubicBezierPoints): CubicBezierPoints => [
+  roundBezier(1 - points[2]),
+  roundBezier(1 - points[3]),
+  roundBezier(1 - points[0]),
+  roundBezier(1 - points[1])
+];
+
+const matchPresetCubicBezier = (points: CubicBezierPoints): EasingPreset | null => {
+  if (
+    Math.abs(points[0]) < 1e-4 &&
+    Math.abs(points[1]) < 1e-4 &&
+    Math.abs(points[2] - 1) < 1e-4 &&
+    Math.abs(points[3] - 1) < 1e-4
+  ) {
+    return "linear";
+  }
+  for (const [preset, target] of Object.entries(PRESET_CUBIC_BEZIERS) as Array<
+    [Exclude<EasingPreset, "linear">, CubicBezierPoints]
+  >) {
+    if (
+      Math.abs(points[0] - target[0]) < 1e-4 &&
+      Math.abs(points[1] - target[1]) < 1e-4 &&
+      Math.abs(points[2] - target[2]) < 1e-4 &&
+      Math.abs(points[3] - target[3]) < 1e-4
+    ) {
+      return preset;
+    }
+  }
+  return null;
+};
+
+/**
+ * 计算时间与数值同时镜像反转后的对称缓动曲线：
+ * 三次贝塞尔 `[x1, y1, x2, y2]` 的精确对偶控制点为 `[1 - x2, 1 - y2, 1 - x1, 1 - y1]`（`ease-in` <-> `ease-out`）；
+ * 线性缓动返回 `undefined`（表示默认 `linear`）。
+ */
+export const reverseEasing = (easing: string | undefined): string | undefined => {
+  if (isDefaultLinearEasing(easing)) return undefined;
+  const canonical = canonicalizeEasing(easing);
+  if (!canonical || canonical === "linear") return undefined;
+  const points = easingToCubicBezier(canonical);
+  if (!points) return canonical;
+  const reversed = reverseCubicBezier(points);
+  const matchedPreset = matchPresetCubicBezier(reversed);
+  if (matchedPreset === "linear") return undefined;
+  if (matchedPreset) return matchedPreset;
+  return formatCubicBezier(reversed);
+};
+
 const sampleAxis = (p1: number, p2: number, u: number): number => {
   const c = 3 * p1;
   const b = 3 * (p2 - p1) - c;

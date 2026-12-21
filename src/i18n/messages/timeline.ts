@@ -127,6 +127,7 @@ const zhCN = {
   /** Auto generated name of a new track; `n` is the 1-based track index. */
   defaultTrackName: '轨道 {n}',
   clipParentBadge: '父级：{name}',
+  keyframesEasingConflict: '无法粘贴关键帧：目标时刻与未选通道的缓动区间冲突，已取消整批写入。',
   zoom: {
     fitToTimeline: '适配全长',
   },
@@ -246,6 +247,7 @@ const en: typeof zhCN = {
   },
   defaultTrackName: 'Track {n}',
   clipParentBadge: 'Parent: {name}',
+  keyframesEasingConflict: 'Cannot paste keyframes: target range conflicts with unselected channel easing; batch aborted.',
   zoom: {
     fitToTimeline: 'Fit timeline',
   },
@@ -365,6 +367,7 @@ const ja: typeof zhCN = {
   },
   defaultTrackName: 'トラック {n}',
   clipParentBadge: '親: {name}',
+  keyframesEasingConflict: 'キーフレームを貼り付けできません：対象時刻が未選択チャンネルのイージング区間と競合するため一括中止しました。',
   zoom: {
     fitToTimeline: '全体を表示',
   },

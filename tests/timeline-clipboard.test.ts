@@ -366,3 +366,409 @@ test("isEditableEventTarget safely ignores non-Element targets such as Window an
     true
   );
 });
+
+test("Issue #72: multi-selected channel keyframes copy & paste across times and resource types while filtering unsupported properties", () => {
+  const { timeline, danmu } = setup();
+  const assets = useAssetsStore();
+  assets.upsertAsset({
+    id: "res_btn",
+    type: "button",
+    binId: null,
+    danmu: { id: "res_btn", type: "button", text: "Go", x: "15%", y: "25%" }
+  });
+
+  const clipA = makeResourceClip("c_src", "t1", "res_text", 0, 5000, {
+    keyframes: [
+      {
+        id: "kf_1",
+        timeMs: 500,
+        interpolation: "linear",
+        properties: { x: "20%", y: "30%", opacity: 0.2, rotateZ: 15 }
+      },
+      {
+        id: "kf_2",
+        timeMs: 1000,
+        interpolation: "linear",
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        properties: { x: "55%", y: "45%", opacity: 0.7, rotateZ: 45 }
+      },
+      {
+        id: "kf_3",
+        timeMs: 1500,
+        interpolation: "linear",
+        easing: "ease-out",
+        properties: { x: "85%", y: "60%", opacity: 1, rotateZ: 90 }
+      }
+    ]
+  });
+  const clipB = makeResourceClip("c_dst_text", "t1", "res_text", 6000, 5000);
+  const clipBtn = makeResourceClip("c_dst_btn", "t2", "res_btn", 0, 5000);
+  timeline.loadTimeline([makeTrack("t1", [clipA, clipB]), makeTrack("t2", [clipBtn])]);
+
+  // 仅多选 position 与 opacity 通道（不选 rotation 通道）
+  timeline.selectChannelKeyframe("c_src", "kf_1", "position");
+  timeline.toggleKeyframeSelection("c_src", "kf_1", "opacity");
+  timeline.toggleKeyframeSelection("c_src", "kf_2", "position");
+  timeline.toggleKeyframeSelection("c_src", "kf_2", "opacity");
+  timeline.toggleKeyframeSelection("c_src", "kf_3", "position");
+  timeline.toggleKeyframeSelection("c_src", "kf_3", "opacity");
+  assert.equal(timeline.selectedKeyframeKeys.length, 6);
+
+  assert.equal(timeline.copySelectedKeyframeToClipboard(), true);
+
+  // 粘贴到另一条文本片段的局部 2000ms（全局 8000ms）：还原相对时间 +0/+500/+1000 与缓动，且不包含未选中的 rotateZ
+  timeline.setSelectedClip("c_dst_text");
+  timeline.setCurrentTime(8000);
+  const pastedText = timeline.pasteKeyframesFromClipboard();
+  assert.equal(pastedText.conflict, false);
+  assert.equal(pastedText.keyframes.length, 3);
+
+  const dstText = timeline.tracks[0]!.clips.find(c => c.id === "c_dst_text") as TimelineResourceClip;
+  assert.deepEqual(
+    dstText.keyframes?.map(kf => ({
+      timeMs: kf.timeMs,
+      easing: kf.easing,
+      properties: kf.properties
+    })),
+    [
+      { timeMs: 2000, easing: undefined, properties: { x: "20%", y: "30%", opacity: 0.2 } },
+      {
+        timeMs: 2500,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        properties: { x: "55%", y: "45%", opacity: 0.7 }
+      },
+      { timeMs: 3000, easing: "ease-out", properties: { x: "85%", y: "60%", opacity: 1 } }
+    ]
+  );
+
+  // 跨类型粘贴到按钮片段局部 1200ms：自动剔除按钮不支持的 opacity，保留 x / y 与缓动
+  timeline.setSelectedClip("c_dst_btn");
+  timeline.setCurrentTime(1200);
+  const pastedBtn = timeline.pasteKeyframesFromClipboard();
+  assert.equal(pastedBtn.conflict, false);
+  assert.equal(pastedBtn.keyframes.length, 3);
+
+  const dstBtn = timeline.tracks[1]!.clips[0] as TimelineResourceClip;
+  assert.deepEqual(
+    dstBtn.keyframes?.map(kf => ({
+      timeMs: kf.timeMs,
+      easing: kf.easing,
+      properties: kf.properties
+    })),
+    [
+      { timeMs: 1200, easing: undefined, properties: { x: "20%", y: "30%" } },
+      { timeMs: 1700, easing: "cubic-bezier(0.22, 1, 0.36, 1)", properties: { x: "55%", y: "45%" } },
+      { timeMs: 2200, easing: "ease-out", properties: { x: "85%", y: "60%" } }
+    ]
+  );
+
+  const bas = compileTimelineToBas(timeline.rootTracks, danmu.danmus);
+  assert.doesNotThrow(() => parseBas(bas));
+});
+
+test("Issue #72: pasting partial-channel keyframes preserves unselected channel intermediate values and aborts atomically on easing conflict", async () => {
+  const { getEffectiveDanmuAtTime } = await import("../src/core/keyframes");
+  const { timeline, danmu } = setup();
+  const resText = danmu.danmus.find(d => d.id === "res_text")!;
+
+  // 场景 1：分两次单帧粘贴仅含 x 的关键帧到 250ms、750ms，原文本在 0..1000ms 线性淡出（opacity: 1 -> 0）
+  const targetTwoStep = makeResourceClip("c_fade_two_step", "t1", "res_text", 0, 2000, {
+    keyframes: [{ id: "kf_fade", timeMs: 1000, interpolation: "linear", properties: { opacity: 0 } }]
+  });
+  const srcPos = makeResourceClip("c_pos_src", "t2", "res_text", 0, 2000, {
+    keyframes: [
+      { id: "kf_x1", timeMs: 250, interpolation: "linear", properties: { x: "30%" } },
+      { id: "kf_x2", timeMs: 750, interpolation: "linear", properties: { x: "80%" } },
+      { id: "kf_x_eased", timeMs: 1250, interpolation: "linear", easing: "ease-out", properties: { x: "90%" } }
+    ]
+  });
+  const targetBatch = makeResourceClip("c_fade_batch", "t1", "res_text", 3000, 2000, {
+    keyframes: [{ id: "kf_fade_b", timeMs: 1000, interpolation: "linear", properties: { opacity: 0 } }]
+  });
+  timeline.loadTimeline([makeTrack("t1", [targetTwoStep, targetBatch]), makeTrack("t2", [srcPos])]);
+
+  const samplePoints = [125, 250, 500, 750, 875];
+  const beforeOpacities = samplePoints.map(
+    t => getEffectiveDanmuAtTime(resText, targetTwoStep, t).opacity
+  );
+  assert.deepEqual(beforeOpacities, [0.875, 0.75, 0.5, 0.25, 0.125]);
+
+  // 分两次粘贴 250ms、750ms 的单通道 x 帧
+  timeline.selectChannelKeyframe("c_pos_src", "kf_x1", "position");
+  assert.equal(timeline.copySelectedKeyframeToClipboard(), true);
+  timeline.setSelectedClip("c_fade_two_step");
+  assert.ok(timeline.pasteKeyframeFromClipboard("c_fade_two_step", 250));
+
+  timeline.selectChannelKeyframe("c_pos_src", "kf_x2", "position");
+  assert.equal(timeline.copySelectedKeyframeToClipboard(), true);
+  timeline.setSelectedClip("c_fade_two_step");
+  assert.ok(timeline.pasteKeyframeFromClipboard("c_fade_two_step", 750));
+
+  const updatedTwoStep = timeline.tracks[0]!.clips.find(c => c.id === "c_fade_two_step") as TimelineResourceClip;
+  const afterTwoStepOpacities = samplePoints.map(
+    t => getEffectiveDanmuAtTime(resText, updatedTwoStep, t).opacity
+  );
+  assert.deepEqual(afterTwoStepOpacities, beforeOpacities, "500ms opacity must stay 0.5 instead of jumping to 1");
+  assert.equal(getEffectiveDanmuAtTime(resText, updatedTwoStep, 500).x, "55%");
+
+  // 场景 2：单次批量粘贴 [kf_x1, kf_x2] 到 targetBatch 的 250ms，同样精确保持未选 opacity 中间值
+  timeline.selectChannelKeyframe("c_pos_src", "kf_x1", "position");
+  timeline.toggleKeyframeSelection("c_pos_src", "kf_x2", "position");
+  assert.equal(timeline.copySelectedKeyframeToClipboard(), true);
+
+  timeline.setSelectedClip("c_fade_batch");
+  const batchRes = timeline.pasteKeyframesFromClipboard("c_fade_batch", 250);
+  assert.equal(batchRes.conflict, false);
+  assert.equal(batchRes.keyframes.length, 2);
+
+  const updatedBatch = timeline.tracks[0]!.clips.find(c => c.id === "c_fade_batch") as TimelineResourceClip;
+  const afterBatchOpacities = samplePoints.map(
+    t => getEffectiveDanmuAtTime(resText, updatedBatch, 3000 + t).opacity
+  );
+  assert.deepEqual(afterBatchOpacities, beforeOpacities);
+
+  // 场景 3：缓动冲突整批不写入（粘贴含 ease-out 的多帧 [250ms linear, 750ms ease-out] 到正在线性淡出的片段）
+  const conflictTarget = makeResourceClip("c_conflict", "t1", "res_text", 6000, 2000, {
+    keyframes: [{ id: "kf_fade_c", timeMs: 1000, interpolation: "linear", properties: { opacity: 0 } }]
+  });
+  timeline.tracks[0]!.clips.push(conflictTarget);
+
+  timeline.selectChannelKeyframe("c_pos_src", "kf_x2", "position");
+  timeline.toggleKeyframeSelection("c_pos_src", "kf_x_eased", "position");
+  assert.equal(timeline.copySelectedKeyframeToClipboard(), true);
+
+  const conflictRes = timeline.pasteKeyframesFromClipboard("c_conflict", 250);
+  assert.equal(conflictRes.conflict, true);
+  assert.equal(conflictRes.keyframes.length, 0);
+  const untouchedConflict = timeline.tracks[0]!.clips.find(c => c.id === "c_conflict") as TimelineResourceClip;
+  assert.deepEqual(
+    untouchedConflict.keyframes,
+    [{ id: "kf_fade_c", timeMs: 1000, interpolation: "linear", properties: { opacity: 0 } }],
+    "entire batch must abort atomically without partial writes at 250ms"
+  );
+
+  const bas = compileTimelineToBas(timeline.rootTracks, danmu.danmus);
+  assert.doesNotThrow(() => parseBas(bas));
+});
+
+test("Issue #72: channel-aware cut strips only selected channels and respects track & parent-track locks", () => {
+  const { timeline } = setup();
+  const clip = makeResourceClip("c_multi_ch", "t1", "res_text", 0, 3000, {
+    keyframes: [
+      {
+        id: "kf_all",
+        timeMs: 1000,
+        interpolation: "linear",
+        properties: { x: "40%", y: "50%", scale: 1.6, rotateZ: 45 }
+      }
+    ]
+  });
+  const cam = makeCameraClip("c_cam", "sub_cam", 0, 3000, {
+    keyframes: [
+      { id: "ckf_a", timeMs: 500, interpolation: "linear", properties: { camX: 10, fov: 50 } },
+      { id: "ckf_b", timeMs: 1500, interpolation: "linear", properties: { camX: 40, fov: 35 } }
+    ]
+  });
+  timeline.loadTimeline([
+    makeTrack("t1", [clip], {
+      subTracks: [
+        {
+          id: "sub_cam",
+          kind: "camera",
+          name: "Cam",
+          type: "danmu",
+          visible: true,
+          locked: false,
+          clips: [cam]
+        }
+      ]
+    })
+  ]);
+
+  // 仅选中 position 通道剪切：保留同帧的 scale 与 rotateZ 不丢失
+  timeline.selectChannelKeyframe("c_multi_ch", "kf_all", "position");
+  assert.equal(timeline.cutSelectedKeyframeToClipboard(), true);
+  const afterPartialCut = (timeline.tracks[0]!.clips[0] as TimelineResourceClip).keyframes!;
+  assert.equal(afterPartialCut.length, 1);
+  assert.deepEqual(afterPartialCut[0]!.properties, { scale: 1.6, rotateZ: 45 });
+
+  // 父轨道锁定时，拦截子轨道摄像机的剪切、粘贴与反转
+  timeline.tracks[0]!.locked = true;
+  timeline.selectChannelKeyframe("c_cam", "ckf_a", "position");
+  timeline.toggleKeyframeSelection("c_cam", "ckf_b", "position");
+  assert.equal(timeline.cutSelectedKeyframeToClipboard(), false);
+  assert.equal(timeline.pasteKeyframeFromClipboard("c_cam", 2000), null);
+  assert.equal(timeline.reverseSelectedKeyframes({ clipId: "c_cam" }), false);
+});
+
+test("Issue #72: Reverse Keyframes mirrors times, values, and symmetric cubic-bezier easings, compiles valid BAS, and undoes in one step", async () => {
+  const { createRenderer, defineComponent, h, nextTick, ref } = await import("vue");
+  const { getEffectiveDanmuAtTime } = await import("../src/core/keyframes");
+  const { useProjectHistory } = await import("../src/composables/useProjectHistory");
+  const { i18n } = await import("../src/i18n");
+
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+  const prevHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+  (globalThis as { window?: unknown }).window = {
+    addEventListener(type: string, cb: (event: unknown) => void) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(cb);
+    },
+    removeEventListener(type: string, cb: (event: unknown) => void) {
+      listeners.get(type)?.delete(cb);
+    }
+  };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform: "Win32" } });
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class {} });
+
+  const { timeline, danmu } = setup();
+  const resText = danmu.danmus.find(d => d.id === "res_text")!;
+  const clip = makeResourceClip("c_rev", "t1", "res_text", 0, 5000, {
+    keyframes: [
+      {
+        id: "kf_in_1",
+        timeMs: 200,
+        interpolation: "linear",
+        properties: { x: "10%", y: "50%", opacity: 0 }
+      },
+      {
+        id: "kf_in_2",
+        timeMs: 500,
+        interpolation: "linear",
+        easing: "ease-in",
+        properties: { x: "40%", y: "50%", opacity: 0.6 }
+      },
+      {
+        id: "kf_in_3",
+        timeMs: 1200,
+        interpolation: "linear",
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        properties: { x: "85%", y: "50%", opacity: 1 }
+      }
+    ]
+  });
+  timeline.loadTimeline([makeTrack("t1", [clip])]);
+
+  const isHydrating = ref(true);
+  const noop = () => {};
+  const { createApp } = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+    patchProp: noop,
+    insert: noop,
+    remove: noop,
+    createElement: () => ({}),
+    createText: () => ({}),
+    createComment: () => ({}),
+    setText: noop,
+    setElementText: noop,
+    parentNode: () => null,
+    nextSibling: () => null
+  });
+  const app = createApp(
+    defineComponent({
+      setup() {
+        useProjectHistory(isHydrating, "proj_rev");
+        return () => h("root");
+      }
+    })
+  );
+  app.use(i18n);
+  app.mount({});
+
+  try {
+    isHydrating.value = false;
+    await nextTick();
+
+    // 1. 多选入场 3 帧（P + T），复制并粘贴到 2000ms 作为退场初稿
+    timeline.selectChannelKeyframe("c_rev", "kf_in_1", "position");
+    timeline.toggleKeyframeSelection("c_rev", "kf_in_1", "opacity");
+    timeline.toggleKeyframeSelection("c_rev", "kf_in_2", "position");
+    timeline.toggleKeyframeSelection("c_rev", "kf_in_2", "opacity");
+    timeline.toggleKeyframeSelection("c_rev", "kf_in_3", "position");
+    timeline.toggleKeyframeSelection("c_rev", "kf_in_3", "opacity");
+    assert.equal(timeline.copySelectedKeyframeToClipboard(), true);
+
+    const pasted = timeline.pasteKeyframesFromClipboard("c_rev", 2000);
+    assert.equal(pasted.conflict, false);
+    assert.equal(pasted.keyframes.length, 3);
+    await nextTick();
+
+    // 粘贴后自动选中新贴入的 3 帧（[2000, 2300, 3000]），直接执行一键反转
+    assert.equal(timeline.canReverseKeyframes("c_rev"), true);
+    assert.equal(timeline.reverseSelectedKeyframes(), true);
+    await nextTick();
+
+    const liveClip = timeline.tracks[0]!.clips[0] as TimelineResourceClip;
+    assert.equal(liveClip.keyframes?.length, 6);
+
+    // 入场前 3 帧保持不变，退场后 3 帧镜像为 [2000, 2700, 3000]，首尾数值与对称缓动精确翻转
+    const exitFrames = liveClip.keyframes!.slice(3);
+    assert.deepEqual(
+      exitFrames.map(kf => ({
+        timeMs: kf.timeMs,
+        easing: kf.easing,
+        properties: kf.properties
+      })),
+      [
+        { timeMs: 2000, easing: undefined, properties: { x: "85%", y: "50%", opacity: 1 } },
+        {
+          timeMs: 2700,
+          easing: "cubic-bezier(0.64, 0, 0.78, 0)",
+          properties: { x: "40%", y: "50%", opacity: 0.6 }
+        },
+        { timeMs: 3000, easing: "ease-out", properties: { x: "10%", y: "50%", opacity: 0 } }
+      ]
+    );
+
+    // 验证整段 [2000, 3000] 在任意对称采样时刻与原入场 [200, 1200] 精确镜像相等
+    for (const dt of [0, 150, 300, 650, 850, 1000]) {
+      const forward = getEffectiveDanmuAtTime(resText, liveClip, 200 + dt);
+      const backward = getEffectiveDanmuAtTime(resText, liveClip, 3000 - dt);
+      assert.ok(
+        Math.abs(Number.parseFloat(String(forward.x)) - Number.parseFloat(String(backward.x))) < 1e-3,
+        `x symmetry mismatch at dt=${dt}: ${forward.x} vs ${backward.x}`
+      );
+      assert.ok(
+        Math.abs((forward.opacity ?? 0) - (backward.opacity ?? 0)) < 1e-3,
+        `opacity symmetry mismatch at dt=${dt}: ${forward.opacity} vs ${backward.opacity}`
+      );
+    }
+
+    const bas = compileTimelineToBas(timeline.rootTracks, danmu.danmus);
+    assert.doesNotThrow(() => parseBas(bas));
+
+    // 单步 Ctrl+Z 撤销整个反转，恢复为粘贴后的 [2000, 2300, 3000]
+    for (const cb of [...(listeners.get("keydown") ?? [])]) {
+      cb({
+        key: "z",
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        target: null,
+        preventDefault: noop
+      });
+    }
+    await nextTick();
+    await nextTick();
+    const afterUndo = (timeline.tracks[0]!.clips[0] as TimelineResourceClip).keyframes!.slice(3);
+    assert.deepEqual(
+      afterUndo.map(kf => kf.timeMs),
+      [2000, 2300, 3000]
+    );
+  } finally {
+    app.unmount();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+    if (prevNavigator === undefined) delete (globalThis as { navigator?: unknown }).navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
+    if (prevHTMLElement === undefined) delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
+    else Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: prevHTMLElement });
+  }
+});
