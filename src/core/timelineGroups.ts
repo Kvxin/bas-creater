@@ -53,6 +53,46 @@ export const visitTimelineClips = (tracks: TimelineTrack[], visit: (clip: Timeli
   }
 };
 
+export interface TimelineClipVisitEntry {
+  clip: TimelineClip;
+  track: TimelineTrack;
+  parentTrack?: TimelineTrack;
+  locked: boolean;
+}
+
+/**
+ * 遍历全部时间轴片段（含隐藏轨道、子轨道与嵌套分组），并解析包含父轨道及祖先分组在内的有效锁定态。
+ */
+export const visitTimelineClipEntries = (
+  tracks: TimelineTrack[],
+  visit: (entry: TimelineClipVisitEntry) => void,
+  ancestorLocked = false
+) => {
+  for (const parent of tracks) {
+    for (const track of [parent, ...(parent.subTracks ?? [])]) {
+      const parentTrack = track === parent ? undefined : parent;
+      const locked = ancestorLocked || Boolean(track.locked || parentTrack?.locked);
+      for (const clip of track.clips) {
+        visit({ clip, track, parentTrack, locked });
+        if (clip.kind === "group") {
+          visitTimelineClipEntries(clip.tracks, visit, locked);
+        }
+      }
+    }
+  }
+};
+
+/** 统计资源在时间轴（含隐藏轨与嵌套分组）中的全部引用次数。 */
+export const countResourceReferences = (tracks: TimelineTrack[], resourceId: string): number => {
+  let count = 0;
+  visitTimelineClips(tracks, (clip) => {
+    if (clip.kind === "resource" && clip.resourceId === resourceId) {
+      count += 1;
+    }
+  });
+  return count;
+};
+
 export const flattenTimelineClips = (tracks: TimelineTrack[], offsetMs = 0): TimelineResourceClip[] => {
   const clips: TimelineResourceClip[] = [];
   for (const track of tracks) {

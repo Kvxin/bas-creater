@@ -22,11 +22,13 @@ type Props = {
   modelValue: string;
   disabled?: boolean;
   ariaLabel?: string;
+  mixed?: boolean;
 };
 
 const props = withDefaults(defineProps<Props>(), {
   disabled: false,
-  ariaLabel: "Choose color"
+  ariaLabel: "Choose color",
+  mixed: false
 });
 
 const emit = defineEmits<{ "update:modelValue": [value: string] }>();
@@ -115,7 +117,7 @@ function commitColor(next: Rgba, nextHsva?: Hsva) {
   const value = formatHex(next);
   const current = parseHex(props.modelValue);
   // Dragging often lands on the same 8-bit color; skipping it avoids redundant store writes.
-  if (!current || formatHex(current) !== value) emit("update:modelValue", value);
+  if (props.mixed || !current || formatHex(current) !== value) emit("update:modelValue", value);
 }
 
 function applyPointer() {

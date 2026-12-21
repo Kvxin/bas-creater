@@ -38,8 +38,13 @@ import type {
 } from "@/types/timeline";
 import { VOLUME_STEP } from "@/utils/audio/constants";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
+import {
+  resolveBatchEditableTargets,
+  resolveBoundResourceClip,
+  summarizeBatchClipFields
+} from "@/core/batchClipProperties";
 import { parseEditableSvgPath } from "@/core/svgPath";
-import { flattenTimelineClips } from "@/core/timelineGroups";
+import { countResourceReferences } from "@/core/timelineGroups";
 import { collectParentClipCandidates, diagnoseParentClipLink } from "@/core/timelineTracks";
 import {
   BASE_KEYFRAME_ID,
@@ -50,6 +55,7 @@ import {
   pickKeyframePropertiesForResource
 } from "@/core/keyframes";
 import AudioClipProperties from "./properties/AudioClipProperties.vue";
+import BatchClipProperties from "./properties/BatchClipProperties.vue";
 import CameraClipProperties from "./properties/CameraClipProperties.vue";
 import PropertiesAnimationTab from "./properties/PropertiesAnimationTab.vue";
 import PropertiesIdentityTab from "./properties/PropertiesIdentityTab.vue";
@@ -77,6 +83,10 @@ const selectedClip = computed(() => {
   return null;
 });
 
+const boundSelectedClip = computed(() =>
+  resolveBoundResourceClip(selectedClip.value, danmuStore.selected?.id, timelineStore.selectedClipIds.length)
+);
+
 const selected = computed(() => {
   if (
     timelineStore.selectedClipIds.length > 1 ||
@@ -86,16 +96,16 @@ const selected = computed(() => {
     return null;
   }
   const resource = danmuStore.selected;
-  const clip = selectedClip.value;
-  return resource && clip?.kind === "resource" && clip.resourceId === resource.id
+  const clip = boundSelectedClip.value;
+  return resource && clip
     ? ({ ...resource, ...clip.overrides, id: resource.id, type: resource.type } as AnyDanmu)
     : resource;
 });
 
 const effectiveSelection = computed(() => {
   if (!selected.value) return { value: null, error: false };
-  const clip = selectedClip.value;
-  if (!clip || clip.kind !== "resource" || clip.resourceId !== selected.value.id) {
+  const clip = boundSelectedClip.value;
+  if (!clip) {
     return { value: resolveDanmuDefaults(selected.value), error: false };
   }
   try {
@@ -179,6 +189,47 @@ const handleCanvasAlign = (action: CanvasAlignAction) => {
   timelineStore.alignCanvasSelection(action);
 };
 
+const batchTargets = computed(() =>
+  timelineStore.selectedClipIds.length > 1
+    ? resolveBatchEditableTargets(timelineStore.tracks, danmuStore.danmus, timelineStore.selectedClipIds, {
+        scopeLocked: timelineStore.effectScopeLocked
+      })
+    : { editable: [], lockedCount: 0, skippedCount: 0, commonType: null }
+);
+
+const batchSummary = computed(() => summarizeBatchClipFields(batchTargets.value.editable));
+
+const handleBatchOverrideUpdate = (key: string, value: unknown) => {
+  timelineStore.batchUpdateResourceClips(timelineStore.selectedClipIds, {
+    overrides: { [key]: value }
+  });
+};
+
+const handleBatchDurationUpdate = (durationMs: number) => {
+  timelineStore.batchUpdateResourceClips(timelineStore.selectedClipIds, {
+    duration: durationMs
+  });
+};
+
+const sharedResourceRefCount = computed(() =>
+  selected.value ? countResourceReferences(timelineStore.rootTracks, selected.value.id) : 0
+);
+
+const editMasterResource = () => {
+  const resourceId = selected.value?.id;
+  if (!resourceId) return;
+  timelineStore.setSelectedClip(null);
+  danmuStore.select(resourceId);
+};
+
+const syncUnlockedInstances = () => {
+  if (boundSelectedClip.value) {
+    timelineStore.syncClipStyleToUnlockedInstances(boundSelectedClip.value.id);
+  } else if (selected.value) {
+    timelineStore.clearUnlockedStyleOverrides(selected.value.id);
+  }
+};
+
 const selectedGroup = computed(() => (selectedClip.value?.kind === "group" ? selectedClip.value : null));
 const selectedCameraClip = computed(() =>
   timelineStore.selectedClipIds.length <= 1 && selectedClip.value?.kind === "camera" ? selectedClip.value : null
@@ -197,15 +248,15 @@ const cameraTargetCandidates = computed(() =>
     })
 );
 const effectiveClipZ = computed(() => {
-  const clip = selectedClip.value;
-  if (!clip || clip.kind !== "resource") return 0;
+  const clip = boundSelectedClip.value;
+  if (!clip) return 0;
   const localTimeMs = clampKeyframeTime(timelineStore.currentTime - clip.startTime, clip.duration);
   return Number(evaluateClipZAtTime(clip, localTimeMs).toFixed(4));
 });
 
 const updateClip3d = (patch: { threeD?: boolean; billboard?: boolean; z?: number }) => {
-  const clip = selectedClip.value;
-  if (!clip || clip.kind !== "resource") return;
+  const clip = boundSelectedClip.value;
+  if (!clip) return;
   if (patch.threeD !== undefined || patch.billboard !== undefined) {
     timelineStore.updateClip(clip.id, {
       ...(patch.threeD !== undefined ? { threeD: patch.threeD } : {}),
@@ -215,37 +266,35 @@ const updateClip3d = (patch: { threeD?: boolean; billboard?: boolean; z?: number
   if (patch.z !== undefined) timelineStore.editDepthAtPlayhead(clip.id, patch.z);
 };
 
-const parentCandidates = computed(() =>
-  collectParentClipCandidates(
-    timelineStore.rootTracks,
-    danmuStore.danmus,
-    selectedClip.value?.id ?? null,
-    selectedClip.value?.kind === "resource" ? selectedClip.value.parentClipId : undefined
-  )
-);
+const parentCandidates = computed(() => {
+  const clip = boundSelectedClip.value;
+  if (!clip) return [];
+  return collectParentClipCandidates(timelineStore.rootTracks, danmuStore.danmus, clip.id, clip.parentClipId);
+});
 
 const parentDiagnosis = computed(() => {
-  const clip = selectedClip.value;
-  if (!clip || clip.kind !== "resource" || !clip.parentClipId) return null;
+  const clip = boundSelectedClip.value;
+  if (!clip || !clip.parentClipId) return null;
   return diagnoseParentClipLink(timelineStore.rootTracks, clip.id, danmuStore.danmus);
 });
 
 const locateParentClip = () => {
-  const clip = selectedClip.value;
-  if (clip?.kind === "resource" && clip.parentClipId) {
+  const clip = boundSelectedClip.value;
+  if (clip?.parentClipId) {
     timelineStore.locateAndSelectClip(clip.parentClipId);
   }
 };
 
 const updateParentClip = (parentClipId: string | undefined) => {
-  const clip = selectedClip.value;
-  if (clip?.kind !== "resource") return;
+  const clip = boundSelectedClip.value;
+  if (!clip) return;
   timelineStore.updateClip(clip.id, { parentClipId });
 };
 
-const isSelectedTrackLocked = computed(() =>
-  timelineStore.isTrackLocked(selectedClip.value?.trackId)
-);
+const isSelectedTrackLocked = computed(() => {
+  const activeClip = selectedGroup.value ?? selectedCameraClip.value ?? selectedAudioClip.value ?? boundSelectedClip.value;
+  return activeClip ? timelineStore.isTrackLocked(activeClip.trackId) : false;
+});
 
 const updateGroupStart = (value: string | number) => {
   const startTime = Number(value);
@@ -280,17 +329,17 @@ const propertyTabs = computed(
         title: t("properties.tabs.animation.title"),
         icon: Sparkles
       },
-      ...(selectedClip.value?.kind === "resource"
+      ...(boundSelectedClip.value
         ? ([{ id: "effects", label: t("effects.title"), title: t("effects.applied"), icon: Layers2 }] as const)
         : [])
     ] as const
 );
 
 watch(
-  () => selectedClip.value?.effects?.map(effect => effect.id) ?? [],
+  () => boundSelectedClip.value?.effects?.map(effect => effect.id) ?? [],
   (ids, previous) => {
     if (ids.some(id => !previous.includes(id))) activeTab.value = "effects";
-    if (activeTab.value === "effects" && selectedClip.value?.kind !== "resource") activeTab.value = "identity";
+    if (activeTab.value === "effects" && !boundSelectedClip.value) activeTab.value = "identity";
   }
 );
 
@@ -298,7 +347,7 @@ watch(activeTab, tab => {
   if (tab === "effects") void loadEffects();
 });
 
-watch(selectedClip, clip => {
+watch(boundSelectedClip, clip => {
   if (clip && activeTab.value === "animation" && !timelineStore.selectedKeyframeId) {
     timelineStore.setSelectedKeyframe(BASE_KEYFRAME_ID);
   }
@@ -307,7 +356,7 @@ watch(selectedClip, clip => {
 watch(
   () => timelineStore.selectedKeyframeChannel,
   channel => {
-    if (!channel || selectedClip.value?.kind !== "resource") return;
+    if (!channel || !boundSelectedClip.value) return;
     activeTab.value = channel === "effects" ? "effects" : "animation";
   },
   { immediate: true }
@@ -322,8 +371,8 @@ const handleRemoveChannelKeyframe = (clipId: string, keyframeId: string, channel
 };
 
 const handleSelectKeyframe = (keyframeId: string, absoluteTimeMs?: number) => {
-  if (selectedClip.value) {
-    timelineStore.setSelectedClip(selectedClip.value.id);
+  if (boundSelectedClip.value) {
+    timelineStore.setSelectedClip(boundSelectedClip.value.id);
     if (absoluteTimeMs !== undefined) {
       timelineStore.setCurrentTime(absoluteTimeMs);
     }
@@ -385,14 +434,13 @@ const togglePathNodeEdit = () => {
 };
 
 const updateResourceField = (key: string, value: unknown) => {
-  const clip = selectedClip.value;
-  if (clip?.kind === "resource" && clip.resourceId === selected.value?.id) {
+  const clip = boundSelectedClip.value;
+  if (clip) {
+    if (timelineStore.isTrackLocked(clip.trackId)) return;
     const nextOverrides = { ...clip.overrides } as Record<string, unknown>;
     if (value === undefined) {
       delete nextOverrides[key];
-      const resourceRefCount = flattenTimelineClips(timelineStore.rootTracks).filter(
-        item => item.resourceId === clip.resourceId
-      ).length;
+      const resourceRefCount = countResourceReferences(timelineStore.rootTracks, clip.resourceId);
       if (resourceRefCount <= 1) {
         danmuStore.updateDanmu(clip.resourceId, { [key]: undefined } as Partial<AnyDanmu>);
       }
@@ -409,8 +457,8 @@ const updateResourceField = (key: string, value: unknown) => {
 
 const tryAutoKeyframeProperty = (key: string, value: unknown) => {
   const resource = selected.value;
-  const clip = selectedClip.value;
-  if (!timelineStore.autoKeyframe || !resource || !clip || clip.resourceId !== resource.id) {
+  const clip = boundSelectedClip.value;
+  if (!timelineStore.autoKeyframe || !resource || !clip || timelineStore.isTrackLocked(clip.trackId)) {
     return false;
   }
 
@@ -442,8 +490,9 @@ const updateDuration = (value: string | number) => {
   if (!Number.isFinite(durationMs)) return;
 
   const nextDuration = Math.max(0, durationMs);
-  if (selected.value && selectedClip.value?.resourceId === selected.value.id) {
-    timelineStore.updateClip(selectedClip.value.id, { duration: nextDuration });
+  if (boundSelectedClip.value) {
+    if (timelineStore.isTrackLocked(boundSelectedClip.value.trackId)) return;
+    timelineStore.updateClip(boundSelectedClip.value.id, { duration: nextDuration });
   } else {
     danmuStore.updateSelected({ durationMs: nextDuration } as Partial<AnyDanmu>);
   }
@@ -562,6 +611,18 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           {{ t("groups.create") }}
         </Button>
       </div>
+
+      <BatchClipProperties
+        v-if="batchTargets.editable.length > 0 || batchTargets.lockedCount > 0"
+        :editable-count="batchTargets.editable.length"
+        :locked-count="batchTargets.lockedCount"
+        :total-count="timelineStore.selectedClipIds.length"
+        :summary="batchSummary"
+        :has-canvas-reference-size="Boolean(timelineStore.canvasReferenceSize)"
+        :canvas-reference-size="timelineStore.canvasReferenceSize"
+        @update-override="handleBatchOverrideUpdate"
+        @update-duration="handleBatchDurationUpdate"
+      />
     </div>
 
     <!-- 分组属性模式 -->
@@ -622,24 +683,61 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
     <!-- 常规弹幕资源编辑模式 -->
     <div v-else-if="selected" class="flex-1 min-h-0 flex overflow-hidden">
       <div class="min-w-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-hidden p-3">
+        <div
+          v-if="sharedResourceRefCount > 1"
+          class="mb-3 flex flex-wrap items-center justify-between gap-1.5 rounded-sm border border-border/70 bg-surface px-2.5 py-1.5"
+          data-ui="shared-resource-context"
+        >
+          <span class="min-w-0 truncate text-[11px] font-medium text-muted-foreground">
+            {{
+              boundSelectedClip
+                ? t("properties.context.instanceMode", { count: sharedResourceRefCount })
+                : t("properties.context.masterMode", { count: sharedResourceRefCount })
+            }}
+          </span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <Button
+              v-if="boundSelectedClip"
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-6 px-2 text-[11px]"
+              data-ui="edit-master-resource"
+              @click="editMasterResource"
+            >
+              {{ t("properties.context.editMaster") }}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-6 px-2 text-[11px]"
+              :data-ui="boundSelectedClip ? 'sync-unlocked-instances' : 'sync-master-unlocked-instances'"
+              @click="syncUnlockedInstances"
+            >
+              {{ t("properties.context.syncUnlocked") }}
+            </Button>
+          </div>
+        </div>
+
         <section
-          v-if="activeTab === 'effects' && selectedClip?.kind === 'resource'"
+          v-if="activeTab === 'effects' && boundSelectedClip"
           id="properties-tab-effects"
           role="tabpanel"
         >
           <h3 class="text-xs font-semibold text-foreground">{{ t("effects.applied") }}</h3>
-          <p v-if="!selectedClip.effects?.length" class="mt-2 text-xs text-muted-foreground">
+          <p v-if="!boundSelectedClip.effects?.length" class="mt-2 text-xs text-muted-foreground">
             {{ t("effects.noEffects") }}
           </p>
           <ol v-else class="divide-y divide-divider">
             <EffectProperties
-              v-for="(effect, index) in selectedClip.effects"
+              v-for="(effect, index) in boundSelectedClip.effects"
               :key="effect.id"
-              :clip-id="selectedClip.id"
+              :clip-id="boundSelectedClip.id"
               :effect="effect"
               :first="index === 0"
-              :last="index === selectedClip.effects.length - 1"
-              :locked="!timelineStore.getEffectTarget(selectedClip.id)"
+              :last="index === boundSelectedClip.effects.length - 1"
+              :locked="!timelineStore.getEffectTarget(boundSelectedClip.id)"
             />
           </ol>
         </section>
@@ -652,7 +750,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           v-show="activeTab === 'identity'"
           :selected="selected"
           :resolved-selected="resolvedSelected"
-          :selected-clip="selectedClip"
+          :selected-clip="boundSelectedClip"
           :parent-candidates="parentCandidates"
           :parent-diagnosis="parentDiagnosis"
           :current-time-ms="timelineStore.currentTime"
@@ -670,7 +768,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           v-show="activeTab === 'transform'"
           :selected="selected"
           :resolved-selected="resolvedSelected"
-          :selected-clip="selectedClip"
+          :selected-clip="boundSelectedClip"
           :effective-z="effectiveClipZ"
           :anchor-percentage-mode="anchorPercentageMode"
           :get-percentage-input-value="getPercentageInputValue"
@@ -686,7 +784,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           v-show="activeTab === 'style'"
           :selected="selected"
           :resolved-selected="resolvedSelected"
-          :selected-clip="selectedClip"
+          :selected-clip="boundSelectedClip"
           :has-canvas-reference-size="Boolean(timelineStore.canvasReferenceSize)"
           :get-percentage-input-value="getPercentageInputValue"
           :is-percentage-value="isPercentageValue"
@@ -702,7 +800,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           v-show="activeTab === 'animation'"
           :selected="selected"
           :resolved-selected="resolvedSelected"
-          :selected-clip="selectedClip"
+          :selected-clip="boundSelectedClip"
           :selected-keyframe-id="timelineStore.selectedKeyframeId"
           :selected-channel="timelineStore.selectedKeyframeChannel"
           :current-time-ms="timelineStore.currentTime"
