@@ -70,6 +70,7 @@ import {
   DEFAULT_TIMELINE_FPS,
   generateBeatMarkerTimes,
   getKeyframeToleranceMs,
+  getMinClipDurationMs,
   isBeatMarker,
   MAX_TIMELINE_ZOOM,
   mergeBeatMarkers,
@@ -93,6 +94,8 @@ import {
   collectResourceClipIdsFromTrack,
   cloneClip,
   canTrackHoldClip,
+  computeAlignClipsToPlayhead,
+  computeStaggerClipStarts,
   findClipLocation as findClipLocationIn,
   findTrackLocation,
   getResourceTrackType,
@@ -999,6 +1002,138 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
     recalculateDuration();
     return true;
+  };
+
+  const collectUnlockedTimingEntries = (clipIds: readonly string[]) => {
+    if (effectScopeLocked.value || clipIds.length === 0) return [];
+    const wanted = new Set(clipIds);
+    const entries: Array<{
+      track: TimelineTrack;
+      clip: TimelineClip;
+      trackIndex: number;
+      clipIndex: number;
+    }> = [];
+    const lanes = getTrackLanes(tracks.value);
+    for (let trackIndex = 0; trackIndex < lanes.length; trackIndex += 1) {
+      const lane = lanes[trackIndex]!;
+      if (isTrackLocked(lane.id)) continue;
+      for (let clipIndex = 0; clipIndex < lane.clips.length; clipIndex += 1) {
+        const clip = lane.clips[clipIndex]!;
+        if (!wanted.has(clip.id)) continue;
+        entries.push({ track: lane, clip, trackIndex, clipIndex });
+      }
+    }
+    return entries;
+  };
+
+  /** 同步将所选未锁定片段的起点统一对齐到播放头，保持多选状态并生成单步撤销。 */
+  const alignClipsStartToPlayhead = (clipIds: readonly string[], playheadMs = currentTime.value): number => {
+    const entries = collectUnlockedTimingEntries(clipIds);
+    if (entries.length === 0) return 0;
+
+    const plan = computeAlignClipsToPlayhead(
+      entries.map(({ clip, trackIndex, clipIndex }) => ({
+        clipId: clip.id,
+        startTime: clip.startTime,
+        duration: clip.duration,
+        trackIndex,
+        clipIndex
+      })),
+      playheadMs
+    );
+    const targetById = new Map(plan.map((item) => [item.clipId, item.startTime]));
+    const touchedTracks = new Set<TimelineTrack>();
+    let updatedCount = 0;
+
+    for (const { track, clip } of entries) {
+      const nextStart = targetById.get(clip.id);
+      if (nextStart === undefined) continue;
+      if (clip.startTime !== nextStart) {
+        clip.startTime = nextStart;
+        touchedTracks.add(track);
+        updatedCount += 1;
+      }
+    }
+
+    if (updatedCount > 0) {
+      for (const track of touchedTracks) {
+        track.clips.sort((a, b) => a.startTime - b.startTime);
+      }
+      recalculateDuration();
+    }
+    return updatedCount;
+  };
+
+  /** 同步将所选未锁定非分组片段设为统一时长（>= 最小片段时长），经 applyClipUpdates 保持非破坏性裁剪与单步撤销。 */
+  const setClipsEqualDuration = (clipIds: readonly string[], durationMs: number): number => {
+    if (!Number.isFinite(durationMs)) return 0;
+    const entries = collectUnlockedTimingEntries(clipIds);
+    if (entries.length === 0) return 0;
+
+    const minDuration = getMinClipDurationMs(fps.value);
+    const requestedDuration = roundTimelineMs(Math.max(minDuration, durationMs));
+    const audioById = new Map(useAudioStore().audioResources.map((item) => [item.id, item]));
+    let updatedCount = 0;
+
+    for (const { clip } of entries) {
+      if (clip.kind === "group") continue;
+      let nextDuration = requestedDuration;
+      if (clip.kind === "resource") {
+        const audio = audioById.get(clip.resourceId);
+        if (audio && typeof audio.duration === "number" && Number.isFinite(audio.duration) && audio.duration > 0) {
+          const maxAudioDuration = Math.max(minDuration, roundTimelineMs(audio.duration - (clip.sourceInMs ?? 0)));
+          nextDuration = Math.min(nextDuration, maxAudioDuration);
+        }
+      }
+      if (clip.duration !== nextDuration) {
+        applyClipUpdates(clip, { duration: nextDuration });
+        updatedCount += 1;
+      }
+    }
+
+    if (updatedCount > 0) {
+      recalculateDuration();
+    }
+    return updatedCount;
+  };
+
+  /** 同步按固定步进（0ms 为首尾相接顺序排列）错帧顺排未锁定选中片段，保持多选并生成单步撤销。 */
+  const staggerClips = (clipIds: readonly string[], stepMs: number): number => {
+    if (!Number.isFinite(stepMs) || stepMs < 0) return 0;
+    const entries = collectUnlockedTimingEntries(clipIds);
+    if (entries.length < 2) return 0;
+
+    const plan = computeStaggerClipStarts(
+      entries.map(({ clip, trackIndex, clipIndex }) => ({
+        clipId: clip.id,
+        startTime: clip.startTime,
+        duration: clip.duration,
+        trackIndex,
+        clipIndex
+      })),
+      stepMs
+    );
+    const targetById = new Map(plan.map((item) => [item.clipId, item.startTime]));
+    const touchedTracks = new Set<TimelineTrack>();
+    let updatedCount = 0;
+
+    for (const { track, clip } of entries) {
+      const nextStart = targetById.get(clip.id);
+      if (nextStart === undefined) continue;
+      if (clip.startTime !== nextStart) {
+        clip.startTime = nextStart;
+        touchedTracks.add(track);
+        updatedCount += 1;
+      }
+    }
+
+    if (updatedCount > 0) {
+      for (const track of touchedTracks) {
+        track.clips.sort((a, b) => a.startTime - b.startTime);
+      }
+      recalculateDuration();
+    }
+    return updatedCount;
   };
 
   /** 镜头面板和场景手柄共用播放头写入规则。一次拖动只提交变化的轴。 */
@@ -2013,6 +2148,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     syncClipStyleToUnlockedInstances,
     clearUnlockedStyleOverrides,
     shiftClipsStartTime,
+    alignClipsStartToPlayhead,
+    setClipsEqualDuration,
+    staggerClips,
     trimClip,
     moveClipToTrack,
     copyClipToTrack,

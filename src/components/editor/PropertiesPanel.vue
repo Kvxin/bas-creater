@@ -33,6 +33,7 @@ import type { AnyDanmu } from "@/types/danmu";
 import type {
   KeyframeInterpolation,
   PropertyKeyframeChannelId,
+  TimelineClip,
   TimelineKeyframe,
   TimelineKeyframeProperties
 } from "@/types/timeline";
@@ -44,6 +45,7 @@ import {
   summarizeBatchClipFields
 } from "@/core/batchClipProperties";
 import { parseEditableSvgPath } from "@/core/svgPath";
+import { getMinClipDurationMs } from "@/core/timeline";
 import { countResourceReferences } from "@/core/timelineGroups";
 import { collectParentClipCandidates, diagnoseParentClipLink, isAudioTrackAudible } from "@/core/timelineTracks";
 import {
@@ -216,6 +218,60 @@ const handleBatchDurationUpdate = (durationMs: number) => {
   timelineStore.batchUpdateResourceClips(timelineStore.selectedClipIds, {
     duration: durationMs
   });
+};
+
+const minClipDurationMs = computed(() => getMinClipDurationMs(timelineStore.fps));
+const batchEqualDurationInput = ref<number | string>(3000);
+const batchStaggerStepInput = ref<number | string>(100);
+
+const unlockedTimingClips = computed(() => {
+  if (timelineStore.selectedClipIds.length <= 1 || timelineStore.effectScopeLocked) return [];
+  const wanted = new Set(timelineStore.selectedClipIds);
+  const result: TimelineClip[] = [];
+  for (const lane of timelineStore.trackLanes) {
+    if (timelineStore.isTrackLocked(lane.id)) continue;
+    for (const clip of lane.clips) {
+      if (wanted.has(clip.id)) result.push(clip);
+    }
+  }
+  return result;
+});
+
+const unlockedTimingClipCount = computed(() => unlockedTimingClips.value.length);
+const unlockedDurationClipCount = computed(
+  () => unlockedTimingClips.value.filter(clip => clip.kind !== "group").length
+);
+
+watch(
+  () => timelineStore.selectedClipIds.join(","),
+  () => {
+    const firstNonGroup = unlockedTimingClips.value.find(clip => clip.kind !== "group");
+    if (firstNonGroup) {
+      batchEqualDurationInput.value = firstNonGroup.duration;
+    }
+  }
+);
+
+const handleBatchAlignPlayhead = () => {
+  timelineStore.alignClipsStartToPlayhead(timelineStore.selectedClipIds);
+};
+
+const handleBatchEqualDuration = () => {
+  const raw = String(batchEqualDurationInput.value).trim();
+  if (!raw) return;
+  const parsed = Number.parseFloat(raw);
+  if (!Number.isFinite(parsed)) return;
+  const clamped = Math.max(minClipDurationMs.value, parsed);
+  batchEqualDurationInput.value = clamped;
+  timelineStore.setClipsEqualDuration(timelineStore.selectedClipIds, clamped);
+};
+
+const handleBatchStagger = () => {
+  const raw = String(batchStaggerStepInput.value).trim();
+  const parsed = raw ? Number.parseFloat(raw) : 0;
+  if (!Number.isFinite(parsed) || parsed < 0) return;
+  batchStaggerStepInput.value = parsed;
+  timelineStore.staggerClips(timelineStore.selectedClipIds, parsed);
 };
 
 const sharedResourceRefCount = computed(() =>
@@ -603,6 +659,67 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
             @click="handleCanvasAlign(item.action)"
           >
             <component :is="item.icon" class="size-3.5" />
+          </Button>
+        </div>
+      </div>
+
+      <div class="space-y-2 border-t border-border/70 pt-3" data-ui="batch-timing-controls">
+        <Label class="text-xs font-medium text-muted-foreground">{{ t("properties.timing.title") }}</Label>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          class="h-7 w-full text-xs"
+          data-ui="batch-align-playhead"
+          :disabled="unlockedTimingClipCount === 0"
+          @click="handleBatchAlignPlayhead"
+        >
+          {{ t("properties.timing.alignPlayhead") }}
+        </Button>
+        <div class="flex items-center gap-1.5">
+          <Input
+            v-model="batchEqualDurationInput"
+            type="number"
+            :min="minClipDurationMs"
+            step="100"
+            :aria-label="t('properties.timing.durationLabel')"
+            class="h-7 min-w-0 flex-1 text-xs font-mono tabular-nums"
+            data-ui="batch-equal-duration-input"
+            @keydown.enter.prevent.stop="handleBatchEqualDuration"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-7 shrink-0 px-2.5 text-xs"
+            data-ui="batch-equal-duration-apply"
+            :disabled="unlockedDurationClipCount === 0"
+            @click="handleBatchEqualDuration"
+          >
+            {{ t("properties.timing.equalDuration") }}
+          </Button>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <Input
+            v-model="batchStaggerStepInput"
+            type="number"
+            min="0"
+            step="50"
+            :aria-label="t('properties.timing.staggerStepLabel')"
+            class="h-7 min-w-0 flex-1 text-xs font-mono tabular-nums"
+            data-ui="batch-stagger-step-input"
+            @keydown.enter.prevent.stop="handleBatchStagger"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-7 shrink-0 px-2.5 text-xs"
+            data-ui="batch-stagger-apply"
+            :disabled="unlockedTimingClipCount < 2"
+            @click="handleBatchStagger"
+          >
+            {{ t("properties.timing.stagger") }}
           </Button>
         </div>
       </div>

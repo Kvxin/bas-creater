@@ -4,6 +4,7 @@ import type { TimelineClip, TimelineResourceClip, TimelineTrack, TimelineTrackTy
 import { normalizeCameraKeyframes, pickCameraTransformProperties } from "@/core/camera";
 import { sliceEffects } from "@/core/effects";
 import { normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
+import { roundTimelineMs } from "@/core/timeline";
 import { createTimelineId } from "@/core/timelineGroups";
 
 export type TimelineClipLocation = {
@@ -468,4 +469,65 @@ export const buildParentClipLabelMap = (
     labels[id] = formatClipDisplayLabel(entry.clip, resourceById.get(entry.clip.resourceId));
   }
   return labels;
+};
+
+export interface BatchTimingClipItem {
+  clipId: string;
+  startTime: number;
+  duration: number;
+  trackIndex: number;
+  clipIndex: number;
+}
+
+export interface BatchClipStartUpdate {
+  clipId: string;
+  startTime: number;
+}
+
+/** 计算将选定片段起点统一对齐到播放头后的起始时间列表。 */
+export const computeAlignClipsToPlayhead = (
+  items: readonly BatchTimingClipItem[],
+  playheadMs: number
+): BatchClipStartUpdate[] => {
+  const targetStart = roundTimelineMs(Math.max(0, Number.isFinite(playheadMs) ? playheadMs : 0));
+  return items.map((item) => ({
+    clipId: item.clipId,
+    startTime: targetStart
+  }));
+};
+
+/**
+ * 计算错帧顺排（Stagger）目标起始时间：
+ * - 按 `(startTime, trackIndex, clipIndex, clipId)` 确定性排序，以最早片段的 `startTime` 为锚点；
+ * - `stepMs === 0` 时首尾相接顺序排列（下一段从上一段终点 `startTime + duration` 开始）；
+ * - `stepMs > 0` 时按固定步进 `anchor + index * stepMs` 依次错开起点。
+ */
+export const computeStaggerClipStarts = (
+  items: readonly BatchTimingClipItem[],
+  stepMs: number
+): BatchClipStartUpdate[] => {
+  if (items.length === 0) return [];
+  const safeStep = Number.isFinite(stepMs) ? roundTimelineMs(Math.max(0, stepMs)) : 0;
+  const sorted = [...items].sort(
+    (a, b) =>
+      a.startTime - b.startTime ||
+      a.trackIndex - b.trackIndex ||
+      a.clipIndex - b.clipIndex ||
+      a.clipId.localeCompare(b.clipId)
+  );
+  const anchor = roundTimelineMs(Math.max(0, sorted[0]!.startTime));
+
+  if (safeStep === 0) {
+    let cursor = anchor;
+    return sorted.map((item) => {
+      const startTime = roundTimelineMs(cursor);
+      cursor = roundTimelineMs(startTime + Math.max(0, item.duration));
+      return { clipId: item.clipId, startTime };
+    });
+  }
+
+  return sorted.map((item, index) => ({
+    clipId: item.clipId,
+    startTime: roundTimelineMs(anchor + index * safeStep)
+  }));
 };

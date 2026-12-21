@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { effectScope, nextTick, ref, watch } from "vue";
+import { createRenderer, defineComponent, effectScope, h, nextTick, ref, watch } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import type { TimelineCameraClip, TimelineClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
-import { collectTimelineSnapCandidates, resolveBatchClipDragDelta } from "../src/core/timeline";
+import { collectTimelineSnapCandidates, getMinClipDurationMs, resolveBatchClipDragDelta } from "../src/core/timeline";
+import { computeAlignClipsToPlayhead, computeStaggerClipStarts } from "../src/core/timelineTracks";
+import { useProjectHistory } from "../src/composables/useProjectHistory";
 import { useTimelineInteractions } from "../src/composables/useTimelineInteractions";
+import { i18n } from "../src/i18n";
 import { useAssetsStore } from "../src/stores/assets";
 import { useAudioStore } from "../src/stores/audio";
 import { useDanmuStore } from "../src/stores/danmu";
@@ -360,4 +363,181 @@ test("shiftClipsStartTime skips locked tracks, returns false on no-op, and re-so
   } finally {
     dispose();
   }
+});
+
+test("computeAlignClipsToPlayhead and computeStaggerClipStarts order deterministically and support 0ms sequential chaining", () => {
+  const items = [
+    { clipId: "c_late", startTime: 900, duration: 400, trackIndex: 0, clipIndex: 1 },
+    { clipId: "c_early_t2", startTime: 200, duration: 500, trackIndex: 1, clipIndex: 0 },
+    { clipId: "c_early_t1", startTime: 200, duration: 300, trackIndex: 0, clipIndex: 0 }
+  ];
+
+  assert.deepEqual(computeAlignClipsToPlayhead(items, 1250.34), [
+    { clipId: "c_late", startTime: 1250.3 },
+    { clipId: "c_early_t2", startTime: 1250.3 },
+    { clipId: "c_early_t1", startTime: 1250.3 }
+  ]);
+  assert.deepEqual(computeAlignClipsToPlayhead(items, -50), [
+    { clipId: "c_late", startTime: 0 },
+    { clipId: "c_early_t2", startTime: 0 },
+    { clipId: "c_early_t1", startTime: 0 }
+  ]);
+
+  // Fixed step 100ms anchored at earliest start (200ms)
+  assert.deepEqual(computeStaggerClipStarts(items, 100), [
+    { clipId: "c_early_t1", startTime: 200 },
+    { clipId: "c_early_t2", startTime: 300 },
+    { clipId: "c_late", startTime: 400 }
+  ]);
+
+  // 0ms step chains clips end-to-end sequentially
+  assert.deepEqual(computeStaggerClipStarts(items, 0), [
+    { clipId: "c_early_t1", startTime: 200 },
+    { clipId: "c_early_t2", startTime: 500 },
+    { clipId: "c_late", startTime: 1000 }
+  ]);
+});
+
+test("store batch timing actions align, equalize duration (slicing effects & keeping out-of-bounds keyframes), stagger, skip locked tracks, and undo in one step", async () => {
+  await withDomStubs(async (dispatchWindow) => {
+    const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+    const prevHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform: "Win32" } });
+    Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class {} });
+
+    const lockedClip = makeTextClip("locked_c", "t_locked", 500, 1000);
+    const clipA = makeTextClip("clip_a", "t_1", 100, 2000, {
+      keyframes: [{ id: "kf_oob", timeMs: 1800, properties: { opacity: 0.2 } }],
+      effects: [
+        {
+          id: "fx_1",
+          pluginId: "core.fade-in",
+          pluginVersion: "1.0.0",
+          apiVersion: 2,
+          range: [0, 1],
+          span: [0, 1800],
+          params: { percent: 100 },
+          patch: {
+            opacityLimit: [
+              { at: 0, value: 0 },
+              { at: 1, value: 1 }
+            ]
+          }
+        }
+      ]
+    });
+    const clipB = makeTextClip("clip_b", "t_2", 600, 1200);
+
+    const { timelineStore, dispose } = setupInteraction([
+      makeTrack("t_locked", [lockedClip], { locked: true }),
+      makeTrack("t_1", [clipA]),
+      makeTrack("t_2", [clipB])
+    ]);
+
+    const isHydrating = ref(true);
+    const noop = () => {};
+    const { createApp } = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+      patchProp: noop,
+      insert: noop,
+      remove: noop,
+      createElement: () => ({}),
+      createText: () => ({}),
+      createComment: () => ({}),
+      setText: noop,
+      setElementText: noop,
+      parentNode: () => null,
+      nextSibling: () => null
+    });
+    const app = createApp(
+      defineComponent({
+        setup() {
+          useProjectHistory(isHydrating, "proj_batch_timing");
+          return () => h("root");
+        }
+      })
+    );
+    app.use(i18n);
+    app.mount({});
+
+    try {
+      timelineStore.setSelectedClips(["locked_c", "clip_a", "clip_b"], "clip_b");
+      isHydrating.value = false;
+      await nextTick();
+
+      // 1. Align to playhead (1500ms) skips locked track & keeps multi-selection
+      timelineStore.setCurrentTime(1500);
+      assert.equal(timelineStore.alignClipsStartToPlayhead(timelineStore.selectedClipIds), 2);
+      assert.equal(timelineStore.tracks[0]!.clips[0]!.startTime, 500);
+      assert.equal(timelineStore.tracks[1]!.clips[0]!.startTime, 1500);
+      assert.equal(timelineStore.tracks[2]!.clips[0]!.startTime, 1500);
+      assert.deepEqual(timelineStore.selectedClipIds, ["locked_c", "clip_a", "clip_b"]);
+      await nextTick();
+
+      // Single-step undo restores both clips
+      dispatchWindow("keydown", {
+        key: "z",
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        target: null,
+        preventDefault: noop
+      });
+      await nextTick();
+      await nextTick();
+      assert.equal(timelineStore.tracks[1]!.clips[0]!.startTime, 100);
+      assert.equal(timelineStore.tracks[2]!.clips[0]!.startTime, 600);
+
+      // 2. Equal duration (800ms) narrows clip_a effect span via sliceEffects while preserving out-of-bounds keyframe
+      assert.equal(timelineStore.setClipsEqualDuration(timelineStore.selectedClipIds, 800), 2);
+      const updatedA = timelineStore.tracks[1]!.clips[0] as TimelineResourceClip;
+      const updatedB = timelineStore.tracks[2]!.clips[0] as TimelineResourceClip;
+      assert.equal(timelineStore.tracks[0]!.clips[0]!.duration, 1000);
+      assert.equal(updatedA.duration, 800);
+      assert.equal(updatedB.duration, 800);
+      assert.equal(updatedA.effects?.[0]?.span[1], 800);
+      assert.equal(updatedA.keyframes?.[0]?.timeMs, 1800);
+
+      // Clamp below min clip duration
+      const minDur = getMinClipDurationMs(timelineStore.fps);
+      assert.equal(timelineStore.setClipsEqualDuration(["clip_b"], 1), 1);
+      assert.equal(timelineStore.tracks[2]!.clips[0]!.duration, minDur);
+      assert.equal(timelineStore.setClipsEqualDuration(["clip_b"], 800), 1);
+      await nextTick();
+
+      // 3. Stagger by 100ms (clip_a anchored at 100ms, clip_b moves 600 -> 200), then sequential 0ms (clip_b -> 900)
+      assert.equal(timelineStore.staggerClips(timelineStore.selectedClipIds, 100), 1);
+      assert.equal(timelineStore.tracks[0]!.clips[0]!.startTime, 500);
+      assert.equal(timelineStore.tracks[1]!.clips[0]!.startTime, 100);
+      assert.equal(timelineStore.tracks[2]!.clips[0]!.startTime, 200);
+      await nextTick();
+
+      assert.equal(timelineStore.staggerClips(timelineStore.selectedClipIds, 0), 1);
+      assert.equal(timelineStore.tracks[1]!.clips[0]!.startTime, 100);
+      assert.equal(timelineStore.tracks[2]!.clips[0]!.startTime, 900);
+      await nextTick();
+
+      dispatchWindow("keydown", {
+        key: "z",
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        target: null,
+        preventDefault: noop
+      });
+      await nextTick();
+      await nextTick();
+      assert.equal(timelineStore.tracks[2]!.clips[0]!.startTime, 200);
+    } finally {
+      app.unmount();
+      dispose();
+      if (prevNavigator === undefined) delete (globalThis as { navigator?: unknown }).navigator;
+      else Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
+      if (prevHTMLElement === undefined) delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
+      else Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: prevHTMLElement });
+    }
+  });
 });

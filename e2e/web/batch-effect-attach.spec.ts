@@ -119,6 +119,28 @@ test.describe("DanmakuCut Batch Effect Attachment E2E (#66)", () => {
     await page.locator('[data-ui="properties-panel"]').getByRole("tab", { name: "特效" }).click();
     await expect(page.locator("#properties-tab-effects [data-effect-instance]")).toHaveCount(0);
 
+    // 8. 批量时序编排（#66 Phase 2）：重选全部 3 个片段 -> 统一时长 1200ms -> 错帧顺排 200ms -> 对齐播放头
+    await clips.nth(0).click();
+    await clips.nth(1).click({ modifiers: [modKey] });
+    await clips.nth(2).click({ modifiers: [modKey] });
+    await expect(page.locator('[data-ui="batch-timing-controls"]')).toBeVisible();
+
+    await page.locator('[data-ui="batch-equal-duration-input"]').fill("1200");
+    await page.locator('[data-ui="batch-equal-duration-apply"]').click();
+
+    await page.locator('[data-ui="batch-stagger-step-input"]').fill("200");
+    await page.locator('[data-ui="batch-stagger-apply"]').click();
+
+    const clip0LeftAfterStagger = await clips.nth(0).evaluate((el) => Number.parseFloat(getComputedStyle(el).left || "0"));
+    const clip1LeftAfterStagger = await clips.nth(1).evaluate((el) => Number.parseFloat(getComputedStyle(el).left || "0"));
+    expect(clip1LeftAfterStagger).toBeGreaterThan(clip0LeftAfterStagger);
+
+    // 对齐起点到播放头后，两条未锁定字幕起点一致
+    await page.locator('[data-ui="batch-align-playhead"]').click();
+    const clip0LeftAfterAlign = await clips.nth(0).evaluate((el) => Number.parseFloat(getComputedStyle(el).left || "0"));
+    const clip1LeftAfterAlign = await clips.nth(1).evaluate((el) => Number.parseFloat(getComputedStyle(el).left || "0"));
+    expect(Math.abs(clip0LeftAfterAlign - clip1LeftAfterAlign)).toBeLessThan(0.5);
+
     await holdEndFrame();
     expect(pageErrors).toEqual([]);
     expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();

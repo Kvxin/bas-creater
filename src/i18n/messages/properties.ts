@@ -190,6 +190,14 @@ const zhCN = {
     editableCount: '可编辑 {editable} / {total} 个片段',
     noEditableClips: '当前选中的片段均位于锁定轨道或不支持批量编辑',
   },
+  timing: {
+    title: '时序编排',
+    alignPlayhead: '对齐起点到播放头',
+    equalDuration: '统一时长',
+    durationLabel: '统一时长 (ms)',
+    stagger: '错帧顺排',
+    staggerStepLabel: '错帧步进 (ms)',
+  },
 }
 
 const en: typeof zhCN = {
@@ -355,6 +363,14 @@ const en: typeof zhCN = {
     editableCount: 'Editing {editable} of {total} clips',
     noEditableClips: 'Selected clips are locked or unsupported for batch editing',
   },
+  timing: {
+    title: 'Timing',
+    alignPlayhead: 'Align start to playhead',
+    equalDuration: 'Equal duration',
+    durationLabel: 'Equal duration (ms)',
+    stagger: 'Stagger',
+    staggerStepLabel: 'Stagger step (ms)',
+  },
 }
 
 const ja: typeof zhCN = {
@@ -519,6 +535,14 @@ const ja: typeof zhCN = {
     mixed: '混在',
     editableCount: '{editable} / {total} クリップを編集',
     noEditableClips: '選択されたクリップはロック中または一括編集非対応です',
+  },
+  timing: {
+    title: 'タイミング',
+    alignPlayhead: '再生ヘッドに開始を揃える',
+    equalDuration: '長さを揃える',
+    durationLabel: '統一長さ (ms)',
+    stagger: 'ずらし配置',
+    staggerStepLabel: 'ずらし間隔 (ms)',
   },
 }
 
