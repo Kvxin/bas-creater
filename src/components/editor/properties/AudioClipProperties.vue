@@ -8,12 +8,15 @@ import { formatNumberForDisplay } from "@/utils/audio/audio-math";
 import type { TimelineClip } from "@/types/timeline";
 import type { AudioResource } from "@/types/resource";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   clip: TimelineClip;
   resource: AudioResource | null | undefined;
   volumeDb: number;
   muted: boolean;
-}>();
+  trackAudible?: boolean;
+}>(), {
+  trackAudible: true
+});
 
 const emit = defineEmits<{
   (e: "update-volume", db: number): void;
@@ -74,21 +77,26 @@ const { t } = useI18n();
       </div>
 
       <!-- 静音切换 -->
-      <div class="rounded-sm border border-border bg-accent/40 px-3 py-2.5 flex items-center justify-between">
-        <span class="text-xs text-muted-foreground">{{ t("properties.audio.muteClip") }}</span>
-        <button
-          type="button"
-          role="switch"
-          :aria-checked="props.muted"
-          @click="emit('toggle-mute')"
-          class="peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-          :class="props.muted ? 'bg-destructive' : 'bg-input'"
-        >
-          <span
-            class="pointer-events-none block h-4 w-4 rounded-full bg-background shadow-none ring-0 transition-transform"
-            :class="props.muted ? 'translate-x-4' : 'translate-x-0'"
-          />
-        </button>
+      <div class="rounded-sm border border-border bg-accent/40 px-3 py-2.5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs text-muted-foreground">{{ t("properties.audio.muteClip") }}</span>
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="props.muted"
+            @click="emit('toggle-mute')"
+            class="peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            :class="props.muted ? 'bg-destructive' : 'bg-input'"
+          >
+            <span
+              class="pointer-events-none block h-4 w-4 rounded-full bg-background shadow-none ring-0 transition-transform"
+              :class="props.muted ? 'translate-x-4' : 'translate-x-0'"
+            />
+          </button>
+        </div>
+        <p v-if="!props.trackAudible" class="text-[11px] text-caution" data-ui="audio-track-silenced">
+          {{ t("properties.audio.silencedByTrack") }}
+        </p>
       </div>
     </div>
   </div>

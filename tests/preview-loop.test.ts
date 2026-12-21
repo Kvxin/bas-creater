@@ -560,3 +560,116 @@ test("audio scheduling clips to half-open [in, out) on 1-3s loop and reschedules
     env.restore();
   }
 });
+
+test("scheduleAudioPlayback respects Audio Solo and Mute together with loop bounds", async () => {
+  const env = installAudioContextEnv({ "blob:bgm": 10, "blob:vocal": 10 });
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const audioStore = useAudioStore();
+  const engine = new AudioEngine();
+
+  try {
+    audioStore.add({
+      id: "audio_bgm",
+      type: "audio-file",
+      name: "bgm.wav",
+      url: "blob:bgm",
+      duration: 10_000,
+      size: 128
+    });
+    audioStore.add({
+      id: "audio_vocal",
+      type: "audio-file",
+      name: "vocal.wav",
+      url: "blob:vocal",
+      duration: 10_000,
+      size: 128
+    });
+
+    const tracks: TimelineTrack[] = [
+      {
+        id: "t_bgm",
+        name: "BGM",
+        type: "audio",
+        visible: true,
+        muted: false,
+        locked: false,
+        clips: [
+          {
+            kind: "resource",
+            id: "clip_bgm",
+            resourceId: "audio_bgm",
+            trackId: "t_bgm",
+            startTime: 0,
+            duration: 5000,
+            sourceInMs: 0,
+            params: { volume: 0, muted: false }
+          }
+        ]
+      },
+      {
+        id: "t_vocal",
+        name: "Vocal",
+        type: "audio",
+        visible: true,
+        muted: false,
+        solo: true,
+        locked: false,
+        clips: [
+          {
+            kind: "resource",
+            id: "clip_vocal",
+            resourceId: "audio_vocal",
+            trackId: "t_vocal",
+            startTime: 0,
+            duration: 5000,
+            sourceInMs: 0,
+            params: { volume: 0, muted: false }
+          }
+        ]
+      }
+    ];
+    timeline.loadTimeline(tracks);
+    timeline.setWorkArea(1000, 3000);
+    timeline.setLoopEnabled(true);
+
+    await scheduleAudioPlayback({
+      audioEngine: engine,
+      tracks: timeline.tracks,
+      audioResources: audioStore.audioResources,
+      startTimeMs: 1000,
+      windowEndMs: timeline.playbackLoopBounds?.endMs ?? null,
+      isStillActive: () => true,
+      isClipMuted: (clip) => timeline.isClipMuted(clip),
+      getEffectiveVolume: (clip) => timeline.getEffectiveVolume(clip),
+      getCurrentTimeMs: () => 1000
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    assert.equal(env.scheduledStarts.length, 1, "Only soloed audio track should be scheduled");
+    assert.equal(env.scheduledStarts[0]?.url, "blob:vocal");
+    assert.equal(env.scheduledStarts[0]?.duration, 2);
+
+    // Muting the soloed track silences everything (neither solo+muted nor non-solo should play)
+    env.scheduledStarts.length = 0;
+    timeline.toggleTrackMute("t_vocal");
+    await scheduleAudioPlayback({
+      audioEngine: engine,
+      tracks: timeline.tracks,
+      audioResources: audioStore.audioResources,
+      startTimeMs: 1000,
+      windowEndMs: timeline.playbackLoopBounds?.endMs ?? null,
+      isStillActive: () => true,
+      isClipMuted: (clip) => timeline.isClipMuted(clip),
+      getEffectiveVolume: (clip) => timeline.getEffectiveVolume(clip),
+      getCurrentTimeMs: () => 1000
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    assert.equal(env.scheduledStarts.length, 0, "Muted solo track must not schedule and must keep non-solo tracks muted");
+
+    engine.dispose();
+  } finally {
+    env.restore();
+  }
+});

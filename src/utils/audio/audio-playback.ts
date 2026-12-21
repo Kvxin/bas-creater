@@ -1,4 +1,5 @@
 import { computeAudioClipSchedule } from "@/core/audioSchedule";
+import { isAudioTrackAudible } from "@/core/timelineTracks";
 import type { AudioResource } from "@/types/resource";
 import type { TimelineClip, TimelineTrack } from "@/types/timeline";
 import type { AudioEngine } from "@/utils/audio/audio-engine";
@@ -43,7 +44,7 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
 
   const scheduleTracks = (scopeTracks: TimelineTrack[], offsetMs = 0) => {
     for (const track of scopeTracks) {
-      if (track.muted || (track.type !== "audio" && !track.visible)) continue;
+      if (!isAudioTrackAudible(scopeTracks, track)) continue;
       for (const clip of track.clips) {
         const clipStart = offsetMs + clip.startTime;
         if (clip.kind === "group") {

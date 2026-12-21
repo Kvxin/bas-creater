@@ -802,3 +802,202 @@ test("toggleTrackLock toggles regular and sub-track locks and enforces lock guar
   assert.equal(timeline.getEffectiveVolume(audioClip), 0);
   assert.equal(timeline.isClipMuted(audioClip), false);
 });
+
+test("moveTrack and moveTrackBy reorder current-scope tracks with subTracks intact and update menu boundary states", async () => {
+  const { timeline } = setup();
+  const inner = [
+    track("g_t1", [textClip("gc1", "g_t1", 0)]),
+    track("g_t2", [textClip("gc2", "g_t2", 200)])
+  ];
+  timeline.loadTimeline([
+    track("t1", [textClip("c1", "t1", 0)]),
+    track("t2", [group("g1", "t2", 100, inner)]),
+    track("t3", [textClip("c3", "t3", 300)])
+  ]);
+  const cam = timeline.addCameraClip({ trackId: "t1", startTime: 0, duration: 1000 })!;
+  assert.ok(cam);
+  const subTrackId = timeline.tracks[0]!.subTracks![0]!.id;
+
+  timeline.selectTrack("t1");
+  timeline.toggleTrackChannel("t1", "position");
+  timeline.setSelectedClips(["c1", "c3"], "c1");
+
+  // Boundary checks
+  assert.equal(timeline.canMoveTrack("t1", -1), false);
+  assert.equal(timeline.canMoveTrack("t1", 1), true);
+  assert.equal(timeline.canMoveTrack("t3", 1), false);
+  assert.equal(timeline.canMoveTrack(subTrackId, 1), false);
+  assert.equal(timeline.moveTrackBy(subTrackId, 1), false);
+  assert.equal(timeline.moveTrack("t1", -1), false);
+  assert.equal(timeline.moveTrack("t1", 99), false);
+
+  // Move t1 down to index 2: subTrack follows parent, selection & expanded channels stay intact
+  assert.equal(timeline.moveTrack("t1", 2), true);
+  assert.deepEqual(
+    timeline.tracks.map((item) => item.id),
+    ["t2", "t3", "t1"]
+  );
+  assert.equal(timeline.tracks[2]!.subTracks![0]!.id, subTrackId);
+  assert.equal(timeline.selectedTrackId, "t1");
+  assert.deepEqual(timeline.getTrackExpandedChannels("t1"), ["position"]);
+  assert.deepEqual(timeline.selectedClipIds, ["c1", "c3"]);
+
+  // Context menu items & GLOBAL_COMMANDS
+  const moveUpItem = MENU_REGISTRY["track-header"]!.items.find((item) => item.id === "moveUp")!;
+  const moveDownItem = MENU_REGISTRY["track-header"]!.items.find((item) => item.id === "moveDown")!;
+  assert.ok(moveUpItem && moveDownItem);
+  const isDisabled = (item: typeof moveUpItem, id: string) =>
+    typeof item.disabled === "function" ? item.disabled({ id }) : Boolean(item.disabled);
+  assert.equal(isDisabled(moveUpItem, "t2"), true);
+  assert.equal(isDisabled(moveDownItem, "t2"), false);
+  assert.equal(isDisabled(moveUpItem, "t1"), false);
+  assert.equal(isDisabled(moveDownItem, "t1"), true);
+
+  GLOBAL_COMMANDS["track.moveUp"]!({ id: "t1" });
+  assert.deepEqual(
+    timeline.tracks.map((item) => item.id),
+    ["t2", "t1", "t3"]
+  );
+  GLOBAL_COMMANDS["track.moveDown"]!({ id: "t2" });
+  assert.deepEqual(
+    timeline.tracks.map((item) => item.id),
+    ["t1", "t2", "t3"]
+  );
+
+  // Group-scoped track reordering does not alter root track order
+  timeline.enterGroup("g1");
+  assert.deepEqual(timeline.activeGroupPath, ["g1"]);
+  assert.deepEqual(
+    timeline.tracks.map((item) => item.id),
+    ["g_t1", "g_t2"]
+  );
+  assert.equal(timeline.moveTrackBy("g_t2", -1), true);
+  assert.deepEqual(
+    timeline.tracks.map((item) => item.id),
+    ["g_t2", "g_t1"]
+  );
+  timeline.leaveGroup();
+  assert.deepEqual(
+    timeline.rootTracks.map((item) => item.id),
+    ["t1", "t2", "t3"]
+  );
+});
+
+test("toggleTrackSolo enforces single/multi-solo audibility, restores muted state, and round-trips schema v7", async () => {
+  const { isAudioTrackAudible, hasSoloAudioTrack } = await import("../src/core/timelineTracks");
+  const { normalizeProjectData, serializeProjectData, PROJECT_VERSION } = await import("../src/core/projectSchema");
+  const { timeline, audio, danmu } = setup();
+  const baseText = danmu.danmus.find((item) => item.id === "text")!;
+  audio.add({ id: "a1_res", type: "audio-file", name: "bgm.wav", url: "blob:a1", file: new File(["a"], "bgm.wav"), duration: 3000 });
+  audio.add({ id: "a2_res", type: "audio-file", name: "vocal.wav", url: "blob:a2", file: new File(["b"], "vocal.wav"), duration: 3000 });
+  audio.add({ id: "a3_res", type: "audio-file", name: "sfx.wav", url: "blob:a3", file: new File(["c"], "sfx.wav"), duration: 3000 });
+
+  timeline.loadTimeline([
+    track("danmu_t", [textClip("c1", "danmu_t", 0)]),
+    track("audio_1", [], { type: "audio" }),
+    track("audio_2", [], { type: "audio" }),
+    track("audio_3", [], { type: "audio", muted: true })
+  ]);
+  const ac1 = timeline.addClip(audio.audioResources[0]!, "audio_1", 0)!;
+  timeline.addClip(audio.audioResources[1]!, "audio_2", 0);
+  timeline.addClip(audio.audioResources[2]!, "audio_3", 0);
+
+  // Danmu track cannot be soloed; track-header solo menu item is hidden for non-audio
+  timeline.toggleTrackSolo("danmu_t");
+  assert.equal(timeline.tracks[0]!.solo, undefined);
+  const soloItem = MENU_REGISTRY["track-header"]!.items.find((item) => item.id === "toggleSolo")!;
+  assert.ok(soloItem);
+  const isHidden = (id: string) => (typeof soloItem.hidden === "function" ? soloItem.hidden({ id }) : Boolean(soloItem.hidden));
+  assert.equal(isHidden("danmu_t"), true);
+  assert.equal(isHidden("audio_1"), false);
+
+  // Default: no solo active -> audio_1 & audio_2 audible, audio_3 muted
+  assert.equal(hasSoloAudioTrack(timeline.tracks), false);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[1]!), true);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[2]!), true);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[3]!), false);
+
+  // Solo audio_2 via GLOBAL_COMMANDS: only audio_2 audible
+  GLOBAL_COMMANDS["track.toggleSolo"]!({ id: "audio_2" });
+  assert.equal(hasSoloAudioTrack(timeline.tracks), true);
+  assert.equal(timeline.tracks[2]!.solo, true);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[1]!), false);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[2]!), true);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[3]!), false);
+
+  // Multi-solo: solo muted audio_3 -> still silenced by its own muted=true, while audio_2 stays audible
+  timeline.toggleTrackSolo("audio_3");
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[3]!), false);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[2]!), true);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[1]!), false);
+
+  // Unmute audio_3 while both audio_2 and audio_3 are soloed -> both audible, audio_1 silenced
+  timeline.toggleTrackMute("audio_3");
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[3]!), true);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[2]!), true);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[1]!), false);
+
+  // Removing soloed clips / un-soloing restores audio_1 audibility and clears solo when track becomes empty
+  timeline.toggleTrackSolo("audio_1");
+  timeline.removeClip(ac1.id);
+  assert.equal(timeline.tracks[1]!.type, undefined);
+  assert.equal(timeline.tracks[1]!.solo, undefined);
+
+  // Un-solo remaining tracks -> audio_3 returns to unmuted audible, audio_1 stays unmuted
+  timeline.toggleTrackSolo("audio_2");
+  timeline.toggleTrackSolo("audio_3");
+  assert.equal(hasSoloAudioTrack(timeline.tracks), false);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[2]!), true);
+  assert.equal(isAudioTrackAudible(timeline.tracks, timeline.tracks[3]!), true);
+
+  // Schema v7 compatibility: round-trip solo: true, accept legacy v7 without solo, reject solo on sub-tracks
+  timeline.toggleTrackSolo("audio_2");
+  const serialized = serializeProjectData({
+    version: PROJECT_VERSION,
+    id: "proj_solo",
+    name: "SoloTest",
+    createdAt: 1,
+    updatedAt: 1,
+    canvas: { width: 800, height: 450 },
+    assets: [
+      { id: baseText.id, type: baseText.type, binId: null, danmu: baseText },
+      { id: "a2_res", type: "audio-file", binId: null, audio: { id: "a2_res", name: "vocal.wav", duration: 3000 } },
+      { id: "a3_res", type: "audio-file", binId: null, audio: { id: "a3_res", name: "sfx.wav", duration: 3000 } }
+    ],
+    bins: [],
+    danmus: [baseText],
+    audioMeta: [],
+    tracks: timeline.rootTracks,
+    timeline: { duration: timeline.duration }
+  });
+  const reloaded = normalizeProjectData(serialized);
+  assert.equal(reloaded.tracks.find((item) => item.id === "audio_2")?.solo, true);
+
+  assert.throws(() =>
+    normalizeProjectData({
+      ...serialized,
+      tracks: [
+        {
+          id: "bad_parent",
+          name: "bad",
+          type: "danmu",
+          visible: true,
+          muted: false,
+          locked: false,
+          clips: [],
+          subTracks: [
+            {
+              id: "bad_sub",
+              kind: "camera",
+              name: "cam",
+              visible: true,
+              locked: false,
+              solo: true,
+              clips: []
+            }
+          ]
+        }
+      ]
+    })
+  );
+});

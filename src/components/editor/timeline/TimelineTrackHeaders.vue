@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   Plus,
@@ -16,7 +16,8 @@ import {
   Lock,
   Unlock,
   Camera,
-  ListTree
+  ListTree,
+  GripVertical
 } from "lucide-vue-next";
 import type {
   KeyframeChannelId,
@@ -27,7 +28,7 @@ import type {
 } from "@/types/timeline";
 import { isPropertyKeyframeChannel } from "@/core/keyframeChannels";
 import { getChannelDiamondClass, getChannelDotClass, getTrackChannelLabel } from "@/utils/keyframeChannelUi";
-import { areSubTracksExpanded } from "@/core/timelineTracks";
+import { areSubTracksExpanded, hasSoloAudioTrack } from "@/core/timelineTracks";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import TimelineTrackResizeHandle from "./TimelineTrackResizeHandle.vue";
 
@@ -53,7 +54,9 @@ const emit = defineEmits<{
   (e: "toggle-expand", trackId: string): void;
   (e: "toggle-visibility", trackId: string): void;
   (e: "toggle-mute", trackId: string): void;
+  (e: "toggle-solo", trackId: string): void;
   (e: "toggle-lock", trackId: string): void;
+  (e: "move-track", trackId: string, targetIndex: number): void;
   (e: "remove-track", trackId: string): void;
   (e: "toggle-sub-tracks", trackId: string): void;
   (e: "add-track"): void;
@@ -126,6 +129,168 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
   }
   emit("toggle-visibility", track.id);
 };
+
+const hasSoloAudio = computed(() => hasSoloAudioTrack(props.tracks));
+
+const isTrackAudibleInList = (track: TimelineTrack): boolean => {
+  if (track.muted) return false;
+  if (track.type !== "audio") return track.visible;
+  return hasSoloAudio.value ? Boolean(track.solo) : true;
+};
+
+const draggingTrackId = ref<string | null>(null);
+const dropInsertSlot = ref<number | null>(null);
+let suppressTrailingClick = false;
+let suppressClickTimer: number | null = null;
+let cleanupDragListeners: (() => void) | null = null;
+
+const clearSuppressClickTimer = () => {
+  if (suppressClickTimer !== null) {
+    window.clearTimeout(suppressClickTimer);
+    suppressClickTimer = null;
+  }
+  suppressTrailingClick = false;
+};
+
+const draggingTrackIndex = computed(() =>
+  draggingTrackId.value ? props.tracks.findIndex((track) => track.id === draggingTrackId.value) : -1
+);
+
+const isEffectiveDropSlot = (slot: number): boolean => {
+  const fromIndex = draggingTrackIndex.value;
+  if (fromIndex === -1) return false;
+  return slot !== fromIndex && slot !== fromIndex + 1;
+};
+
+const readTrackBlockMidYs = (): number[] | null => {
+  const listEl = trackListRef.value;
+  if (!listEl) return null;
+  const blocks = listEl.querySelectorAll<HTMLElement>("[data-track-block-id]");
+  if (!blocks.length) return null;
+  const midYs: number[] = [];
+  for (let index = 0; index < blocks.length; index++) {
+    const rect = blocks[index]!.getBoundingClientRect();
+    midYs.push((rect.top + rect.bottom) / 2);
+  }
+  return midYs;
+};
+
+const resolveSlotFromMidYs = (midYs: readonly number[] | null, clientY: number): number | null => {
+  if (!midYs || !midYs.length) return null;
+  for (let index = 0; index < midYs.length; index++) {
+    if (clientY < midYs[index]!) return index;
+  }
+  return midYs.length;
+};
+
+const cancelTrackDrag = () => {
+  cleanupDragListeners?.();
+  cleanupDragListeners = null;
+  draggingTrackId.value = null;
+  dropInsertSlot.value = null;
+};
+
+const startTrackDrag = (event: MouseEvent, trackId: string) => {
+  if (event.button !== 0 || props.tracks.length < 2) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest("[data-track-header-action], [data-track-resize-handle]")) return;
+
+  cancelTrackDrag();
+  const startY = event.clientY;
+  let active = false;
+  let rafId: number | null = null;
+  let pendingClientY: number | null = null;
+  let cachedMidYs: number[] | null = null;
+  let cachedScrollTop = -1;
+
+  const getCurrentMidYs = (): number[] | null => {
+    const listEl = trackListRef.value;
+    if (!listEl) return null;
+    if (!cachedMidYs || cachedScrollTop !== listEl.scrollTop) {
+      cachedMidYs = readTrackBlockMidYs();
+      cachedScrollTop = listEl.scrollTop;
+    }
+    return cachedMidYs;
+  };
+
+  const cancelPendingRaf = () => {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    pendingClientY = null;
+  };
+
+  const onMouseMove = (moveEvent: MouseEvent) => {
+    if (!active && Math.abs(moveEvent.clientY - startY) < 5) return;
+    if (!active) {
+      active = true;
+      draggingTrackId.value = trackId;
+      getCurrentMidYs();
+    }
+    pendingClientY = moveEvent.clientY;
+    if (rafId === null) {
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (!active || pendingClientY === null) return;
+        dropInsertSlot.value = resolveSlotFromMidYs(getCurrentMidYs(), pendingClientY);
+      });
+    }
+  };
+
+  const onKeyDown = (keyEvent: KeyboardEvent) => {
+    if (keyEvent.key === "Escape") cancelTrackDrag();
+  };
+
+  const onMouseUp = (upEvent: MouseEvent) => {
+    cancelPendingRaf();
+    const wasActive = active;
+    const finalSlot = wasActive
+      ? (resolveSlotFromMidYs(getCurrentMidYs(), upEvent.clientY) ?? dropInsertSlot.value)
+      : null;
+    cancelTrackDrag();
+    if (!wasActive) return;
+
+    clearSuppressClickTimer();
+    suppressTrailingClick = true;
+    suppressClickTimer = window.setTimeout(() => {
+      suppressClickTimer = null;
+      suppressTrailingClick = false;
+    }, 0);
+
+    const fromIndex = props.tracks.findIndex((track) => track.id === trackId);
+    if (fromIndex === -1 || finalSlot === null) return;
+    const targetIndex = finalSlot > fromIndex ? finalSlot - 1 : finalSlot;
+    if (targetIndex >= 0 && targetIndex < props.tracks.length && targetIndex !== fromIndex) {
+      emit("move-track", trackId, targetIndex);
+    }
+  };
+
+  window.addEventListener("mousemove", onMouseMove);
+  window.addEventListener("mouseup", onMouseUp);
+  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("blur", cancelTrackDrag);
+  cleanupDragListeners = () => {
+    cancelPendingRaf();
+    cachedMidYs = null;
+    window.removeEventListener("mousemove", onMouseMove);
+    window.removeEventListener("mouseup", onMouseUp);
+    window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("blur", cancelTrackDrag);
+  };
+};
+
+const handleTrackHeaderClickCapture = (event: MouseEvent) => {
+  if (!suppressTrailingClick) return;
+  clearSuppressClickTimer();
+  event.stopPropagation();
+  event.preventDefault();
+};
+
+onBeforeUnmount(() => {
+  cancelTrackDrag();
+  clearSuppressClickTimer();
+});
 </script>
 
 <template>
@@ -137,16 +302,24 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
   >
     <!-- 轨道头列表：普通轨道 + 横向树形子轨道 -->
     <Collapsible
-      v-for="track in props.tracks"
+      v-for="(track, trackIndex) in props.tracks"
       :key="track.id"
       :open="areSubTracksExpanded(track)"
-      class="contents"
+      class="relative flex flex-col shrink-0"
+      :class="{ 'opacity-60': draggingTrackId === track.id }"
+      :data-track-block-id="track.id"
       @update:open="(open: boolean) => open !== areSubTracksExpanded(track) && emit('toggle-sub-tracks', track.id)"
     >
+      <div
+        v-if="dropInsertSlot === trackIndex && isEffectiveDropSlot(trackIndex)"
+        class="pointer-events-none absolute inset-x-0 top-0 z-50 h-0.5 bg-primary"
+        data-ui="track-drop-indicator"
+      ></div>
         <div
           class="relative grid grid-cols-[1rem_minmax(0,1fr)_1.25rem_1.25rem_1.25rem_1.25rem_1.25rem] items-center gap-0.5 px-2 text-xs group border-b border-divider hover:bg-accent/50 transition-colors shrink-0"
           :class="{
-            'text-muted-foreground/55': !track.visible,
+            'text-muted-foreground/55':
+              !track.visible || (props.getTrackType(track) === 'audio' && !isTrackAudibleInList(track)),
             'bg-caution/[0.06]': track.locked && props.selectedTrackId !== track.id,
             'bg-secondary': props.selectedTrackId === track.id
           }"
@@ -154,9 +327,12 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
           :data-track-header-id="track.id"
           :data-track-locked="track.locked ? 'true' : undefined"
           :style="{ height: `${getTrackHeight(track.id)}px` }"
+          @mousedown="startTrackDrag($event, track.id)"
+          @click.capture="handleTrackHeaderClickCapture"
           @contextmenu="emit('track-contextmenu', $event, track.id)"
         >
           <button
+            data-track-header-action
             @click="emit('toggle-expand', track.id)"
             class="size-5 hover:bg-accent rounded-sm transition-colors inline-flex items-center justify-center"
             :aria-label="t('timeline.track.expand')"
@@ -165,6 +341,11 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
           </button>
 
           <div class="min-w-0 flex items-center gap-1">
+            <GripVertical
+              class="size-3 shrink-0 text-muted-foreground/45 group-hover:text-muted-foreground cursor-grab active:cursor-grabbing"
+              data-ui="track-drag-handle"
+              aria-hidden="true"
+            />
             <button
               type="button"
               class="min-w-0 truncate text-left font-medium text-muted-foreground hover:text-foreground"
@@ -178,6 +359,7 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
             </button>
             <CollapsibleTrigger
               v-if="track.subTracks?.length"
+              data-track-header-action
               class="h-4 shrink-0 inline-flex items-center gap-0.5 rounded-sm border border-border/70 px-1 text-[10px] leading-none text-muted-foreground hover:bg-accent hover:text-foreground data-[state=open]:text-primary"
               :aria-label="t('timeline.track.subTracks', { n: track.subTracks.length })"
               :title="t('timeline.track.subTracks', { n: track.subTracks.length })"
@@ -188,6 +370,7 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
             </CollapsibleTrigger>
           </div>
           <button
+            data-track-header-action
             class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
             :class="{ 'text-primary bg-primary/10': isTrackPrimaryActive(track) }"
             :aria-label="getTrackPrimaryLabel(track)"
@@ -198,6 +381,7 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
           </button>
           <button
             type="button"
+            data-track-header-action
             class="size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
             :class="{ 'text-caution bg-caution/15': track.locked }"
             :aria-label="track.locked ? t('timeline.track.unlock') : t('timeline.track.lock')"
@@ -209,7 +393,28 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
             <component :is="track.locked ? Lock : Unlock" class="size-3" />
           </button>
           <button
+            v-if="props.getTrackType(track) === 'audio'"
             type="button"
+            data-track-header-action
+            data-ui="track-solo-toggle"
+            class="size-5 inline-flex items-center justify-center rounded-sm border text-[10px] font-semibold tracking-tight transition-colors"
+            :class="
+              track.solo
+                ? 'border-caution/60 bg-caution/15 text-caution'
+                : 'border-border/60 bg-background/60 text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground'
+            "
+            :aria-label="track.solo ? t('timeline.track.unsolo') : t('timeline.track.solo')"
+            :title="track.solo ? t('timeline.track.unsolo') : t('timeline.track.solo')"
+            :aria-pressed="Boolean(track.solo)"
+            @mousedown.stop
+            @click.stop="emit('toggle-solo', track.id)"
+          >
+            <span aria-hidden="true">S</span>
+          </button>
+          <button
+            v-else
+            type="button"
+            data-track-header-action
             class="size-5 inline-flex items-center justify-center gap-px rounded-sm border text-[9px] font-semibold tracking-tight transition-colors"
             :class="
               props.getTrackEffectCount(track) > 0
@@ -237,6 +442,7 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
             <component :is="getTrackTypeIcon(track)" class="size-3" />
           </span>
           <button
+            data-track-header-action
             class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-30 size-5 inline-flex items-center justify-center rounded-sm text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-opacity"
             :disabled="track.locked"
             :aria-label="t('timeline.track.remove')"
@@ -495,6 +701,15 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
           </div>
         </template>
       </CollapsibleContent>
+      <div
+        v-if="
+          trackIndex === props.tracks.length - 1 &&
+          dropInsertSlot === props.tracks.length &&
+          isEffectiveDropSlot(props.tracks.length)
+        "
+        class="pointer-events-none absolute inset-x-0 bottom-0 z-50 h-0.5 bg-primary"
+        data-ui="track-drop-indicator"
+      ></div>
     </Collapsible>
 
     <button

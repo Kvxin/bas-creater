@@ -173,6 +173,7 @@ export interface TimelineTrack {
   clips: TimelineClip[];
   visible: boolean;
   muted?: boolean;
+  solo?: boolean;
   locked: boolean;
   expanded?: boolean; // 是否展开显示动画详情与子轨道
   /** 仅子轨道设置，普通轨道为空。 */
@@ -186,6 +187,7 @@ export type TimelineSubTrack = TimelineTrack & {
   kind: TimelineSubTrackKind;
   subTracks?: undefined;
   subTracksCollapsed?: undefined;
+  solo?: undefined;
 };
 
 export type TimelineDisplayMode = "frames" | "milliseconds";
