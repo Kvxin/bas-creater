@@ -5,6 +5,7 @@ import type {
   CameraScopeMode,
   CameraTransformProperties,
   KeyframeChannelId,
+  KeyframeSelectionKey,
   TimelineCameraClip,
   TimelineTrack,
   TimelineClip,
@@ -54,6 +55,7 @@ import {
   DEFAULT_EXPANDED_DANMU_CHANNELS,
   getAnimatedChannelsForTrack,
   getSupportedChannelsForTrack,
+  isPropertyKeyframeChannel,
   resolveRevealAnimatedChannels,
   resolveTrackExpandedChannels
 } from "@/core/keyframeChannels";
@@ -204,6 +206,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   });
   const selectedKeyframeId = ref<string | null>(null);
   const selectedKeyframeChannel = ref<KeyframeChannelId | null>(null);
+  const selectedKeyframeKeys = ref<KeyframeSelectionKey[]>([]);
   // 运行时 UI 展开态（按轨道记录展开的 AE 属性通道，不写入 .basproj Schema）
   const expandedTrackChannels = ref<Record<string, KeyframeChannelId[]>>({});
   const autoKeyframe = ref(true);
@@ -233,6 +236,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedTrackId,
     selectedKeyframeId,
     selectedKeyframeChannel,
+    selectedKeyframeKeys,
     findClipLocation,
     isTrackLocked: (trackId) => isTrackLocked(trackId),
     recalculateDuration: () => recalculateDuration(),
@@ -1062,6 +1066,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       recalculateDuration();
       selectedClipId.value = rightClip.id;
       selectedKeyframeId.value = BASE_KEYFRAME_ID;
+      selectedKeyframeKeys.value = [];
       return rightClip;
     }
     if (clip.kind !== "resource") return null;
@@ -1106,6 +1111,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     recalculateDuration();
     selectedClipId.value = rightClip.id;
     selectedKeyframeId.value = BASE_KEYFRAME_ID;
+    selectedKeyframeKeys.value = [];
     return rightClip;
   };
 
@@ -1123,6 +1129,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     removeClip(rightClip.id);
     selectedClipId.value = clipId;
     selectedKeyframeId.value = BASE_KEYFRAME_ID;
+    selectedKeyframeKeys.value = [];
     const leftClip = findClipLocation(clipId)?.clip ?? null;
     if (leftClip?.kind === "resource") useDanmuStore().select(leftClip.resourceId);
     return leftClip;
@@ -1152,6 +1159,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (selectedClipId.value !== id) {
       selectedKeyframeId.value = null;
       selectedKeyframeChannel.value = null;
+      selectedKeyframeKeys.value = [];
       editingEffectId.value = null;
     }
     selectedClipId.value = id;
@@ -1163,6 +1171,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (id === null) {
       selectedKeyframeId.value = null;
       selectedKeyframeChannel.value = null;
+      selectedKeyframeKeys.value = [];
     }
   };
 
@@ -1178,6 +1187,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (changed || selectionCountChanged || validIds.length > 1) {
       selectedKeyframeId.value = null;
       selectedKeyframeChannel.value = null;
+      selectedKeyframeKeys.value = [];
       editingEffectId.value = null;
       useDanmuStore().select(validIds.length === 1 && clip?.kind === "resource" ? clip.resourceId : null);
     }
@@ -1450,6 +1460,21 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const setSelectedKeyframe = (id: string | null) => {
     selectedKeyframeId.value = id;
+    if (!id || id === BASE_KEYFRAME_ID) {
+      selectedKeyframeKeys.value = [];
+      return;
+    }
+    if (
+      selectedClipId.value &&
+      selectedKeyframeChannel.value &&
+      isPropertyKeyframeChannel(selectedKeyframeChannel.value)
+    ) {
+      selectedKeyframeKeys.value = [
+        { clipId: selectedClipId.value, keyframeId: id, channel: selectedKeyframeChannel.value }
+      ];
+    } else {
+      selectedKeyframeKeys.value = [];
+    }
   };
 
   const setSelectedKeyframeChannel = (channel: KeyframeChannelId | null) => {
@@ -1677,6 +1702,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedClipId,
     selectedKeyframeId,
     selectedKeyframeChannel,
+    selectedKeyframeKeys,
     expandedTrackChannels,
     autoKeyframe,
     cameraPreviewEnabled,

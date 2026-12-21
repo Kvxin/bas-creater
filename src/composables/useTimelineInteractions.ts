@@ -1,5 +1,11 @@
 import { computed, getCurrentScope, onScopeDispose, reactive, ref, shallowRef, type Ref } from "vue";
 import { roundKeyframeTime } from "@/core/keyframes";
+import {
+  computeClipKeyframeBatchMovePlan,
+  computeClipKeyframeStretchPlan,
+  type KeyframeChannelSelectionEntry,
+  type KeyframeChannelTargetItem
+} from "@/core/keyframeChannels";
 import { isTrackEmpty } from "@/core/timelineTracks";
 import {
   collectTimelineSnapCandidates,
@@ -109,14 +115,49 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const draggedKeyframeId = ref<string | null>(null);
   const draggedKeyframeClipId = ref<string | null>(null);
   const draggedKeyframeChannel = ref<PropertyKeyframeChannelId | null>(null);
+  const draggedKeyframeCount = ref(0);
+  const isAltStretchingKeyframes = ref(false);
+  const keyframeDragDeltaMs = ref(0);
+  const keyframeStretchRatio = ref(1);
   const initialKeyframeTime = ref(0);
   const dragKeyframeStartX = ref(0);
   const tempKeyframeTime = ref(0);
+  const tempKeyframeTimes = shallowRef<ReadonlyMap<string, number>>(new Map());
+  let dragKeyframeEntries: KeyframeChannelSelectionEntry[] = [];
+  let pendingKeyframeTargets: KeyframeChannelTargetItem[] = [];
+  let dragKeyframeStretchSide: "left" | "right" | null = null;
+  let dragKeyframeMovedPx = false;
+  let suppressNextKeyframeClick = false;
+  let suppressKeyframeClickTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearSuppressedKeyframeClick = () => {
+    suppressNextKeyframeClick = false;
+    if (suppressKeyframeClickTimer !== null) {
+      clearTimeout(suppressKeyframeClickTimer);
+      suppressKeyframeClickTimer = null;
+    }
+  };
+
+  const armSuppressNextKeyframeClick = () => {
+    clearSuppressedKeyframeClick();
+    suppressNextKeyframeClick = true;
+    suppressKeyframeClickTimer = setTimeout(() => {
+      suppressNextKeyframeClick = false;
+      suppressKeyframeClickTimer = null;
+    }, 0);
+  };
+
+  const consumeSuppressedKeyframeClick = (): boolean => {
+    if (!suppressNextKeyframeClick) return false;
+    clearSuppressedKeyframeClick();
+    return true;
+  };
 
   const buildSnapCandidates = (
     excludeClipId?: string | null,
     excludeKeyframeId?: string | null,
-    excludeClipIds?: ReadonlySet<string>
+    excludeClipIds?: ReadonlySet<string>,
+    excludeKeyframeIds?: ReadonlySet<string>
   ) =>
     collectTimelineSnapCandidates({
       tracks: timelineStore.tracks,
@@ -124,7 +165,8 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
       playheadTimeMs: timelineStore.currentTime,
       excludeClipId,
       excludeClipIds,
-      excludeKeyframeId
+      excludeKeyframeId,
+      excludeKeyframeIds
     });
 
   const snapTime = (rawTimeMs: number, disableSnap = false, clipDurationMs?: number) =>
@@ -642,12 +684,38 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     event?: MouseEvent,
     channel?: PropertyKeyframeChannelId | null
   ) => {
+    if (consumeSuppressedKeyframeClick()) return;
     if (clip.kind === "group") return;
     event?.stopPropagation();
+
+    if (event && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+      if (!marker.isBase && channel) {
+        timelineStore.toggleKeyframeSelection(clip.id, marker.id, channel);
+        danmuStore.select(clip.kind === "resource" ? clip.resourceId : null);
+      }
+      return;
+    }
+
+    if (
+      event?.altKey &&
+      channel &&
+      timelineStore.selectedKeyframeKeys.length > 1 &&
+      timelineStore.selectedKeyframeKeys.some(
+        (item) => item.clipId === clip.id && item.keyframeId === marker.id && item.channel === channel
+      )
+    ) {
+      return;
+    }
+
     timelineStore.setSelectedClip(clip.id);
-    timelineStore.setSelectedKeyframe(marker.id);
-    if (channel !== undefined) {
-      timelineStore.setSelectedKeyframeChannel(channel);
+    if (!marker.isBase && channel) {
+      timelineStore.selectChannelKeyframe(clip.id, marker.id, channel);
+    } else {
+      timelineStore.clearSelectedKeyframes();
+      timelineStore.setSelectedKeyframe(marker.id);
+      if (channel !== undefined) {
+        timelineStore.setSelectedKeyframeChannel(channel);
+      }
     }
     if (clip.kind === "resource") {
       danmuStore.select(clip.resourceId);
@@ -661,13 +729,19 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     marker: { id: string; timeMs: number },
     channel?: PropertyKeyframeChannelId | null
   ) => {
-    const isThisMarkerDragging =
-      isDraggingKeyframe.value &&
-      draggedKeyframeClipId.value === clip.id &&
-      draggedKeyframeId.value === marker.id &&
-      (!draggedKeyframeChannel.value || !channel || draggedKeyframeChannel.value === channel);
+    let timeMs = marker.timeMs;
 
-    let timeMs = isThisMarkerDragging ? tempKeyframeTime.value : marker.timeMs;
+    if (isDraggingKeyframe.value && draggedKeyframeClipId.value === clip.id) {
+      if (dragKeyframeEntries.length > 0 && channel) {
+        const preview = tempKeyframeTimes.value.get(`${marker.id}::${channel}`);
+        if (preview !== undefined) timeMs = preview;
+      } else if (
+        draggedKeyframeId.value === marker.id &&
+        (!draggedKeyframeChannel.value || !channel || draggedKeyframeChannel.value === channel)
+      ) {
+        timeMs = tempKeyframeTime.value;
+      }
+    }
 
     // 实时向左/向右拖拽片段左边缘时，关键帧标记在时间轴上保持原绝对位置不动。
     if (
@@ -687,15 +761,62 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   };
 
   const applyDragKeyframe = (event: MouseEvent) => {
-    if (!isDraggingKeyframe.value || !draggedKeyframeClipId.value) return;
+    if (!isDraggingKeyframe.value || !draggedKeyframeClipId.value || pixelsPerSecond.value <= 0) return;
     const clip = clipById.value.get(draggedKeyframeClipId.value);
     if (!clip) return;
 
-    const deltaMs = ((event.clientX - dragKeyframeStartX.value) / pixelsPerSecond.value) * 1000;
+    const deltaX = event.clientX - dragKeyframeStartX.value;
+    if (Math.abs(deltaX) >= 3) dragKeyframeMovedPx = true;
+    const deltaMs = (deltaX / pixelsPerSecond.value) * 1000;
     const rawAbsoluteMs = Math.max(0, clip.startTime + initialKeyframeTime.value + deltaMs);
     const snapped = snapTime(rawAbsoluteMs, Boolean(event.shiftKey));
     interactionSnapKind.value = snapped.kind;
-    tempKeyframeTime.value = roundKeyframeTime(snapped.timeMs - clip.startTime);
+    const snappedLocalMs = roundKeyframeTime(snapped.timeMs - clip.startTime);
+
+    if (dragKeyframeEntries.length > 0) {
+      if (Boolean(event.altKey) && dragKeyframeStretchSide !== null) {
+        const stretchPlan = computeClipKeyframeStretchPlan(
+          clip,
+          dragKeyframeEntries,
+          dragKeyframeStretchSide,
+          snappedLocalMs
+        );
+        if (stretchPlan) {
+          if (stretchPlan.boundaryTimeMs !== snappedLocalMs) {
+            interactionSnapKind.value = null;
+          }
+          isAltStretchingKeyframes.value = true;
+          keyframeStretchRatio.value = stretchPlan.scaleRatio;
+          tempKeyframeTime.value = stretchPlan.boundaryTimeMs;
+          pendingKeyframeTargets = stretchPlan.targets;
+          tempKeyframeTimes.value = new Map(
+            stretchPlan.targets.map((item) => [`${item.keyframeId}::${item.channel}`, item.targetTimeMs] as const)
+          );
+        }
+      } else {
+        const requestedDeltaMs = roundKeyframeTime(snappedLocalMs - initialKeyframeTime.value);
+        const movePlan = computeClipKeyframeBatchMovePlan(clip, dragKeyframeEntries, requestedDeltaMs);
+        isAltStretchingKeyframes.value = false;
+        keyframeStretchRatio.value = 1;
+        if (movePlan) {
+          if (movePlan.deltaMs !== requestedDeltaMs) {
+            interactionSnapKind.value = null;
+          }
+          keyframeDragDeltaMs.value = movePlan.deltaMs;
+          tempKeyframeTime.value = roundKeyframeTime(initialKeyframeTime.value + movePlan.deltaMs);
+          pendingKeyframeTargets = movePlan.targets;
+          tempKeyframeTimes.value = new Map(
+            movePlan.targets.map((item) => [`${item.keyframeId}::${item.channel}`, item.targetTimeMs] as const)
+          );
+        }
+      }
+    } else {
+      isAltStretchingKeyframes.value = false;
+      tempKeyframeTime.value = snappedLocalMs;
+    }
+
+    tooltipPosition.x = event.clientX + 15;
+    tooltipPosition.y = event.clientY + 15;
   };
 
   const dragKeyframeCoalescer = createRafMouseCoalescer(applyDragKeyframe);
@@ -711,6 +832,15 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     draggedKeyframeId.value = null;
     draggedKeyframeClipId.value = null;
     draggedKeyframeChannel.value = null;
+    draggedKeyframeCount.value = 0;
+    isAltStretchingKeyframes.value = false;
+    keyframeDragDeltaMs.value = 0;
+    keyframeStretchRatio.value = 1;
+    tempKeyframeTimes.value = new Map();
+    dragKeyframeEntries = [];
+    pendingKeyframeTargets = [];
+    dragKeyframeStretchSide = null;
+    dragKeyframeMovedPx = false;
     interactionSnapKind.value = null;
     activeSnapCandidates = [];
     if (typeof window !== "undefined") {
@@ -723,9 +853,16 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   };
 
   const stopDragKeyframe = () => {
+    let didCommit = false;
     if (isDraggingKeyframe.value && draggedKeyframeClipId.value && draggedKeyframeId.value) {
       dragKeyframeCoalescer.flush();
-      if (tempKeyframeTime.value !== initialKeyframeTime.value) {
+      if (dragKeyframeEntries.length > 0) {
+        const hasMoved = pendingKeyframeTargets.some((item) => item.targetTimeMs !== item.sourceTimeMs);
+        if (hasMoved) {
+          timelineStore.applyBatchKeyframeTargets(draggedKeyframeClipId.value, pendingKeyframeTargets);
+          didCommit = true;
+        }
+      } else if (tempKeyframeTime.value !== initialKeyframeTime.value) {
         if (draggedKeyframeChannel.value) {
           timelineStore.moveChannelKeyframe(
             draggedKeyframeClipId.value,
@@ -738,9 +875,13 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
             timeMs: tempKeyframeTime.value
           });
         }
+        didCommit = true;
       }
     }
 
+    if (dragKeyframeMovedPx || didCommit) {
+      armSuppressNextKeyframeClick();
+    }
     cancelDragKeyframe();
   };
 
@@ -750,21 +891,83 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     marker: { id: string; timeMs: number; isBase: boolean },
     channel?: PropertyKeyframeChannelId | null
   ) => {
+    clearSuppressedKeyframeClick();
     if (event.button !== 0) return;
+    if (event.ctrlKey || event.metaKey) return;
 
-    selectKeyframeMarker(clip, marker, event, channel);
-    if (marker.isBase || timelineStore.isTrackLocked(clip.trackId)) return;
+    const isInSelection =
+      Boolean(channel) &&
+      !marker.isBase &&
+      timelineStore.selectedKeyframeKeys.some(
+        (item) => item.clipId === clip.id && item.keyframeId === marker.id && item.channel === channel
+      );
+
+    if (event.shiftKey && !isInSelection) return;
+
+    if (marker.isBase || timelineStore.isTrackLocked(clip.trackId)) {
+      if (!event.shiftKey) {
+        selectKeyframeMarker(clip, marker, event, channel);
+      }
+      return;
+    }
+
+    if (!event.shiftKey && !isInSelection) {
+      selectKeyframeMarker(clip, marker, event, channel);
+    }
+
+    const activeSelection = isInSelection
+      ? timelineStore.selectedKeyframeKeys
+          .filter((item) => item.clipId === clip.id)
+          .map((item) => ({ keyframeId: item.keyframeId, channel: item.channel }))
+      : channel
+        ? [{ keyframeId: marker.id, channel }]
+        : [];
+
+    const initialPlan = activeSelection.length
+      ? computeClipKeyframeBatchMovePlan(clip, activeSelection, 0)
+      : null;
+
+    dragKeyframeEntries = initialPlan
+      ? initialPlan.targets.map((item) => ({ keyframeId: item.keyframeId, channel: item.channel }))
+      : [];
+    pendingKeyframeTargets = initialPlan ? initialPlan.targets : [];
+
+    if (initialPlan && initialPlan.targets.length >= 2) {
+      const minTime = Math.min(...initialPlan.targets.map((item) => item.sourceTimeMs));
+      const maxTime = Math.max(...initialPlan.targets.map((item) => item.sourceTimeMs));
+      if (minTime < maxTime) {
+        if (marker.timeMs === minTime) dragKeyframeStretchSide = "left";
+        else if (marker.timeMs === maxTime) dragKeyframeStretchSide = "right";
+        else dragKeyframeStretchSide = null;
+      } else {
+        dragKeyframeStretchSide = null;
+      }
+    } else {
+      dragKeyframeStretchSide = null;
+    }
 
     event.preventDefault();
     isDraggingKeyframe.value = true;
     draggedKeyframeId.value = marker.id;
     draggedKeyframeClipId.value = clip.id;
     draggedKeyframeChannel.value = channel ?? null;
+    draggedKeyframeCount.value = dragKeyframeEntries.length || 1;
+    isAltStretchingKeyframes.value = Boolean(event.altKey) && dragKeyframeStretchSide !== null;
+    keyframeDragDeltaMs.value = 0;
+    keyframeStretchRatio.value = 1;
     initialKeyframeTime.value = marker.timeMs;
     tempKeyframeTime.value = marker.timeMs;
+    tempKeyframeTimes.value = initialPlan
+      ? new Map(initialPlan.targets.map((item) => [`${item.keyframeId}::${item.channel}`, item.targetTimeMs] as const))
+      : new Map();
     dragKeyframeStartX.value = event.clientX;
+    dragKeyframeMovedPx = false;
     interactionSnapKind.value = null;
-    activeSnapCandidates = buildSnapCandidates(clip.id, marker.id);
+    const excludedIds = new Set(dragKeyframeEntries.map((item) => item.keyframeId));
+    excludedIds.add(marker.id);
+    activeSnapCandidates = buildSnapCandidates(clip.id, marker.id, undefined, excludedIds);
+    tooltipPosition.x = event.clientX + 15;
+    tooltipPosition.y = event.clientY + 15;
     document.body.style.cursor = "ew-resize";
     window.addEventListener("mousemove", onDragKeyframe);
     window.addEventListener("mouseup", stopDragKeyframe);
@@ -772,6 +975,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
 
   const cancelAllInteractions = () => {
     clearSuppressedClipClick();
+    clearSuppressedKeyframeClick();
     cancelDragClip();
     cancelResizeClip();
     cancelDragKeyframe();
@@ -799,6 +1003,11 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     initialResizeStartTime,
     isDraggingKeyframe,
     draggedKeyframeChannel,
+    draggedKeyframeCount,
+    isAltStretchingKeyframes,
+    keyframeDragDeltaMs,
+    keyframeStretchRatio,
+    tempKeyframeTime,
     getTrackIdAtPoint,
     canDropDraggedClipIntoGroup,
     canDropDraggedClipOnTrack,
