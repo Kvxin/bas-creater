@@ -237,6 +237,36 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
     ],
   },
+  // 时间标尺工作区与循环右键菜单
+  "timeline-ruler": {
+    labelKey: "menus.workAreaActions",
+    items: [
+      {
+        id: "setIn",
+        labelKey: "menus.workAreaSetIn",
+        action: "workArea.setIn",
+        disabled: () => useTimelineStore().duration <= 0,
+      },
+      {
+        id: "setOut",
+        labelKey: "menus.workAreaSetOut",
+        action: "workArea.setOut",
+        disabled: () => useTimelineStore().duration <= 0,
+      },
+      {
+        id: "clear",
+        labelKey: "menus.workAreaClear",
+        action: "workArea.clear",
+        disabled: () => !useTimelineStore().hasWorkArea,
+      },
+      { id: "sep0", separator: true, labelKey: "" },
+      {
+        id: "toggleLoop",
+        labelKey: () => (useTimelineStore().loopEnabled ? "menus.loopDisable" : "menus.loopEnable"),
+        action: "playback.toggleLoop",
+      },
+    ],
+  },
   // 弹幕资源区域的弹幕列表的右键菜单区域
   "resource-item": {
     labelKey: "menus.resourceActions",
@@ -410,5 +440,21 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   },
   "resource.rename": (item) => {
     console.log("[命令] 重命名请求 (通常通过 override 在本地处理)", item);
+  },
+
+  // 工作区与循环命令
+  "workArea.setIn": (data) => {
+    const store = useTimelineStore();
+    store.setWorkAreaIn(typeof data?.timeMs === "number" ? data.timeMs : store.currentTime);
+  },
+  "workArea.setOut": (data) => {
+    const store = useTimelineStore();
+    store.setWorkAreaOut(typeof data?.timeMs === "number" ? data.timeMs : store.currentTime);
+  },
+  "workArea.clear": () => {
+    useTimelineStore().clearWorkArea();
+  },
+  "playback.toggleLoop": () => {
+    useTimelineStore().toggleLoop();
   },
 };

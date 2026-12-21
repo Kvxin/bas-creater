@@ -44,6 +44,8 @@ const zhCN = {
     nextFrame: '下一帧 (→)',
     /** Jump forward by a fixed step. */
     skipForward: '快进',
+    /** Toggle loop playback (L). */
+    loop: '循环播放 (L)',
   },
   timecode: {
     /** Tooltip on the preview timecode button. */
@@ -101,6 +103,7 @@ const en: typeof zhCN = {
     prevFrame: 'Previous frame (←)',
     nextFrame: 'Next frame (→)',
     skipForward: 'Skip forward',
+    loop: 'Loop playback (L)',
   },
   timecode: {
     triggerTitle: 'Click to toggle timecode format, double-click to jump to time',
@@ -152,6 +155,7 @@ const ja: typeof zhCN = {
     prevFrame: '前のフレーム (←)',
     nextFrame: '次のフレーム (→)',
     skipForward: '早送り',
+    loop: 'ループ再生 (L)',
   },
   timecode: {
     triggerTitle: 'クリックでタイムコード形式を切替、ダブルクリックで指定時刻へ移動',

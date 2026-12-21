@@ -864,6 +864,14 @@ const handleRulerClick = (timeMs: number, shiftKey = false) => {
   updateTime(timeMs, shiftKey);
 };
 
+const handleRulerContextMenu = (event: MouseEvent, timeMs: number) => {
+  event.preventDefault();
+  event.stopPropagation();
+  contextMenu.show(event, "timeline-ruler", {
+    timeMs: Math.min(Math.max(0, timeMs), timelineStore.duration)
+  });
+};
+
 const handleTimelineClick = (e: MouseEvent) => {
   if (isDraggingPlayhead.value || consumeSuppressedClipClick()) return;
 
@@ -905,7 +913,12 @@ const hasSelectedNonBaseKeyframe = (): boolean =>
 
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
-  if (isEditableEventTarget(document.activeElement) || isEditableEventTarget(e.target)) return;
+  if (
+    isEditableEventTarget(document.activeElement, "[role='slider'], [role='dialog']") ||
+    isEditableEventTarget(e.target, "[role='slider'], [role='dialog']")
+  ) {
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
     // 编组 / 解组：Ctrl/Cmd+G / Ctrl/Cmd+Shift+G
     if (e.code === "KeyG") {
@@ -989,6 +1002,21 @@ const handleKeyDown = (e: KeyboardEvent) => {
   if (e.code === "BracketRight" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
     e.preventDefault();
     timelineStore.seekToAdjacentMarker(1);
+    return;
+  }
+  if (e.code === "KeyI" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
+    e.preventDefault();
+    timelineStore.setWorkAreaIn();
+    return;
+  }
+  if (e.code === "KeyO" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
+    e.preventDefault();
+    timelineStore.setWorkAreaOut();
+    return;
+  }
+  if (e.code === "KeyX" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat) {
+    e.preventDefault();
+    timelineStore.clearWorkArea();
     return;
   }
   // AE 风格单属性通道快捷键：P(位置) / S(缩放) / R(旋转) / T(不透明度) / E(特效)，按住 Shift 叠加；U 展开全部已设动画通道
@@ -1153,9 +1181,13 @@ function handleVolumeSelect(clipId: string) {
           :mode="timelineStore.timeDisplayMode"
           :fps="timelineStore.fps"
           :markers="timelineStore.markers"
+          :work-area="timelineStore.workArea"
+          :loop-enabled="timelineStore.loopEnabled"
           @click="handleRulerClick"
           @select-marker="timeMs => timelineStore.setCurrentTime(timeMs)"
           @remove-marker="markerId => timelineStore.removeMarker(markerId)"
+          @clear-work-area="timelineStore.clearWorkArea()"
+          @ruler-contextmenu="handleRulerContextMenu"
         />
         <!-- 标尺上的游标指示器 -->
         <div
