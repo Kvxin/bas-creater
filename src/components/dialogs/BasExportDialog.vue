@@ -13,12 +13,15 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
   compileTimelineToBas,
   computeBasCodeStats,
+  countScopedExportClips,
   resolveBasParseError,
   type BasDiagnostic,
+  type BasExportScope,
   type BasWarningCode
 } from "@/core/compiler";
 import { parseBasDSL } from "@/utils/bas";
@@ -43,6 +46,8 @@ const danmuStore = useDanmuStore();
 
 const exportFileName = ref("bas-creater-timeline");
 const exportExt = ref<ExportExtension>("txt");
+const exportScope = ref<BasExportScope>("project");
+const rebaseToZero = ref(true);
 const compiledCode = ref("");
 const diagnostics = ref<BasDiagnostic[]>([]);
 const validating = ref(false);
@@ -61,6 +66,15 @@ const clearCopyTimer = () => {
 
 onBeforeUnmount(clearCopyTimer);
 
+const hasActiveGroup = computed(() => timelineStore.activeGroupPath.length > 0);
+const selectedExportableCount = computed(() =>
+  countScopedExportClips(timelineStore.rootTracks, {
+    scope: "selection",
+    activeGroupPath: timelineStore.activeGroupPath,
+    selectedClipIds: timelineStore.selectedClipIds,
+    audioResourceIds: props.audioResourceIds
+  })
+);
 const stats = computed(() => computeBasCodeStats(compiledCode.value));
 const errorDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity !== "warning"));
 const warningDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity === "warning"));
@@ -78,11 +92,25 @@ const runCompileAndValidate = async () => {
   copied.value = false;
   clearCopyTimer();
 
+  const effectiveScope: BasExportScope =
+    exportScope.value === "currentGroup" && !hasActiveGroup.value
+      ? "project"
+      : exportScope.value === "selection" && selectedExportableCount.value === 0
+        ? "project"
+        : exportScope.value;
+  if (effectiveScope !== exportScope.value) {
+    exportScope.value = effectiveScope;
+  }
+
   const nextDiagnostics: BasDiagnostic[] = [];
   const ranges: Array<{ clipId: string; startLine: number; endLine: number }> = [];
   const code = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus, {
     audioResourceIds: props.audioResourceIds,
     reference: timelineStore.canvasReferenceSize ?? undefined,
+    scope: effectiveScope,
+    activeGroupPath: timelineStore.activeGroupPath,
+    selectedClipIds: timelineStore.selectedClipIds,
+    rebaseToZero: effectiveScope !== "project" && rebaseToZero.value,
     onDiagnostic: diag => nextDiagnostics.push(diag),
     onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
   });
@@ -105,6 +133,8 @@ watch(
   () => props.open,
   open => {
     if (open) {
+      exportScope.value = "project";
+      rebaseToZero.value = true;
       void runCompileAndValidate();
     } else {
       compileRevision += 1;
@@ -117,6 +147,22 @@ const onExtChange = (val: unknown) => {
   if (val === "txt" || val === "bas") {
     exportExt.value = val;
   }
+};
+
+const onScopeChange = (val: unknown) => {
+  if (val !== "project" && val !== "currentGroup" && val !== "selection") return;
+  if (val === "currentGroup" && !hasActiveGroup.value) return;
+  if (val === "selection" && selectedExportableCount.value === 0) return;
+  if (exportScope.value === val) return;
+  exportScope.value = val;
+  void runCompileAndValidate();
+};
+
+const onRebaseToZeroChange = (val: boolean) => {
+  const next = Boolean(val);
+  if (rebaseToZero.value === next) return;
+  rebaseToZero.value = next;
+  void runCompileAndValidate();
 };
 
 const handleCopyCode = async () => {
@@ -214,6 +260,39 @@ const handleLocateDiagnostic = (clipId: string | undefined) => {
           </div>
         </div>
 
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+          <div class="space-y-1 min-w-0">
+            <Label for="export-scope">{{ t("dialogs.basExport.scope") }}</Label>
+            <Select :model-value="exportScope" @update:model-value="onScopeChange">
+              <SelectTrigger id="export-scope" data-ui="bas-export-scope" class="text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="project">{{ t("dialogs.basExport.scopes.project") }}</SelectItem>
+                <SelectItem value="currentGroup" :disabled="!hasActiveGroup">
+                  {{ t("dialogs.basExport.scopes.currentGroup") }}
+                </SelectItem>
+                <SelectItem value="selection" :disabled="selectedExportableCount === 0">
+                  {{ t("dialogs.basExport.scopes.selection", { n: selectedExportableCount }) }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <label
+            v-if="exportScope !== 'project'"
+            for="export-rebase-zero"
+            class="flex h-8 cursor-pointer items-center gap-2 rounded-sm border border-border bg-surface px-2.5 text-xs text-foreground select-none"
+          >
+            <Switch
+              id="export-rebase-zero"
+              data-ui="bas-export-rebase-zero"
+              :model-value="rebaseToZero"
+              @update:model-value="onRebaseToZeroChange"
+            />
+            <span class="truncate">{{ t("dialogs.basExport.rebaseToZero") }}</span>
+          </label>
+        </div>
+
         <div v-if="validating" class="rounded-sm border border-border bg-surface p-3 text-xs text-muted-foreground">
           {{ t("dialogs.basExport.validating") }}
         </div>
@@ -253,7 +332,7 @@ const handleLocateDiagnostic = (clipId: string | undefined) => {
           data-ui="bas-export-empty"
           class="rounded-sm border border-border bg-surface p-4 text-center text-xs text-muted-foreground"
         >
-          {{ t("dialogs.basExport.empty") }}
+          {{ exportScope === "project" ? t("dialogs.basExport.empty") : t("dialogs.basExport.emptyScope") }}
         </div>
 
         <div v-else class="space-y-2">
