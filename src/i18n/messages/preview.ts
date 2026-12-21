@@ -33,6 +33,16 @@ const zhCN = {
   guides: {
     toggle: '安全区与三分线参考线',
   },
+  reference: {
+    toggle: '画布背景与参考媒体',
+    backdropBlack: '纯黑',
+    backdropCheckerboard: '透明网格',
+    chooseMedia: '选择图片 / 视频',
+    clearMedia: '清除',
+    opacity: '透明度',
+    offsetMs: '时间偏移',
+    muteVideo: '参考视频静音',
+  },
   playback: {
     play: '播放',
     pause: '暂停',
@@ -95,6 +105,16 @@ const en: typeof zhCN = {
   guides: {
     toggle: 'Safe area & rule-of-thirds guides',
   },
+  reference: {
+    toggle: 'Canvas backdrop & reference media',
+    backdropBlack: 'Black',
+    backdropCheckerboard: 'Checkerboard',
+    chooseMedia: 'Choose image / video',
+    clearMedia: 'Clear',
+    opacity: 'Opacity',
+    offsetMs: 'Offset',
+    muteVideo: 'Mute reference video',
+  },
   playback: {
     play: 'Play',
     pause: 'Pause',
@@ -146,6 +166,16 @@ const ja: typeof zhCN = {
   },
   guides: {
     toggle: 'セーフエリアと三分割ガイド',
+  },
+  reference: {
+    toggle: 'キャンバス背景と参照メディア',
+    backdropBlack: '黒',
+    backdropCheckerboard: '透過グリッド',
+    chooseMedia: '画像 / 動画を選択',
+    clearMedia: 'クリア',
+    opacity: '不透明度',
+    offsetMs: '時間オフセット',
+    muteVideo: '参照動画をミュート',
   },
   playback: {
     play: '再生',
