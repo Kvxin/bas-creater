@@ -1572,3 +1572,70 @@ test("Issue #84: scoped group export preserves full-project camera projection wh
   assert.ok(Math.abs(basValueAt(blockedBas, "obj_clip_3d_txt", "x", 0) - 50) < 0.05);
   assert.ok(Math.abs(basValueAt(blockedBas, "obj_clip_3d_txt", "x", 1) - 50) < 0.05);
 });
+
+test("Issue #83: 3D moving-camera baking preserves sharp step jumps (490ms -> 7.55%, 500ms -> 27.5%) while static/2D keeps native steps easing", () => {
+  const textRes = makeText("t_step_cam", { content: "STEP-3D", x: "10%", y: "50%" });
+  const movingCam = makeCameraClip("cam_pan", "t_cam", {
+    startTime: 0,
+    duration: 2000,
+    scope: "track",
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 0 },
+    keyframes: [{ id: "ckf_1", timeMs: 2000, properties: { camX: 10 }, interpolation: "linear" }]
+  });
+  const stepClip = makeResourceClip("clip_step_3d", "t_host", textRes.id, {
+    startTime: 0,
+    duration: 2000,
+    threeD: true,
+    z: 0,
+    keyframes: [
+      {
+        id: "kf_step_end",
+        timeMs: 2000,
+        properties: { x: "90%" },
+        interpolation: "linear",
+        easing: "steps(4, end)"
+      }
+    ]
+  });
+  const hostTrack: TimelineTrack = {
+    ...makeTrack("t_host", [stepClip]),
+    subTracks: [{ ...makeTrack("t_cam", []), kind: "camera", clips: [movingCam] }]
+  };
+
+  const bakedBas = compileTimelineToBas([hostTrack], [textRes], { reference: REF });
+  assert.doesNotThrow(() => parseBas(bakedBas));
+
+  // 490ms（第 1 次跳变前 10ms）：x 应仅随 camX 平移至 10 - 2.45 = 7.55%，绝不可提前插值到 ~21.54%
+  const xAt490 = basValueAt(bakedBas, "obj_clip_step_3d", "x", 0.49);
+  const xAt500 = basValueAt(bakedBas, "obj_clip_step_3d", "x", 0.5);
+  const xAt990 = basValueAt(bakedBas, "obj_clip_step_3d", "x", 0.99);
+  const xAt1000 = basValueAt(bakedBas, "obj_clip_step_3d", "x", 1.0);
+  const xAt1990 = basValueAt(bakedBas, "obj_clip_step_3d", "x", 1.99);
+  assert.ok(Math.abs(xAt490 - 7.55) < 0.1, `Expected x(490ms) ≈ 7.55%, got ${xAt490}%`);
+  assert.ok(Math.abs(xAt500 - 27.5) < 0.1, `Expected x(500ms) ≈ 27.5%, got ${xAt500}%`);
+  assert.ok(Math.abs(xAt990 - 25.05) < 0.1, `Expected x(990ms) ≈ 25.05%, got ${xAt990}%`);
+  assert.ok(Math.abs(xAt1000 - 45.0) < 0.1, `Expected x(1000ms) ≈ 45.0%, got ${xAt1000}%`);
+  assert.ok(Math.abs(xAt1990 - 60.05) < 0.1, `Expected x(1990ms) ≈ 60.05%, got ${xAt1990}%`);
+
+  // 非整除步数 steps(3, end) 在 2000ms 下（666.7ms / 1333.4ms）亦不丢第 2 阶跳变
+  const step3Clip: TimelineResourceClip = {
+    ...stepClip,
+    id: "clip_step3_3d",
+    keyframes: [{ id: "kf_s3", timeMs: 2000, properties: { x: "70%" }, interpolation: "linear", easing: "steps(3, end)" }]
+  };
+  const step3Bas = compileTimelineToBas(
+    [{ ...hostTrack, clips: [step3Clip] }],
+    [textRes],
+    { reference: REF }
+  );
+  assert.doesNotThrow(() => parseBas(step3Bas));
+  const xAt1320 = basValueAt(step3Bas, "obj_clip_step3_3d", "x", 1.32);
+  const xAt1340 = basValueAt(step3Bas, "obj_clip_step3_3d", "x", 1.34);
+  assert.ok(Math.abs(xAt1320 - (30 - 6.6)) < 0.15, `Expected x(1320ms) ≈ 23.4%, got ${xAt1320}%`);
+  assert.ok(Math.abs(xAt1340 - (50 - 6.7)) < 0.15, `Expected x(1340ms) ≈ 43.3%, got ${xAt1340}%`);
+
+  // 普通 2D 片段仍原样保留原生 , "steps(4, end)" 缓动字符串
+  const clip2d: TimelineResourceClip = { ...stepClip, id: "clip_step_2d", threeD: false };
+  const bas2d = compileTimelineToBas([{ ...hostTrack, clips: [clip2d] }], [textRes], { reference: REF });
+  assert.match(bas2d, /set obj_clip_step_2d \{ x = 90% \} 2s, "steps\(4, end\)"/);
+});

@@ -16,7 +16,10 @@ import {
 import {
   canonicalizeEasing,
   evaluateEasing,
+  formatStepsEasing,
+  getStepsJumpTimesMs,
   isDefaultLinearEasing,
+  parseStepsEasing,
   sliceEasingRange
 } from "@/core/easing";
 import { createKeyframeId, roundKeyframeTime } from "@/core/keyframes";
@@ -460,6 +463,37 @@ const planKeyframeSamplingAndEasings = (
     baseTimesSet.add(roundTime(segment.startMs));
     baseTimesSet.add(roundTime(segment.endMs));
   }
+  const initialBaseTimes = [...baseTimesSet].sort((left, right) => left - right);
+
+  // 被跨链边界切分或与其他缓动并行的 steps(...) 段：在每个阶梯跳变前后插入 0.1ms 保持/跳变点对，避免退化为 100ms 斜坡。
+  const expandedStepsSegments = new Set<ResolvedSegment>();
+  const continuousSegments = segments.filter(segment => !segment.instant && segment.endMs > segment.startMs);
+  for (const segment of continuousSegments) {
+    const stepsEasing = parseStepsEasing(segment.easing);
+    if (!stepsEasing) continue;
+    const canonicalSteps = formatStepsEasing(stepsEasing);
+    const qStart = roundTime(segment.startMs);
+    const qEnd = roundTime(segment.endMs);
+    const splitByBoundary =
+      (untilMs !== undefined && untilMs > qStart && untilMs < qEnd) ||
+      initialBaseTimes.some(time => time > qStart && time < qEnd);
+    const conflictsWithParallel = continuousSegments.some(other => {
+      if (other === segment) return false;
+      if (other.endMs <= segment.startMs || other.startMs >= segment.endMs) return false;
+      if (roundTime(other.startMs) !== qStart || roundTime(other.endMs) !== qEnd) return true;
+      return canonicalizeEasing(other.easing) !== canonicalSteps;
+    });
+    if (splitByBoundary || conflictsWithParallel) {
+      expandedStepsSegments.add(segment);
+      for (const jt of getStepsJumpTimesMs(stepsEasing, segment.startMs, segment.endMs)) {
+        const preTime = roundTime(Math.max(segment.startMs, jt - 0.1));
+        const jumpTime = roundTime(jt);
+        if (preTime >= qStart && preTime <= qEnd) baseTimesSet.add(preTime);
+        if (jumpTime >= qStart && jumpTime <= qEnd) baseTimesSet.add(jumpTime);
+      }
+    }
+  }
+
   let baseTimes = [...baseTimesSet].sort((left, right) => left - right);
   if (untilMs !== undefined && baseTimes.some(time => time > untilMs)) {
     baseTimes = [...baseTimes.filter(time => time < untilMs), untilMs];
@@ -483,6 +517,13 @@ const planKeyframeSamplingAndEasings = (
     let hasUnsupportedOrFallback = false;
 
     for (const segment of active) {
+      if (expandedStepsSegments.has(segment)) {
+        // 阶梯平台区间内属性值恒定，不约束并行连续曲线；仅在 0.1ms 跳变缝隙内按线性过渡。
+        if (t1 - t0 <= 0.15) {
+          distinctEasings.add("linear");
+        }
+        continue;
+      }
       const canonical = canonicalizeEasing(segment.easing);
       if (canonical === null) {
         hasUnsupportedOrFallback = true;
@@ -522,7 +563,7 @@ const planKeyframeSamplingAndEasings = (
       allTimes.add(roundTime(time));
     }
     for (const segment of active) {
-      if (!isDefaultLinearEasing(segment.easing)) {
+      if (!expandedStepsSegments.has(segment) && !isDefaultLinearEasing(segment.easing)) {
         approximatedSegments.push(segment);
       }
     }

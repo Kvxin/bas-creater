@@ -13,9 +13,12 @@ import {
   EASING_PRESETS,
   easingToCubicBezier,
   formatCubicBezier,
+  formatStepsEasing,
   isDefaultLinearEasing,
   parseCubicBezier,
-  type CubicBezierPoints
+  parseStepsEasing,
+  type CubicBezierPoints,
+  type StepsEasing
 } from "@/core/easing";
 import {
   BASE_KEYFRAME_ID,
@@ -39,6 +42,7 @@ import {
 import { getClipChannelLabel, translateChannelLabelKey } from "@/utils/keyframeChannelUi";
 import CubicBezierEditor from "./CubicBezierEditor.vue";
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
+import StepsEasingEditor from "./StepsEasingEditor.vue";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
 import type { AnyDanmu } from "@/types/danmu";
@@ -175,9 +179,10 @@ const activeKeyframeStoredProperties = computed<TimelineKeyframeProperties>(
   () => activeKeyframeRecord.value?.properties ?? {}
 );
 
-type EasingSelectValue = (typeof EASING_PRESETS)[number] | "step" | "custom";
+type EasingSelectValue = (typeof EASING_PRESETS)[number] | "step" | "steps" | "custom";
 
 const EASING_PRESET_SET: ReadonlySet<string> = new Set(EASING_PRESETS);
+const DEFAULT_STEPS_EASING: StepsEasing = { count: 4, position: "end" };
 
 const activeEasingMode = computed<EasingSelectValue>(() => {
   const kf = activeKeyframeRecord.value;
@@ -186,6 +191,7 @@ const activeEasingMode = computed<EasingSelectValue>(() => {
   if (isDefaultLinearEasing(kf.easing)) return "linear";
   const lower = kf.easing!.trim().toLowerCase();
   if (EASING_PRESET_SET.has(lower)) return lower as EasingSelectValue;
+  if (parseStepsEasing(kf.easing!)) return "steps";
   return parseCubicBezier(kf.easing!) ? "custom" : "linear";
 });
 
@@ -195,11 +201,18 @@ const activeCubicBezier = computed<CubicBezierPoints>(() => {
   return parseCubicBezier(kf.easing ?? "") ?? easingToCubicBezier(kf.easing) ?? [0.25, 0.1, 0.25, 1];
 });
 
+const activeStepsEasing = computed<StepsEasing>(() => {
+  const kf = activeKeyframeRecord.value;
+  if (!kf || kf.interpolation === "step") return DEFAULT_STEPS_EASING;
+  return parseStepsEasing(kf.easing) ?? DEFAULT_STEPS_EASING;
+});
+
 const formatEasingBadge = (interpolation: KeyframeInterpolation | undefined, easing: string | undefined): string => {
   if (interpolation === "step") return t("properties.animation.easingBadgeStep");
   if (isDefaultLinearEasing(easing)) return "";
   const lower = easing!.trim().toLowerCase();
   if (EASING_PRESET_SET.has(lower)) return lower;
+  if (parseStepsEasing(easing!)) return t("properties.animation.easingBadgeSteps");
   return t("properties.animation.easingBadgeCustom");
 };
 
@@ -220,11 +233,19 @@ const onEasingModeChange = (value: unknown) => {
     });
     return;
   }
+  if (mode === "steps") {
+    const baseSteps = parseStepsEasing(activeKeyframeRecord.value?.easing) ?? DEFAULT_STEPS_EASING;
+    emit("update-keyframe", props.selectedClip.id, activeKeyframeId.value, {
+      interpolation: "linear",
+      easing: formatStepsEasing(baseSteps)
+    });
+    return;
+  }
   if (mode === "custom") {
     const basePoints =
       activeEasingMode.value === "custom"
         ? activeCubicBezier.value
-        : activeEasingMode.value === "linear" || activeEasingMode.value === "step"
+        : activeEasingMode.value === "linear" || activeEasingMode.value === "step" || activeEasingMode.value === "steps"
           ? ([0.25, 0.1, 0.25, 1] as const)
           : (easingToCubicBezier(activeKeyframeRecord.value?.easing) ?? ([0.25, 0.1, 0.25, 1] as const));
     emit("update-keyframe", props.selectedClip.id, activeKeyframeId.value, {
@@ -240,7 +261,7 @@ const onEasingModeChange = (value: unknown) => {
 };
 
 const activeQuickCurveId = computed<string | null>(() => {
-  if (activeEasingMode.value === "step") return null;
+  if (activeEasingMode.value === "step" || activeEasingMode.value === "steps") return null;
   const canonical = activeKeyframeRecord.value?.easing?.trim().toLowerCase();
   if (!canonical) return null;
   return BEZIER_QUICK_CURVES.find(curve => curve.easing === canonical)?.id ?? null;
@@ -251,6 +272,14 @@ const commitCustomBezier = (points: CubicBezierPoints) => {
   emit("update-keyframe", props.selectedClip.id, activeKeyframeId.value, {
     interpolation: "linear",
     easing: formatCubicBezier(points)
+  });
+};
+
+const commitStepsEasing = (steps: StepsEasing) => {
+  if (!props.selectedClip || activeKeyframeId.value === BASE_KEYFRAME_ID) return;
+  emit("update-keyframe", props.selectedClip.id, activeKeyframeId.value, {
+    interpolation: "linear",
+    easing: formatStepsEasing(steps)
   });
 };
 
@@ -677,12 +706,18 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
                 <SelectItem value="ease-out">{{ t("properties.animation.easingPresets.easeOut") }}</SelectItem>
                 <SelectItem value="ease-in-out">{{ t("properties.animation.easingPresets.easeInOut") }}</SelectItem>
                 <SelectItem value="step">{{ t("properties.animation.easingPresets.step") }}</SelectItem>
+                <SelectItem value="steps">{{ t("properties.animation.easingPresets.steps") }}</SelectItem>
                 <SelectItem value="custom">{{ t("properties.animation.easingPresets.custom") }}</SelectItem>
               </SelectContent>
             </Select>
           </div>
+          <StepsEasingEditor
+            v-if="activeEasingMode === 'steps'"
+            :steps="activeStepsEasing"
+            @commit="commitStepsEasing"
+          />
           <CubicBezierEditor
-            v-if="activeEasingMode !== 'step'"
+            v-else-if="activeEasingMode !== 'step'"
             :points="activeCubicBezier"
             :active-preset-id="activeQuickCurveId"
             @commit="commitCustomBezier"

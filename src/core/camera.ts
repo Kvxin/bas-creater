@@ -18,8 +18,10 @@ import {
   type CubicBezierPoints,
   evaluateCubicBezierAtU,
   formatCubicBezier,
+  getStepsJumpTimesMs,
   isDefaultLinearEasing,
   parseCubicBezier,
+  parseStepsEasing,
   solveCubicBezierUForX
 } from "@/core/easing";
 import { isDynamicEffect } from "@/core/effects";
@@ -1229,8 +1231,9 @@ export const bakeClipWithCamera = (params: {
   const includeRotation = params.includeRotation ?? resource.type === "text";
   const relevantCameras = collectRelevantCamerasForClip(scene, clip.id);
 
-  // 1. 收集所有精确断点（片段起点/终点、弹幕关键帧、相机切入切出与相机关键帧）
-  const boundarySet = new Set<number>([0, roundTenths(clip.duration)]);
+  // 1. 收集所有精确断点（片段起点/终点、弹幕关键帧、阶梯缓动跳变点、相机切入切出与相机关键帧）
+  const clipEndMs = roundTenths(clip.duration);
+  const boundarySet = new Set<number>([0, clipEndMs]);
   for (const t of localKeyframeTimes) {
     if (t > 0 && t < clip.duration) boundarySet.add(roundTenths(t));
   }
@@ -1253,6 +1256,49 @@ export const bakeClipWithCamera = (params: {
         if (point.interpolation === "step") cameraStepBreaks.add(localPt);
       }
     }
+  }
+
+  // 当 steps(...) 区间受非单位摄像机变换或 Z 深度影响时，将每个跳变时刻加入采样边界与硬切点，防止被 30fps RDP 插值抹平。
+  const stepsEasingBreaks = new Set<number>();
+  const expandedStepsKeyframeIds = new Set<string>();
+  let prevKfTime = 0;
+  for (const kf of clip.keyframes ?? []) {
+    const kfTime = roundTenths(kf.timeMs);
+    if (kfTime > prevKfTime && kf.interpolation !== "step") {
+      const stepsEasing = parseStepsEasing(kf.easing);
+      if (stepsEasing) {
+        const segStart = Math.max(0, prevKfTime);
+        const segEnd = Math.min(clipEndMs, kfTime);
+        if (segEnd > segStart) {
+          const epsCheck = Math.min(0.1, segEnd - segStart);
+          const camAtStart = resolveActiveCameraForClipAtTime(scene, clip.id, clip.startTime + segStart + epsCheck);
+          const camAtEnd = resolveActiveCameraForClipAtTime(
+            scene,
+            clip.id,
+            clip.startTime + segEnd,
+            segEnd >= clipEndMs
+          );
+          const hasOverlappingCamera = relevantCameras.some(
+            cam => cam.absEndMs > clip.startTime + segStart && cam.absStartMs < clip.startTime + segEnd
+          );
+          const hasNonZeroZ =
+            Math.abs(evaluateZAtTime(segStart)) > 1e-6 || Math.abs(evaluateZAtTime(segEnd)) > 1e-6;
+          const isPureStaticIdentity =
+            !hasNonZeroZ &&
+            !hasOverlappingCamera &&
+            isIdentityCamera(camAtStart.model, camAtStart.transform) &&
+            isIdentityCamera(camAtEnd.model, camAtEnd.transform);
+          if (!isPureStaticIdentity) {
+            expandedStepsKeyframeIds.add(kf.id);
+            for (const jt of getStepsJumpTimesMs(stepsEasing, prevKfTime, kfTime)) {
+              if (jt > 0 && jt < clipEndMs) boundarySet.add(jt);
+              if (jt > 0 && jt <= clipEndMs) stepsEasingBreaks.add(jt);
+            }
+          }
+        }
+      }
+    }
+    prevKfTime = kfTime;
   }
 
   const boundaries = [...boundarySet].sort((a, b) => a - b);
@@ -1331,7 +1377,7 @@ export const bakeClipWithCamera = (params: {
 
     const tPrev = boundaries[i - 1]!;
     const span = tA - tPrev;
-    const isHardBreak = stepKeyframeTimes.has(tA) || cameraStepBreaks.has(tA);
+    const isHardBreak = stepKeyframeTimes.has(tA) || cameraStepBreaks.has(tA) || stepsEasingBreaks.has(tA);
 
     if (span <= 0) continue;
 
@@ -1356,7 +1402,9 @@ export const bakeClipWithCamera = (params: {
     const isCameraStatic = !camChanged && isIdentityCamera(camStart.model, camStart.transform) && !zChanged;
     const endKf = keyframeByTime.get(tA);
     const segmentEasing =
-      !isHardBreak && endKf && !isDefaultLinearEasing(endKf.easing) ? endKf.easing : undefined;
+      !isHardBreak && endKf && !expandedStepsKeyframeIds.has(endKf.id) && !isDefaultLinearEasing(endKf.easing)
+        ? endKf.easing
+        : undefined;
 
     const needsDenseSampling =
       !isCameraStatic &&

@@ -199,20 +199,44 @@ test.describe("DanmakuCut SVG Path (#24), Native Easing (#25), and Button Target
     expect(draggedReadout).not.toBe("0.34, 1.56, 0.64, 1");
     await pauseForVideo();
 
-    // 3.5 在预览画布中实际播放一段，视频直观看见原生缓动曲线动画
+    // 3.4 添加第 4 个关键帧（3000ms），切换为原生 steps(...) 阶梯缓动并调整步数与跳变位置（Issue #83）
+    await page.locator('[data-ui="animation-add-keyframe"]').click();
+    await xInput.fill("20%");
+    await xInput.press("Enter");
+    await xInput.blur();
+
+    await page.locator('[data-ui="keyframe-easing-select"]').click();
+    await page.getByRole("option", { name: /阶梯 \(steps\)/ }).click();
+    const stepsEditor = page.locator('[data-ui="steps-easing-editor"]');
+    await expect(stepsEditor).toBeVisible();
+    await expect(bezierEditor).toHaveCount(0);
+    await expect(page.locator('[data-ui="steps-readout"]')).toHaveText("steps(4, end)");
+    await expect(page.locator('[data-ui="keyframe-easing-badge"]').last()).toHaveText("steps");
+
+    const stepsCountInput = page.locator('[data-ui="steps-count-input"]');
+    await stepsCountInput.fill("6");
+    await stepsCountInput.press("Enter");
+    await stepsCountInput.blur();
+    await page.locator('[data-ui="steps-position-select"]').click();
+    await page.getByRole("option", { name: /jump-none/ }).click();
+    await expect(page.locator('[data-ui="steps-readout"]')).toHaveText("steps(6, jump-none)");
+    await pauseForVideo();
+
+    // 3.5 在预览画布中实际播放一段，视频直观看见原生缓动曲线与阶梯跳变动画
     await page.locator('[data-ui="preview-panel"] button[title="从头播放"]').click();
     await page.waitForTimeout(1800);
     await page.locator('[data-ui="preview-panel"] button[title="暂停"]').click();
     await pauseForVideo();
 
-    // 4. 导出 BAS 并用真实 public/bas.js 校验原生缓动语法（包含拖拽生成的自定义 cubic-bezier）
+    // 4. 导出 BAS 并用真实 public/bas.js 校验原生缓动语法（含拖拽 cubic-bezier 与 steps(6, jump-none)）
     const exportedBas = await exportBasFromEditor(page, "easing-check");
     expect(exportedBas).toContain(', "ease-out"');
     expect(exportedBas).toMatch(/, "cubic-bezier\([^)]+\)"/);
+    expect(exportedBas).toContain(', "steps(6, jump-none)"');
     const parsed = parseBas(exportedBas);
     expect(parsed.defs.length).toBe(1);
 
-    // 5. 通过轨道右键菜单导入含原生缓动的 BAS 脚本：验证无 easingApproximated 告警且无损保留缓动
+    // 5. 通过轨道右键菜单导入含原生缓动（含 steps(4, end)）的 BAS 脚本：验证无 easingApproximated 告警且无损保留缓动
     await page.locator("[data-track-header-id]").first().click({ button: "right" });
     await page.getByText("导入 BAS 弹幕", { exact: true }).click();
     const importDialog = page.getByRole("dialog");
@@ -225,7 +249,8 @@ test.describe("DanmakuCut SVG Path (#24), Native Easing (#25), and Button Target
       '  duration = 3s',
       '}',
       'set imported_eased { x = 70% } 1.5s, "ease-in"',
-      'then set imported_eased { y = 25% } 1s, "cubic-bezier(0.22, 1, 0.36, 1)"'
+      'then set imported_eased { y = 25% } 1s, "cubic-bezier(0.22, 1, 0.36, 1)"',
+      'then set imported_eased { x = 90% } 0.5s, "steps(4, end)"'
     ].join("\n");
     await importDialog.locator("#bas-import-source").fill(sampleBas);
     await expect(importDialog.getByText("1 个对象")).toBeVisible();
@@ -235,11 +260,11 @@ test.describe("DanmakuCut SVG Path (#24), Native Easing (#25), and Button Target
     await importDialog.getByRole("button", { name: "导入", exact: true }).click();
     await expect(importDialog).toHaveCount(0);
 
-    // 选中导入的新片段并检查动画页签：保留了 ease-in 与 bezier 标签
+    // 选中导入的新片段并检查动画页签：保留了 ease-in、bezier 与 steps 标签
     await page.getByRole("tab", { name: "动画" }).click();
     const kfRows = page.locator(`[data-keyframe-row]:not([data-keyframe-row="${BASE_KEYFRAME_ID}"])`);
-    await expect(kfRows).toHaveCount(3);
-    await expect(page.locator('[data-ui="keyframe-easing-badge"]')).toHaveText(["ease-in", "bezier"]);
+    await expect(kfRows).toHaveCount(4);
+    await expect(page.locator('[data-ui="keyframe-easing-badge"]')).toHaveText(["ease-in", "bezier", "steps"]);
     await holdEndFrame();
 
     expect(pageErrors).toEqual([]);

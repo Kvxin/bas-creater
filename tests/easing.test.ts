@@ -14,6 +14,7 @@ import {
   getCubicBezierViewport,
   isValidEasing,
   parseCubicBezier,
+  reverseEasing,
   sliceEasingRange,
   splitEasingAtTime
 } from "../src/core/easing";
@@ -342,11 +343,28 @@ test("projectSchema validates keyframe easing and rejects invalid easing strings
     ]
   });
 
-  for (const valid of [undefined, "linear", "ease", "ease-in", "ease-out", "ease-in-out", "cubic-bezier(0.22, 1, 0.36, 1)"]) {
+  for (const valid of [
+    undefined,
+    "linear",
+    "ease",
+    "ease-in",
+    "ease-out",
+    "ease-in-out",
+    "cubic-bezier(0.22, 1, 0.36, 1)",
+    "steps(4)",
+    "steps(4, end)"
+  ]) {
     assert.equal(normalizeProjectData(buildProject(valid)).version, PROJECT_VERSION);
   }
 
-  for (const invalid of ["bogus", "cubic-bezier(-0.1, 0, 1, 1)", "cubic-bezier(0, 0, 1.5, 1)", 123, "steps(4)"]) {
+  for (const invalid of [
+    "bogus",
+    "cubic-bezier(-0.1, 0, 1, 1)",
+    "cubic-bezier(0, 0, 1.5, 1)",
+    123,
+    "steps(0)",
+    "steps(1, jump-none)"
+  ]) {
     assert.throws(
       () => normalizeProjectData(buildProject(invalid)),
       (err: unknown) => err instanceof AppError && err.code === "INVALID_PROJECT_SCHEMA",
@@ -481,4 +499,304 @@ test("cubic-bezier editor geometry: viewport bounds, canvas round-trip, clamping
   for (const curve of BEZIER_QUICK_CURVES) {
     assert.equal(isValidEasing(curve.easing), true, `Quick curve ${curve.id} easing must be valid`);
   }
+});
+
+test("Issue #83: steps(...) parsing, canonicalization, reversal, CSS spec evaluation, and schema validation", () => {
+  const validCases: Array<[string, string]> = [
+    ["steps(4)", "steps(4, end)"],
+    ["steps(4, start)", "steps(4, start)"],
+    ["steps(4, end)", "steps(4, end)"],
+    ["steps(4, jump-start)", "steps(4, start)"],
+    ["steps(4, jump-end)", "steps(4, end)"],
+    ["steps(4, jump-none)", "steps(4, jump-none)"],
+    ["steps(4, jump-both)", "steps(4, jump-both)"],
+    ["step-start", "steps(1, start)"],
+    ["step-end", "steps(1, end)"],
+    ["  STEPS( 6 , JUMP-NONE ) ", "steps(6, jump-none)"]
+  ];
+  for (const [raw, expectedCanonical] of validCases) {
+    assert.equal(isValidEasing(raw), true, `Expected valid steps easing: ${raw}`);
+    assert.equal(canonicalizeEasing(raw), expectedCanonical, `Canonical mismatch for ${raw}`);
+  }
+
+  for (const invalid of ["steps(0)", "steps(-2, end)", "steps(2.5, end)", "steps(1, jump-none)", "steps(4, middle)"]) {
+    assert.equal(isValidEasing(invalid), false, `Expected invalid steps easing: ${invalid}`);
+    assert.equal(canonicalizeEasing(invalid), null);
+  }
+
+  // 时间+数值对偶反转：start <-> end，jump-none 与 jump-both 自对偶
+  assert.equal(reverseEasing("steps(4, end)"), "steps(4, start)");
+  assert.equal(reverseEasing("steps(4, start)"), "steps(4, end)");
+  assert.equal(reverseEasing("step-start"), "steps(1, end)");
+  assert.equal(reverseEasing("steps(4, jump-none)"), "steps(4, jump-none)");
+  assert.equal(reverseEasing("steps(4, jump-both)"), "steps(4, jump-both)");
+
+  // CSS Easing Level 1 阶梯求值精度：t = 0, 0.24, 0.25, 0.50, 0.99, 1
+  const samples = [0, 0.24, 0.25, 0.5, 0.99, 1];
+  const evalAll = (easing: string) => samples.map(t => Number(evaluateEasing(easing, t).toFixed(4)));
+  assert.deepEqual(evalAll("steps(4, jump-end)"), [0, 0, 0.25, 0.5, 0.75, 1]);
+  assert.deepEqual(evalAll("steps(4, jump-start)"), [0, 0.25, 0.5, 0.75, 1, 1]);
+  assert.deepEqual(evalAll("steps(4, jump-none)"), [0, 0, 0.3333, 0.6667, 1, 1]);
+  assert.deepEqual(evalAll("steps(4, jump-both)"), [0, 0.2, 0.4, 0.6, 0.8, 1]);
+
+  // .basproj Schema 无需迁移即接受合法 steps(...) 并拒绝 steps(1, jump-none)
+  const validProject = normalizeProjectData({
+    version: PROJECT_VERSION,
+    id: "proj_steps",
+    name: "Steps",
+    canvas: { width: 1920, height: 1080 },
+    assets: [{ id: "t_steps", type: "text", binId: null, danmu: makeText("t_steps") }],
+    bins: [],
+    tracks: [
+      {
+        id: "tr_1",
+        name: "T1",
+        type: "danmu",
+        visible: true,
+        locked: false,
+        clips: [
+          {
+            kind: "resource",
+            id: "c_steps",
+            resourceId: "t_steps",
+            trackId: "tr_1",
+            startTime: 0,
+            duration: 2000,
+            keyframes: [{ id: "kf_1", timeMs: 2000, properties: { x: "90%" }, easing: "steps(4, end)" }]
+          }
+        ]
+      }
+    ]
+  });
+  assert.equal(
+    (validProject.tracks[0]!.clips[0] as TimelineResourceClip).keyframes?.[0]?.easing,
+    "steps(4, end)"
+  );
+
+  assert.throws(
+    () =>
+      normalizeProjectData({
+        version: PROJECT_VERSION,
+        id: "proj_steps_bad",
+        name: "Steps Bad",
+        canvas: { width: 1920, height: 1080 },
+        assets: [{ id: "t_bad", type: "text", binId: null, danmu: makeText("t_bad") }],
+        bins: [],
+        tracks: [
+          {
+            id: "tr_1",
+            name: "T1",
+            type: "danmu",
+            visible: true,
+            locked: false,
+            clips: [
+              {
+                kind: "resource",
+                id: "c_bad",
+                resourceId: "t_bad",
+                trackId: "tr_1",
+                startTime: 0,
+                duration: 2000,
+                keyframes: [{ id: "kf_1", timeMs: 2000, properties: { x: "90%" }, easing: "steps(1, jump-none)" }]
+              }
+            ]
+          }
+        ]
+      }),
+    (err: unknown) => err instanceof AppError && err.code === "INVALID_PROJECT_SCHEMA"
+  );
+});
+
+test("Issue #83: lossless BAS import & round-trip export for all 9 BAS step syntaxes", () => {
+  const basSource = [
+    'def text a { content = "step" x = 10% y = 10% duration = 2s }',
+    'set a { x = 90% } 2s, "steps(4, end)"'
+  ].join("\n");
+  const parsed = parseBas(basSource);
+  const imported = convertParsedBas(parsed);
+  assert.deepEqual(imported.warnings, [], "Expected zero easingApproximated warnings");
+  assert.equal(imported.objects.length, 1);
+  const obj = imported.objects[0]!;
+  assert.equal(obj.keyframes.length, 2);
+  assert.equal(obj.keyframes[0]!.timeMs, 0);
+  assert.equal(obj.keyframes[1]!.timeMs, 2000);
+  assert.equal(obj.keyframes[1]!.easing, "steps(4, end)");
+
+  // 重新编译输出保持原生 steps(4, end) 并通过真实 public/bas.js
+  const resource = obj.resource as TextDanmu;
+  const clip: TimelineResourceClip = {
+    kind: "resource",
+    id: "c_roundtrip",
+    resourceId: resource.id,
+    trackId: "tr_1",
+    startTime: 0,
+    duration: obj.durationMs,
+    keyframes: obj.keyframes
+  };
+  const compiled = compileClipToBas(clip, resource);
+  assert.match(compiled, /then set obj_c_roundtrip \{ x = 90% \} 2s, "steps\(4, end\)"|set obj_c_roundtrip \{ x = 90% \} 2s, "steps\(4, end\)"/);
+  assert.doesNotThrow(() => parseBas(compiled));
+
+  // 全部 9 种 BAS 原生阶梯写法均可零告警无损导入（仅生成 0ms 与 1000ms 两帧）
+  for (const syntax of [
+    "steps(4)",
+    "steps(4, start)",
+    "steps(4, end)",
+    "steps(4, jump-start)",
+    "steps(4, jump-end)",
+    "steps(4, jump-none)",
+    "steps(4, jump-both)",
+    "step-start",
+    "step-end"
+  ]) {
+    const res = convertParsedBas(
+      parseBas(`def text t { content = "s" x = 0% }\nset t { x = 80% } 1s, "${syntax}"`)
+    );
+    assert.deepEqual(res.warnings, [], `Unexpected warning for ${syntax}`);
+    assert.equal(res.objects[0]!.keyframes.length, 2, `Expected 0ms + 1000ms keyframes for ${syntax}`);
+  }
+});
+
+test("Issue #83: splitClipAnimation and trimmed resolveCompiledAnimation preserve discrete step jumps without linear degradation", () => {
+  const resource = makeText("t_step_split", { x: "10%" });
+  for (const easing of ["steps(4, end)", "steps(4, start)", "steps(4, jump-none)", "steps(4, jump-both)"]) {
+    const clip: TimelineResourceClip = {
+      kind: "resource",
+      id: "c_step_split",
+      resourceId: resource.id,
+      trackId: "track_1",
+      startTime: 0,
+      duration: 2000,
+      keyframes: [
+        {
+          id: "kf_end",
+          timeMs: 2000,
+          properties: { x: "90%" },
+          interpolation: "linear",
+          easing
+        }
+      ]
+    };
+
+    // 1. 在非整步边界 700ms 处拆分：左右片段在每个采样点必须严格等于原阶梯值，绝不退化为平滑线性插值
+    const split = splitClipAnimation(clip, resource, 700);
+    const leftClip: TimelineResourceClip = { ...clip, duration: 700, keyframes: split.leftKeyframes };
+    const rightClip: TimelineResourceClip = {
+      ...clip,
+      id: "c_step_split_r",
+      startTime: 700,
+      duration: 1300,
+      overrides: split.rightProperties,
+      keyframes: split.rightKeyframes
+    };
+
+    for (const sampleMs of [0, 1, 240, 499, 500, 699, 700, 701, 999, 1000, 1250, 1499, 1500, 1999, 2000]) {
+      const origX = Number.parseFloat(String(getEffectiveKeyframePropertiesAtTime(resource, clip, sampleMs).x));
+      const subX =
+        sampleMs <= 700
+          ? Number.parseFloat(String(getEffectiveKeyframePropertiesAtTime(resource, leftClip, sampleMs).x))
+          : Number.parseFloat(String(getEffectiveKeyframePropertiesAtTime(resource, rightClip, sampleMs - 700).x));
+      assert.ok(
+        Math.abs(origX - subX) < 1e-4,
+        `[${easing}] Split mismatch at ${sampleMs}ms: orig=${origX}%, split=${subX}%`
+      );
+    }
+    const leftBas = compileClipToBas(leftClip, resource);
+    const rightBas = compileClipToBas(rightClip, resource);
+    assert.doesNotThrow(() => parseBas(leftBas));
+    assert.doesNotThrow(() => parseBas(rightBas));
+
+    // 2. 非破坏性左右裁剪（模拟左裁 700ms、右裁至总长 900ms，即原 [700ms, 1600ms] 窗口）：编译再导入后仍严格保持阶梯跳变
+    const trimmedClip: TimelineResourceClip = {
+      ...clip,
+      id: "c_step_trim",
+      duration: 900,
+      baseKeyframeTimeMs: -700,
+      keyframes: [
+        {
+          id: "kf_end",
+          timeMs: 1300,
+          properties: { x: "90%" },
+          interpolation: "linear",
+          easing
+        }
+      ]
+    };
+    const trimmedBas = compileClipToBas(trimmedClip, resource);
+    const trimmedParsed = parseBas(trimmedBas);
+    const trimmedReimported = convertParsedBas(trimmedParsed);
+    const reObj = trimmedReimported.objects[0]!;
+    const reClip: TimelineResourceClip = {
+      kind: "resource",
+      id: "c_re",
+      resourceId: "r",
+      trackId: "tr",
+      startTime: 0,
+      duration: 900,
+      keyframes: reObj.keyframes
+    };
+    for (const localMs of [0, 100, 299, 300, 500, 799, 800, 899]) {
+      const expectedX = Number.parseFloat(String(getEffectiveKeyframePropertiesAtTime(resource, trimmedClip, localMs).x));
+      const actualX = Number.parseFloat(
+        String(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, localMs).x)
+      );
+      assert.ok(
+        Math.abs(expectedX - actualX) < 1e-3,
+        `[${easing}] Trimmed BAS mismatch at ${localMs}ms: expected=${expectedX}%, actual=${actualX}%`
+      );
+    }
+  }
+});
+
+test("Issue #83: composeOpacityChains and transience serial merge preserve discrete step jumps", () => {
+  const resource = makeText("t_step_fx", { x: "10%", opacity: 0.2 });
+  const fade = buildInstance(fadeInPlugin, "text", defaultEffectParams(fadeInPlugin), { id: "fx_step", span: [100, 1500] }, 2000);
+  const clip: TimelineResourceClip = {
+    kind: "resource",
+    id: "c_step_fx",
+    resourceId: resource.id,
+    trackId: "track_1",
+    startTime: 0,
+    duration: 2000,
+    effects: [fade],
+    keyframes: [
+      {
+        id: "kf_1",
+        timeMs: 1000,
+        properties: { x: "50%", opacity: 0.6, content: "mid" },
+        interpolation: "linear",
+        easing: "steps(2, end)"
+      },
+      {
+        id: "kf_2",
+        timeMs: 2000,
+        properties: { x: "90%", opacity: 1, content: "done" },
+        interpolation: "linear",
+        easing: "steps(2, end)"
+      }
+    ]
+  };
+  const bas = compileClipToBas(clip, resource);
+  assert.doesNotThrow(() => parseBas(bas));
+  const reimported = convertParsedBas(parseBas(bas));
+  const reObj = reimported.objects[0]!;
+  const offset = reObj.startTimeOffsetMs ?? 0;
+  const reClip: TimelineResourceClip = {
+    kind: "resource",
+    id: "c_re_fx",
+    resourceId: "r",
+    trackId: "tr",
+    startTime: offset,
+    duration: reObj.durationMs,
+    keyframes: reObj.keyframes
+  };
+  // 490ms 时 x 仍必须保持 10%，500ms 时瞬间跳到 30%，不被 50ms/100ms 采样拉成斜坡
+  assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 490 - offset).x, "10%");
+  assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 500 - offset).x, "30%");
+  assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 990 - offset).x, "30%");
+  assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 1000 - offset).x, "50%");
+  assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 1490 - offset).x, "50%");
+  assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 1500 - offset).x, "70%");
+  assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 1490 - offset).opacity, 0.6);
+  assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 1500 - offset).opacity, 0.8);
 });

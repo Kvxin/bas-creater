@@ -12,8 +12,12 @@ import {
 import {
   canonicalizeEasing,
   evaluateEasing,
+  formatStepsEasing,
+  getStepsJumpEvents,
+  getStepsJumpTimesMs,
   isDefaultLinearEasing,
   isValidEasing,
+  parseStepsEasing,
   sliceEasingRange
 } from "@/core/easing";
 import type { EffectPoint } from "@/types/effects";
@@ -334,12 +338,55 @@ const resolveCompiledAnimation = (
   const points = getKeyframeTimelinePoints(resource, clip);
   const compiledKeyframes: NonNullable<TimelineResourceClip["keyframes"]> = [];
   let previousProps = startProps;
+  let handledTrimEnd = false;
 
   for (let index = 0; index < points.length; index += 1) {
     const point = points[index]!;
-    if (point.timeMs <= 0 || point.timeMs > clip.duration) continue;
-    const diff = diffKeyframeProperties(previousProps, point.properties);
+    if (point.timeMs <= 0) continue;
     const prevOriginal = index > 0 ? points[index - 1] : undefined;
+    if (prevOriginal && prevOriginal.timeMs >= clip.duration) break;
+
+    const crossesWindow = Boolean(prevOriginal && (prevOriginal.timeMs < 0 || point.timeMs > clip.duration));
+    const trimmedSteps =
+      crossesWindow && point.interpolation !== "step" ? parseStepsEasing(point.easing) : null;
+
+    if (prevOriginal && trimmedSteps) {
+      const visibleJumpTimes = getStepsJumpTimesMs(trimmedSteps, prevOriginal.timeMs, point.timeMs).filter(
+        jt => jt > 0 && jt <= clip.duration
+      );
+      for (const jt of visibleJumpTimes) {
+        const jtProps =
+          jt === point.timeMs ? point.properties : getEffectiveKeyframePropertiesAtTime(resource, clip, jt, reference);
+        const diff = diffKeyframeProperties(previousProps, jtProps);
+        if (Object.keys(diff).length > 0 || jt === point.timeMs) {
+          compiledKeyframes.push({
+            id: jt === point.timeMs ? point.id : `${point.id}__step_${jt}`,
+            timeMs: jt,
+            properties: diff,
+            interpolation: "step"
+          });
+          previousProps = jtProps;
+        }
+      }
+      if (point.timeMs <= clip.duration && !compiledKeyframes.some(kf => kf.timeMs === point.timeMs)) {
+        const diff = diffKeyframeProperties(previousProps, point.properties);
+        compiledKeyframes.push({
+          id: point.id,
+          timeMs: point.timeMs,
+          properties: diff,
+          interpolation: "step"
+        });
+        previousProps = point.properties;
+      }
+      if (point.timeMs > clip.duration) {
+        handledTrimEnd = true;
+        break;
+      }
+      continue;
+    }
+
+    if (point.timeMs > clip.duration) continue;
+    const diff = diffKeyframeProperties(previousProps, point.properties);
     let pointEasing = !isDefaultLinearEasing(point.easing) ? canonicalizeEasing(point.easing) ?? undefined : undefined;
     if (
       prevOriginal &&
@@ -365,7 +412,7 @@ const resolveCompiledAnimation = (
   const nextAfterEndIndex = points.findIndex(point => point.timeMs > clip.duration);
   const nextAfterEnd = nextAfterEndIndex >= 0 ? points[nextAfterEndIndex] : undefined;
   const hasPointAtEnd = compiledKeyframes.some(keyframe => keyframe.timeMs === clip.duration);
-  if (clip.duration > 0 && nextAfterEnd && nextAfterEnd.interpolation !== "step" && !hasPointAtEnd) {
+  if (!handledTrimEnd && clip.duration > 0 && nextAfterEnd && nextAfterEnd.interpolation !== "step" && !hasPointAtEnd) {
     const endProps = getEffectiveKeyframePropertiesAtTime(resource, clip, clip.duration, reference);
     const diff = diffKeyframeProperties(previousProps, endProps);
     if (Object.keys(diff).length > 0) {
@@ -499,7 +546,7 @@ const isLimitUnattenuatedOn = (limitCurve: EffectPoint[], start: number, end: nu
   if (opacityAt(limitCurve, start) < 1 - 1e-6 || opacityAt(limitCurve, end, true) < 1 - 1e-6) {
     return false;
   }
-  return !limitCurve.some(point => point.at > start && point.at < end && point.value < 1 - 1e-6);
+  return !limitCurve.some(point => point.at > start && point.at < end);
 };
 
 // 将宿主已有的透明度与其他属性分开输出，让播放器只收到一条 alpha 链。
@@ -540,16 +587,36 @@ function composeOpacityChains(
         curve.push({ at: startTime, value: fromVal }, { at: endTime, value: opacity });
         preservedAlphaEasings.set(`${startTime}:${endTime}`, unit.easing!);
       } else if (hasEasing) {
-        // 与 opacityLimit 存在重叠，按细步长采样宿主缓动曲线后再与特效合流。
-        curve.push({ at: startTime, value: fromVal });
-        const steps = Math.max(2, Math.ceil(unit.duration / OPACITY_EASING_SAMPLE_STEP_MS));
-        for (let step = 1; step < steps; step += 1) {
-          const sampleAt = Number((startTime + (unit.duration * step) / steps).toFixed(4));
-          const eased = evaluateEasing(unit.easing, step / steps);
-          const sampledValue = Math.min(1, Math.max(0, fromVal + (opacity - fromVal) * eased));
-          curve.push({ at: sampleAt, value: sampledValue });
+        const stepsEasing = parseStepsEasing(unit.easing);
+        if (stepsEasing) {
+          // steps(...) 与 opacityLimit 重叠时按阶梯跳变时刻生成同时刻前后点对，避免 50ms 线性渐变抹平阶梯。
+          let currentVal = fromVal;
+          curve.push({ at: startTime, value: currentVal });
+          for (const jump of getStepsJumpEvents(stepsEasing, startTime, endTime)) {
+            const nextVal = Math.min(1, Math.max(0, fromVal + (opacity - fromVal) * jump.progress));
+            if (jump.timeMs > startTime) {
+              curve.push({ at: jump.timeMs, value: currentVal });
+            }
+            if (nextVal !== currentVal) {
+              curve.push({ at: jump.timeMs, value: nextVal });
+              currentVal = nextVal;
+            }
+          }
+          if (curve[curve.length - 1]!.at < endTime) {
+            curve.push({ at: endTime, value: currentVal });
+          }
+        } else {
+          // 连续曲线与 opacityLimit 存在重叠，按细步长采样宿主缓动曲线后再与特效合流。
+          curve.push({ at: startTime, value: fromVal });
+          const steps = Math.max(2, Math.ceil(unit.duration / OPACITY_EASING_SAMPLE_STEP_MS));
+          for (let step = 1; step < steps; step += 1) {
+            const sampleAt = Number((startTime + (unit.duration * step) / steps).toFixed(4));
+            const eased = evaluateEasing(unit.easing, step / steps);
+            const sampledValue = Math.min(1, Math.max(0, fromVal + (opacity - fromVal) * eased));
+            curve.push({ at: sampleAt, value: sampledValue });
+          }
+          curve.push({ at: endTime, value: opacity });
         }
-        curve.push({ at: endTime, value: opacity });
       } else {
         curve.push({ at: startTime, value: fromVal }, { at: endTime, value: opacity });
       }
@@ -834,7 +901,25 @@ const mergeChainsIntoSerial = (
   const chainSpans: TimedChainSpan[][] = [];
   const boundaries = new Set<number>([0]);
 
-  for (const chain of chains) {
+  const rawChainMeta = chains.map(chain => {
+    const times = new Set<number>([0]);
+    const activeSpans: Array<{ start: number; end: number; easing: string }> = [];
+    let cursor = 0;
+    for (const unit of chain) {
+      const start = roundKeyframeTime(cursor);
+      const end = roundKeyframeTime(cursor + unit.duration);
+      times.add(start);
+      times.add(end);
+      if (unit.duration > 0 && Object.keys(unit.properties).length > 0) {
+        activeSpans.push({ start, end, easing: canonicalizeEasing(unit.easing) ?? "linear" });
+      }
+      cursor = end;
+    }
+    return { times, activeSpans };
+  });
+
+  for (let chainIndex = 0; chainIndex < chains.length; chainIndex += 1) {
+    const chain = chains[chainIndex]!;
     const currentProps: Record<string, unknown> = { ...defaults, opacity: initialOpacity };
     const spans: TimedChainSpan[] = [];
     let cursor = 0;
@@ -848,18 +933,61 @@ const mergeChainsIntoSerial = (
         zeroEventsByTime.set(start, { ...existing, ...unit.properties });
         Object.assign(currentProps, unit.properties);
       } else {
-        const fromProps: Record<string, unknown> = {};
-        for (const key of Object.keys(unit.properties)) {
-          fromProps[key] = currentProps[key];
+        const stepsEasing = Object.keys(unit.properties).length > 0 ? parseStepsEasing(unit.easing) : null;
+        const canonicalSteps = stepsEasing ? formatStepsEasing(stepsEasing) : null;
+        const conflictsWithOtherChain =
+          Boolean(stepsEasing) &&
+          rawChainMeta.some((meta, otherIndex) => {
+            if (otherIndex === chainIndex) return false;
+            for (const boundary of meta.times) {
+              if (boundary > start + 1e-6 && boundary < end - 1e-6) return true;
+            }
+            return meta.activeSpans.some(
+              other => other.end > start + 1e-6 && other.start < end - 1e-6 && other.easing !== canonicalSteps
+            );
+          });
+
+        if (stepsEasing && conflictsWithOtherChain) {
+          for (const [key, toVal] of Object.entries(unit.properties)) {
+            if (toVal !== undefined && !canInterpolateSegmentProperty(key, currentProps[key], toVal, reference)) {
+              return null;
+            }
+          }
+          for (const jump of getStepsJumpEvents(stepsEasing, start, end)) {
+            const jumpTime = roundKeyframeTime(jump.timeMs);
+            boundaries.add(jumpTime);
+            const jumpProps: Record<string, unknown> = { ...(zeroEventsByTime.get(jumpTime) ?? {}) };
+            for (const [key, toVal] of Object.entries(unit.properties)) {
+              if (toVal === undefined) continue;
+              jumpProps[key] =
+                jump.progress >= 1 - 1e-9
+                  ? toVal
+                  : interpolateValue(
+                      key as AnimatableKey,
+                      currentProps[key],
+                      toVal,
+                      jump.progress,
+                      reference,
+                      jump.progress
+                    );
+            }
+            zeroEventsByTime.set(jumpTime, jumpProps as SetProperties);
+          }
+          Object.assign(currentProps, unit.properties);
+        } else {
+          const fromProps: Record<string, unknown> = {};
+          for (const key of Object.keys(unit.properties)) {
+            fromProps[key] = currentProps[key];
+          }
+          spans.push({
+            start,
+            end,
+            fromProps,
+            toProps: unit.properties,
+            easing: canonicalizeEasing(unit.easing) ?? "linear"
+          });
+          Object.assign(currentProps, unit.properties);
         }
-        spans.push({
-          start,
-          end,
-          fromProps,
-          toProps: unit.properties,
-          easing: canonicalizeEasing(unit.easing) ?? "linear"
-        });
-        Object.assign(currentProps, unit.properties);
       }
       cursor = end;
     }

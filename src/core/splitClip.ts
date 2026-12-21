@@ -1,7 +1,7 @@
 import type { AnyDanmu } from "@/types/danmu";
-import type { TimelineCameraClip, TimelineResourceClip } from "@/types/timeline";
+import type { TimelineCameraClip, TimelineKeyframe, TimelineResourceClip } from "@/types/timeline";
 import { splitCameraClipAnimation } from "@/core/camera";
-import { isValidEasing, splitEasingAtTime } from "@/core/easing";
+import { getStepsJumpTimesMs, isValidEasing, parseStepsEasing, splitEasingAtTime } from "@/core/easing";
 import {
   createKeyframeId,
   evaluateClipZAtTime,
@@ -55,6 +55,72 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
       Boolean(prevPoint) &&
       prevPoint!.timeMs < offsetMs &&
       next!.timeMs > offsetMs;
+
+    const midSegmentSteps = isMidSegmentSplit && next ? parseStepsEasing(next.easing) : null;
+
+    if (isMidSegmentSplit && next && prevPoint && midSegmentSteps) {
+      // steps(...) 无法用单条子贝塞尔曲线重归一化，按步长边界将左右两半展开为精确的离散 step 关键帧。
+      const jumpTimes = getStepsJumpTimesMs(midSegmentSteps, prevPoint.timeMs, next.timeMs);
+      for (const jt of jumpTimes) {
+        if (jt > offsetMs || leftKeyframes.some((keyframe) => keyframe.timeMs === jt)) continue;
+        const { z: _jz, ...jtProps } = getEffectiveKeyframePropertiesAtTime(resource, clip, jt, reference);
+        const jtZ = hasDepth ? evaluateClipZAtTime(clip, jt) : undefined;
+        leftKeyframes.push({
+          id: createKeyframeId(),
+          timeMs: jt,
+          properties: jtZ === undefined ? jtProps : { ...jtProps, z: jtZ },
+          interpolation: "step"
+        });
+      }
+      if (!leftKeyframes.some((keyframe) => keyframe.timeMs === offsetMs)) {
+        leftKeyframes.push({
+          id: createKeyframeId(),
+          timeMs: offsetMs,
+          properties: splitZ === undefined ? rightProperties : { ...rightProperties, z: splitZ },
+          interpolation: "step"
+        });
+      }
+
+      const rightKeyframes: TimelineKeyframe[] = [];
+      for (const jt of jumpTimes) {
+        if (jt <= offsetMs || jt >= next.timeMs) continue;
+        const { z: _jz, ...jtProps } = getEffectiveKeyframePropertiesAtTime(resource, clip, jt, reference);
+        const jtZ = hasDepth ? evaluateClipZAtTime(clip, jt) : undefined;
+        rightKeyframes.push({
+          id: createKeyframeId(),
+          timeMs: roundKeyframeTime(jt - offsetMs),
+          properties: jtZ === undefined ? jtProps : { ...jtProps, z: jtZ },
+          interpolation: "step"
+        });
+      }
+      for (const [index, keyframe] of keyframes.filter((kf) => kf.timeMs > offsetMs).entries()) {
+        const { easing: _oldEasing, ...rest } = keyframe;
+        rightKeyframes.push({
+          ...rest,
+          id: createKeyframeId(),
+          timeMs: roundKeyframeTime(keyframe.timeMs - offsetMs),
+          properties: resolveKeyframeProperties(resource, clip, keyframe.id),
+          interpolation: index === 0 ? "step" : keyframe.interpolation,
+          ...(index > 0 && keyframe.easing ? { easing: keyframe.easing } : {})
+        });
+      }
+      if (rightBaseKeyframeTimeMs !== undefined && !rightKeyframes.some((keyframe) => keyframe.timeMs === 0)) {
+        rightKeyframes.unshift({
+          id: createKeyframeId(),
+          timeMs: 0,
+          properties: splitZ === undefined ? rightProperties : { ...rightProperties, z: splitZ },
+          interpolation: "step"
+        });
+      }
+
+      return {
+        leftKeyframes,
+        rightKeyframes,
+        rightProperties,
+        rightBaseKeyframeTimeMs,
+        rightZ
+      };
+    }
 
     if (isMidSegmentSplit && next && prevPoint) {
       const span = next.timeMs - prevPoint.timeMs;
