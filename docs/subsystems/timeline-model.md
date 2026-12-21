@@ -21,7 +21,7 @@
 
 ### 1. 轨道树、子轨道与分组约束
 - **普通轨道与子轨道**：普通轨道 `type` 为 `undefined | "danmu" | "audio"`；只有非音频普通轨道可挂 `subTracks`（目前仅 `kind: "camera"`），子轨道不可再嵌套子轨道。
-- **轨道锁定与继承语义**：`TimelineTrack.locked` 与 `TimelineSubTrack.locked` 均写入 `.basproj`（`PROJECT_VERSION = 7`），可经 `useTimelineStore.toggleTrackLock`、轨道头锁定按钮及 `track-header`/`subtrack-header` 右键菜单切换。`isTrackLocked(trackId)` 对子轨道同时继承父轨道锁定态；锁定后允许只读选中与 `seekAdjacentChannelKeyframe` 定位关键帧，禁止片段拖拽/裁剪/拆分/删改、音频音量线/静音变更、特效增删改以及全部关键帧/单通道关键帧写入（`addClipKeyframe`、`upsertClipKeyframeAtTime`、`updateClipKeyframe`、`removeClipKeyframe`、`moveChannelKeyframe`、`removeChannelKeyframe`、`toggleChannelKeyframeAtTime`）。
+- **轨道锁定与继承语义**：`TimelineTrack.locked` 与 `TimelineSubTrack.locked` 均写入 `.basproj`（`PROJECT_VERSION = 7`），可经 `useTimelineStore.toggleTrackLock`、轨道头锁定按钮及 `track-header`/`subtrack-header` 右键菜单切换。`isTrackLocked(trackId)` 对子轨道同时继承父轨道锁定态；锁定后允许时间轴与画布只读选中及 `seekAdjacentChannelKeyframe` 定位关键帧，禁止时间轴与预览画布（`TransformControls.vue`）上的片段拖拽/缩放/旋转/锚点/双击文案编辑/裁剪/拆分/删改、音频音量线/静音变更、特效增删改以及全部关键帧/单通道关键帧写入（`addClipKeyframe`、`upsertClipKeyframeAtTime`、`updateClipKeyframe`、`removeClipKeyframe`、`moveChannelKeyframe`、`removeChannelKeyframe`、`toggleChannelKeyframeAtTime`）。
 - **空轨道判定**：`isTrackEmpty` 要求 `clips.length === 0 && !subTracks?.length`。挂有子轨道的普通轨道即使无主片段仍保持弹幕轨道身份，不可转为音频轨道；`clearTrackTypeIfEmpty` 仅在彻底为空时重置 `type`。
 - **类型隔离**：`canTrackHoldClip` 强制 `camera` 片段仅进 `kind === "camera"` 子轨道，`resource`/`group` 仅进普通轨道；**嵌套分组内部严禁音频轨道与音频片段**（`src/core/projectSchema.ts` 与 `src/stores/timeline/groups.ts` 双重拦截）。
 - **克隆重映射**：`cloneClipsWithRemap` / `cloneClip` 重生成全部 `clip`/`track`/`kf`/`ckf`/`fx` ID，并跨同批次全部片段二次遍历按共享映射表修正 `parentClipId`、`targetClipIds` 和 `inheritedTargets`。
@@ -45,7 +45,7 @@
 - **独立通道与快捷键**：选中可关键帧轨道/片段后，单按 `P`（位置）、`S`（缩放 / 摄像机 FOV）、`R`（旋转）、`T`（不透明度）、`E`（特效）单选展开对应通道，按住 `Shift` 可叠加展开多条通道，按 `U` 一键展开全部已设关键帧或特效的通道（再按收起）；原片段拆分快捷键调整为 AE 习惯的 `Ctrl/Cmd+Shift+D`。
 - **零 Schema 变更的单通道拆分与删除**：`moveChannelKeyframeWithAdapter` / `moveClipChannelKeyframe` 在某时间戳同时存有多通道字段（如 `{ scale, rotateZ }` 或 `{ camX, fov }`）时，仅将拖拽通道的字段拆分到目标时刻（容差内自动并入目标帧），其余通道保持原时间戳与数值不变；`removeChannelKeyframeWithAdapter` 与 `Delete`/`Backspace` 仅剥离当前选中通道字段，所有字段清空后才移除整帧。
 - **左右行高严格对齐与游标层级**：`src/components/editor/timeline/TimelineTrackHeaders.vue` 与 `src/components/editor/TimelinePanel.vue` 均消费同一组 `getTrackExpandedChannels(track.id)`，按每通道固定 `32px`（`h-8`）渲染左侧 `< ◆ >` 关键帧控制条与右侧关键帧/特效行；关键帧菱形与特效条置于内容游标线之上，确保与游标重合时仍可直接点击拖拽。
-- **自适应胶片条与双入口特效时间条**：轨道高度超过 `CLIP_FILMSTRIP_HEIGHT_THRESHOLD`（`56px`）时展开胶片条与 `[data-effect-rail]`；同时按 `E` 或通过轨道 `FX` 菜单可在任意轨高（含默认紧凑轨高）下展开 `[data-timeline-channel="effects"]` 直接拖拽/缩放全部附加特效区间；工程含特效时在 `TimelinePanel.vue` 自动调用 `loadEffects()` 显示正式插件名。
+- **自适应胶片条与双入口特效时间条**：轨道高度超过 `CLIP_FILMSTRIP_HEIGHT_THRESHOLD`（`56px`）时展开胶片条与 `[data-effect-rail]`（`TimelineClipFilmstrip.vue` 按可见瓦片 `layoutKey` 去重水平平移重绘，并仅在片段含 3D 内容时订阅摄像机子轨道变更）；同时按 `E` 或通过轨道 `FX` 菜单可在任意轨高（含默认紧凑轨高）下展开 `[data-timeline-channel="effects"]` 直接拖拽/缩放全部附加特效区间；工程含特效时在 `TimelinePanel.vue` 自动调用 `loadEffects()` 显示正式插件名。
 - 60fps 拖拽与音量线编辑必须经 `src/composables/useTimelineInteractions.ts`（含 `draggedKeyframeChannel` 单通道拖拽隔离、多选未锁定片段同轨水平平移与松手后 `consumeSuppressedClipClick` 选区保留）与 `src/stores/timeline/preview.ts` 的 `previewOverlay` / 本地瞬态状态，松手后一次性提交 Store；销毁作用域时取消进行中拖拽并清理点击抑制定时器，防止 `mouseup` 漏提交。
 
 ---
