@@ -10,7 +10,7 @@
 | **纯领域核心** | `src/core/effects.ts`（`defineEffect`、`assertPlugin`、`validateEffectParams`、`validateInstance`、`buildInstance`、`normalizeEffectPatch`、`isDynamicEffect`、`resolveEffectDefStyle`、`resolveEffectColorAtTime`、`effectColorSegments`、`applyOpacityLimits`、`sliceEffects`、`findEffectTimingConflict`、`resolveEffectPreviewPatch`、`sampleEffectPreview`、`EFFECT_CATEGORIES`、`MAX_CLIP_EFFECTS`、`MAX_CURVE_POINTS`） | 严禁依赖 Vue、浏览器全局或 `src/effects/registry.ts` |
 | **纯转发门面** | `src/effects/types.ts`、`src/effects/validation.ts`、`src/effects/instances.ts`、`src/effects/opacity.ts`、`src/effects/style.ts` | 仅转导出 `src/core/effects.ts`，受 `tests/architecture.test.ts` 纯度守卫 |
 | **发现与 UI 响应式注册表** | `src/effects/registry.ts`（`discoverEffects`、`loadEffects`、`effectCatalog`、`draggedEffect`、`EFFECT_DRAG_TYPE`） | **唯一允许依赖 `vue` (`shallowRef`) 与 Vite `import.meta.glob` 的特效文件**；禁止反向耦合 `src/stores/`、`src/components/`、`src/i18n/`（由 `tests/architecture.test.ts` 守卫） |
-| **内置插件目录** | `src/effects/plugins/*/index.ts`（`fade-in`、`fade-out`、`fade-in-out`） | 自动发现，无需手工维护注册表 |
+| **内置插件目录** | `src/effects/plugins/*/index.ts`（`fade-in`、`fade-out`、`fade-in-out`、`pulse-blink`、`color-highlight`、`text-outline`） | 自动发现，无需手工维护注册表（`core.text-outline` 采用 `2.0.0` 以保证旧 `1.0.0` 快照按 `patch` 无损回放） |
 | **UI 面板与预览卡片** | `src/components/editor/effects/EffectsLibrary.vue`、`EffectPreviewCard.vue`、`EffectProperties.vue`、`src/components/editor/TimelinePanel.vue` | 同源调用插件 `build()` 渲染卡片预览；动态特效区间既可在右侧 `EffectProperties.vue` 数值调节，也可在时间轴胶片条叠层或按 `E` 展开的特效通道（`[data-timeline-channel="effects"]`）中直接拖拽起止手柄 |
 
 ---

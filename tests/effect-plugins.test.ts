@@ -7,6 +7,9 @@ import { createRenderer, defineComponent, h, nextTick, ref } from "vue";
 import fade from "../src/effects/plugins/fade-in";
 import fadeOut from "../src/effects/plugins/fade-out";
 import fadeInOut from "../src/effects/plugins/fade-in-out";
+import pulseBlink from "../src/effects/plugins/pulse-blink";
+import colorHighlight from "../src/effects/plugins/color-highlight";
+import textOutline from "../src/effects/plugins/text-outline";
 import { discoverEffects } from "../src/effects/registry";
 import {
   assertPlugin,
@@ -1097,4 +1100,119 @@ test("attachEffectToClips skips locked/incompatible/at-limit clips, preserves se
     if (prevHTMLElement === undefined) delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
     else Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: prevHTMLElement });
   }
+});
+
+test("core.pulse-blink generates strictly increasing opacity curve well below MAX_CURVE_POINTS and compiles cleanly (Issue #49)", async () => {
+  assert.equal(pulseBlink.id, "core.pulse-blink");
+  assert.equal(pulseBlink.category, "animation");
+  assert.deepEqual(pulseBlink.targets, ["text", "button", "path"]);
+
+  const { timeline, get, compile } = setup([track([instance("p", { startTime: 0, duration: 2000 })])], [resource]);
+  const fxId = timeline.attachEffect("p", pulseBlink);
+  timeline.updateEffect("p", fxId, pulseBlink, { cycles: 2, minOpacity: 0.2 });
+
+  const points = get("p").effects![0]!.patch.opacityLimit!;
+  assert.equal(points.length, 5);
+  assert.ok(points.length <= 64);
+  const graph = await render(compile());
+  close(sample(graph, "obj_p", 0), 1);
+  close(sample(graph, "obj_p", 0.5), 0.2);
+  close(sample(graph, "obj_p", 1), 1);
+  close(sample(graph, "obj_p", 1.5), 0.2);
+  close(sample(graph, "obj_p", 2), 1);
+
+  // Max cycles (16) remains well under MAX_CURVE_POINTS (64)
+  timeline.updateEffect("p", fxId, pulseBlink, { cycles: 16, minOpacity: 0.1 });
+  const maxPoints = get("p").effects![0]!.patch.opacityLimit!;
+  assert.equal(maxPoints.length, 33);
+  assert.ok(maxPoints.length < 64);
+  await render(compile());
+
+  const preview = resolveEffectPreviewPatch(pulseBlink);
+  assert.equal(preview.animated, true);
+  assert.ok(sampleEffectPreview(preview.patch, preview.sampleAt).opacity < 1);
+});
+
+test("core.color-highlight overrides text color inside span, restores outside, and blocks host color keyframes (Issue #49)", async () => {
+  assert.equal(colorHighlight.id, "core.color-highlight");
+  assert.equal(colorHighlight.category, "animation");
+  assert.deepEqual(colorHighlight.targets, ["text"]);
+
+  const whiteText: TextDanmu = { id: "t_hl", type: "text", content: "高亮", color: 0xffffff };
+  const { timeline, get, compile } = setup(
+    [track([instance("hl", { resourceId: "t_hl", startTime: 0, duration: 2000 })])],
+    [whiteText]
+  );
+
+  const fxId = timeline.attachEffect("hl", colorHighlight);
+  timeline.updateEffect("hl", fxId, colorHighlight, { color: "#00e5ff" });
+  timeline.updateEffectSpan("hl", fxId, [500, 1500]);
+
+  assert.equal(getEffectiveDanmuAtTime(whiteText, get("hl"), 200).color, 0xffffff);
+  assert.equal(getEffectiveDanmuAtTime(whiteText, get("hl"), 1000).color, 0x00e5ff);
+  assert.equal(getEffectiveDanmuAtTime(whiteText, get("hl"), 1800).color, 0xffffff);
+
+  const code = compile();
+  assert.match(code, /color = 0x00e5ff/);
+  await render(code);
+
+  // Conflict guard: narrowing a color effect span on a clip with host color keyframes throws
+  const withColorKf = setup(
+    [
+      track([
+        instance("hl_kf", {
+          resourceId: "t_hl",
+          startTime: 0,
+          duration: 2000,
+          keyframes: [{ id: "kf_c", timeMs: 1000, properties: { color: 0xff0000 } }]
+        })
+      ])
+    ],
+    [whiteText]
+  );
+  const hlKfFxId = withColorKf.timeline.attachEffect("hl_kf", colorHighlight);
+  assert.throws(() => withColorKf.timeline.updateEffectSpan("hl_kf", hlKfFxId, [0, 1000]), /color/);
+});
+
+test("core.text-outline v2.0.0 applies stroke defStyle (pure black clamped to 0x000001) while keeping legacy v1.0.0 snapshots replayable (Issue #49)", async () => {
+  assert.equal(textOutline.id, "core.text-outline");
+  assert.equal(textOutline.version, "2.0.0");
+  assert.equal(textOutline.category, "style");
+  assert.deepEqual(textOutline.targets, ["text"]);
+
+  const { timeline, get, compile } = setup([track([instance("o", { startTime: 0, duration: 2000 })])], [resource]);
+  timeline.attachEffect("o", textOutline);
+
+  const inst = get("o").effects![0]!;
+  assert.deepEqual(inst.span, [0, 2000]);
+  assert.equal(inst.patch.defStyle?.strokeWidth, 2);
+  assert.equal(inst.patch.defStyle?.strokeColor, 0);
+
+  // Compiled BAS clamps pure black stroke to 0x000001 for public/bas.js compatibility while preserving 0 in snapshot
+  const code = compile();
+  assert.match(code, /strokeWidth = 2/);
+  assert.match(code, /strokeColor = 0x000001/);
+  const graph = await render(code);
+  assert.equal((graph.defs[0]!.attrs.strokeWidth as { value: number }).value, 2);
+  assert.equal(graph.defs[0]!.attrs.strokeColor, 1);
+
+  // Legacy v1.0.0 snapshot (params: width/color) does not match v2.0.0 for editing, yet replays & compiles via persisted patch
+  const legacyV1: EffectInstance = {
+    id: "fx_legacy_v1",
+    pluginId: "core.text-outline",
+    pluginVersion: "1.0.0",
+    apiVersion: 2,
+    params: { width: 3, color: "#334155" },
+    patch: { defStyle: { strokeWidth: 3, strokeColor: 0x334155 } },
+    range: [0, 1],
+    span: [0, 2000]
+  };
+  assert.equal(matchesEffect(textOutline, legacyV1), false);
+  const legacyCtx = setup(
+    [track([instance("legacy", { startTime: 0, duration: 2000, effects: [legacyV1] })])],
+    [resource]
+  );
+  const legacyGraph = await render(legacyCtx.compile());
+  assert.equal((legacyGraph.defs[0]!.attrs.strokeWidth as { value: number }).value, 3);
+  assert.equal(legacyGraph.defs[0]!.attrs.strokeColor, 0x334155);
 });
