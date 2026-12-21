@@ -181,7 +181,7 @@ const previewEntryMeta = computed(() => {
 
   for (const track of timelineStore.trackLanes) {
     if (!track.visible) continue;
-    const trackLocked = Boolean(track.locked);
+    const trackLocked = timelineStore.isTrackLocked(track.id);
     for (const clip of track.clips) {
       if (clip.kind !== "resource") continue;
       const resource = resources.get(clip.resourceId);

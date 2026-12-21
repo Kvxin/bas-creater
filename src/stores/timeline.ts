@@ -134,8 +134,12 @@ export const useTimelineStore = defineStore("timeline", () => {
   const canvasReferenceSize = ref<{ width: number; height: number } | null>(null);
   // BAS 在生成父子动画时按父文本定义基态计算局部尺寸，而非 DOM 的实时尺寸。
   const parentReferenceSizes = ref<Record<string, { width: number; height: number }>>({});
-  // 运行时画布多选对齐桥接（由 TransformControls 注册，不写入工程文件）。
+  // 运行时画布多选对齐桥接与路径节点编辑态（不写入工程文件）。
   const canvasAlignTargetIds = ref<string[]>([]);
+  const pathNodeEditClipId = ref<string | null>(null);
+  const setPathNodeEditClip = (clipId: string | null) => {
+    pathNodeEditClipId.value = clipId;
+  };
   let canvasAlignHandler: ((action: CanvasAlignAction) => boolean) | null = null;
   const setCanvasAlignTargetIds = (ids: string[]) => {
     canvasAlignTargetIds.value = ids;
@@ -1151,6 +1155,9 @@ export const useTimelineStore = defineStore("timeline", () => {
       editingEffectId.value = null;
     }
     selectedClipId.value = id;
+    if (pathNodeEditClipId.value && pathNodeEditClipId.value !== id) {
+      pathNodeEditClipId.value = null;
+    }
     const clip = id ? findClipLocation(id)?.clip : null;
     useDanmuStore().select(clip?.kind === "resource" ? clip.resourceId : null);
     if (id === null) {
@@ -1173,6 +1180,9 @@ export const useTimelineStore = defineStore("timeline", () => {
       selectedKeyframeChannel.value = null;
       editingEffectId.value = null;
       useDanmuStore().select(validIds.length === 1 && clip?.kind === "resource" ? clip.resourceId : null);
+    }
+    if (pathNodeEditClipId.value && (validIds.length !== 1 || validIds[0] !== pathNodeEditClipId.value)) {
+      pathNodeEditClipId.value = null;
     }
   };
 
@@ -1237,6 +1247,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const clearEditingState = () => {
     isPlaying.value = false;
+    pathNodeEditClipId.value = null;
     clearWorkArea();
     setSelectedClip(null);
     discardPreview();
@@ -1554,13 +1565,25 @@ export const useTimelineStore = defineStore("timeline", () => {
     const location = findTrackLocation(tracks.value, trackId);
     if (!location) return;
     location.track.locked = !location.track.locked;
-    if (location.track.locked && editingEffectId.value) {
-      const editingLoc = selectedClipId.value ? findClipLocation(selectedClipId.value) : null;
-      if (
-        editingLoc &&
-        (editingLoc.track.id === location.track.id || editingLoc.parentTrack?.id === location.track.id)
-      ) {
-        editingEffectId.value = null;
+    if (location.track.locked) {
+      if (editingEffectId.value) {
+        const editingLoc = selectedClipId.value ? findClipLocation(selectedClipId.value) : null;
+        if (
+          editingLoc &&
+          (editingLoc.track.id === location.track.id || editingLoc.parentTrack?.id === location.track.id)
+        ) {
+          editingEffectId.value = null;
+        }
+      }
+      if (pathNodeEditClipId.value) {
+        const pathLoc = findClipLocation(pathNodeEditClipId.value);
+        if (
+          !pathLoc ||
+          pathLoc.track.id === location.track.id ||
+          pathLoc.parentTrack?.id === location.track.id
+        ) {
+          pathNodeEditClipId.value = null;
+        }
       }
     }
   };
@@ -1616,6 +1639,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     parentReferenceSizes,
     canvasAlignTargetIds,
     setCanvasAlignTargetIds,
+    pathNodeEditClipId,
+    setPathNodeEditClip,
     registerCanvasAlignHandler,
     alignCanvasSelection,
     isPlaying,
