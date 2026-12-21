@@ -97,7 +97,8 @@ export const createTimelineBasImport = (ctx: TimelineStoreContext) => {
       let importedClip: TimelineClip;
       if (clips.length === 1) {
         const clip = clips[0]!;
-        clip.startTime = startTimeMs;
+        const offsetMs = created[0]!.object.startTimeOffsetMs ?? 0;
+        clip.startTime = startTimeMs + offsetMs;
         const trackId = targetTrack?.id ?? addTrack();
         const track = trackId ? tracks.value.find((item) => item.id === trackId) : null;
         if (!track || !trackId) throw new Error(i18n.global.t("dialogs.basImport.errors.trackMissing"));
@@ -114,7 +115,7 @@ export const createTimelineBasImport = (ctx: TimelineStoreContext) => {
           const childTrackId = createTimelineId("track");
           const clip = clips[index]!;
           clip.trackId = childTrackId;
-          clip.startTime = 0;
+          clip.startTime = object.startTimeOffsetMs ?? 0;
           return {
             id: childTrackId,
             name: object.name,

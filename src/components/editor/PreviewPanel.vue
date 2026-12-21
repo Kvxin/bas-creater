@@ -39,6 +39,7 @@ import {
   type BasDiagnostic
 } from "@/core/compiler";
 import { getAudioEngine } from "@/utils/audio/audio-engine";
+import { scheduleAudioPlayback } from "@/utils/audio/audio-playback";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
 import { isEditableEventTarget } from "@/utils/keyboard";
 import TransformControls from "./controls/TransformControls.vue";
@@ -49,7 +50,8 @@ import {
   clampCanvasDimension,
   toPreviewTimecode
 } from "./preview/previewConstants";
-import { getFrameDurationMs } from "@/core/timeline";
+import { getFrameDurationMs, getPlaybackLoopEpsilonMs } from "@/core/timeline";
+import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip } from "@/types/timeline";
 import {
@@ -137,11 +139,85 @@ const refreshParentReferenceSizes = () => {
   timelineStore.parentReferenceSizes = sizes;
 };
 
+const isPlaying = computed(() => timelineStore.isPlaying);
+const sceneMode = ref(false);
+const compositionGuidesEnabled = ref(false);
+
+const danmuById = computed(() => new Map(danmuStore.danmus.map(item => [item.id, item])));
+
+const syncCanvasReferenceSize = (): boolean => {
+  const canvas = danmakuRef.value;
+  if (!canvas) return false;
+  const width = canvas.offsetWidth;
+  const height = canvas.offsetHeight;
+  if (width <= 0 || height <= 0) {
+    timelineStore.canvasReferenceSize = null;
+    return false;
+  }
+  const prev = timelineStore.canvasReferenceSize;
+  if (!prev || prev.width !== width || prev.height !== height) {
+    timelineStore.canvasReferenceSize = { width, height };
+  }
+  return true;
+};
+
 const previewCameraScene = computed(() =>
   buildCameraSceneContext(timelineStore.tracks, { disabled: !timelineStore.cameraPreviewEnabled })
 );
 
+const previewEntryMeta = computed(() => {
+  const reference = timelineStore.canvasReferenceSize ?? undefined;
+  const cameraScene = previewCameraScene.value;
+  const resources = danmuById.value;
+  const cameraEnabled = timelineStore.cameraPreviewEnabled;
+
+  const entries: Array<{
+    clip: Extract<TimelineClip, { kind: "resource" }>;
+    danmu: AnyDanmu;
+    staticEffectiveDanmu: AnyDanmu | null;
+    cameraRig: boolean;
+    trackLocked: boolean;
+  }> = [];
+
+  for (const track of timelineStore.trackLanes) {
+    if (!track.visible) continue;
+    const trackLocked = Boolean(track.locked);
+    for (const clip of track.clips) {
+      if (clip.kind !== "resource") continue;
+      const resource = resources.get(clip.resourceId);
+      if (!resource) continue;
+      const danmu = (clip.overrides ? { ...resource, ...clip.overrides } : resource) as AnyDanmu;
+      const isTimeVarying =
+        Boolean(clip.keyframes?.length) ||
+        Boolean(clip.effects?.length) ||
+        Boolean(cameraEnabled && clip.threeD && !clip.parentClipId);
+      let staticEffectiveDanmu: AnyDanmu | null = null;
+      if (!isTimeVarying) {
+        try {
+          staticEffectiveDanmu = getEffectiveDanmuAtTime(danmu, clip, clip.startTime, null, reference, cameraScene);
+        } catch {
+          continue;
+        }
+      }
+      entries.push({
+        clip,
+        danmu,
+        staticEffectiveDanmu,
+        cameraRig: cameraEnabled && !!clip.threeD && !clip.parentClipId && resource.type !== "text",
+        trackLocked
+      });
+    }
+  }
+
+  return entries;
+});
+
 const previewTransformItems = computed(() => {
+  if (isPlaying.value || sceneMode.value) return [];
+
+  const currentTime = timelineStore.currentTime;
+  const reference = timelineStore.canvasReferenceSize ?? undefined;
+  const cameraScene = previewCameraScene.value;
   const items: Array<{
     clipId: string;
     parentClipId?: string;
@@ -151,45 +227,24 @@ const previewTransformItems = computed(() => {
     trackLocked?: boolean;
   }> = [];
 
-  const previewEntries = timelineStore.trackLanes.flatMap(track =>
-    track.visible
-      ? track.clips
-          .filter((clip): clip is Extract<TimelineClip, { kind: "resource" }> => clip.kind === "resource")
-          .map(clip => ({ clip, trackLocked: Boolean(track.locked) }))
-      : []
-  );
-
-  for (const { clip, trackLocked } of previewEntries) {
-    const resource = danmuStore.danmus.find(item => item.id === clip.resourceId);
-    if (!resource) continue;
-    const danmu = { ...resource, ...clip.overrides } as AnyDanmu;
-
-    // BAS 先以根画布归一化数值坐标，再在渲染时乘父定义尺寸。
-    const reference = timelineStore.canvasReferenceSize ?? undefined;
-    let effectiveDanmu = danmu;
-    try {
-      effectiveDanmu = getEffectiveDanmuAtTime(
-        danmu,
-        clip,
-        timelineStore.currentTime,
-        null,
-        reference,
-        previewCameraScene.value
-      );
-    } catch {
-      continue;
+  for (const entry of previewEntryMeta.value) {
+    const { clip, danmu, staticEffectiveDanmu, cameraRig, trackLocked } = entry;
+    let effectiveDanmu = staticEffectiveDanmu;
+    if (!effectiveDanmu) {
+      try {
+        effectiveDanmu = getEffectiveDanmuAtTime(danmu, clip, currentTime, null, reference, cameraScene);
+      } catch {
+        continue;
+      }
     }
 
-    const activeAtPlayhead =
-      timelineStore.currentTime >= clip.startTime &&
-      timelineStore.currentTime <= clip.startTime + clip.duration;
+    const activeAtPlayhead = isClipActiveAtPlayhead(clip, currentTime);
 
     items.push({
       clipId: clip.id,
       parentClipId: clip.parentClipId,
       danmu: effectiveDanmu,
-      cameraRig:
-        timelineStore.cameraPreviewEnabled && !!clip.threeD && !clip.parentClipId && resource.type !== "text",
+      cameraRig,
       activeAtPlayhead,
       trackLocked
     });
@@ -223,10 +278,11 @@ const handleTransformSelection = (payload: {
 };
 
 const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial<AnyDanmu> }>) => {
+  const clipById = new Map(timelineStore.trackLanes.flatMap(track => track.clips.map(item => [item.id, item] as const)));
   for (const update of updates) {
-    const clip = timelineStore.trackLanes.flatMap(track => track.clips).find(item => item.id === update.clipId);
+    const clip = clipById.get(update.clipId);
     if (!clip || clip.kind !== "resource") continue;
-    const resource = danmuStore.danmus.find(item => item.id === clip.resourceId);
+    const resource = danmuById.value.get(clip.resourceId);
     if (!resource) continue;
     let resolvedChanges = update.changes;
     if (
@@ -293,9 +349,6 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
   }
 };
 
-const isPlaying = computed(() => timelineStore.isPlaying);
-const sceneMode = ref(false);
-const compositionGuidesEnabled = ref(false);
 const isReferenceMenuOpen = ref(false);
 const referencePopoverRef = ref<HTMLElement | null>(null);
 const referenceFileInputRef = ref<HTMLInputElement | null>(null);
@@ -430,6 +483,8 @@ const schedulePreview = () => {
 const audioEngine = getAudioEngine();
 let audioPlaybackRequestId = 0;
 
+const activeLoopBounds = computed(() => timelineStore.playbackLoopBounds);
+
 const isAtTimelineEnd = (timeMs = timelineStore.currentTime) => {
   const epsilonMs = Math.min(1000 / 60, getFrameDurationMs(timelineStore.fps) * 0.5);
   return timelineStore.duration > 0 && timeMs >= timelineStore.duration - epsilonMs;
@@ -437,47 +492,21 @@ const isAtTimelineEnd = (timeMs = timelineStore.currentTime) => {
 
 async function startAudioPlayback(startTimeMs: number) {
   const requestId = ++audioPlaybackRequestId;
-  audioEngine.stopAll();
-
-  await audioEngine.ensureResumed();
-
-  if (requestId !== audioPlaybackRequestId) return;
-
-  const resourceById = new Map(audioStore.audioResources.map(resource => [resource.id, resource]));
-  const scheduleTracks = (tracks: typeof timelineStore.tracks, offsetMs = 0) => {
-    for (const track of tracks) {
-      if (track.muted || (track.type !== "audio" && !track.visible)) continue;
-      for (const clip of track.clips) {
-        const clipStart = offsetMs + clip.startTime;
-        if (clip.kind === "group") {
-          scheduleTracks(clip.tracks, clipStart);
-          continue;
-        }
-        if (clip.kind !== "resource") continue;
-        const resource = resourceById.get(clip.resourceId);
-        if (!resource?.url || clipStart + clip.duration <= startTimeMs) continue;
-        if (timelineStore.isClipMuted(clip)) continue;
-        const volumeDb = timelineStore.getEffectiveVolume(clip);
-        void audioEngine
-          .loadAudioBuffer(resource.url)
-          .then(buffer => {
-            if (requestId !== audioPlaybackRequestId || !timelineStore.isPlaying) return;
-            const currentMs = basService.getCurrentTime();
-            const elapsedMs = Math.max(0, currentMs - clipStart);
-            const remainingMs = clip.duration - elapsedMs;
-            const offsetSec = ((clip.sourceInMs ?? 0) + elapsedMs) / 1000;
-            const durationSec = Math.min(remainingMs / 1000, buffer.duration - offsetSec);
-            if (durationSec <= 0) return;
-            const when = audioEngine.getCurrentTime() + Math.max(0, clipStart - currentMs) / 1000;
-            audioEngine.scheduleClip(clip.id, buffer, when, offsetSec, durationSec, volumeDb);
-          })
-          .catch(err => {
-            console.warn(`[PreviewPanel] Failed to load audio for clip ${clip.id}:`, err);
-          });
-      }
+  const loopBounds = activeLoopBounds.value;
+  await scheduleAudioPlayback({
+    audioEngine,
+    tracks: timelineStore.tracks,
+    audioResources: audioStore.audioResources,
+    startTimeMs,
+    windowEndMs: loopBounds?.endMs ?? null,
+    isStillActive: () => requestId === audioPlaybackRequestId && timelineStore.isPlaying,
+    isClipMuted: clip => timelineStore.isClipMuted(clip),
+    getEffectiveVolume: clip => timelineStore.getEffectiveVolume(clip),
+    getCurrentTimeMs: () => basService.getCurrentTime(),
+    onLoadError: (clipId, err) => {
+      console.warn(`[PreviewPanel] Failed to load audio for clip ${clipId}:`, err);
     }
-  };
-  scheduleTracks(timelineStore.tracks);
+  });
 }
 
 function stopAudioPlayback() {
@@ -490,8 +519,16 @@ const startSyncLoop = () => {
   const loop = () => {
     if (timelineStore.isPlaying) {
       const currentTime = basService.getCurrentTime();
+      const loopBounds = activeLoopBounds.value;
 
-      if (isAtTimelineEnd(currentTime)) {
+      if (loopBounds) {
+        const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
+        if (currentTime >= loopBounds.endMs - epsilonMs) {
+          seekTimeline(loopBounds.startMs);
+          animationFrameId = requestAnimationFrame(loop);
+          return;
+        }
+      } else if (isAtTimelineEnd(currentTime)) {
         finishPlaybackAtEnd();
         return;
       }
@@ -540,6 +577,16 @@ function seekTimeline(timeMs: number) {
 const handleBasPlayerSeek = (sec: number) => {
   if (!timelineStore.isPlaying || !basInitialized.value || !Number.isFinite(sec)) return;
   const clampedMs = Math.max(0, Math.min(sec * 1000, timelineStore.duration));
+  const loopBounds = activeLoopBounds.value;
+  if (loopBounds) {
+    const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
+    if (clampedMs >= loopBounds.endMs - epsilonMs) {
+      seekTimeline(loopBounds.startMs);
+      return;
+    }
+    seekTimeline(clampedMs);
+    return;
+  }
   if (isAtTimelineEnd(clampedMs)) {
     finishPlaybackAtEnd();
     return;
@@ -575,6 +622,11 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
   previewRequestedAt = undefined;
   if (!basInitialized.value || !basService.isReady() || previewUnmounted) {
     previewErrors.value = [{ message: t("preview.errors.notInitialized") }];
+    return false;
+  }
+  if (!syncCanvasReferenceSize()) {
+    needsRecompile.value = true;
+    if (measurement) measurement.outcome = "superseded";
     return false;
   }
   const diagnostics: BasDiagnostic[] = [];
@@ -644,10 +696,10 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
         .map(definition => String(definition.name))
     );
     const loadStart = measurement ? performance.now() : 0;
+    const targetSec = seekToCurrent ? timelineStore.currentTime / 1000 : basService.getCurrentTime() / 1000;
     loadedCode = undefined;
     try {
-      basService.reset();
-      if (code.trim()) await basService.addParsedAsync({ ...parsed, stime: 0 });
+      await basService.replaceParsed(code.trim() ? { ...parsed, stime: 0 } : null, targetSec);
     } finally {
       if (measurement) measurement.loadMs = performance.now() - loadStart;
     }
@@ -658,7 +710,6 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
     measuredDefinitions = definitions;
     seekButtonNames = nextSeekButtonNames;
     refreshParentReferenceSizes();
-    if (seekToCurrent) basService.seek(timelineStore.currentTime / 1000, true);
     loadedCode = code;
     previewErrors.value = [];
     needsRecompile.value = false;
@@ -700,9 +751,18 @@ watch(
 );
 
 watch(
-  [() => timelineStore.tracks, () => audioStore.audioResources],
-  () => {
-    if (timelineStore.isPlaying) void startAudioPlayback(timelineStore.currentTime);
+  [() => timelineStore.tracks, () => audioStore.audioResources, activeLoopBounds],
+  ([, , loopBounds]) => {
+    if (!timelineStore.isPlaying) return;
+    const currentMs = basService.getCurrentTime();
+    if (loopBounds) {
+      const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
+      if (currentMs >= loopBounds.endMs - epsilonMs) {
+        seekTimeline(loopBounds.startMs);
+        return;
+      }
+    }
+    void startAudioPlayback(currentMs);
   },
   { deep: true }
 );
@@ -726,11 +786,10 @@ watch(
     }
 
     if (!isPlayingNow) {
-      if (animationFrameId !== null) {
-        stopAudioPlayback();
-        basService.pause();
-        stopSyncLoop();
-      }
+      playbackRequestId++;
+      stopAudioPlayback();
+      basService.pause();
+      stopSyncLoop();
       if (needsRecompile.value) schedulePreview();
     }
   }
@@ -767,6 +826,11 @@ const handleGlobalPlaybackKeyDown = (event: KeyboardEvent) => {
     stepByFrames(event.shiftKey ? 10 : 1);
     return;
   }
+  if (event.code === "KeyL" && !event.shiftKey && !event.repeat) {
+    event.preventDefault();
+    timelineStore.toggleLoop();
+    return;
+  }
   if (event.code === "Space" && !event.repeat && !target?.closest("button, [role='button']")) {
     event.preventDefault();
     void togglePlay();
@@ -777,10 +841,20 @@ onMounted(() => {
   if (danmakuRef.value) {
     const canvas = danmakuRef.value;
     const updateCanvasSize = () => {
-      const width = canvas.offsetWidth;
-      const height = canvas.offsetHeight;
-      timelineStore.canvasReferenceSize = width > 0 && height > 0 ? { width, height } : null;
+      const prev = timelineStore.canvasReferenceSize;
+      const hasSize = syncCanvasReferenceSize();
       refreshParentReferenceSizes();
+      const next = timelineStore.canvasReferenceSize;
+      const sizeChanged = hasSize && (!prev || prev.width !== next?.width || prev.height !== next?.height);
+      if (hasSize && (sizeChanged || needsRecompile.value)) {
+        if (sizeChanged) {
+          ++previewRevision;
+          needsRecompile.value = true;
+        }
+        if (!timelineStore.isPlaying && basInitialized.value && basService.isReady()) {
+          schedulePreview();
+        }
+      }
     };
     updateCanvasSize();
     canvasObserver = new ResizeObserver(updateCanvasSize);
@@ -838,7 +912,20 @@ const togglePlay = async () => {
       return;
     }
 
-    if (isAtTimelineEnd()) {
+    const loopBounds = activeLoopBounds.value;
+    if (loopBounds) {
+      const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
+      if (loopBounds.isCustomWorkArea) {
+        if (
+          timelineStore.currentTime < loopBounds.startMs ||
+          timelineStore.currentTime >= loopBounds.endMs - epsilonMs
+        ) {
+          seekTimeline(loopBounds.startMs);
+        }
+      } else if (isAtTimelineEnd()) {
+        seekTimeline(0);
+      }
+    } else if (isAtTimelineEnd()) {
       seekTimeline(0);
     }
     const requestId = ++playbackRequestId;
@@ -895,6 +982,17 @@ const stepByFrames = (deltaFrames: number) => {
 const skipForward = () => {
   if (!basInitialized.value) return;
   const targetTime = Math.min(timelineStore.currentTime + SKIP_FORWARD_MS, timelineStore.duration);
+  const loopBounds = activeLoopBounds.value;
+
+  if (timelineStore.isPlaying && loopBounds) {
+    const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
+    if (targetTime >= loopBounds.endMs - epsilonMs) {
+      seekTimeline(loopBounds.startMs);
+      return;
+    }
+    seekTimeline(targetTime);
+    return;
+  }
 
   if (isAtTimelineEnd(targetTime)) {
     finishPlaybackAtEnd();
@@ -905,9 +1003,18 @@ const skipForward = () => {
 };
 
 const handleTimecodeJump = (timeMs: number) => {
-  if (timelineStore.isPlaying && isAtTimelineEnd(timeMs)) {
-    finishPlaybackAtEnd();
-    return;
+  if (timelineStore.isPlaying) {
+    const loopBounds = activeLoopBounds.value;
+    if (loopBounds) {
+      const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
+      if (timeMs >= loopBounds.endMs - epsilonMs) {
+        seekTimeline(loopBounds.startMs);
+        return;
+      }
+    } else if (isAtTimelineEnd(timeMs)) {
+      finishPlaybackAtEnd();
+      return;
+    }
   }
   seekTimeline(timeMs);
 };
@@ -1269,7 +1376,7 @@ const handleTimecodeJump = (timeMs: number) => {
 
           <!-- Transform Controls Overlay -->
           <TransformControls
-            v-if="!sceneMode && previewTransformItems.length && !isPlaying"
+            v-if="!isPlaying && !sceneMode && previewTransformItems.length"
             :items="previewTransformItems"
             :selected-clip-id="timelineStore.selectedClipId"
             :selected-clip-ids="timelineStore.selectedClipIds"
@@ -1290,6 +1397,7 @@ const handleTimecodeJump = (timeMs: number) => {
       :current-timecode="currentTimecode"
       :duration-timecode="durationTimecode"
       :is-playing="isPlaying"
+      :loop-enabled="timelineStore.loopEnabled"
       :zoom-display-label="displayZoom"
       :is-at-fit="sceneMode ? false : isAtFit"
       :zoom-percent="sceneMode ? sceneZoom : zoomPercent"
@@ -1304,6 +1412,7 @@ const handleTimecodeJump = (timeMs: number) => {
       @toggle-play="togglePlay"
       @step-next-frame="stepByFrames(1)"
       @skip-forward="skipForward"
+      @toggle-loop="timelineStore.toggleLoop()"
       @cycle-time-mode="timelineStore.cycleTimeDisplayMode()"
       @seek-to-time="handleTimecodeJump"
       @fit-to-screen="fitView"

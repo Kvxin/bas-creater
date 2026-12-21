@@ -209,6 +209,20 @@ export type TimelineSnapCandidate = {
   kind: Exclude<TimelineSnapKind, "frame">;
 };
 
+export type TimelineWorkArea = {
+  inMs: number | null;
+  outMs: number | null;
+};
+
+export type TimelineWorkAreaRange = {
+  startMs: number;
+  endMs: number;
+};
+
+export type PlaybackLoopBounds = TimelineWorkAreaRange & {
+  isCustomWorkArea: boolean;
+};
+
 export interface TimelineState {
   tracks: TimelineTrack[];
   currentTime: number; // 当前游标位置 (ms)
