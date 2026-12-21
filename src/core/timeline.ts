@@ -1116,3 +1116,52 @@ export function removeBeatMarkers(
     .filter((marker) => !(isBeatMarker(marker) && isTimeInOptionalScope(marker.timeMs, scopeRangeMs)))
     .map((marker) => ({ ...marker }));
 }
+
+export interface TimelineMarqueeRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface TimelineMarqueeClipBox {
+  clipId: string;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** 将任意起止点归一化为 `[left, top, right, bottom]` 框选矩形。 */
+export function normalizeMarqueeRect(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number
+): TimelineMarqueeRect {
+  return {
+    left: Math.min(startX, endX),
+    top: Math.min(startY, endY),
+    right: Math.max(startX, endX),
+    bottom: Math.max(startY, endY)
+  };
+}
+
+/** 返回与时间轴框选矩形相交的片段 ID 列表（保持输入顺序）。 */
+export function findMarqueeHitClipIds(
+  rect: TimelineMarqueeRect,
+  clips: readonly TimelineMarqueeClipBox[]
+): string[] {
+  const hit: string[] = [];
+  for (const clip of clips) {
+    if (
+      clip.right >= rect.left &&
+      clip.left <= rect.right &&
+      clip.bottom >= rect.top &&
+      clip.top <= rect.bottom
+    ) {
+      hit.push(clip.clipId);
+    }
+  }
+  return hit;
+}

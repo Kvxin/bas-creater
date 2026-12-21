@@ -13,6 +13,7 @@ import { CLIP_FILMSTRIP_HEADER_HEIGHT, isClipFilmstripExpanded } from "@/core/fi
 import {
   collectTimelineSnapCandidates,
   computeFitTimelineZoom,
+  findMarqueeHitClipIds,
   formatTime,
   formatTimelineTime,
   getKeyframeToleranceMs,
@@ -21,10 +22,13 @@ import {
   isHorizontalTimelineWheelGesture,
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
+  normalizeMarqueeRect,
   resolvePlayheadFollowScrollLeft,
   resolveTimelineSnap,
   roundTimelineMs,
-  roundTimelineZoom
+  roundTimelineZoom,
+  type TimelineMarqueeClipBox,
+  type TimelineMarqueeRect
 } from "@/core/timeline";
 import { getItemName } from "@/utils/resourceUtils";
 import { useTimelineStore } from "@/stores/timeline";
@@ -1076,7 +1080,171 @@ const handleRulerContextMenu = (event: MouseEvent, timeMs: number) => {
   });
 };
 
+const marqueeRect = ref<TimelineMarqueeRect | null>(null);
+let suppressTimelineMarqueeClick = false;
+let suppressTimelineMarqueeClickTimer: number | null = null;
+let cleanupTimelineMarquee: (() => void) | null = null;
+
+const clearTimelineMarqueeClickSuppression = () => {
+  if (suppressTimelineMarqueeClickTimer !== null) {
+    window.clearTimeout(suppressTimelineMarqueeClickTimer);
+    suppressTimelineMarqueeClickTimer = null;
+  }
+  suppressTimelineMarqueeClick = false;
+};
+
+const cancelTimelineMarquee = () => {
+  cleanupTimelineMarquee?.();
+  cleanupTimelineMarquee = null;
+  marqueeRect.value = null;
+};
+
+const startTimelineMarquee = (e: MouseEvent) => {
+  if (e.button !== 0 || isDraggingPlayhead.value) return;
+  const target = e.target instanceof Element ? e.target : null;
+  if (
+    target?.closest(
+      "[data-clip-id], [data-keyframe-id], [data-channel-keyframe], [data-effect-bar], [data-effect-id], [data-volume-line], button, input, textarea, select"
+    )
+  ) {
+    return;
+  }
+  const container = timelineContentRef.value;
+  if (!container) return;
+
+  cancelTimelineMarquee();
+  const containerRect = container.getBoundingClientRect();
+  const startClientX = e.clientX;
+  const startClientY = e.clientY;
+  const startContentX = startClientX - containerRect.left + container.scrollLeft;
+  const startContentY = startClientY - containerRect.top + container.scrollTop;
+  const additive = e.shiftKey || e.ctrlKey || e.metaKey;
+  const baseSelectedIds = [...timelineStore.selectedClipIds];
+  const prevUserSelect = document.body.style.userSelect;
+  let active = false;
+  let rafId: number | null = null;
+  let pendingClientX = startClientX;
+  let pendingClientY = startClientY;
+  let clipBoxes: TimelineMarqueeClipBox[] = [];
+  let lastSelectionKey = baseSelectedIds.join("\0");
+
+  const snapshotClipBoxes = (): TimelineMarqueeClipBox[] => {
+    const curRect = container.getBoundingClientRect();
+    const curScrollLeft = container.scrollLeft;
+    const curScrollTop = container.scrollTop;
+    const elements = container.querySelectorAll<HTMLElement>("[data-clip-id]");
+    const boxes: TimelineMarqueeClipBox[] = [];
+    for (let i = 0; i < elements.length; i++) {
+      const el = elements[i]!;
+      const clipId = el.dataset.clipId;
+      if (!clipId) continue;
+      const box = el.getBoundingClientRect();
+      boxes.push({
+        clipId,
+        left: box.left - curRect.left + curScrollLeft,
+        top: box.top - curRect.top + curScrollTop,
+        right: box.right - curRect.left + curScrollLeft,
+        bottom: box.bottom - curRect.top + curScrollTop
+      });
+    }
+    return boxes;
+  };
+
+  const applyMarqueeAt = (clientX: number, clientY: number) => {
+    const curRect = container.getBoundingClientRect();
+    const endContentX = Math.max(0, clientX - curRect.left + container.scrollLeft);
+    const endContentY = Math.max(0, clientY - curRect.top + container.scrollTop);
+    const nextRect = normalizeMarqueeRect(startContentX, startContentY, endContentX, endContentY);
+    marqueeRect.value = nextRect;
+    const hitIds = findMarqueeHitClipIds(nextRect, clipBoxes);
+    const nextIds = additive ? Array.from(new Set([...baseSelectedIds, ...hitIds])) : hitIds;
+    const nextKey = nextIds.join("\0");
+    if (nextKey === lastSelectionKey) return;
+    lastSelectionKey = nextKey;
+    if (nextIds.length > 0) {
+      timelineStore.setSelectedClips(nextIds);
+    } else {
+      timelineStore.setSelectedClip(null);
+      danmuStore.select(null);
+    }
+  };
+
+  const cancelPendingRaf = () => {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  };
+
+  const onMouseMove = (moveEvent: MouseEvent) => {
+    const dx = moveEvent.clientX - startClientX;
+    const dy = moveEvent.clientY - startClientY;
+    if (!active && Math.max(Math.abs(dx), Math.abs(dy)) <= 4) return;
+    if (!active) {
+      active = true;
+      document.body.style.userSelect = "none";
+      clipBoxes = snapshotClipBoxes();
+    }
+    pendingClientX = moveEvent.clientX;
+    pendingClientY = moveEvent.clientY;
+    if (rafId === null) {
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (!active) return;
+        applyMarqueeAt(pendingClientX, pendingClientY);
+      });
+    }
+  };
+
+  const onKeyDown = (keyEvent: KeyboardEvent) => {
+    if (keyEvent.key !== "Escape") return;
+    const wasActive = active;
+    cancelTimelineMarquee();
+    if (wasActive) {
+      if (baseSelectedIds.length > 0) timelineStore.setSelectedClips(baseSelectedIds);
+      else timelineStore.setSelectedClip(null);
+    }
+  };
+
+  const onMouseUp = (upEvent: MouseEvent) => {
+    cancelPendingRaf();
+    const wasActive = active;
+    if (wasActive) {
+      applyMarqueeAt(upEvent.clientX, upEvent.clientY);
+    }
+    cancelTimelineMarquee();
+    if (!wasActive) return;
+
+    clearTimelineMarqueeClickSuppression();
+    suppressTimelineMarqueeClick = true;
+    suppressTimelineMarqueeClickTimer = window.setTimeout(() => {
+      suppressTimelineMarqueeClickTimer = null;
+      suppressTimelineMarqueeClick = false;
+    }, 0);
+  };
+
+  window.addEventListener("mousemove", onMouseMove);
+  window.addEventListener("mouseup", onMouseUp);
+  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("blur", cancelTimelineMarquee);
+  cleanupTimelineMarquee = () => {
+    cancelPendingRaf();
+    if (active) {
+      document.body.style.userSelect = prevUserSelect;
+    }
+    active = false;
+    window.removeEventListener("mousemove", onMouseMove);
+    window.removeEventListener("mouseup", onMouseUp);
+    window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("blur", cancelTimelineMarquee);
+  };
+};
+
 const handleTimelineClick = (e: MouseEvent) => {
+  if (suppressTimelineMarqueeClick) {
+    clearTimelineMarqueeClickSuppression();
+    return;
+  }
   if (isDraggingPlayhead.value || consumeSuppressedClipClick()) return;
 
   const rect = timelineContentRef.value!.getBoundingClientRect();
@@ -1131,6 +1299,19 @@ const handleKeyDown = (e: KeyboardEvent) => {
     return;
   }
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    // 全选当前作用域全部片段：Ctrl/Cmd+A（输入框与弹窗焦点已在入口豁免）
+    if (!e.shiftKey && e.code === "KeyA") {
+      e.preventDefault();
+      if (!e.repeat) {
+        const allClipIds = timelineStore.trackLanes.flatMap(track => track.clips.map(clip => clip.id));
+        if (allClipIds.length > 0) {
+          timelineStore.setSelectedClips(allClipIds);
+        } else {
+          timelineStore.setSelectedClip(null);
+        }
+      }
+      return;
+    }
     // 编组 / 解组：Ctrl/Cmd+G / Ctrl/Cmd+Shift+G
     if (e.code === "KeyG") {
       e.preventDefault();
@@ -1304,6 +1485,8 @@ onUnmounted(() => {
   window.removeEventListener("keydown", handleKeyDown);
   window.removeEventListener("mousedown", handleDocumentMouseDown);
   clearProgrammaticScrollGuard();
+  cancelTimelineMarquee();
+  clearTimelineMarqueeClickSuppression();
   stopDragEffect();
 });
 
@@ -1497,10 +1680,24 @@ function handleVolumeSelect(clipId: string) {
         data-ui="timeline-tracks"
         @scroll="handleScroll"
         @wheel="handleTimelineWheel"
+        @mousedown="startTimelineMarquee"
         @click="handleTimelineClick"
         @contextmenu="handleContextMenu($event, 'background')"
       >
         <div class="timeline-track-surface relative" :style="{ width: totalWidth + 'px' }">
+          <!-- 空白区矩形框选叠加层 -->
+          <div
+            v-if="marqueeRect"
+            class="pointer-events-none absolute z-30 border border-primary bg-primary/15"
+            :style="{
+              left: `${marqueeRect.left}px`,
+              top: `${marqueeRect.top}px`,
+              width: `${Math.max(1, marqueeRect.right - marqueeRect.left)}px`,
+              height: `${Math.max(1, marqueeRect.bottom - marqueeRect.top)}px`
+            }"
+            data-ui="timeline-marquee"
+          ></div>
+
           <!-- 时间轴标记纵向参考线（仅渲染视口可见区间，避免长工程 DOM 膨胀） -->
           <div
             v-for="guide in visibleMarkerGuides"

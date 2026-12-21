@@ -404,6 +404,41 @@ test.describe("DanmakuCut Button BVID (#37), Black Stroke (#38), and Multi-Selec
     // 6. 原地单击仍切回单选
     await sub2Clip.click();
     await expect(selectedClips).toHaveCount(1);
+
+    // 7. 轨道空白区拖拽框选：命中字幕轨两条片段，松手后不被 click 清空
+    const tracksBox = (await tracksArea.boundingBox())!;
+    const sub1Box = (await sub1Clip.boundingBox())!;
+    const sub2Box = (await sub2Clip.boundingBox())!;
+    const marqueeStartX = Math.max(tracksBox.x + 4, sub1Box.x - 10);
+    const marqueeStartY = sub1Box.y + sub1Box.height + 24;
+    const marqueeEndX = sub2Box.x + sub2Box.width + 10;
+    const marqueeEndY = sub1Box.y + 6;
+    await page.mouse.move(marqueeStartX, marqueeStartY);
+    await page.mouse.down();
+    await page.mouse.move(marqueeEndX, marqueeEndY, { steps: 8 });
+    await expect(page.locator('[data-ui="timeline-marquee"]')).toBeVisible();
+    await page.mouse.up();
+    await expect(page.locator('[data-ui="timeline-marquee"]')).toHaveCount(0);
+    await expect(selectedClips).toHaveCount(2);
+    await pauseForVideo();
+
+    // 普通单击空白区仍清空选区
+    await page.mouse.click(marqueeEndX + 40, marqueeStartY);
+    await expect(selectedClips).toHaveCount(0);
+
+    // 8. Ctrl/Cmd+A 全选当前作用域全部 3 条片段；聚焦属性输入框时 Ctrl/Cmd+A 豁免不改时间轴选区
+    const modKey = process.platform === "darwin" ? "Meta" : "Control";
+    await page.keyboard.press(`${modKey}+KeyA`);
+    await expect(selectedClips).toHaveCount(3);
+
+    await sub2Clip.click();
+    await expect(selectedClips).toHaveCount(1);
+    await page.getByRole("tab", { name: "内容" }).click();
+    const contentArea = page.locator("#properties-tab-identity textarea").first();
+    await contentArea.click();
+    await page.keyboard.press(`${modKey}+KeyA`);
+    await expect(selectedClips).toHaveCount(1);
+
     await holdEndFrame();
 
     expect(pageErrors).toEqual([]);

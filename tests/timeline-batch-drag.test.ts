@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { createRenderer, defineComponent, effectScope, h, nextTick, ref, watch } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import type { TimelineCameraClip, TimelineClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
-import { collectTimelineSnapCandidates, getMinClipDurationMs, resolveBatchClipDragDelta } from "../src/core/timeline";
+import {
+  collectTimelineSnapCandidates,
+  findMarqueeHitClipIds,
+  getMinClipDurationMs,
+  normalizeMarqueeRect,
+  resolveBatchClipDragDelta
+} from "../src/core/timeline";
 import { computeAlignClipsToPlayhead, computeStaggerClipStarts } from "../src/core/timelineTracks";
 import { useProjectHistory } from "../src/composables/useProjectHistory";
 import { useTimelineInteractions } from "../src/composables/useTimelineInteractions";
@@ -540,4 +546,23 @@ test("store batch timing actions align, equalize duration (slicing effects & kee
       else Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: prevHTMLElement });
     }
   });
+});
+
+test("normalizeMarqueeRect and findMarqueeHitClipIds match overlapping timeline clips regardless of drag direction (Issue #39)", () => {
+  // Reverse drag (bottom-right to top-left)
+  const rect = normalizeMarqueeRect(260, 120, 80, 20);
+  assert.deepEqual(rect, { left: 80, top: 20, right: 260, bottom: 120 });
+
+  const boxes = [
+    { clipId: "left_outside", left: 0, top: 30, right: 79, bottom: 70 },
+    { clipId: "hit_touching_edge", left: 40, top: 30, right: 80, bottom: 70 },
+    { clipId: "hit_inside", left: 100, top: 40, right: 200, bottom: 80 },
+    { clipId: "hit_partial_bottom", left: 220, top: 100, right: 320, bottom: 150 },
+    { clipId: "below_outside", left: 100, top: 121, right: 200, bottom: 160 }
+  ];
+  assert.deepEqual(findMarqueeHitClipIds(rect, boxes), [
+    "hit_touching_edge",
+    "hit_inside",
+    "hit_partial_bottom"
+  ]);
 });
