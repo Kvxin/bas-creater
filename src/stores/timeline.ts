@@ -65,8 +65,13 @@ import {
   getKeyframeToleranceMs,
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
+  normalizeWorkArea,
   parseTimelineJumpInput,
+  resolvePlaybackLoopBounds,
+  resolveWorkAreaRange,
   roundTimelineMs,
+  setWorkAreaInPoint,
+  setWorkAreaOutPoint,
   stepFrameTimeMs
 } from "@/core/timeline";
 import {
@@ -131,8 +136,12 @@ export const useTimelineStore = defineStore("timeline", () => {
   const canvasReferenceSize = ref<{ width: number; height: number } | null>(null);
   // BAS 在生成父子动画时按父文本定义基态计算局部尺寸，而非 DOM 的实时尺寸。
   const parentReferenceSizes = ref<Record<string, { width: number; height: number }>>({});
-  // 运行时画布多选对齐桥接（由 TransformControls 注册，不写入工程文件）。
+  // 运行时画布多选对齐桥接与路径节点编辑态（不写入工程文件）。
   const canvasAlignTargetIds = ref<string[]>([]);
+  const pathNodeEditClipId = ref<string | null>(null);
+  const setPathNodeEditClip = (clipId: string | null) => {
+    pathNodeEditClipId.value = clipId;
+  };
   let canvasAlignHandler: ((action: CanvasAlignAction) => boolean) | null = null;
   const setCanvasAlignTargetIds = (ids: string[]) => {
     canvasAlignTargetIds.value = ids;
@@ -144,6 +153,29 @@ export const useTimelineStore = defineStore("timeline", () => {
     return canvasAlignHandler ? canvasAlignHandler(action) : false;
   };
   const isPlaying = ref(false);
+  // 纯运行时预览循环与入/出点工作区状态，不写入 .basproj Schema，也不进入撤销栈。
+  const loopEnabled = ref(false);
+  const workAreaInMs = ref<number | null>(null);
+  const workAreaOutMs = ref<number | null>(null);
+  const workArea = computed(() =>
+    resolveWorkAreaRange({
+      inMs: workAreaInMs.value,
+      outMs: workAreaOutMs.value,
+      durationMs: duration.value,
+      fps: fps.value
+    })
+  );
+  const hasWorkArea = computed(() => workArea.value !== null);
+  const playbackLoopBounds = computed(() =>
+    loopEnabled.value
+      ? resolvePlaybackLoopBounds({
+          inMs: workAreaInMs.value,
+          outMs: workAreaOutMs.value,
+          durationMs: duration.value,
+          fps: fps.value
+        })
+      : null
+  );
   const zoomScale = ref(50);
   const fps = ref(DEFAULT_TIMELINE_FPS);
   const timeDisplayMode = ref<TimelineDisplayMode>("frames");
@@ -251,6 +283,14 @@ export const useTimelineStore = defineStore("timeline", () => {
       selectedTrackId.value = null;
     }
     currentTime.value = Math.max(0, Math.min(currentTime.value, duration.value));
+    if (workAreaInMs.value !== null || workAreaOutMs.value !== null) {
+      const normalized = normalizeWorkArea(
+        { inMs: workAreaInMs.value, outMs: workAreaOutMs.value },
+        { durationMs: duration.value, fps: fps.value }
+      );
+      workAreaInMs.value = normalized.inMs;
+      workAreaOutMs.value = normalized.outMs;
+    }
   };
 
   const effectScopeLocked = computed(() => {
@@ -1123,6 +1163,9 @@ export const useTimelineStore = defineStore("timeline", () => {
       editingEffectId.value = null;
     }
     selectedClipId.value = id;
+    if (pathNodeEditClipId.value && pathNodeEditClipId.value !== id) {
+      pathNodeEditClipId.value = null;
+    }
     const clip = id ? findClipLocation(id)?.clip : null;
     useDanmuStore().select(clip?.kind === "resource" ? clip.resourceId : null);
     if (id === null) {
@@ -1148,6 +1191,9 @@ export const useTimelineStore = defineStore("timeline", () => {
       editingEffectId.value = null;
       useDanmuStore().select(validIds.length === 1 && clip?.kind === "resource" ? clip.resourceId : null);
     }
+    if (pathNodeEditClipId.value && (validIds.length !== 1 || validIds[0] !== pathNodeEditClipId.value)) {
+      pathNodeEditClipId.value = null;
+    }
   };
 
   function selectTrack(id: string) {
@@ -1167,8 +1213,52 @@ export const useTimelineStore = defineStore("timeline", () => {
     for (const id of ids) removeClip(id);
   };
 
+  const clearWorkArea = () => {
+    workAreaInMs.value = null;
+    workAreaOutMs.value = null;
+  };
+
+  const setLoopEnabled = (enabled: boolean) => {
+    loopEnabled.value = Boolean(enabled);
+  };
+
+  const toggleLoop = () => {
+    loopEnabled.value = !loopEnabled.value;
+  };
+
+  const setWorkArea = (inMs: number | null, outMs: number | null) => {
+    const next = normalizeWorkArea({ inMs, outMs }, { durationMs: duration.value, fps: fps.value });
+    workAreaInMs.value = next.inMs;
+    workAreaOutMs.value = next.outMs;
+    return workArea.value;
+  };
+
+  const setWorkAreaIn = (timeMs = currentTime.value) => {
+    const next = setWorkAreaInPoint(
+      { inMs: workAreaInMs.value, outMs: workAreaOutMs.value },
+      timeMs,
+      { durationMs: duration.value, fps: fps.value }
+    );
+    workAreaInMs.value = next.inMs;
+    workAreaOutMs.value = next.outMs;
+    return workArea.value;
+  };
+
+  const setWorkAreaOut = (timeMs = currentTime.value) => {
+    const next = setWorkAreaOutPoint(
+      { inMs: workAreaInMs.value, outMs: workAreaOutMs.value },
+      timeMs,
+      { durationMs: duration.value, fps: fps.value }
+    );
+    workAreaInMs.value = next.inMs;
+    workAreaOutMs.value = next.outMs;
+    return workArea.value;
+  };
+
   const clearEditingState = () => {
     isPlaying.value = false;
+    pathNodeEditClipId.value = null;
+    clearWorkArea();
     setSelectedClip(null);
     discardPreview();
   };
@@ -1258,6 +1348,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const loadTimeline = (nextTracks: TimelineTrack[], settings?: TimelineSettings & { zoomScale?: number }) => {
     clearEditingState();
+    loopEnabled.value = false;
     expandedTrackChannels.value = {};
     selectedKeyframeChannel.value = null;
     activeGroupPath.value = [];
@@ -1273,6 +1364,14 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const setFps = (nextFps: number) => {
     fps.value = clampTimelineFps(nextFps);
+    if (workAreaInMs.value !== null || workAreaOutMs.value !== null) {
+      const normalized = normalizeWorkArea(
+        { inMs: workAreaInMs.value, outMs: workAreaOutMs.value },
+        { durationMs: duration.value, fps: fps.value }
+      );
+      workAreaInMs.value = normalized.inMs;
+      workAreaOutMs.value = normalized.outMs;
+    }
   };
 
   const setTimeDisplayMode = (mode: TimelineDisplayMode) => {
@@ -1491,13 +1590,25 @@ export const useTimelineStore = defineStore("timeline", () => {
     const location = findTrackLocation(tracks.value, trackId);
     if (!location) return;
     location.track.locked = !location.track.locked;
-    if (location.track.locked && editingEffectId.value) {
-      const editingLoc = selectedClipId.value ? findClipLocation(selectedClipId.value) : null;
-      if (
-        editingLoc &&
-        (editingLoc.track.id === location.track.id || editingLoc.parentTrack?.id === location.track.id)
-      ) {
-        editingEffectId.value = null;
+    if (location.track.locked) {
+      if (editingEffectId.value) {
+        const editingLoc = selectedClipId.value ? findClipLocation(selectedClipId.value) : null;
+        if (
+          editingLoc &&
+          (editingLoc.track.id === location.track.id || editingLoc.parentTrack?.id === location.track.id)
+        ) {
+          editingEffectId.value = null;
+        }
+      }
+      if (pathNodeEditClipId.value) {
+        const pathLoc = findClipLocation(pathNodeEditClipId.value);
+        if (
+          !pathLoc ||
+          pathLoc.track.id === location.track.id ||
+          pathLoc.parentTrack?.id === location.track.id
+        ) {
+          pathNodeEditClipId.value = null;
+        }
       }
     }
   };
@@ -1553,9 +1664,23 @@ export const useTimelineStore = defineStore("timeline", () => {
     parentReferenceSizes,
     canvasAlignTargetIds,
     setCanvasAlignTargetIds,
+    pathNodeEditClipId,
+    setPathNodeEditClip,
     registerCanvasAlignHandler,
     alignCanvasSelection,
     isPlaying,
+    loopEnabled,
+    workAreaInMs,
+    workAreaOutMs,
+    workArea,
+    hasWorkArea,
+    playbackLoopBounds,
+    setLoopEnabled,
+    toggleLoop,
+    setWorkArea,
+    setWorkAreaIn,
+    setWorkAreaOut,
+    clearWorkArea,
     duration,
     zoomScale,
     fps,

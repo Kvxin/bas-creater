@@ -119,13 +119,15 @@ test("Issue #56: delayed button with seek target, zIndex, and instant text/fontS
   assert.equal(imported.objects.length, 1);
   const obj = imported.objects[0]!;
   assert.equal(obj.name, "obj_cd");
-  assert.equal(obj.durationMs, 5000);
+  assert.equal(obj.startTimeOffsetMs, 2000);
+  assert.equal(obj.durationMs, 3000);
+  assert.equal(obj.resource.opacity, 1);
   assert.equal(obj.parentName, undefined);
   assert.equal(obj.resource.type, "button");
   assert.equal(obj.resource.scale, 1.75);
   assert.equal(obj.resource.zIndex, 5);
   assert.deepEqual((obj.resource as ButtonDanmu).target, { seek: { timeMs: 1 } });
-  const moveFrame = obj.keyframes.find(kf => kf.timeMs === 3000);
+  const moveFrame = obj.keyframes.find(kf => kf.timeMs === 1000);
   assert.ok(moveFrame);
   assert.equal(moveFrame.properties.x, "55%");
   assert.equal(moveFrame.properties.text, "Go");

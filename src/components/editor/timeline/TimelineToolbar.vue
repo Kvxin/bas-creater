@@ -15,6 +15,7 @@ import {
   Clock,
   FolderPlus,
   Magnet,
+  Scan,
   Scissors,
   ScissorsLineDashed,
   Trash2,
@@ -27,6 +28,7 @@ import {
   getKeyframeToleranceMs,
   MAX_TIMELINE_FPS,
   MIN_TIMELINE_FPS,
+  roundTimelineZoom,
   TIMELINE_FPS_PRESETS
 } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
@@ -40,6 +42,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "zoom-in"): void;
   (e: "zoom-out"): void;
+  (e: "zoom-fit"): void;
 }>();
 
 const { t } = useI18n();
@@ -52,6 +55,8 @@ const formatPlatformShortcutText = (text: string) => text.replace(/Ctrl\/Cmd/g, 
 const splitElementTitle = computed(() => `${t("menus.splitElement")} (${primaryModifierLabel}+Shift+D)`);
 const createGroupTitle = computed(() => formatPlatformShortcutText(t("groups.createHint")));
 const ungroupTitle = computed(() => formatPlatformShortcutText(t("groups.ungroupHint")));
+const zoomFitTitle = computed(() => `${t("timeline.zoom.fitToTimeline")} (Shift+Z)`);
+const formattedZoomLabel = computed(() => `${roundTimelineZoom(timelineStore.zoomScale)}%`);
 
 const isTimebaseOpen = ref(false);
 const triggerRef = ref<HTMLButtonElement | null>(null);
@@ -334,9 +339,12 @@ const cancelJumpTimeInput = () => {
     </div>
 
     <div class="flex items-center gap-2 shrink-0">
-      <span class="font-mono text-xs w-12 text-right tabular-nums">{{ timelineStore.zoomScale }}%</span>
+      <span class="font-mono text-xs min-w-12 text-right tabular-nums" data-ui="timeline-zoom-label">{{
+        formattedZoomLabel
+      }}</span>
       <div class="flex gap-0.5 border border-border rounded-sm overflow-hidden bg-surface">
         <button
+          type="button"
           class="size-7 inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
           @click="emit('zoom-out')"
           :aria-label="t('preview.zoom.out')"
@@ -347,6 +355,18 @@ const cancelJumpTimeInput = () => {
         </button>
         <div class="w-px bg-border"></div>
         <button
+          type="button"
+          class="size-7 inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
+          @click="emit('zoom-fit')"
+          :aria-label="t('timeline.zoom.fitToTimeline')"
+          :title="zoomFitTitle"
+          data-ui="timeline-zoom-fit"
+        >
+          <Scan class="size-3.5" />
+        </button>
+        <div class="w-px bg-border"></div>
+        <button
+          type="button"
           class="size-7 inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
           @click="emit('zoom-in')"
           :aria-label="t('preview.zoom.in')"

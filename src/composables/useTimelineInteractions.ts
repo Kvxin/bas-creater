@@ -180,23 +180,68 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
       clipDurationMs
     });
 
-  const draggedClip = computed(() => {
-    if (!draggedClipId.value) return null;
+  const draggedClip = computed(() => clipById.value.get(draggedClipId.value ?? "") ?? null);
 
+  const trackLaneById = computed(() => new Map(timelineStore.trackLanes.map(track => [track.id, track])));
+  const clipById = computed(() => {
+    const map = new Map<string, TimelineClip>();
     for (const track of timelineStore.trackLanes) {
-      const clip = track.clips.find(trackClip => trackClip.id === draggedClipId.value);
-      if (clip) return clip;
+      for (const clip of track.clips) {
+        map.set(clip.id, clip);
+      }
     }
-
-    return null;
+    return map;
   });
+
+  const createRafMouseCoalescer = (apply: (event: MouseEvent) => void) => {
+    let rafId: number | null = null;
+    let pending: MouseEvent | null = null;
+
+    const cancel = () => {
+      pending = null;
+      if (rafId !== null) {
+        if (typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+          window.cancelAnimationFrame(rafId);
+        }
+        rafId = null;
+      }
+    };
+
+    const flush = () => {
+      if (rafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
+      rafId = null;
+      const event = pending;
+      pending = null;
+      if (event) apply(event);
+    };
+
+    const schedule = (event: MouseEvent) => {
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        pending = event;
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = null;
+            const next = pending;
+            pending = null;
+            if (next) apply(next);
+          });
+        }
+        return;
+      }
+      apply(event);
+    };
+
+    return { schedule, flush, cancel };
+  };
 
   const getTrackIdAtPoint = (event: MouseEvent) => {
     const element = document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null;
     const trackElement = element?.closest<HTMLElement>("[data-timeline-track-id]");
     const trackId = trackElement?.dataset.timelineTrackId ?? null;
 
-    if (!trackId || !timelineStore.trackLanes.some(track => track.id === trackId)) {
+    if (!trackId || !trackLaneById.value.has(trackId)) {
       return null;
     }
 
@@ -204,21 +249,34 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   };
 
   /**
-   * 获取鼠标位置下可作为拖拽目标的分组 ID。
-   *
-   * 使用 elementsFromPoint 兼容拖拽源覆盖目标的情况，并排除当前拖拽片段自身，
-   * 避免拖动分组时把源分组误判为嵌套目标。
+   * 单次读取 elementsFromPoint 同时解析鼠标下的目标分组或目标轨道，
+   * 避免拖拽帧内重复触发强制同步命中测试与线性扫描。
    */
-  const getGroupIdAtPoint = (event: MouseEvent) => {
-    const elements = document.elementsFromPoint(event.clientX, event.clientY);
-    const groupElement = elements
-      .map(element => element.closest<HTMLElement>('[data-clip-kind="group"]'))
-      .find((element): element is HTMLElement => element !== null && element.dataset.clipId !== draggedClipId.value);
-    const groupId = groupElement?.dataset.clipId ?? null;
-    if (!groupId) return null;
+  const resolveDropTargetAtPoint = (event: MouseEvent): { groupId: string | null; trackId: string | null } => {
+    const elements =
+      typeof document.elementsFromPoint === "function"
+        ? document.elementsFromPoint(event.clientX, event.clientY)
+        : ([document.elementFromPoint(event.clientX, event.clientY)].filter(Boolean) as Element[]);
 
-    const group = timelineStore.trackLanes.flatMap(track => track.clips).find(clip => clip.id === groupId);
-    return group?.kind === "group" ? groupId : null;
+    for (const element of elements) {
+      const groupElement = element.closest?.<HTMLElement>('[data-clip-kind="group"]') ?? null;
+      const candidateGroupId = groupElement?.dataset.clipId ?? null;
+      if (candidateGroupId && candidateGroupId !== draggedClipId.value) {
+        if (clipById.value.get(candidateGroupId)?.kind === "group") {
+          return { groupId: candidateGroupId, trackId: null };
+        }
+      }
+    }
+
+    for (const element of elements) {
+      const trackElement = element.closest?.<HTMLElement>("[data-timeline-track-id]") ?? null;
+      const candidateTrackId = trackElement?.dataset.timelineTrackId ?? null;
+      if (candidateTrackId && trackLaneById.value.has(candidateTrackId)) {
+        return { groupId: null, trackId: candidateTrackId };
+      }
+    }
+
+    return { groupId: null, trackId: null };
   };
 
   const canDropDraggedClipIntoGroup = (groupId: string) =>
@@ -306,7 +364,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     };
   };
 
-  const onDragClip = (e: MouseEvent) => {
+  const applyDragClip = (e: MouseEvent) => {
     if (!isDraggingClip.value || !draggedClipId.value || pixelsPerSecond.value <= 0) return;
 
     const deltaX = e.clientX - dragStartX.value;
@@ -342,20 +400,27 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     tempState.startTime = snapped.timeMs;
     interactionSnapKind.value = snapped.kind;
 
-    const groupId = getGroupIdAtPoint(e);
-    dragTargetGroupId.value = groupId;
-    dragTargetTrackId.value = groupId ? null : (getTrackIdAtPoint(e) ?? dragTargetTrackId.value);
+    const hitTarget = resolveDropTargetAtPoint(e);
+    dragTargetGroupId.value = hitTarget.groupId;
+    dragTargetTrackId.value = hitTarget.groupId ? null : (hitTarget.trackId ?? dragTargetTrackId.value);
 
     isAltDragCopy.value = Boolean(e.altKey);
-    const crossingTracks = Boolean(groupId) || dragTargetTrackId.value !== originalClipTrackId.value;
+    const crossingTracks = Boolean(hitTarget.groupId) || dragTargetTrackId.value !== originalClipTrackId.value;
     document.body.style.cursor = e.altKey && crossingTracks ? "copy" : "move";
 
     tooltipPosition.x = e.clientX + 15;
     tooltipPosition.y = e.clientY + 15;
   };
 
+  const dragClipCoalescer = createRafMouseCoalescer(applyDragClip);
+  const onDragClip = (e: MouseEvent) => {
+    if (!isDraggingClip.value || !draggedClipId.value || pixelsPerSecond.value <= 0) return;
+    dragClipCoalescer.schedule(e);
+  };
+
   const cancelDragClip = () => {
     const wasActive = isDraggingClip.value;
+    dragClipCoalescer.cancel();
     isDraggingClip.value = false;
     draggedClipId.value = null;
     originalClipTrackId.value = null;
@@ -381,6 +446,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
 
   const stopDragClip = () => {
     if (isDraggingClip.value && draggedClipId.value) {
+      dragClipCoalescer.flush();
       if (isBatchDraggingClips.value) {
         const deltaMs = batchDragDeltaMs.value;
         const clipIds = [...batchDragInitialStarts.value.keys()];
@@ -403,7 +469,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
         }
       } else {
         const targetTrackId = dragTargetTrackId.value ?? originalClipTrackId.value;
-        const targetTrack = timelineStore.trackLanes.find(track => track.id === targetTrackId);
+        const targetTrack = targetTrackId ? trackLaneById.value.get(targetTrackId) : undefined;
 
         if (isAltDragCopy.value && targetTrackId && targetTrackId !== originalClipTrackId.value && targetTrack) {
           timelineStore.copyClipToTrack(draggedClipId.value, targetTrackId, {
@@ -496,7 +562,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     window.addEventListener("mouseup", stopDragClip);
   };
 
-  const onResizeClip = (e: MouseEvent) => {
+  const applyResizeClip = (e: MouseEvent) => {
     if (!isResizingClip.value || !resizingClipId.value) return;
 
     const deltaX = e.clientX - resizeStartX.value;
@@ -543,8 +609,15 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     tooltipPosition.y = e.clientY + 15;
   };
 
+  const resizeClipCoalescer = createRafMouseCoalescer(applyResizeClip);
+  const onResizeClip = (e: MouseEvent) => {
+    if (!isResizingClip.value || !resizingClipId.value) return;
+    resizeClipCoalescer.schedule(e);
+  };
+
   const cancelResizeClip = () => {
     const wasActive = isResizingClip.value;
+    resizeClipCoalescer.cancel();
     isResizingClip.value = false;
     resizingClipId.value = null;
     resizingHandle.value = null;
@@ -561,6 +634,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
 
   const stopResizeClip = () => {
     if (isResizingClip.value && resizingClipId.value) {
+      resizeClipCoalescer.flush();
       const updates = { startTime: tempState.startTime, duration: tempState.duration };
       if (resizingAudio.value && resizingHandle.value === "left") {
         timelineStore.updateClip(resizingClipId.value, {
@@ -686,9 +760,9 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     };
   };
 
-  const onDragKeyframe = (event: MouseEvent) => {
+  const applyDragKeyframe = (event: MouseEvent) => {
     if (!isDraggingKeyframe.value || !draggedKeyframeClipId.value || pixelsPerSecond.value <= 0) return;
-    const clip = timelineStore.trackLanes.flatMap(track => track.clips).find(item => item.id === draggedKeyframeClipId.value);
+    const clip = clipById.value.get(draggedKeyframeClipId.value);
     if (!clip) return;
 
     const deltaX = event.clientX - dragKeyframeStartX.value;
@@ -708,6 +782,9 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
           snappedLocalMs
         );
         if (stretchPlan) {
+          if (stretchPlan.boundaryTimeMs !== snappedLocalMs) {
+            interactionSnapKind.value = null;
+          }
           isAltStretchingKeyframes.value = true;
           keyframeStretchRatio.value = stretchPlan.scaleRatio;
           tempKeyframeTime.value = stretchPlan.boundaryTimeMs;
@@ -722,6 +799,9 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
         isAltStretchingKeyframes.value = false;
         keyframeStretchRatio.value = 1;
         if (movePlan) {
+          if (movePlan.deltaMs !== requestedDeltaMs) {
+            interactionSnapKind.value = null;
+          }
           keyframeDragDeltaMs.value = movePlan.deltaMs;
           tempKeyframeTime.value = roundKeyframeTime(initialKeyframeTime.value + movePlan.deltaMs);
           pendingKeyframeTargets = movePlan.targets;
@@ -739,8 +819,15 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     tooltipPosition.y = event.clientY + 15;
   };
 
+  const dragKeyframeCoalescer = createRafMouseCoalescer(applyDragKeyframe);
+  const onDragKeyframe = (event: MouseEvent) => {
+    if (!isDraggingKeyframe.value || !draggedKeyframeClipId.value) return;
+    dragKeyframeCoalescer.schedule(event);
+  };
+
   const cancelDragKeyframe = () => {
     const wasActive = isDraggingKeyframe.value;
+    dragKeyframeCoalescer.cancel();
     isDraggingKeyframe.value = false;
     draggedKeyframeId.value = null;
     draggedKeyframeClipId.value = null;
@@ -768,6 +855,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const stopDragKeyframe = () => {
     let didCommit = false;
     if (isDraggingKeyframe.value && draggedKeyframeClipId.value && draggedKeyframeId.value) {
+      dragKeyframeCoalescer.flush();
       if (dragKeyframeEntries.length > 0) {
         const hasMoved = pendingKeyframeTargets.some((item) => item.targetTimeMs !== item.sourceTimeMs);
         if (hasMoved) {
@@ -775,9 +863,18 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
           didCommit = true;
         }
       } else if (tempKeyframeTime.value !== initialKeyframeTime.value) {
-        timelineStore.updateClipKeyframe(draggedKeyframeClipId.value, draggedKeyframeId.value, {
-          timeMs: tempKeyframeTime.value
-        });
+        if (draggedKeyframeChannel.value) {
+          timelineStore.moveChannelKeyframe(
+            draggedKeyframeClipId.value,
+            draggedKeyframeId.value,
+            draggedKeyframeChannel.value,
+            tempKeyframeTime.value
+          );
+        } else {
+          timelineStore.updateClipKeyframe(draggedKeyframeClipId.value, draggedKeyframeId.value, {
+            timeMs: tempKeyframeTime.value
+          });
+        }
         didCommit = true;
       }
     }

@@ -97,6 +97,8 @@ export type BasImportObject = {
   resource: BasImportResource;
   durationMs: number;
   keyframes: TimelineKeyframe[];
+  /** BAS 内置延时显隐偏移（ms），由 store 叠加到片段起止时刻。 */
+  startTimeOffsetMs?: number;
   /** 父对象名，由 store 二次转换为 `parentClipId`。 */
   parentName?: string;
 };
@@ -596,6 +598,7 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
   const grouped = new Map<string, ResolvedSegment[]>();
   const flat: ResolvedSegment[] = [];
   const reportedUnsupported = new Set<string>();
+  let rejectedPositiveOpacity: number | undefined;
 
   for (const segment of ordered) {
     for (const [basKey, rawValue] of Object.entries(segment.attrs)) {
@@ -604,11 +607,19 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
       const { key, value } = attribute;
 
       if (!allowedKeys.has(key)) {
-        if (counts.get(key) === 1 && firstStarts.get(key) === 0) {
+        // 仅出现一次、从 0 开始且为 0s 瞬时设置时，不可动画属性可无损并入初始值。
+        const canMergeAsInitial =
+          counts.get(key) === 1 && firstStarts.get(key) === 0 && segment.endMs <= segment.startMs;
+        if (canMergeAsInitial) {
           resource[key] = value;
-        } else if (!reportedUnsupported.has(key)) {
-          reportedUnsupported.add(key);
-          warnings.push({ code: "unsupportedAnimation", params: { object: name, property: basKey } });
+        } else {
+          if (key === "opacity" && typeof value === "number" && value > 0 && rejectedPositiveOpacity === undefined) {
+            rejectedPositiveOpacity = value;
+          }
+          if (!reportedUnsupported.has(key)) {
+            reportedUnsupported.add(key);
+            warnings.push({ code: "unsupportedAnimation", params: { object: name, property: basKey } });
+          }
         }
         continue;
       }
@@ -628,6 +639,11 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
       grouped.set(key, list);
       flat.push(resolved);
     }
+  }
+
+  // 兜底保护：若 button/path 声明了 alpha = 0 且后续提升 alpha 的动画被拒绝，恢复可见透明度避免元素静默隐形。
+  if (rejectedPositiveOpacity !== undefined && resource.opacity === 0) {
+    resource.opacity = rejectedPositiveOpacity;
   }
 
   // 单位归一：同一属性在关键帧间混用 number / percent 时，预览插值需要参考
@@ -683,6 +699,98 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
 
   const animatedEndMs = flat.reduce((end, segment) => Math.max(end, segment.endMs), 0);
   return { keyframes, animatedEndMs };
+};
+
+const hasNonReservedAttributes = (attrs: Record<string, unknown>) =>
+  Object.keys(attrs).some(basKey => !RESERVED_ATTRIBUTES.has(basKey));
+
+type DelayedRevealResolution = {
+  offsetMs: number;
+  revealedOpacity?: number;
+  segments: BasSegment[];
+};
+
+/**
+ * 识别标准 BAS「延时显隐」模式，将前置空等待剥离为 `startTimeOffsetMs`：
+ * - `def` 声明 `alpha = 0`；
+ * - `[0, T)` 内对象及折叠支架没有任何非保留属性变更（仅空占位 `set {}`）；
+ * - `T > 0`（且不超过对象总时长）处存在无冲突的 `0s` `set { alpha = V }` 瞬时显现（`V > 0`），
+ *   或由单段淡入渐变从 `T` 开始提升 `alpha`（`V > 0`）。
+ */
+const resolveDelayedReveal = (
+  objectName: string,
+  attrs: Record<string, unknown>,
+  objectSegments: BasSegment[],
+  declaredDuration: number
+): DelayedRevealResolution => {
+  const identity: DelayedRevealResolution = { offsetMs: 0, segments: objectSegments };
+  const initialAlpha = readBasNumericValue(attrs.alpha)?.value;
+  if (initialAlpha !== 0) return identity;
+
+  const activeSegments = objectSegments.filter(segment => hasNonReservedAttributes(segment.attrs));
+  if (activeSegments.length === 0) return identity;
+
+  const offsetMs = activeSegments.reduce(
+    (earliest, segment) => Math.min(earliest, segment.startMs),
+    Number.POSITIVE_INFINITY
+  );
+  if (!Number.isFinite(offsetMs) || offsetMs <= 0 || offsetMs > declaredDuration) {
+    return identity;
+  }
+
+  const alphaSegmentsAtOffset = objectSegments.filter(
+    segment => segment.targetName === objectName && segment.startMs === offsetMs && "alpha" in segment.attrs
+  );
+  if (alphaSegmentsAtOffset.length === 0) return identity;
+
+  const instantReveals = alphaSegmentsAtOffset.filter(segment => segment.endMs <= segment.startMs);
+  const gradientReveals = alphaSegmentsAtOffset.filter(segment => segment.endMs > segment.startMs);
+
+  let revealedOpacity: number | undefined;
+  if (instantReveals.length > 0) {
+    if (gradientReveals.length > 1) return identity;
+    const values = instantReveals
+      .map(segment => readBasNumericValue(segment.attrs.alpha)?.value)
+      .filter((value): value is number => value !== undefined && Number.isFinite(value));
+    if (values.length !== instantReveals.length) return identity;
+    const first = values[0]!;
+    if (first <= 0 || values.some(value => value !== first)) return identity;
+    revealedOpacity = first;
+  } else {
+    if (gradientReveals.length !== 1) return identity;
+    const targetAlpha = readBasNumericValue(gradientReveals[0]!.attrs.alpha)?.value;
+    if (targetAlpha === undefined || targetAlpha <= 0) return identity;
+  }
+
+  const shiftedSegments: BasSegment[] = [];
+  for (const segment of objectSegments) {
+    if (segment.startMs < offsetMs && !hasNonReservedAttributes(segment.attrs)) {
+      continue;
+    }
+    let nextAttrs = segment.attrs;
+    if (
+      revealedOpacity !== undefined &&
+      segment.targetName === objectName &&
+      segment.startMs === offsetMs &&
+      segment.endMs <= offsetMs &&
+      "alpha" in segment.attrs
+    ) {
+      const { alpha: _strippedAlpha, ...rest } = segment.attrs;
+      nextAttrs = rest;
+    }
+    shiftedSegments.push({
+      ...segment,
+      startMs: roundKeyframeTime(Math.max(0, segment.startMs - offsetMs)),
+      endMs: roundKeyframeTime(Math.max(0, segment.endMs - offsetMs)),
+      attrs: nextAttrs
+    });
+  }
+
+  return {
+    offsetMs,
+    ...(revealedOpacity !== undefined ? { revealedOpacity } : {}),
+    segments: shiftedSegments
+  };
 };
 
 /**
@@ -830,10 +938,20 @@ export const convertParsedBas = (
     );
     const allowedKeys = new Set<string>(ANIMATABLE_KEYS_BY_TYPE[type]);
     const targetNames = foldedRig ? new Set([name, foldedRig.name]) : new Set([name]);
+    const objectSegments = segments.filter(segment => targetNames.has(segment.targetName));
+    const delayedReveal = resolveDelayedReveal(name, attrs, objectSegments, declaredDuration);
+    if (delayedReveal.revealedOpacity !== undefined) {
+      resource.opacity = delayedReveal.revealedOpacity;
+    }
+    const effectiveDeclaredDuration =
+      delayedReveal.offsetMs > 0
+        ? roundKeyframeTime(Math.max(0, declaredDuration - delayedReveal.offsetMs))
+        : declaredDuration;
+
     const { keyframes, animatedEndMs } = buildKeyframesFromSegments({
       name,
       resource,
-      segments: segments.filter(segment => targetNames.has(segment.targetName)),
+      segments: delayedReveal.segments,
       allowedKeys,
       warnings,
       roundSampleTime: roundKeyframeTime,
@@ -845,8 +963,9 @@ export const convertParsedBas = (
     objects.push({
       name,
       resource: resource as BasImportResource,
-      durationMs: Math.max(declaredDuration, animatedEndMs),
+      durationMs: Math.max(effectiveDeclaredDuration, animatedEndMs),
       keyframes,
+      ...(delayedReveal.offsetMs > 0 ? { startTimeOffsetMs: delayedReveal.offsetMs } : {}),
       ...(parentName ? { parentName } : {})
     });
   }
@@ -869,7 +988,7 @@ export const convertParsedBas = (
 
   return {
     objects,
-    durationMs: objects.reduce((end, object) => Math.max(end, object.durationMs), 0),
+    durationMs: objects.reduce((end, object) => Math.max(end, (object.startTimeOffsetMs ?? 0) + object.durationMs), 0),
     warnings
   };
 };
