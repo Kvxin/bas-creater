@@ -792,12 +792,50 @@ function trackDragOver(event: DragEvent) {
   }
 }
 
+const selectedClipIdSet = computed(() => new Set(timelineStore.selectedClipIds));
+
+const compatibleEffectDropClipIds = computed(() => {
+  const plugin = draggedEffect.value;
+  const compatible = new Set<string>();
+  if (!plugin || timelineStore.effectScopeLocked) return compatible;
+  for (const [clipId, { clip, track }] of clipLaneById.value) {
+    if (clip.kind !== "resource" || track.type === "audio" || isTrackLocked(track.id)) continue;
+    const resource = danmuById.value.get(clip.resourceId);
+    if (resource && plugin.targets.includes(resource.type)) {
+      compatible.add(clipId);
+    }
+  }
+  return compatible;
+});
+
+const hasCompatibleSelectedEffectTarget = computed(() => {
+  if (compatibleEffectDropClipIds.value.size === 0) return false;
+  for (const selectedId of timelineStore.selectedClipIds) {
+    if (compatibleEffectDropClipIds.value.has(selectedId)) return true;
+  }
+  return false;
+});
+
+function isBatchEffectDropTarget(id: string) {
+  return selectedClipIdSet.value.size > 1 && selectedClipIdSet.value.has(id);
+}
+
+function isEffectHoverClip(id: string) {
+  const hoverId = effectHoverId.value;
+  if (!hoverId) return false;
+  if (isBatchEffectDropTarget(hoverId)) {
+    return selectedClipIdSet.value.has(id) && compatibleEffectDropClipIds.value.has(id);
+  }
+  return hoverId === id;
+}
+
 function clipDragOver(event: DragEvent, id: string) {
   if (!isEffectDrag(event) || !event.dataTransfer) return;
   event.stopPropagation();
   event.preventDefault();
-  const target = timelineStore.getEffectTarget(id);
-  const compatible = target && draggedEffect.value?.targets.includes(target.resource.type);
+  const compatible = isBatchEffectDropTarget(id)
+    ? hasCompatibleSelectedEffectTarget.value
+    : compatibleEffectDropClipIds.value.has(id);
   effectHoverId.value = compatible ? id : null;
   event.dataTransfer.dropEffect = compatible ? "copy" : "none";
 }
@@ -811,7 +849,11 @@ function dropEffect(event: DragEvent, id: string) {
   const plugin = effectCatalog.value?.plugins.find(item => item.id === pluginId);
   if (!plugin) return;
   try {
-    timelineStore.attachEffect(id, plugin);
+    if (isBatchEffectDropTarget(id)) {
+      timelineStore.attachEffectToClips(timelineStore.selectedClipIds, plugin);
+    } else {
+      timelineStore.attachEffect(id, plugin);
+    }
   } catch (error) {
     effectDropError.value = error instanceof Error ? error.message : String(error);
   }
@@ -1482,7 +1524,7 @@ function handleVolumeSelect(clipId: string) {
                       clip.id
                     ),
                     'outline outline-2 outline-primary z-20':
-                      effectHoverId === clip.id ||
+                      isEffectHoverClip(clip.id) ||
                       (dragTargetGroupId === clip.id && canDropDraggedClipIntoGroup(clip.id)),
                     'outline outline-2 outline-destructive z-20':
                       dragTargetGroupId === clip.id && !canDropDraggedClipIntoGroup(clip.id),

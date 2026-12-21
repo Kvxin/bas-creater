@@ -302,7 +302,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     return false;
   });
 
-  function getEffectTarget(clipId: string | null) {
+  type EffectTarget = { clip: TimelineResourceClip; resource: AnyDanmu };
+
+  function getEffectTarget(clipId: string | null): EffectTarget | null {
     const location = clipId ? findClipLocation(clipId) : null;
     if (
       !location ||
@@ -315,6 +317,15 @@ export const useTimelineStore = defineStore("timeline", () => {
     const clip = location.clip;
     const resource = useDanmuStore().danmus.find((item) => item.id === clip.resourceId);
     return resource ? { clip, resource } : null;
+  }
+
+  function getEffectTargets(clipIds: readonly string[]): EffectTarget[] {
+    const targets: EffectTarget[] = [];
+    for (const clipId of new Set(clipIds)) {
+      const target = getEffectTarget(clipId);
+      if (target) targets.push(target);
+    }
+    return targets;
   }
 
   function attachEffect(clipId: string | null, plugin: EffectPlugin) {
@@ -332,6 +343,33 @@ export const useTimelineStore = defineStore("timeline", () => {
     target.clip.effects = [...effects, effect];
     setSelectedClip(target.clip.id);
     return effect.id;
+  }
+
+  function attachEffectToClips(clipIds: readonly string[], plugin: EffectPlugin, params?: EffectParams) {
+    const uniqueIds = [...new Set(clipIds)];
+    const compatible = getEffectTargets(uniqueIds).filter((target) => plugin.targets.includes(target.resource.type));
+    if (!compatible.length) throw new Error(i18n.global.t("effects.chooseClip"));
+    const available = compatible.filter((target) => (target.clip.effects?.length ?? 0) < MAX_CLIP_EFFECTS);
+    if (!available.length) throw new Error(i18n.global.t("effects.limit", { n: MAX_CLIP_EFFECTS }));
+    const resolvedParams = params ? { ...params } : defaultEffectParams(plugin);
+    // 按每个片段自身类型与时长生成独立实例，全部校验通过后再同步写入以保持原子性与单步撤销。
+    const built = available.map((target) => ({
+      target,
+      effect: buildInstance(
+        plugin,
+        target.resource.type,
+        resolvedParams,
+        { span: [0, target.clip.duration] },
+        target.clip.duration
+      )
+    }));
+    for (const { target, effect } of built) {
+      target.clip.effects = [...(target.clip.effects ?? []), effect];
+    }
+    return {
+      attached: built.map(({ target, effect }) => ({ clipId: target.clip.id, effectId: effect.id })),
+      skippedCount: uniqueIds.length - built.length
+    };
   }
 
   function updateEffect(clipId: string, effectId: string, plugin: EffectPlugin, params: EffectParams) {
@@ -1641,8 +1679,11 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedClipIds,
     selectedTrackId,
     selectTrack,
+    effectScopeLocked,
     getEffectTarget,
+    getEffectTargets,
     attachEffect,
+    attachEffectToClips,
     updateEffect,
     moveEffect,
     removeEffect,

@@ -170,7 +170,7 @@ const pathPreviewStyle = computed(() => {
         class="absolute right-1.5 top-1.5 size-6 rounded-sm border border-white/15 bg-black/75 text-white shadow-xs backdrop-blur-[2px] opacity-0 transition-all hover:border-primary hover:bg-primary hover:text-primary-foreground group-hover:opacity-100 group-focus-within:opacity-100"
         :data-attach-effect="plugin.id"
         :disabled="!canAttach"
-        :aria-label="t('effects.attach', { name: titleText })"
+        :aria-label="canAttach ? attachTitle : t('effects.attach', { name: titleText })"
         :title="attachTitle"
         @click.stop="emit('attach', plugin)"
       >
