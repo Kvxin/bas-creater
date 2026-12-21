@@ -295,3 +295,43 @@ test("Issue #60: editing path nodes writes only clip.overrides.d on unlocked cli
     else Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: prevHTMLElement });
   }
 });
+
+test("Issue #60: setSelectedClip to another clip/null and locking track clear pathNodeEditClipId", () => {
+  setActivePinia(createPinia());
+  const danmuStore = useDanmuStore();
+  const timelineStore = useTimelineStore();
+
+  const pathA = danmuStore.add("path", { d: "M0 0 H100 V100 H0 Z", viewBox: "0 0 100 100" });
+  const textB = danmuStore.add("text", { content: "other" });
+  timelineStore.loadTimeline([
+    { id: "t1", name: "Track 1", type: "danmu", visible: true, locked: false, clips: [] },
+    { id: "t2", name: "Track 2", type: "danmu", visible: true, locked: false, clips: [] }
+  ]);
+  const clipA = timelineStore.addClip(pathA, "t1", 0)!;
+  const clipB = timelineStore.addClip(textB, "t2", 0)!;
+
+  timelineStore.setSelectedClip(clipA.id);
+  timelineStore.setPathNodeEditClip(clipA.id);
+  assert.equal(timelineStore.pathNodeEditClipId, clipA.id);
+
+  // Selecting the same clip preserves path node editing
+  timelineStore.setSelectedClip(clipA.id);
+  assert.equal(timelineStore.pathNodeEditClipId, clipA.id);
+
+  // Switching to another clip clears path node editing
+  timelineStore.setSelectedClip(clipB.id);
+  assert.equal(timelineStore.pathNodeEditClipId, null);
+
+  // Clearing selection clears path node editing
+  timelineStore.setSelectedClip(clipA.id);
+  timelineStore.setPathNodeEditClip(clipA.id);
+  timelineStore.setSelectedClip(null);
+  assert.equal(timelineStore.pathNodeEditClipId, null);
+
+  // Locking the clip's track clears path node editing
+  timelineStore.setSelectedClip(clipA.id);
+  timelineStore.setPathNodeEditClip(clipA.id);
+  timelineStore.toggleTrackLock("t1");
+  assert.equal(timelineStore.pathNodeEditClipId, null);
+});
+

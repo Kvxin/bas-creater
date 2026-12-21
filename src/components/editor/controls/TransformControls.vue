@@ -35,11 +35,22 @@ import {
   type SvgPathPoint,
   type SvgPathPointRole
 } from '@/core/svgPath'
+import {
+  computeLayerZIndexChanges,
+  filterActiveCanvasItems,
+  findHitItemsAtCanvasPoint,
+  getEffectiveZIndex,
+  resolveNextLayerBelowClipId,
+  sortCanvasOverlayItems,
+  type CanvasLayerAction,
+} from '@/core/canvasZOrder'
+import { useContextMenuStore } from '@/stores/contextMenu'
 import { useTimelineStore } from '@/stores/timeline'
 import { isEditableEventTarget } from '@/utils/keyboard'
 
 const { t } = useI18n()
 const timelineStore = useTimelineStore()
+const contextMenu = useContextMenuStore()
 
 const MIN_SCALE = 0.1
 const MIN_MEASURED_SIZE = 2
@@ -211,6 +222,7 @@ const pathEditor = ref<PathEditorState | null>(null)
 const pathSvgRects = ref<Record<string, { left: number; top: number; width: number; height: number }>>({})
 const snapLines = ref<CanvasSnapLine[]>([])
 const parentReferenceBoxStyle = ref<CSSProperties | null>(null)
+const penetrationCycle = ref<{ clipId: string } | null>(null)
 
 const overlayElements = new Map<string, HTMLElement>()
 const actualElements = new Map<string, HTMLElement>()
@@ -227,6 +239,7 @@ const gestureInlineTransformBackups = new Map<
 >()
 
 let mutationObserver: MutationObserver | null = null
+let observedStageElement: HTMLElement | null = null
 let mounted = false
 let syncFrame = 0
 
@@ -237,11 +250,18 @@ const getCanvasScale = () => props.canvasScale || 1
 const getInverseCanvasScale = () => 1 / getCanvasScale()
 const getLogicalSnapThreshold = () => SNAP_SCREEN_THRESHOLD * getInverseCanvasScale()
 
-const itemByClipId = computed(() => new Map(props.items.map((item) => [item.clipId, item])))
+const allItemByClipId = computed(() => new Map(props.items.map((item) => [item.clipId, item])))
+const activeItems = computed(() => filterActiveCanvasItems(props.items))
+const sortedActiveItems = computed(() => sortCanvasOverlayItems(activeItems.value))
+const itemByClipId = computed(() => new Map(sortedActiveItems.value.map((item) => [item.clipId, item])))
 const selectedClipIdSet = computed(() => new Set(selectedClipIds.value))
+const activeSelectedClipIds = computed(() =>
+  selectedClipIds.value.filter((clipId) => itemByClipId.value.has(clipId))
+)
+const activeSelectedClipIdSet = computed(() => new Set(activeSelectedClipIds.value))
 
 const primarySelectedClipId = computed(() => {
-  return selectedClipIds.value.length === 1 ? selectedClipIds.value[0] ?? null : null
+  return activeSelectedClipIds.value.length === 1 ? activeSelectedClipIds.value[0] ?? null : null
 })
 
 const selectedDraft = computed(() => {
@@ -249,8 +269,15 @@ const selectedDraft = computed(() => {
   return clipId ? getDraft(clipId) : null
 })
 
+const isClipLocked = (clipId: string) => Boolean(allItemByClipId.value.get(clipId)?.trackLocked)
+
 const selectedTransformSupported = computed(() =>
-  selectedClipIds.value.every((clipId) => !unsupportedTransforms.value.has(clipId) && !itemByClipId.value.get(clipId)?.parentClipId)
+  activeSelectedClipIds.value.every(
+    (clipId) =>
+      !unsupportedTransforms.value.has(clipId) &&
+      !itemByClipId.value.get(clipId)?.parentClipId &&
+      !isClipLocked(clipId)
+  )
 )
 
 const selectedSupportsTextTransform = computed(() => {
@@ -260,7 +287,7 @@ const selectedSupportsTextTransform = computed(() => {
 
 /** 当前多选中可参与画布对齐/分布的顶层可见未锁定元素列表。 */
 const alignableClipIds = computed(() =>
-  selectedClipIds.value.filter((clipId) => {
+  activeSelectedClipIds.value.filter((clipId) => {
     const item = itemByClipId.value.get(clipId)
     if (!item || item.parentClipId || item.trackLocked || item.activeAtPlayhead === false) return false
     if (unsupportedTransforms.value.has(clipId)) return false
@@ -556,7 +583,7 @@ function getBoundsStyle(draft: DraftTransform): CSSProperties {
   }
 }
 
-function getOverlayStyle(clipId: string): CSSProperties {
+function getOverlayStyle(clipId: string, stackOrder?: number): CSSProperties {
   const draft = getDraft(clipId)
   if (!draft) return { display: 'none' }
 
@@ -567,6 +594,7 @@ function getOverlayStyle(clipId: string): CSSProperties {
     height: `${draft.height}px`,
     transformOrigin: `${draft.anchorX * 100}% ${draft.anchorY * 100}%`,
     transform: `rotate(${draft.rotateZ}deg) scale(${draft.scale})`,
+    ...(stackOrder !== undefined ? { zIndex: stackOrder } : {}),
   }
 }
 
@@ -713,9 +741,9 @@ const rotationHandlePoint = computed(() => {
 })
 
 const groupBoundsStyle = computed(() => {
-  if (selectedClipIds.value.length <= 1 || textEditor.value || pathNodeView.value) return null
+  if (activeSelectedClipIds.value.length <= 1 || textEditor.value || pathNodeView.value) return null
 
-  const boxes = selectedClipIds.value
+  const boxes = activeSelectedClipIds.value
     .map((clipId) => getDraft(clipId))
     .filter((draft): draft is DraftTransform => !!draft)
     .map(getDraftAabb)
@@ -879,7 +907,7 @@ const applyDraftToActualElement = (clipId: string) => {
 }
 
 const emitSelection = (clipIds: string[], primaryClipId?: string | null) => {
-  const validIds = Array.from(new Set(clipIds.filter((clipId) => itemByClipId.value.has(clipId))))
+  const validIds = Array.from(new Set(clipIds.filter((clipId) => allItemByClipId.value.has(clipId))))
   const resolvedPrimary = primaryClipId && validIds.includes(primaryClipId)
     ? primaryClipId
     : validIds[0] ?? null
@@ -889,7 +917,7 @@ const emitSelection = (clipIds: string[], primaryClipId?: string | null) => {
 
   selectedClipIds.value = orderedIds
 
-  const primaryItem = resolvedPrimary ? itemByClipId.value.get(resolvedPrimary) : null
+  const primaryItem = resolvedPrimary ? allItemByClipId.value.get(resolvedPrimary) : null
 
   emit('select', {
     clipIds: orderedIds,
@@ -909,6 +937,22 @@ const scheduleStageSync = () => {
   })
 }
 
+const collectStageDanmakuElements = (): Map<string, HTMLElement> => {
+  const map = new Map<string, HTMLElement>()
+  const container = overlayRootRef.value?.parentElement
+  if (!container) return map
+  const elements = container.querySelectorAll<HTMLElement>('.bas-danmaku-item')
+  for (const el of elements) {
+    for (const cls of el.classList) {
+      if (cls.startsWith('bas-danmaku-item--')) {
+        map.set(cls.slice('bas-danmaku-item--'.length), el)
+        break
+      }
+    }
+  }
+  return map
+}
+
 const syncStageState = async () => {
   await nextTick()
 
@@ -919,9 +963,10 @@ const syncStageState = async () => {
   const nextPathSvgRects: Record<string, { left: number; top: number; width: number; height: number }> = {}
   const overlayRect = overlayRootRef.value?.getBoundingClientRect()
   const canvasScale = getCanvasScale()
+  const stageElementsByName = collectStageDanmakuElements()
 
-  for (const item of props.items) {
-    const danmakuElement = findDanmakuElement(item.clipId)
+  for (const item of sortedActiveItems.value) {
+    const danmakuElement = stageElementsByName.get(basNameForClip(item.clipId)) ?? null
     if (item.danmu.type === 'path' && overlayRect && canvasScale > 0) {
       const svgEl = danmakuElement?.querySelector('svg') as SVGSVGElement | null
       const svgBox = svgEl?.getBoundingClientRect()
@@ -935,7 +980,7 @@ const syncStageState = async () => {
       }
     }
     const scaleRigElement = item.danmu.type === 'button' && !item.parentClipId && !item.cameraRig
-      ? findButtonScaleRigElement(item.clipId)
+      ? (stageElementsByName.get(buttonScaleRigNameForClip(item.clipId)) ?? null)
       : null
     const actualElement = scaleRigElement ?? danmakuElement
     // 按钮弹幕在 BAS 中外层就是按钮容器（带 padding、背景、圆角），需直接测量 danmakuElement
@@ -987,7 +1032,7 @@ const syncStageState = async () => {
       nextActualInnerElements.set(item.clipId, measurementTarget)
     }
 
-    const shouldPreserveDraft = !!activeGesture.value && selectedClipIdSet.value.has(item.clipId)
+    const shouldPreserveDraft = !!activeGesture.value && activeSelectedClipIdSet.value.has(item.clipId)
     const isText = item.danmu.type === 'text'
 
     nextDrafts[item.clipId] = shouldPreserveDraft && currentDraft
@@ -1016,12 +1061,12 @@ const syncStageState = async () => {
 
   // 选中同一父级的子片段且父级为纯 2D 变换（is2D）时，绘制父级 0%–100% 局部参照框；含 3D 旋转时跳过避免失真。
   let nextParentBox: CSSProperties | null = null
-  if (selectedClipIds.value.length > 0) {
-    const selectedItems = selectedClipIds.value
+  if (activeSelectedClipIds.value.length > 0) {
+    const selectedItems = activeSelectedClipIds.value
       .map((id) => itemByClipId.value.get(id))
       .filter((item): item is TransformOverlayItem => Boolean(item))
     const sharedParentId = selectedItems[0]?.parentClipId
-    if (sharedParentId && selectedItems.length === selectedClipIds.value.length && selectedItems.every((it) => it.parentClipId === sharedParentId)) {
+    if (sharedParentId && selectedItems.length === activeSelectedClipIds.value.length && selectedItems.every((it) => it.parentClipId === sharedParentId)) {
       const sampleItem = selectedItems[0]!
       const geometry = childDragGeometry(sampleItem, findDanmakuElement(sampleItem.clipId))
       if (geometry) {
@@ -1039,9 +1084,8 @@ const syncStageState = async () => {
   }
   parentReferenceBoxStyle.value = nextParentBox
 
-  const filteredSelection = selectedClipIds.value.filter((clipId) => itemByClipId.value.has(clipId))
-  if (filteredSelection.length !== selectedClipIds.value.length) {
-    emitSelection(filteredSelection, filteredSelection[0] ?? null)
+  if (textEditor.value && !itemByClipId.value.has(textEditor.value.clipId)) {
+    cancelTextEdit()
   }
 }
 
@@ -1073,7 +1117,7 @@ function snapRotation(proposedRotation: number, enabled: boolean) {
 
 function collectSnapTargets(dragClipIds: readonly string[]): CanvasSnapTargetRect[] {
   const excludedIds = new Set(dragClipIds)
-  const referenceItems = filterCanvasSnapReferenceItems(props.items, excludedIds)
+  const referenceItems = filterCanvasSnapReferenceItems(sortedActiveItems.value, excludedIds)
   const targets: CanvasSnapTargetRect[] = []
 
   for (const item of referenceItems) {
@@ -1095,7 +1139,7 @@ function collectSnapTargets(dragClipIds: readonly string[]): CanvasSnapTargetRec
 function applyGestureDraft(clipId: string, nextDraft: DraftTransform) {
   drafts.value[clipId] = nextDraft
   applyDraftToActualElement(clipId)
-  if (props.items.some((item) => item.parentClipId === clipId)) scheduleStageSync()
+  if (sortedActiveItems.value.some((item) => item.parentClipId === clipId)) scheduleStageSync()
 }
 
 type DraftCommitField = 'x' | 'y' | 'scale' | 'rotateZ' | 'anchorX' | 'anchorY'
@@ -1112,7 +1156,7 @@ function commitDrafts(
   for (const clipId of clipIds) {
     const item = itemByClipId.value.get(clipId)
     const draft = getDraft(clipId)
-    if (!item || !draft) continue
+    if (!item || !draft || item.trackLocked) continue
 
     const initialDraft = initialDrafts?.get(clipId)
     const changedFields = initialDraft
@@ -1164,10 +1208,13 @@ function releasePointer(pointerId: number) {
 }
 
 function startDragGesture(event: PointerEvent, clipId: string) {
+  if (isClipLocked(clipId)) return
   const startPoint = screenToCanvas(event.clientX, event.clientY)
   if (!startPoint) return
 
-  const dragClipIds = selectedClipIdSet.value.has(clipId) ? selectedClipIds.value : [clipId]
+  const rawDragClipIds = activeSelectedClipIdSet.value.has(clipId) ? activeSelectedClipIds.value : [clipId]
+  const dragClipIds = rawDragClipIds.filter((id) => !isClipLocked(id))
+  if (!dragClipIds.length) return
   if (dragClipIds.some((id) => unsupportedTransforms.value.has(id))) return
   const childIds = dragClipIds.filter((id) => itemByClipId.value.get(id)?.parentClipId)
   if (childIds.length) {
@@ -1227,7 +1274,7 @@ function onCornerPointerDown(event: PointerEvent, corner: Corner) {
   const clipId = primarySelectedClipId.value
   const draft = clipId ? getDraft(clipId) : null
   const pointer = screenToCanvas(event.clientX, event.clientY)
-  if (!clipId || !draft || !pointer) return
+  if (!clipId || !draft || !pointer || isClipLocked(clipId)) return
 
   event.preventDefault()
   event.stopPropagation()
@@ -1350,7 +1397,7 @@ function onRotatePointerDown(event: PointerEvent) {
   const clipId = primarySelectedClipId.value
   const draft = clipId ? getDraft(clipId) : null
   const pointer = screenToCanvas(event.clientX, event.clientY)
-  if (!clipId || !draft || !pointer) return
+  if (!clipId || !draft || !pointer || isClipLocked(clipId)) return
 
   event.preventDefault()
   event.stopPropagation()
@@ -1373,7 +1420,7 @@ function onAnchorPointerDown(event: PointerEvent) {
   const clipId = primarySelectedClipId.value
   const draft = clipId ? getDraft(clipId) : null
   const pointer = screenToCanvas(event.clientX, event.clientY)
-  if (!clipId || !draft || !pointer) return
+  if (!clipId || !draft || !pointer || isClipLocked(clipId)) return
 
   event.preventDefault()
   event.stopPropagation()
@@ -1574,11 +1621,14 @@ function finishGesture(event?: PointerEvent) {
 
   if (gesture.type === 'path-node') {
     const currentEditor = pathEditor.value
-    if (event?.type === 'pointercancel') {
+    if (event?.type === 'pointercancel' || isClipLocked(gesture.clipId)) {
       if (currentEditor?.clipId === gesture.clipId) {
         pathEditor.value = { clipId: gesture.clipId, draftD: gesture.startD }
       }
       applyLivePathDomD(gesture.clipId, gesture.startD)
+      if (isClipLocked(gesture.clipId)) {
+        exitPathNodeEdit()
+      }
       return
     }
     if (gesture.moved && currentEditor && currentEditor.clipId === gesture.clipId && currentEditor.draftD !== gesture.startD) {
@@ -1622,6 +1672,7 @@ function onTargetPointerDown(event: PointerEvent, clipId: string) {
 
   event.preventDefault()
   event.stopPropagation()
+  penetrationCycle.value = null
 
   if (textEditor.value && textEditor.value.clipId !== clipId) {
     commitTextEdit()
@@ -1650,6 +1701,87 @@ function onTargetPointerDown(event: PointerEvent, clipId: string) {
   startDragGesture(event, clipId)
 }
 
+function onTargetContextMenu(event: MouseEvent, clipId: string) {
+  event.preventDefault()
+  event.stopPropagation()
+
+  if (textEditor.value && textEditor.value.clipId !== clipId) {
+    commitTextEdit()
+  }
+
+  const point = screenToCanvas(event.clientX, event.clientY)
+  const hitItemsTopToBottom = point
+    ? findHitItemsAtCanvasPoint(sortedActiveItems.value, point, getDraft)
+    : []
+  const hitClipIds = hitItemsTopToBottom.map((item) => item.clipId)
+  const effectiveHitIds = hitClipIds.includes(clipId) ? hitClipIds : [clipId, ...hitClipIds]
+
+  let targetClipId = clipId
+  const currentPrimary = selectedClipIds.value[0] ?? null
+  if (
+    penetrationCycle.value &&
+    currentPrimary === penetrationCycle.value.clipId &&
+    effectiveHitIds.includes(penetrationCycle.value.clipId)
+  ) {
+    targetClipId = penetrationCycle.value.clipId
+  } else {
+    penetrationCycle.value = null
+    if (!selectedClipIdSet.value.has(targetClipId)) {
+      emitSelection([targetClipId], targetClipId)
+    } else if (selectedClipIds.value[0] !== targetClipId) {
+      emitSelection(selectedClipIds.value, targetClipId)
+    }
+  }
+
+  const targetItem = itemByClipId.value.get(targetClipId)
+  if (!targetItem) return
+
+  const canMove = (action: CanvasLayerAction) =>
+    computeLayerZIndexChanges(sortedActiveItems.value, targetClipId, action).length > 0
+
+  const nextLayerBelowId = resolveNextLayerBelowClipId(effectiveHitIds, targetClipId)
+
+  const applyLayerAction = (action: CanvasLayerAction) => {
+    const updates = computeLayerZIndexChanges(sortedActiveItems.value, targetClipId, action)
+    if (!updates.length) return
+    emit(
+      'commit',
+      updates.map((update) => ({
+        clipId: update.clipId,
+        changes: { zIndex: update.zIndex } as Partial<AnyDanmu>,
+      }))
+    )
+  }
+
+  const selectLayerBelow = () => {
+    if (!nextLayerBelowId) return
+    penetrationCycle.value = { clipId: nextLayerBelowId }
+    emitSelection([nextLayerBelowId], nextLayerBelowId)
+  }
+
+  contextMenu.show(
+    event,
+    'canvas-item',
+    {
+      id: targetClipId,
+      clipId: targetClipId,
+      trackLocked: Boolean(targetItem.trackLocked),
+      canBringToFront: canMove('front'),
+      canBringForward: canMove('forward'),
+      canSendBackward: canMove('backward'),
+      canSendToBack: canMove('back'),
+      canSelectLayerBelow: Boolean(nextLayerBelowId),
+    },
+    {
+      'canvas.bringToFront': () => applyLayerAction('front'),
+      'canvas.bringForward': () => applyLayerAction('forward'),
+      'canvas.sendBackward': () => applyLayerAction('backward'),
+      'canvas.sendToBack': () => applyLayerAction('back'),
+      'canvas.selectLayerBelow': () => selectLayerBelow(),
+    }
+  )
+}
+
 function onTargetDoubleClick(clipId: string) {
   const item = itemByClipId.value.get(clipId)
   if (item?.danmu.type === 'path') {
@@ -1662,6 +1794,7 @@ function onTargetDoubleClick(clipId: string) {
 function onStagePointerDown(event: PointerEvent) {
   if (event.button !== 0 || event.altKey) return
   if (!overlayRootRef.value) return
+  penetrationCycle.value = null
 
   const target = event.target as HTMLElement | null
   if (
@@ -1712,7 +1845,7 @@ function updateMarqueeSelection() {
   const marqueeBox = getMarqueeBox()
   if (!marqueeBox || !marquee.value) return
 
-  const hitIds = props.items
+  const hitIds = sortedActiveItems.value
     .filter((item) => {
       const draft = getDraft(item.clipId)
       if (!draft) return false
@@ -1730,7 +1863,7 @@ function updateMarqueeSelection() {
     ? [...marquee.value.baseSelection, ...hitIds]
     : hitIds
 
-  emitSelection(nextSelection, hitIds[0] ?? marquee.value.baseSelection[0] ?? null)
+  emitSelection(nextSelection, hitIds[hitIds.length - 1] ?? marquee.value.baseSelection[0] ?? null)
 }
 
 function onWindowPointerMove(event: PointerEvent) {
@@ -1781,7 +1914,7 @@ function commitTextEdit() {
   const item = itemByClipId.value.get(currentEditor.clipId)
   textEditor.value = null
 
-  if (!item) return
+  if (!item || item.trackLocked) return
 
   emit('commit', [
     {
@@ -1803,7 +1936,7 @@ function cancelTextEdit() {
 
 function startTextEdit(clipId: string) {
   const item = itemByClipId.value.get(clipId)
-  if (!item) return
+  if (!item || item.trackLocked) return
   if (unsupportedTransforms.value.has(clipId)) return
   if (item.danmu.type !== 'text' && item.danmu.type !== 'button') return
 
@@ -1861,12 +1994,28 @@ function onWindowKeyDown(event: KeyboardEvent) {
   exitPathNodeEdit()
 }
 
+const handleStageAnimationEnd = (event: AnimationEvent) => {
+  if (activeGesture.value) return
+  const target = event.target
+  if (target instanceof HTMLElement && target.classList.contains('bas-danmaku-item')) {
+    // bas.js transience 在 animationend 仅修改 style.fontSize/transform 时不会触发 childList 变更，须同步重测盒。
+    scheduleStageSync()
+  }
+}
+
 function observeStageMutations() {
   mutationObserver?.disconnect()
   mutationObserver = null
+  observedStageElement?.removeEventListener('animationend', handleStageAnimationEnd)
+  observedStageElement = null
 
   const stageElement = overlayRootRef.value?.parentElement
-  if (!stageElement || typeof MutationObserver === 'undefined') return
+  if (!stageElement) return
+
+  stageElement.addEventListener('animationend', handleStageAnimationEnd)
+  observedStageElement = stageElement
+
+  if (typeof MutationObserver === 'undefined') return
 
   mutationObserver = new MutationObserver(() => {
     scheduleStageSync()
@@ -1919,6 +2068,8 @@ onBeforeUnmount(() => {
   }
   mutationObserver?.disconnect()
   mutationObserver = null
+  observedStageElement?.removeEventListener('animationend', handleStageAnimationEnd)
+  observedStageElement = null
   document.fonts?.removeEventListener?.('loadingdone', scheduleStageSync)
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onWindowPointerUp)
@@ -1927,17 +2078,24 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  () => props.selectedClipIds,
-  (clipIds) => {
+  () => [props.selectedClipIds, props.selectedClipId] as const,
+  ([clipIds, propPrimaryId]) => {
     if (marquee.value || activeGesture.value) return
-    const validIds = clipIds.filter((clipId) => itemByClipId.value.has(clipId))
-    const primaryClipId = props.selectedClipId && validIds.includes(props.selectedClipId)
-      ? props.selectedClipId
+    const validIds = clipIds.filter((clipId) => allItemByClipId.value.has(clipId))
+    const primaryClipId = propPrimaryId && validIds.includes(propPrimaryId)
+      ? propPrimaryId
       : validIds[0] ?? null
-    if (validIds.join("|") !== selectedClipIds.value.join("|") || primaryClipId !== primarySelectedClipId.value) {
-      selectedClipIds.value = primaryClipId
-        ? [primaryClipId, ...validIds.filter((clipId) => clipId !== primaryClipId)]
-        : []
+    const orderedIds = primaryClipId
+      ? [primaryClipId, ...validIds.filter((clipId) => clipId !== primaryClipId)]
+      : []
+    if (orderedIds.join('|') !== selectedClipIds.value.join('|')) {
+      selectedClipIds.value = orderedIds
+    }
+    if (pathEditor.value && (orderedIds.length !== 1 || orderedIds[0] !== pathEditor.value.clipId)) {
+      exitPathNodeEdit()
+    }
+    if (penetrationCycle.value && primaryClipId !== penetrationCycle.value.clipId) {
+      penetrationCycle.value = null
     }
     scheduleStageSync()
   },
@@ -1984,7 +2142,7 @@ watch(
     }
     scheduleStageSync()
   },
-  { deep: true, immediate: true }
+  { immediate: true }
 )
 
 watch(
@@ -2009,31 +2167,35 @@ watch(
     :style="{ '--transform-inverse-zoom': getInverseCanvasScale() }"
     @pointerdown="onStagePointerDown"
   >
-    <div
-      v-for="item in items"
-      :key="item.clipId"
-      :ref="(el) => setOverlayElement(item.clipId, el)"
-      class="transform-target absolute"
-      :class="{
-        'transform-target--selected': selectedClipIdSet.has(item.clipId),
-        'transform-target--editing': textEditor?.clipId === item.clipId || pathNodeView?.clipId === item.clipId,
-        'transform-target--path-editing': pathNodeView?.clipId === item.clipId,
-      }"
-      :data-clip-id="item.clipId"
-      :title="
-        unsupportedTransforms.has(item.clipId)
-          ? t('preview.transform.unsupportedTransformTitle')
-          : item.parentClipId
-            ? t('preview.transform.childDragHintTitle')
-            : selectedClipIds.length > 1 && selectedClipIds.some((id) => itemByClipId.get(id)?.parentClipId)
-              ? t('preview.transform.mixedSelectionHintTitle')
-              : undefined
-      "
-      :style="getOverlayStyle(item.clipId)"
-      @pointerdown="(event) => onTargetPointerDown(event, item.clipId)"
-      @dblclick.stop="onTargetDoubleClick(item.clipId)"
-    >
-      <div v-if="(!selectedBoundsStyle && pathNodeView?.clipId !== item.clipId) || !selectedClipIdSet.has(item.clipId)" class="transform-target__chrome" />
+    <div class="transform-targets-layer absolute inset-0 pointer-events-none">
+      <div
+        v-for="(item, index) in sortedActiveItems"
+        :key="item.clipId"
+        :ref="(el) => setOverlayElement(item.clipId, el)"
+        class="transform-target absolute"
+        :class="{
+          'transform-target--selected': activeSelectedClipIdSet.has(item.clipId),
+          'transform-target--editing': textEditor?.clipId === item.clipId || pathNodeView?.clipId === item.clipId,
+          'transform-target--path-editing': pathNodeView?.clipId === item.clipId,
+        }"
+        :data-clip-id="item.clipId"
+        :data-z-index="getEffectiveZIndex(item.danmu)"
+        :title="
+          unsupportedTransforms.has(item.clipId)
+            ? t('preview.transform.unsupportedTransformTitle')
+            : item.parentClipId
+              ? t('preview.transform.childDragHintTitle')
+              : activeSelectedClipIds.length > 1 && activeSelectedClipIds.some((id) => itemByClipId.get(id)?.parentClipId)
+                ? t('preview.transform.mixedSelectionHintTitle')
+                : undefined
+        "
+        :style="getOverlayStyle(item.clipId, index + 1)"
+        @pointerdown="(event) => onTargetPointerDown(event, item.clipId)"
+        @dblclick.stop="onTargetDoubleClick(item.clipId)"
+        @contextmenu.prevent.stop="(event) => onTargetContextMenu(event, item.clipId)"
+      >
+        <div v-if="(!selectedBoundsStyle && pathNodeView?.clipId !== item.clipId) || !activeSelectedClipIdSet.has(item.clipId)" class="transform-target__chrome" />
+      </div>
     </div>
 
     <svg
@@ -2253,6 +2415,12 @@ watch(
   isolation: isolate;
 }
 
+.transform-targets-layer {
+  z-index: 1;
+  isolation: isolate;
+  pointer-events: none;
+}
+
 .transform-target {
   box-sizing: border-box;
   border: 1px solid transparent;
@@ -2261,7 +2429,6 @@ watch(
   pointer-events: auto;
   transform-box: border-box;
   will-change: transform;
-  z-index: 1;
 }
 
 .transform-target:not(.transform-target--selected, .transform-target--editing):hover {
@@ -2272,13 +2439,11 @@ watch(
 .transform-target--selected {
   border-color: transparent;
   background: transparent;
-  z-index: 2;
 }
 
 .transform-target--editing {
   border-color: transparent;
   background: transparent;
-  z-index: 3;
 }
 
 .transform-target--path-editing {

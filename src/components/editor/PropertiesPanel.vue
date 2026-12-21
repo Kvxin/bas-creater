@@ -19,6 +19,7 @@ import {
   Layers2
 } from "lucide-vue-next";
 import { getMinCanvasAlignItems, type CanvasAlignAction } from "@/core/canvasAlign";
+import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
@@ -361,7 +362,7 @@ const canEditPathNodes = computed(() => {
   if (!clip || clip.kind !== "resource" || !res || res.type !== "path") return false;
   if (clip.parentClipId || (timelineStore.cameraPreviewEnabled && clip.threeD)) return false;
   if (timelineStore.isTrackLocked(clip.trackId) || timelineStore.isPlaying) return false;
-  if (timelineStore.currentTime < clip.startTime || timelineStore.currentTime > clip.startTime + clip.duration) {
+  if (!isClipActiveAtPlayhead(clip, timelineStore.currentTime)) {
     return false;
   }
   const onVisibleLane = timelineStore.trackLanes.some(
