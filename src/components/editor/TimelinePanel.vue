@@ -124,6 +124,7 @@ const isPlayheadFollowSuppressed = ref(false);
 let programmaticScrollTargetLeft: number | null = null;
 let programmaticScrollTimer: number | null = null;
 let pendingProgrammaticScrollCount = 0;
+let verticalWheelJitterUntil = 0;
 let isUnmounted = false;
 const trackHeights = reactive(new Map<string, number>());
 
@@ -357,13 +358,10 @@ const setProgrammaticScrollLeft = (container: HTMLElement, nextLeft: number) => 
   if (isUnmounted) return;
   const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
   const clampedLeft = Math.max(0, Math.min(nextLeft, maxScrollLeft));
-  if (Math.abs(container.scrollLeft - clampedLeft) < 0.5) {
-    scrollLeft.value = container.scrollLeft;
-    timelineStore.timelineScroll = { left: container.scrollLeft, top: container.scrollTop };
-    return;
-  }
   clearProgrammaticScrollGuard();
-  container.scrollLeft = clampedLeft;
+  if (Math.abs(container.scrollLeft - clampedLeft) >= 0.5) {
+    container.scrollLeft = clampedLeft;
+  }
   programmaticScrollTargetLeft = container.scrollLeft;
   scrollLeft.value = container.scrollLeft;
   timelineStore.timelineScroll = { left: container.scrollLeft, top: container.scrollTop };
@@ -406,7 +404,12 @@ const handleScroll = (e: Event) => {
     clearProgrammaticScrollGuard();
   } else {
     clearProgrammaticScrollGuard();
-    if (timelineStore.isPlaying && Math.abs(nextLeft - scrollLeft.value) > 1) {
+    const scrollDelta = Math.abs(nextLeft - scrollLeft.value);
+    const isVerticalWheelJitter =
+      typeof performance !== "undefined" &&
+      performance.now() < verticalWheelJitterUntil &&
+      scrollDelta <= 12;
+    if (timelineStore.isPlaying && scrollDelta > 1 && !isVerticalWheelJitter) {
       isPlayheadFollowSuppressed.value = true;
     }
   }
@@ -492,8 +495,13 @@ const zoomToFit = () => {
 
 const handleTimelineWheel = (event: WheelEvent) => {
   if (!event.ctrlKey && !event.metaKey) {
-    if (timelineStore.isPlaying && isHorizontalTimelineWheelGesture(event.deltaX, event.deltaY, event.shiftKey)) {
-      isPlayheadFollowSuppressed.value = true;
+    if (timelineStore.isPlaying) {
+      if (isHorizontalTimelineWheelGesture(event.deltaX, event.deltaY, event.shiftKey)) {
+        verticalWheelJitterUntil = 0;
+        isPlayheadFollowSuppressed.value = true;
+      } else if (Math.abs(event.deltaY) > 0 && Math.abs(event.deltaX) > 0 && typeof performance !== "undefined") {
+        verticalWheelJitterUntil = performance.now() + 160;
+      }
     }
     return;
   }
