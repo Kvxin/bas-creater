@@ -160,6 +160,7 @@ class BasService {
     dm: BasDanmakuObj,
     options?: {
       test?: boolean;
+      noRefresh?: boolean;
       success?: (dm: any) => void;
       error?: (msg?: string) => void;
     }
@@ -168,15 +169,18 @@ class BasService {
       dm,
       parsed: true,
       test: options?.test,
+      noRefresh: options?.noRefresh,
       success: (addedDm: any) => {
-        this.refreshPausedFrame();
+        if (!options?.noRefresh) {
+          this.refreshPausedFrame();
+        }
         options?.success?.(addedDm);
       },
       error: options?.error,
     });
   }
 
-  addParsedAsync(dm: BasDanmakuObj): Promise<void> {
+  addParsedAsync(dm: BasDanmakuObj, options?: { noRefresh?: boolean }): Promise<void> {
     return new Promise((resolve, reject) => {
       if (!this.bas) {
         reject(new Error("BAS engine is not initialized"));
@@ -184,6 +188,7 @@ class BasService {
       }
       try {
         this.addParsed(dm, {
+          noRefresh: options?.noRefresh,
           success: () => resolve(),
           error: message => reject(new Error(message || "BAS engine failed to add parsed data"))
         });
@@ -191,6 +196,37 @@ class BasService {
         reject(error);
       }
     });
+  }
+
+  /**
+   * 原子替换当前已解析的 BAS 舞台数据并在目标时间点单次渲染，
+   * 避免 reset() 将虚拟时钟归零及 add() 隐式 refresh 造成的 4 次清屏与 t=0 首帧闪回。
+   */
+  async replaceParsed(dm: BasDanmakuObj | null, targetTimeSec?: number): Promise<void> {
+    if (!this.bas) {
+      if (!this.lastOpts) throw new Error("BAS engine is not initialized");
+      this.init(this.lastOpts);
+    }
+    this.pause();
+    const resolvedSec =
+      typeof targetTimeSec === "number" && Number.isFinite(targetTimeSec)
+        ? Math.max(0, targetTimeSec)
+        : this.clock.nowMs() / 1000;
+
+    if (Array.isArray(this.bas.dmList)) this.bas.dmList = [];
+    if (Array.isArray(this.bas.testDanmakus)) this.bas.testDanmakus = [];
+
+    if (dm) {
+      try {
+        await this.addParsedAsync(dm, { noRefresh: true });
+      } catch (error) {
+        this.bas?.clear?.();
+        throw error;
+      }
+    } else {
+      this.bas?.clear?.();
+    }
+    this.seek(resolvedSec, true);
   }
 
   addRaw(

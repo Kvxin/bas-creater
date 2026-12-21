@@ -31,7 +31,7 @@ const IMPORTABLE_KEY_SETS: Record<DanmuType, ReadonlySet<string>> = {
 
 export const SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE: Record<DanmuType, readonly string[]> = {
   text: DEFINITION_FIELDS_BY_TYPE.text.filter((key) => key !== "parentId"),
-  button: DEFINITION_FIELDS_BY_TYPE.button.filter((key) => key !== "parentId"),
+  button: DEFINITION_FIELDS_BY_TYPE.button.filter((key) => key !== "parentId" && key !== "target"),
   path: DEFINITION_FIELDS_BY_TYPE.path.filter((key) => key !== "parentId" && key !== "viewBox")
 };
 
@@ -78,7 +78,8 @@ export const resolveBoundResourceClip = (
 export const resolveBatchEditableTargets = (
   tracks: TimelineTrack[],
   danmus: readonly AnyDanmu[],
-  selectedClipIds: readonly string[]
+  selectedClipIds: readonly string[],
+  options: { scopeLocked?: boolean } = {}
 ): BatchSelectionTargets => {
   const danmuById = new Map(danmus.map((item) => [item.id, item]));
   const editable: BatchEditableClipTarget[] = [];
@@ -96,7 +97,7 @@ export const resolveBatchEditableTargets = (
       skippedCount += 1;
       continue;
     }
-    if (location.track.locked || location.parentTrack?.locked) {
+    if (options.scopeLocked || location.track.locked || location.parentTrack?.locked) {
       lockedCount += 1;
       continue;
     }
@@ -139,9 +140,12 @@ const normalizeFieldForComparison = (key: string, value: unknown): unknown => {
   return value;
 };
 
-const readBatchFieldValue = (target: BatchEditableClipTarget, key: BatchEditableFieldKey): unknown => {
+const readBatchFieldValue = (
+  target: BatchEditableClipTarget,
+  resolved: Record<string, unknown>,
+  key: BatchEditableFieldKey
+): unknown => {
   if (key === "duration") return target.clip.duration;
-  const resolved = getClipEffectiveBaseMap(target.clip, target.resource);
   const raw = resolved[key];
   if (BOOLEAN_INT_FIELDS.has(key)) return raw ? 1 : 0;
   return raw;
@@ -162,14 +166,15 @@ export const summarizeBatchClipFields = (
     "duration",
     ...(commonType ? BATCH_STYLE_FIELDS_BY_TYPE[commonType] : [])
   ];
+  const resolvedMaps = targets.map((target) => getClipEffectiveBaseMap(target.clip, target.resource));
 
   const fields: Partial<Record<BatchEditableFieldKey, BatchFieldSummary>> = {};
   for (const key of fieldKeys) {
-    const firstValue = readBatchFieldValue(targets[0]!, key);
+    const firstValue = readBatchFieldValue(targets[0]!, resolvedMaps[0]!, key);
     const firstNorm = normalizeFieldForComparison(key, firstValue);
     let mixed = false;
     for (let index = 1; index < targets.length; index += 1) {
-      const nextNorm = normalizeFieldForComparison(key, readBatchFieldValue(targets[index]!, key));
+      const nextNorm = normalizeFieldForComparison(key, readBatchFieldValue(targets[index]!, resolvedMaps[index]!, key));
       if (!Object.is(firstNorm, nextNorm)) {
         mixed = true;
         break;

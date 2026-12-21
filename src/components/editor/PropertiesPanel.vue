@@ -19,6 +19,7 @@ import {
   Layers2
 } from "lucide-vue-next";
 import { getMinCanvasAlignItems, type CanvasAlignAction } from "@/core/canvasAlign";
+import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
@@ -42,6 +43,7 @@ import {
   resolveBoundResourceClip,
   summarizeBatchClipFields
 } from "@/core/batchClipProperties";
+import { parseEditableSvgPath } from "@/core/svgPath";
 import { countResourceReferences } from "@/core/timelineGroups";
 import { collectParentClipCandidates, diagnoseParentClipLink } from "@/core/timelineTracks";
 import {
@@ -189,7 +191,9 @@ const handleCanvasAlign = (action: CanvasAlignAction) => {
 
 const batchTargets = computed(() =>
   timelineStore.selectedClipIds.length > 1
-    ? resolveBatchEditableTargets(timelineStore.tracks, danmuStore.danmus, timelineStore.selectedClipIds)
+    ? resolveBatchEditableTargets(timelineStore.tracks, danmuStore.danmus, timelineStore.selectedClipIds, {
+        scopeLocked: timelineStore.effectScopeLocked
+      })
     : { editable: [], lockedCount: 0, skippedCount: 0, commonType: null }
 );
 
@@ -399,6 +403,34 @@ const handleUpdateKeyframe = (
   }
 ) => {
   timelineStore.updateClipKeyframe(clipId, keyframeId, patch);
+};
+
+const canEditPathNodes = computed(() => {
+  const clip = selectedClip.value;
+  const res = resolvedSelected.value;
+  if (!clip || clip.kind !== "resource" || !res || res.type !== "path") return false;
+  if (clip.parentClipId || (timelineStore.cameraPreviewEnabled && clip.threeD)) return false;
+  if (timelineStore.isTrackLocked(clip.trackId) || timelineStore.isPlaying) return false;
+  if (!isClipActiveAtPlayhead(clip, timelineStore.currentTime)) {
+    return false;
+  }
+  const onVisibleLane = timelineStore.trackLanes.some(
+    track => track.visible && track.clips.some(item => item.id === clip.id)
+  );
+  if (!onVisibleLane) return false;
+  return parseEditableSvgPath(res.d ?? "").nodes.length > 0;
+});
+
+const isPathNodeEditing = computed(() =>
+  Boolean(selectedClip.value && timelineStore.pathNodeEditClipId === selectedClip.value.id)
+);
+
+const togglePathNodeEdit = () => {
+  if (!selectedClip.value || !canEditPathNodes.value) {
+    timelineStore.setPathNodeEditClip(null);
+    return;
+  }
+  timelineStore.setPathNodeEditClip(isPathNodeEditing.value ? null : selectedClip.value.id);
 };
 
 const updateResourceField = (key: string, value: unknown) => {
@@ -722,11 +754,14 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :parent-candidates="parentCandidates"
           :parent-diagnosis="parentDiagnosis"
           :current-time-ms="timelineStore.currentTime"
+          :path-node-editing="isPathNodeEditing"
+          :can-edit-path-nodes="canEditPathNodes"
           :inert="effectiveSelection.error"
           @update-field="updateField"
           @update-resource-field="updateResourceField"
           @update-parent-clip="updateParentClip"
           @locate-parent="locateParentClip"
+          @toggle-path-node-edit="togglePathNodeEdit"
         />
 
         <PropertiesTransformTab

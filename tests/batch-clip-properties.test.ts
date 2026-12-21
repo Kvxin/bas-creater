@@ -223,3 +223,73 @@ test("Issue #71: clearUnlockedStyleOverrides clears style/transform overrides on
   assert.equal(c2.overrides?.fontSize, 28);
   assert.equal(c2.overrides?.color, 0x00ff00);
 });
+
+test("Issue #71: syncClipStyleToUnlockedInstances and clearUnlockedStyleOverrides preserve button click targets", () => {
+  setActivePinia(createPinia());
+  const danmu = useDanmuStore();
+  const timeline = useTimelineStore();
+
+  const btnRes = danmu.add("button", {
+    text: "Jump",
+    fillColor: 0x00a1d6,
+    target: { type: "seek", time: 5000 }
+  });
+  const trackId = timeline.addTrack("Buttons", "danmu")!;
+  const clipA = timeline.addClip(btnRes, trackId, 0)!;
+  const clipB = timeline.addClip(btnRes, trackId, 3000)!;
+
+  timeline.updateClip(clipA.id, {
+    overrides: { fillColor: 0xff0000, target: { type: "seek", time: 10000 } }
+  });
+  timeline.updateClip(clipB.id, {
+    overrides: { fillColor: 0x00ff00, target: { type: "av", av: 170001 } }
+  });
+
+  const synced = timeline.syncClipStyleToUnlockedInstances(clipA.id);
+  assert.equal(synced, 1);
+  const updatedB = findClipLocation(timeline.rootTracks, clipB.id)!.clip as TimelineResourceClip;
+  assert.equal(updatedB.overrides?.fillColor, 0xff0000);
+  assert.deepEqual(updatedB.overrides?.target, { type: "av", av: 170001 });
+
+  const cleared = timeline.clearUnlockedStyleOverrides(btnRes.id);
+  assert.equal(cleared, 2);
+  const clearedA = findClipLocation(timeline.rootTracks, clipA.id)!.clip as TimelineResourceClip;
+  const clearedB = findClipLocation(timeline.rootTracks, clipB.id)!.clip as TimelineResourceClip;
+  assert.equal(clearedA.overrides?.fillColor, undefined);
+  assert.equal(clearedB.overrides?.fillColor, undefined);
+  assert.deepEqual(clearedA.overrides?.target, { type: "seek", time: 10000 });
+  assert.deepEqual(clearedB.overrides?.target, { type: "av", av: 170001 });
+});
+
+test("Issue #71: batchUpdateResourceClips blocks edits inside a locked ancestor group", () => {
+  setActivePinia(createPinia());
+  const danmu = useDanmuStore();
+  const timeline = useTimelineStore();
+
+  const textRes = danmu.add("text", { content: "hello", fontSize: 25 });
+  const trackId = timeline.addTrack("Main", "danmu")!;
+  const clip1 = timeline.addClip(textRes, trackId, 0)!;
+  const clip2 = timeline.addClip(textRes, trackId, 2000)!;
+  timeline.setSelectedClips([clip1.id, clip2.id]);
+  const group = timeline.createGroup()!;
+  timeline.toggleTrackLock(group.trackId);
+  timeline.enterGroup(group.id);
+
+  const innerClipIds = timeline.tracks.flatMap((t) => t.clips.map((c) => c.id));
+  assert.equal(innerClipIds.length, 2);
+  assert.equal(timeline.effectScopeLocked, true);
+
+  const updated = timeline.batchUpdateResourceClips(innerClipIds, {
+    overrides: { fontSize: 48 },
+    duration: 5000
+  });
+  assert.equal(updated, 0);
+  for (const track of timeline.tracks) {
+    for (const clip of track.clips) {
+      if (clip.kind === "resource") {
+        assert.equal(clip.overrides?.fontSize, undefined);
+      }
+    }
+  }
+});
+

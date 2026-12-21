@@ -25,6 +25,7 @@
 - **离线回放与静态/动态不变量**：
   - `buildInstance` 将校验后的 `patch` 深拷贝快照存入 `EffectInstance`。工程重开时即使插件未加载或版本变化（`matchesEffect` 校验 `id`+`version`+`apiVersion`），仍可正常渲染、导出和删除，仅禁用参数编辑。
   - 纯 `defStyle` 静态特效强制 `span === [0, clipDuration]`（在 `buildInstance`、`validateInstance`、`sliceEffects`、`updateEffectSpan` 四处锁死），不可缩为局部区间；动态特效（含 `opacityLimit` 或 `color`）允许局部 `span` 与归一化子区间 `range`。单片段最多 `MAX_CLIP_EFFECTS = 64` 个特效。
+  - **多选批量挂载**：`useTimelineStore` 的 `getEffectTargets` 与 `attachEffectToClips` 支持 `EffectsLibrary.vue` 点击与 `TimelinePanel.vue` 拖放批量应用；共用同一组参数但为每个兼容且未锁定的片段独立调用 `buildInstance` 生成唯一 `id` 与自身 `[0, clip.duration]` `span`（跳过锁定轨、音频/`group`/`camera`、不兼容类型及达 `MAX_CLIP_EFFECTS` 上限片段），全部校验通过后同步提交为单步撤销并保留多选状态。
 - **故障隔离（`discoverEffects`）**：按路径排序并发加载，任一插件抛出异常、校验失败或出现重复 `plugin.id`（重复项全部拒绝）均记入 `catalog.errors`，不影响其余合法插件加载。
 
 ---

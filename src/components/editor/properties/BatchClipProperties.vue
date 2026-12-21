@@ -81,7 +81,11 @@ const commitFontSize = (raw: string) => {
   const trimmed = raw.trim();
   const numericValue = Number.parseFloat(trimmed);
   if (!Number.isFinite(numericValue)) return;
-  const wantsPercent = trimmed.endsWith("%") || isFontSizePercent.value;
+  const explicitPercent = trimmed.endsWith("%");
+  const wantsPercent = explicitPercent || isFontSizePercent.value;
+  if (explicitPercent) {
+    fontSizePercentOverride.value = true;
+  }
   emit("update-override", "fontSize", wantsPercent ? `${numericValue}%` : numericValue);
 };
 
@@ -289,7 +293,8 @@ const opacityPercentLabel = computed(() => {
               <ColorPicker
                 data-ui="batch-field-color-picker"
                 :model-value="colorPickerValue('color')"
-                aria-label="Batch text color"
+                :mixed="Boolean(field('color')?.mixed)"
+                :aria-label="t('properties.style.textColor')"
                 @update:model-value="value => commitColorPicker('color', value, false)"
               />
               <Input
@@ -354,7 +359,8 @@ const opacityPercentLabel = computed(() => {
               <ColorPicker
                 data-ui="batch-field-strokeColor-picker"
                 :model-value="colorPickerValue('strokeColor')"
-                aria-label="Batch stroke color"
+                :mixed="Boolean(field('strokeColor')?.mixed)"
+                :aria-label="t('properties.style.strokeColor')"
                 @update:model-value="value => commitColorPicker('strokeColor', value, false)"
               />
               <Input
@@ -406,7 +412,8 @@ const opacityPercentLabel = computed(() => {
               <ColorPicker
                 data-ui="batch-field-textColor-picker"
                 :model-value="colorPickerValue('textColor')"
-                aria-label="Batch button text color"
+                :mixed="Boolean(field('textColor')?.mixed)"
+                :aria-label="t('properties.style.textColor')"
                 @update:model-value="value => commitColorPicker('textColor', value, true)"
               />
               <span class="text-xs font-mono uppercase text-muted-foreground">
@@ -421,7 +428,8 @@ const opacityPercentLabel = computed(() => {
               <ColorPicker
                 data-ui="batch-field-fillColor-picker"
                 :model-value="colorPickerValue('fillColor')"
-                aria-label="Batch button fill color"
+                :mixed="Boolean(field('fillColor')?.mixed)"
+                :aria-label="t('properties.style.fillColor')"
                 @update:model-value="value => commitColorPicker('fillColor', value, true)"
               />
               <span class="text-xs font-mono uppercase text-muted-foreground">
@@ -475,7 +483,8 @@ const opacityPercentLabel = computed(() => {
               <ColorPicker
                 data-ui="batch-field-fillColor-picker"
                 :model-value="colorPickerValue('fillColor')"
-                aria-label="Batch path fill color"
+                :mixed="Boolean(field('fillColor')?.mixed)"
+                :aria-label="t('properties.style.fillColor')"
                 @update:model-value="value => commitColorPicker('fillColor', value, true)"
               />
               <span class="text-xs font-mono uppercase text-muted-foreground">
@@ -507,7 +516,8 @@ const opacityPercentLabel = computed(() => {
               <ColorPicker
                 data-ui="batch-field-borderColor-picker"
                 :model-value="colorPickerValue('borderColor')"
-                aria-label="Batch path border color"
+                :mixed="Boolean(field('borderColor')?.mixed)"
+                :aria-label="t('properties.style.strokeColor')"
                 @update:model-value="value => commitColorPicker('borderColor', value, true)"
               />
               <span class="text-xs font-mono uppercase text-muted-foreground">

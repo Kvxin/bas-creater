@@ -1,4 +1,4 @@
-<!-- reviewed-through: 8db8026 (2026-12-16 02:23 +0800) -->
+<!-- reviewed-through: d0d4b05 (2026-12-19 +0800) -->
 # Lessons Learned（AI 错题本与架构审计记忆）
 
 本文件记录 DanmakuCut（`bas-creater`）在真实研发、排障与架构审计中发现的返工模式、外部引擎陷阱与存量隐患。所有 Coding Agent 动手改代码前必须先读本文件。
@@ -17,10 +17,15 @@
 
 ## `public/bas.js` 运行时边界
 
-**不要靠 `basService.reset()` 期望重置内部播放时钟，也不要在暂停刷新与播放之间触发两次绘制。**
-- **原因与证据**：`public/bas.js` 的 `reset()`/`clear()` 不重置 `pTime`/`cTime` 且无 DOM 去重；`add()` 默认立刻调用 `refresh()`，紧接着 `play()` 的 `render()` 循环会再次把同一弹幕插入 DOM，导致拖拽后播放出现两条重复弹幕。此外，预览态中的负 `animation-delay = delay - startTime` 是 BAS 快进到中段状态的刻意特性，绝不可强制归零。（见 `src/utils/bas.ts`、`src/components/editor/PreviewPanel.vue`）
-- **防护方式**：播放前重编译时通过 `addRaw(..., { noRefresh: true })` 避免双绘制，或暂停态仅更新预览、播放时复用实例恢复。
-- **Seen**: 1×（历史排障沉淀）
+**不要靠 `basService.reset()` 期望重置内部播放时钟，也不要在重编译加载或暂停刷新与播放之间触发多次绘制与 `0s` 时钟归零。**
+- **原因与证据**：`public/bas.js` 的 `reset()`/`clear()` 不重置 `pTime`/`cTime` 且无 DOM 去重；`add()` 默认立刻调用 `refresh()`，若 `BasService.reset()` 先清空舞台并将 `VirtualClock` 归零（`clock.seek(0)`），随后 `addParsed()` 未传 `noRefresh: true` 又在回调中执行 `refreshPausedFrame()`，最后外部再 `seek(currentTime, true)`，会导致单次重编译连续 4 次清空 `#danmaku` 并在 `currentTime > 0` 时肉眼可见闪回一帧 `0s` 画面。此外，预览态中的负 `animation-delay = delay - startTime` 是 BAS 快进到中段状态的刻意特性，绝不可强制归零。（见 `src/utils/bas.ts` 的 `BasService.replaceParsed`、`src/components/editor/PreviewPanel.vue` 的 `compileAndLoad`）
+- **防护方式**：编辑器重编译加载统一走 `BasService.replaceParsed(dm, targetTimeSec)`，内部通过 `addParsedAsync(dm, { noRefresh: true })` 仅在内存中完成 `pretreatDanmaku` 预处理，再以单次 `seek(targetTimeSec, true)` 原子替换舞台 DOM，由 `tests/preview-timeline-regression.test.ts` 与 `e2e/web/preview-playback-scrub-regression.spec.ts` 锁死。
+- **Seen**: 2×（历史排障沉淀；2026-12-19 修复重编译 4 次清屏与 `t=0` 闪回回归）
+
+**全局样式（尤其是 `@media (prefers-reduced-motion: reduce)`）严禁对 `#danmaku` 与 `.bas-danmaku` 子树覆写 `animation-duration` 或 `animation-iteration-count`。**
+- **原因与证据**：`public/bas.js` 的 `animationCallback` 依赖内联 CSS `@keyframes`（含无 `!important` 的 `bas-<dmid>-<name>-duration`）同时驱动弹幕运动与存活周期，一旦收到 `animationend` 即调用 `removeChild` 移除弹幕节点。`src/assets/main.css` 此前对通配符 `*` 设置 `animation-duration: 0.01ms !important`：暂停态因 `.bas-danmaku-pause` 冻结在 `animation-play-state: paused` 看似正常，点击播放解除暂停后所有弹幕会在 `0.01ms` 内触发 `animationend` 被 `bas.js` 全部清空，造成“暂停可见、点击播放瞬间无弹幕”且拖动游标跨关键帧时瞬切闪烁。
+- **防护方式**：`src/assets/main.css` 的 `prefers-reduced-motion` 选择器必须通过 `:not(#danmaku, #danmaku *, .bas-danmaku, .bas-danmaku *)` 豁免 BAS 渲染舞台，并由 `tests/preview-timeline-regression.test.ts` 与 `e2e/web/preview-playback-scrub-regression.spec.ts` 双重锁死。
+- **Seen**: 1×（2026-12-19）
 
 **不要将系统实时时钟直接作为 `timeSyncFunc` 传给 `BasDanmaku`。**
 - **原因与证据**：`public/bas.js` 的 `updateTime()` 在暂停期间若读到持续前进的外部 `timeSyncFunc`，恢复播放时 `cTime` 会瞬间跳至真实时刻，默认 4s 弹幕立刻超时消失。（见 `src/utils/bas.ts` 中 `VirtualClock`）
@@ -42,10 +47,20 @@
 - **防护方式**：在合并特效 `defStyle` 后的 `compileDanmuDefinition` 中，仅当 `resource.type === "text"`、最终 `strokeWidth > 0` 且 `normalizeColor(strokeColor) === 0` 时输出 `0x000001`；编辑器与 `.basproj` 持久化模型继续保留原值（如 `0` / `"0x000000"`），`path.borderColor` 与 `button` 颜色不受影响。
 - **Seen**: 1×（2026-12-18，Issue #38）
 
+**`def button` 含 `x`/`y` 关键帧动画时不要直接依赖自身静态 `scale`，画布手势预览改写内联 `transform` 时须屏蔽 CSS `@keyframes` 并区分支架与内容测量节点。**
+- **原因与证据**：`public/bas.js` 的 `DefButton.prototype.keyframesTemplate` 在生成位移动画时仅输出 `translate(...)` 而丢弃静态 `scale`，导致静态 `scale !== 1` 且含 `x`/`y` 关键帧的按钮在播放期缩放失效；同时节点挂有 CSS `@keyframes` 动画时，`TransformControls.vue` 直接写 `element.style.transform` 会被动画关键帧覆盖（见 `d0d4b05`、`src/core/compiler.ts` 的 `compileButtonScaleRig` / `compileTransformRig`、`src/core/basImport.ts` 的 `convertParsedBas`、`src/components/editor/controls/TransformControls.vue` 的 `findButtonScaleRigElement` / `applyDraftToActualElement` / `restoreGestureInlineTransforms`）。
+- **防护方式**：非相机支架且未绑定 `parentClipId` 的静态缩放按钮在 `compileResolvedClip` 中自动生成 `<varName>_scale` 不可见 `def text` 支架（设 `textShadow = 0` 防阴影继承，已有 `parentClipId` 时发出非阻塞 `buttonScaleLostInMove` 警告），并在 `convertParsedBas` 反向折叠避免往返导入泄漏 `\u200b` 幽灵片段；`TransformControls.vue` 对 `scaleRigElement` 施加手势变换时临时写入 `animation-name: none !important` 与 `transform: ... !important`，取消或卸载时通过 `restoreGestureInlineTransforms` 还原，测量按钮盒模型仍取 `danmakuElement`。
+- **Seen**: 1×（2026-12-18，`d0d4b05` / Issue #56）
+
+**对 SVG `d` 路径施加 2D 仿射变换前，必须先将初始小写 `m` 及 `Z` 后的相对 `m` 归一化为绝对坐标。**
+- **原因与证据**：`src/core/svgPath.ts` 的 `applyTransformToPathD` / `applySimpleTransformToPathD` 此前未先展开相对 `m` 与其后继相对指令，导致 `m1 2 l2 2 h-2 z` 在仿射平移/缩放后与等价绝对路径 `M1 2 L3 4 H1 Z` 产生坐标偏移；同时旋转或错切下的 `H`/`V` 须展开为 `L`，椭圆弧 `A`/`a` 须经 2×2 SVD 分解并在 `det < 0` 时翻转 `sweep`（见 `5333649`、`src/utils/svgImport.ts` 的 `parseSvgMarkup`、`tests/svg-path.test.ts`）。
+- **防护方式**：统一先将路径命令归一化为绝对坐标再做矩阵变换，对非法 `transform` 语法或奇异矩阵直接发出 `unsupportedTransform` 警告，`borderWidth` 按 `sqrt(|det|)` 缩放。
+- **Seen**: 1×（2026-12-18，`5333649` / Issue #48）
+
 **画布选框测量与手势预览必须区分 `public/bas.js` 对带 `viewBox` `DefPath` 的直接属性缩放，禁止对 `.bas-danmaku-item-path` 再叠加绝对 `scale()`，也不要把 `rotateX/Y/Z` 泄漏给非文本弹幕。**
-- **原因与证据**：`public/bas.js` 的 `DefPath` 在 `viewBox` 非空时直接把 `<svg width/height>` 乘以 `o.scale || 1`（因此 `.bas-danmaku-item-inner` 的 `offsetWidth`/`offsetHeight` 已包含一次 `scale`），无 `viewBox` 时则由 `<svg style="transform:scale(...)">` 承载基础缩放，且外层 `.bas-danmaku-item-path` 仅输出 `translate(x, y)` 不支持旋转；`TransformControls.vue` 此前直接把已缩放布局尺寸当基态尺寸、在拖拽手势中再次往外层写入 `scale(draft.scale)`，导致 `scale != 1` 时选框出现 `scale²` 错位与拖拽瞬时跳变。（见 `src/core/canvasTransform.ts`、`src/core/danmuProperties.ts`、`src/components/editor/controls/TransformControls.vue`）
-- **防护方式**：统一经 `src/core/canvasTransform.ts` 的 `normalizeMeasuredDanmuRect` / `buildActualElementTransform` / `resolveCanvasDraftTransformFields` / `isDanmuCanvasTransformUnsupported` 归一化基态尺寸与手势相对缩放，并由 `tests/canvas-transform.test.ts` 与 `tests/danmu-properties.test.ts` 锁死。
-- **Seen**: 1×（2026-12-16，Issue #31）
+- **原因与证据**：`public/bas.js` 的 `DefPath` 在 `viewBox` 非空时直接把 `<svg width/height>` 乘以 `o.scale || 1`（因此 `.bas-danmaku-item-inner` 的 `offsetWidth`/`offsetHeight` 已包含一次 `scale`），无 `viewBox` 时则由 `<svg style="transform:scale(...)">` 承载基础缩放，且外层 `.bas-danmaku-item-path` 仅输出 `translate(x, y)` 不支持旋转；`TransformControls.vue` 此前直接把已缩放布局尺寸当基态尺寸、在拖拽手势中再次往外层写入 `scale(draft.scale)`，导致 `scale != 1` 时选框出现 `scale²` 错位与拖拽瞬时跳变；`d28103d` 亦暴露 `src/core/camera.ts` 的 `layerDirections` 仍在向非文本层应用残留 `rotateX/Y/Z`（同提交还修复 `bakeClipWithCamera` 仅检查 `opacityLimit` 而漏掉 `color` 动态特效的问题）。（见 `src/core/canvasTransform.ts`、`src/core/danmuProperties.ts`、`src/core/camera.ts`、`src/components/editor/controls/TransformControls.vue`）
+- **防护方式**：统一经 `src/core/canvasTransform.ts` 的 `normalizeMeasuredDanmuRect` / `buildActualElementTransform` / `resolveCanvasDraftTransformFields` / `isDanmuCanvasTransformUnsupported` 归一化基态尺寸与手势相对缩放；`layerDirections` 仅对 `danmu.type === "text"` 读取 `rotateX/Y/Z`、非文本统一用 `IDENTITY_MAT3`，`bakeClipWithCamera` 使用 `isDynamicEffect` 统一识别动态特效，并由 `tests/canvas-transform.test.ts`、`tests/danmu-properties.test.ts` 与 `tests/camera.test.ts` 锁死。
+- **Seen**: 2×（2026-12-16 Issue #31；2026-12-18 `d28103d` 场景视图 `layerDirections` 泄漏非文本旋转）
 
 **时间轴片段与轨道 ID 必须统一使用无连字符短字母数字 `createTimelineId`（`[a-z0-9]+`），严禁拼接 `crypto.randomUUID()`。**
 - **原因与证据**：`src/core/compiler.ts` 的 `basNameForClip` 仅对纯 `[A-Za-z0-9_]+` 输出短名 `obj_<id>`；此前 `createTimelineId`（克隆、BAS/SVG/字幕导入）及 `splitClip` 直接拼接含 `-` 的 `crypto.randomUUID()`，导致编译出的 BAS 对象名退化为 143 字符的十六进制转义串 `obj_encoded_63_6c_69_70_5f_...`，在每条 `def` 与 `set` 语句中重复膨胀代码体积。
@@ -61,10 +76,10 @@
 - **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。
 - **Seen**: 1×（2026-12-15）
 
-**时间轴 60fps 拖拽、缩放与音量线编辑禁止每帧直写全局 Pinia Store，也禁止在拖拽元素上加 `transition-all`。**
-- **原因与证据**：`mousemove` 直接调用 `timelineStore.updateClip` 会每帧触发整棵 `tracks` 响应式 Diff、片段排序、历史监听与自动保存防抖；叠加 CSS `transition-all` 会引发合成线程严重抖动卡顿。（见 `docs/subsystems/timeline-model.md`、`src/stores/timeline/preview.ts`、`src/composables/useTimelineInteractions.ts`）
-- **防护方式**：拖拽过程中只写组件本地瞬态状态或 `timelineStore.previewOverlay`，`pointerup` 结束时一次性提交；同时在 `onScopeDispose` 中清理全局事件防止卸载后误提交。
-- **Seen**: 1×（历史排障沉淀）
+**时间轴 60fps 拖拽、游标擦除、缩放与音量线编辑必须按 `requestAnimationFrame` 合并高频 `mousemove`（`mouseup` 同步刷盘），禁止每帧直写全局 Store、全量深度监听或模板内 `O(N)` 重复扫描。**
+- **原因与证据**：① 原始 `mousemove`（125–1000Hz）无 `requestAnimationFrame` 节流时，`useTimelinePlayhead` 配合 `PreviewPanel.vue` 的 `flush: "sync"` 会在单帧内多次同步触发 `public/bas.js` 的 `$.extend(true, {}, dm)` 全量深拷贝与 `#danmaku` `innerHTML = ""` 重建（在多路径 SVG、50ms 瞬时属性合流链、`_scale` 支架与 3D 摄像机烘焙叠加后耗时飙升并引发画面闪烁）；且播放中直接拖动游标若不先停播，会与 `startSyncLoop` 及 `bas.js` `render()` 争抢时钟并反复重启 Web Audio。② `TimelinePanel.vue` 在片段/通道循环内重复调用 `timelineStore.isTrackLocked` 树遍历及 `danmuStore.danmus.find` / `audioStore.audioResources.some`、`PreviewPanel.vue` 在播放态仍求值 `previewTransformItems`、`TransformControls.vue` 对 `props.items` 开启 `{ deep: true }`，以及 `TimelineClipFilmstrip.vue` 深度监听整棵 `timelineStore.tracks`，共同放大了拖拽卡顿。
+- **防护方式**：拖拽过程中只写本地瞬态状态或 `timelineStore.previewOverlay`，高频 `mousemove` 经 `requestAnimationFrame` 每帧合并一次并在 `mouseup` 同步 `flush`（`onScopeDispose` 取消挂起帧）；`useTimelinePlayhead` 在 `onDragStart` 自动暂停活动播放；`TimelinePanel.vue` 与 `PreviewPanel.vue` 预计算 `Map` 索引与静态片段基态缓存并在隐藏容器（`0×0`）就绪后同步 `syncCanvasReferenceSize`；`TransformControls.vue` 浅监听 `props.items` 并单次批量索引 `.bas-danmaku-item`；`TimelineClipFilmstrip.vue` 仅对含 3D 内容片段监听 `relevantCameraSignature` 并按 `layoutKey` 去重重绘。
+- **Seen**: 2×（历史排障沉淀；2026-12-19 多 PR 合流后游标/片段拖拽卡顿与闪烁集中治理）
 
 **全局 `window` 键盘监听器检查 `event.target` 是否为可编辑控件时，绝不可裸断言 `as HTMLElement` 后直接调 `.matches()` / `.closest()`。**
 - **原因与证据**：在 Tauri 桌面 E2E（`e2e/tauri/editor.spec.ts`）或脚本中通过 `window.dispatchEvent(new KeyboardEvent(...))` 直接向 `window` 派发事件时，`event.target` 是 `Window` 对象而非 `HTMLElement`，没有 `.matches()` / `.closest()` 方法；`TimelinePanel.vue` 在 `3c92ed6` 对 `e.target` 裸调 `.matches()` 直接抛出 `TypeError`，导致 Linux/Windows 双平台 Tauri E2E 在 `KeyP` 通道快捷键处超时失败（同类隐患亦存在于 `PreviewPanel.vue` 的 `handleGlobalPlaybackKeyDown`）。
@@ -75,6 +90,16 @@
 - **原因与证据**：`8db8026`（Issue #28）暴露出早期删除逻辑仅清理摄像机目标（`cleanupCameraTargets`），遗漏了子片段对已删父片段/轨道/资源的 `parentClipId` 悬空引用；同时父子可跨嵌套分组存在且父轨道可能被隐藏，若只看直接轨道可见性或局部时间会导致生命周期诊断失准、候选下拉框丢失已绑定的隐藏父级，以及 `src/components/editor/controls/TransformControls.vue` 对含 3D 旋转（`!is2D`）父级套用 2D `DOMMatrix` 局部参照框时失真。
 - **防护方式**：`src/stores/timeline.ts` 的 `removeClip`、`removeClipsByResourceId`、`removeTrack` 统一通过 `src/core/timelineTracks.ts` 的 `collectResourceClipIdsFromClip` / `collectResourceClipIdsFromTrack` 递归收集并调用 `cleanupRemovedClipReferences`；诊断与候选收集走 `diagnoseParentClipLink` 与 `collectParentClipCandidates`（保留已绑定的隐藏父级），画布参照框经 `childDragGeometry` 仅在纯 2D 父级时渲染。
 - **Seen**: 1×（2026-12-16，`8db8026` / Issue #28）
+
+**轨道锁定与写保护校验必须经由祖先感知守卫（`isTrackLocked`）覆盖子轨道、`keyframes.ts`、`preview.ts` 与画布 `TransformControls.vue`，禁止仅检查局部 `track.locked` 或遗漏画布直改手势。**
+- **原因与证据**：`42b6a8e` 修复前，`src/stores/timeline/keyframes.ts` 与 `src/stores/timeline.ts` 仅读取 `location.track.locked`（父轨道锁定时仍可修改其下摄像机子轨道或关键帧），而 `src/stores/timeline/preview.ts`（`previewClipParams`、`commitPreview`、`updateClipVolume`、`toggleClipMuted`）完全缺少锁定拦截；随后与 `d0d4b05`（`_scale` 按钮支架手势写入 `animation-name: none !important`）合流时，又暴露出 `src/components/editor/controls/TransformControls.vue` 未校验 `item.trackLocked`，在锁定轨道上拖拽画布元素后 Store 静默拒绝提交、不触发重编译，导致 BAS 节点残留内联 `animation-name: none !important` 且双击仍能弹出文案编辑框。
+- **防护方式**：所有编辑/关键帧/预览/特效变更入口统一调用 `useTimelineStore().isTrackLocked`（同时检查 `location.track.locked || location.parentTrack?.locked`），画布 `TransformControls.vue` 在拖拽、缩放、旋转、锚点、双击文案编辑及 `commitDrafts` 全入口统一校验 `isClipLocked`（仅保留只读选中与静止对齐参照），并由 `tests/timeline-store.test.ts`、`tests/keyframe-channels.test.ts`、`e2e/web/track-lock.spec.ts` 与 `e2e/web/preview-playback-scrub-regression.spec.ts` 锁死。
+- **Seen**: 2×（2026-12-18 `42b6a8e` / Issue #47；2026-12-19 画布 `TransformControls.vue` 手势与内联编辑漏拦截）
+
+**异步解码与工程水合/销毁路径必须通过 epoch 代际标记与 `disposed` 守卫防止过期写回或卸载后触发。**
+- **原因与证据**：`f4bc39c` 暴露两类生命周期竞态：① `AudioEngine.loadAudioBuffer` 与 `WaveformCache` 的异步解码若在 `invalidateBuffer`/`clear`/`URL.revokeObjectURL` 之后才 resolve，会把已失效的旧缓冲回填进缓存；② `src/composables/useProjectAutoSave.ts` 的 100ms 水合定时器（`hydrationTimer`）与 `src/composables/useProjectHistory.ts` 在组件卸载后仍可能触发 `saveNow`/`markDirty`/`commit`（详见 `f4bc39c`、`src/stores/audio.ts` 的 `releaseAudioResourceUrl`、`src/utils/audio/audio-engine.ts`、`src/utils/audio/waveform-cache.ts`）。
+- **防护方式**：移除/替换/清空音频时统一经 `releaseAudioResourceUrl` 与 `audioStore.clear()` / `replaceAll()` 同步清理并推进 `clearEpoch`/`urlEpochs`（`WaveformCache` 比对当前挂起 `promise` 才回填）；组合式函数在 `onBeforeUnmount` 置 `disposed = true` 并清理延迟定时器，由 `tests/audio-clip.test.ts` 回归锁定。
+- **Seen**: 1×（2026-12-18，`f4bc39c` / Issue #43）
 
 ---
 
@@ -99,6 +124,11 @@
 - **原因与证据**：桌面端音频导入要求原生磁盘绝对路径（`sourcePath`），因此 `src/components/editor/ResourcesPanel.vue` 的 `handleDrop` 会在 `hasDesktopProjectSession` 分支直接拦截浏览器 `DragEvent` 文件并弹窗提示 `projects.selectAudioInstead`；若将 `.svg`、`.srt`、`.lrc` 等纯矢量/文本文件识别写在其后，桌面工程拖放导入会直接被误拦截（见 `8db8026` 中 `isSubtitleFile` 与 `isSvgFile` 的前置处理）。
 - **防护方式**：凡无需原生路径即可在前端解析的资源类型，统一在 `handleDrop` 的 `hasDesktopProjectSession` 检查前分流返回，并在桌面与 Web 双端分别验证拖放路径。
 - **Seen**: 1×（2026-12-16，`8db8026` / Issue #30）
+
+**CI 变更检测在 `pull_request` 合并提交上应对比 `HEAD^1..HEAD`，且暂勿将 Rust backend matrix 绑到易队列饥饿的 `macos-latest`。**
+- **原因与证据**：`9471d2e`（Issue #52）暴露出 `macos-latest`（`macos-26-arm64`）在 GitHub Actions 多次因 15 分钟队列饥饿零步骤被取消；此外直接对比 PR 基线 SHA 会在 `main` 推进后被无关 Rust 提交污染变更集，且仅改 `package.json` 的 `scripts`/`dependencies` 并不影响 `tauri.conf.json` 的 `version`。
+- **防护方式**：`.github/workflows/ci.yml` 通过 `changes` job 调用 `scripts/detect-ci-changes.mjs`（`detectBackendChanges` / `shouldRunBackendChecks`，`pull_request` 优先取合并提交 `HEAD^1..HEAD`、`core.quotepath=false` + `-z`，仅在 `src-tauri/`、`rust-toolchain.toml`、工作流/检测脚本或 `package.json` 的 `version` 字段变化时触发 `backend`，缺失基准或 `workflow_dispatch` 安全回退为 `true`），macOS 构建固定 `macos-15-intel`，并由 `tests/agent-guards.test.ts` 真实临时 Git 仓单测锁死。
+- **Seen**: 1×（2026-12-18，`9471d2e` / Issue #52）
 
 ---
 
