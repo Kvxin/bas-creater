@@ -194,6 +194,7 @@ const filteredItems = computed<Array<AnyDanmu | AudioResource>>(() => {
 const handleSelect = (item: AnyDanmu | AudioResource) => {
   selectedResourceId.value = item.id;
   if (item.type !== "audio-file") {
+    timelineStore.setSelectedClip(null);
     danmuStore.select(item.id);
   }
   // 如果是音频，目前没有全局选中状态，或者可以在这里处理本地选中

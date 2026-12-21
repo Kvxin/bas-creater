@@ -1400,3 +1400,501 @@ export const normalizeSvgImportElements = (input: {
 
   return { paths, warnings };
 };
+
+// ============================================================================
+// 画布级路径节点与贝塞尔控制柄编辑模型（纯领域逻辑，无 DOM/Vue 依赖）
+// ============================================================================
+
+export interface SvgPathPoint {
+  x: number;
+  y: number;
+}
+
+export type SvgPathPointRole = "anchor" | "cp1" | "cp2";
+
+export type SvgPathSegment =
+  | { kind: "M"; x: number; y: number }
+  | { kind: "L"; x: number; y: number }
+  | { kind: "H"; x: number; y: number }
+  | { kind: "V"; x: number; y: number }
+  | { kind: "C"; x1: number; y1: number; x2: number; y2: number; x: number; y: number }
+  | { kind: "S"; x2: number; y2: number; x: number; y: number }
+  | { kind: "Q"; x1: number; y1: number; x: number; y: number }
+  | { kind: "T"; x: number; y: number }
+  | { kind: "A"; rx: number; ry: number; rot: number; largeArc: number; sweep: number; x: number; y: number }
+  | { kind: "Z" };
+
+export interface SvgPathEditableControlHandle {
+  id: string;
+  segmentIndex: number;
+  role: "cp1" | "cp2";
+  x: number;
+  y: number;
+  anchorX: number;
+  anchorY: number;
+  secondaryAnchorX?: number;
+  secondaryAnchorY?: number;
+}
+
+export interface SvgPathEditableNode {
+  id: string;
+  segmentIndex: number;
+  command: Exclude<SvgPathSegment["kind"], "Z">;
+  subpathIndex: number;
+  x: number;
+  y: number;
+  editable: boolean;
+}
+
+export interface SvgPathEditableModel {
+  segments: SvgPathSegment[];
+  nodes: SvgPathEditableNode[];
+  handles: SvgPathEditableControlHandle[];
+  hasUnsupportedArcOrReflection: boolean;
+}
+
+export interface SvgPathPointTarget {
+  segmentIndex: number;
+  role: SvgPathPointRole;
+}
+
+export interface PathCanvasViewport {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  viewBox: ViewBoxTuple | null;
+  fallbackScale?: number;
+}
+
+/**
+ * 将 `d` 解析为展开绝对坐标的可编辑路径模型，保留 `A` / `S` / `T` 数学语义并在节点序列中映射锚点与控制柄。
+ */
+export const parseEditableSvgPath = (d: string): SvgPathEditableModel => {
+  const commands = parseSvgPathCommands(d);
+  const segments: SvgPathSegment[] = [];
+  const nodes: SvgPathEditableNode[] = [];
+  const handles: SvgPathEditableControlHandle[] = [];
+  let hasUnsupportedArcOrReflection = false;
+
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let subpathIndex = -1;
+
+  for (const { code, args } of commands) {
+    const isRel = code === code.toLowerCase();
+    const upper = code.toUpperCase();
+    const segmentIndex = segments.length;
+
+    switch (upper) {
+      case "M": {
+        subpathIndex += 1;
+        cx = isRel ? cx + args[0]! : args[0]!;
+        cy = isRel ? cy + args[1]! : args[1]!;
+        sx = cx;
+        sy = cy;
+        segments.push({ kind: "M", x: cx, y: cy });
+        nodes.push({
+          id: `node-${segmentIndex}`,
+          segmentIndex,
+          command: "M",
+          subpathIndex,
+          x: cx,
+          y: cy,
+          editable: true
+        });
+        break;
+      }
+      case "L": {
+        const nx = isRel ? cx + args[0]! : args[0]!;
+        const ny = isRel ? cy + args[1]! : args[1]!;
+        cx = nx;
+        cy = ny;
+        segments.push({ kind: "L", x: nx, y: ny });
+        nodes.push({
+          id: `node-${segmentIndex}`,
+          segmentIndex,
+          command: "L",
+          subpathIndex: Math.max(0, subpathIndex),
+          x: nx,
+          y: ny,
+          editable: true
+        });
+        break;
+      }
+      case "H": {
+        const nx = isRel ? cx + args[0]! : args[0]!;
+        cx = nx;
+        segments.push({ kind: "H", x: nx, y: cy });
+        nodes.push({
+          id: `node-${segmentIndex}`,
+          segmentIndex,
+          command: "H",
+          subpathIndex: Math.max(0, subpathIndex),
+          x: nx,
+          y: cy,
+          editable: true
+        });
+        break;
+      }
+      case "V": {
+        const ny = isRel ? cy + args[0]! : args[0]!;
+        cy = ny;
+        segments.push({ kind: "V", x: cx, y: ny });
+        nodes.push({
+          id: `node-${segmentIndex}`,
+          segmentIndex,
+          command: "V",
+          subpathIndex: Math.max(0, subpathIndex),
+          x: cx,
+          y: ny,
+          editable: true
+        });
+        break;
+      }
+      case "C": {
+        const x1 = isRel ? cx + args[0]! : args[0]!;
+        const y1 = isRel ? cy + args[1]! : args[1]!;
+        const x2 = isRel ? cx + args[2]! : args[2]!;
+        const y2 = isRel ? cy + args[3]! : args[3]!;
+        const nx = isRel ? cx + args[4]! : args[4]!;
+        const ny = isRel ? cy + args[5]! : args[5]!;
+        segments.push({ kind: "C", x1, y1, x2, y2, x: nx, y: ny });
+        handles.push(
+          {
+            id: `handle-${segmentIndex}-cp1`,
+            segmentIndex,
+            role: "cp1",
+            x: x1,
+            y: y1,
+            anchorX: cx,
+            anchorY: cy
+          },
+          {
+            id: `handle-${segmentIndex}-cp2`,
+            segmentIndex,
+            role: "cp2",
+            x: x2,
+            y: y2,
+            anchorX: nx,
+            anchorY: ny
+          }
+        );
+        nodes.push({
+          id: `node-${segmentIndex}`,
+          segmentIndex,
+          command: "C",
+          subpathIndex: Math.max(0, subpathIndex),
+          x: nx,
+          y: ny,
+          editable: true
+        });
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "S": {
+        hasUnsupportedArcOrReflection = true;
+        const x2 = isRel ? cx + args[0]! : args[0]!;
+        const y2 = isRel ? cy + args[1]! : args[1]!;
+        const nx = isRel ? cx + args[2]! : args[2]!;
+        const ny = isRel ? cy + args[3]! : args[3]!;
+        segments.push({ kind: "S", x2, y2, x: nx, y: ny });
+        handles.push({
+          id: `handle-${segmentIndex}-cp2`,
+          segmentIndex,
+          role: "cp2",
+          x: x2,
+          y: y2,
+          anchorX: nx,
+          anchorY: ny
+        });
+        nodes.push({
+          id: `node-${segmentIndex}`,
+          segmentIndex,
+          command: "S",
+          subpathIndex: Math.max(0, subpathIndex),
+          x: nx,
+          y: ny,
+          editable: true
+        });
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "Q": {
+        const x1 = isRel ? cx + args[0]! : args[0]!;
+        const y1 = isRel ? cy + args[1]! : args[1]!;
+        const nx = isRel ? cx + args[2]! : args[2]!;
+        const ny = isRel ? cy + args[3]! : args[3]!;
+        segments.push({ kind: "Q", x1, y1, x: nx, y: ny });
+        handles.push({
+          id: `handle-${segmentIndex}-cp1`,
+          segmentIndex,
+          role: "cp1",
+          x: x1,
+          y: y1,
+          anchorX: cx,
+          anchorY: cy,
+          secondaryAnchorX: nx,
+          secondaryAnchorY: ny
+        });
+        nodes.push({
+          id: `node-${segmentIndex}`,
+          segmentIndex,
+          command: "Q",
+          subpathIndex: Math.max(0, subpathIndex),
+          x: nx,
+          y: ny,
+          editable: true
+        });
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "T": {
+        hasUnsupportedArcOrReflection = true;
+        const nx = isRel ? cx + args[0]! : args[0]!;
+        const ny = isRel ? cy + args[1]! : args[1]!;
+        segments.push({ kind: "T", x: nx, y: ny });
+        nodes.push({
+          id: `node-${segmentIndex}`,
+          segmentIndex,
+          command: "T",
+          subpathIndex: Math.max(0, subpathIndex),
+          x: nx,
+          y: ny,
+          editable: true
+        });
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "A": {
+        hasUnsupportedArcOrReflection = true;
+        const nx = isRel ? cx + args[5]! : args[5]!;
+        const ny = isRel ? cy + args[6]! : args[6]!;
+        segments.push({
+          kind: "A",
+          rx: args[0]!,
+          ry: args[1]!,
+          rot: args[2]!,
+          largeArc: args[3]!,
+          sweep: args[4]!,
+          x: nx,
+          y: ny
+        });
+        nodes.push({
+          id: `node-${segmentIndex}`,
+          segmentIndex,
+          command: "A",
+          subpathIndex: Math.max(0, subpathIndex),
+          x: nx,
+          y: ny,
+          editable: true
+        });
+        cx = nx;
+        cy = ny;
+        break;
+      }
+      case "Z": {
+        cx = sx;
+        cy = sy;
+        segments.push({ kind: "Z" });
+        break;
+      }
+    }
+  }
+
+  return { segments, nodes, handles, hasUnsupportedArcOrReflection };
+};
+
+/**
+ * 将编辑后的路径段序列序列化为标准 SVG `d` 字符串；
+ * 若前置节点位移导致后续 `H`/`V` 隐式坐标不再与前置点对齐，自动升格为 `L` 保持未动顶点坐标不变。
+ */
+export const serializeEditableSvgPathSegments = (segments: readonly SvgPathSegment[]): string => {
+  const out: string[] = [];
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+
+  for (const seg of segments) {
+    switch (seg.kind) {
+      case "M":
+        cx = seg.x;
+        cy = seg.y;
+        sx = cx;
+        sy = cy;
+        out.push(`M${formatNum(cx)} ${formatNum(cy)}`);
+        break;
+      case "L":
+        cx = seg.x;
+        cy = seg.y;
+        out.push(`L${formatNum(cx)} ${formatNum(cy)}`);
+        break;
+      case "H":
+        if (Math.abs(seg.y - cy) > 1e-6) {
+          out.push(`L${formatNum(seg.x)} ${formatNum(seg.y)}`);
+        } else {
+          out.push(`H${formatNum(seg.x)}`);
+        }
+        cx = seg.x;
+        cy = seg.y;
+        break;
+      case "V":
+        if (Math.abs(seg.x - cx) > 1e-6) {
+          out.push(`L${formatNum(seg.x)} ${formatNum(seg.y)}`);
+        } else {
+          out.push(`V${formatNum(seg.y)}`);
+        }
+        cx = seg.x;
+        cy = seg.y;
+        break;
+      case "C":
+        cx = seg.x;
+        cy = seg.y;
+        out.push(
+          `C${formatNum(seg.x1)} ${formatNum(seg.y1)} ${formatNum(seg.x2)} ${formatNum(seg.y2)} ${formatNum(cx)} ${formatNum(cy)}`
+        );
+        break;
+      case "S":
+        cx = seg.x;
+        cy = seg.y;
+        out.push(`S${formatNum(seg.x2)} ${formatNum(seg.y2)} ${formatNum(cx)} ${formatNum(cy)}`);
+        break;
+      case "Q":
+        cx = seg.x;
+        cy = seg.y;
+        out.push(`Q${formatNum(seg.x1)} ${formatNum(seg.y1)} ${formatNum(cx)} ${formatNum(cy)}`);
+        break;
+      case "T":
+        cx = seg.x;
+        cy = seg.y;
+        out.push(`T${formatNum(cx)} ${formatNum(cy)}`);
+        break;
+      case "A":
+        cx = seg.x;
+        cy = seg.y;
+        out.push(
+          `A${formatNum(seg.rx)} ${formatNum(seg.ry)} ${formatNum(seg.rot)} ${seg.largeArc} ${seg.sweep} ${formatNum(cx)} ${formatNum(cy)}`
+        );
+        break;
+      case "Z":
+        cx = sx;
+        cy = sy;
+        out.push("Z");
+        break;
+    }
+  }
+
+  return out.join(" ");
+};
+
+/** 更新指定路径段的锚点或控制柄坐标并返回序列化后的新 `d` 字符串。 */
+export const updateSvgPathPoint = (
+  d: string,
+  target: SvgPathPointTarget,
+  nextPoint: SvgPathPoint
+): string => {
+  if (!Number.isFinite(nextPoint.x) || !Number.isFinite(nextPoint.y)) return d;
+  const model = parseEditableSvgPath(d);
+  const seg = model.segments[target.segmentIndex];
+  if (!seg) return d;
+
+  const nextSegments = [...model.segments];
+  if (target.role === "anchor") {
+    if (seg.kind === "Z") return d;
+    if (seg.kind === "H" || seg.kind === "V") {
+      nextSegments[target.segmentIndex] = { kind: "L", x: nextPoint.x, y: nextPoint.y };
+    } else {
+      nextSegments[target.segmentIndex] = { ...seg, x: nextPoint.x, y: nextPoint.y };
+    }
+  } else if (target.role === "cp1") {
+    if (seg.kind === "C" || seg.kind === "Q") {
+      nextSegments[target.segmentIndex] = { ...seg, x1: nextPoint.x, y1: nextPoint.y };
+    } else {
+      return d;
+    }
+  } else if (target.role === "cp2") {
+    if (seg.kind === "C" || seg.kind === "S") {
+      nextSegments[target.segmentIndex] = { ...seg, x2: nextPoint.x, y2: nextPoint.y };
+    } else {
+      return d;
+    }
+  }
+
+  return serializeEditableSvgPathSegments(nextSegments);
+};
+
+/** 按 Shift 约束拖拽点为水平 / 垂直 / 45° 对角线方向。 */
+export const constrainPathDragPoint = (
+  start: SvgPathPoint,
+  current: SvgPathPoint,
+  constrain45Deg: boolean
+): SvgPathPoint => {
+  if (!constrain45Deg) return current;
+  const dx = current.x - start.x;
+  const dy = current.y - start.y;
+  if (dx === 0 && dy === 0) return start;
+
+  const step = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
+  const normalizedStep = ((step % 8) + 8) % 8;
+  if (normalizedStep === 0 || normalizedStep === 4) {
+    return { x: current.x, y: start.y };
+  }
+  if (normalizedStep === 2 || normalizedStep === 6) {
+    return { x: start.x, y: current.y };
+  }
+
+  const angle = normalizedStep * (Math.PI / 4);
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const proj = dx * cos + dy * sin;
+  return {
+    x: start.x + proj * cos,
+    y: start.y + proj * sin
+  };
+};
+
+const resolveViewportMapping = (viewport: PathCanvasViewport) => {
+  if (viewport.viewBox) {
+    const [vbMinX, vbMinY, vbWidth, vbHeight] = viewport.viewBox;
+    if (vbWidth > 0 && vbHeight > 0 && viewport.width > 0 && viewport.height > 0) {
+      const uniformScale = Math.min(viewport.width / vbWidth, viewport.height / vbHeight);
+      const offsetX = (viewport.width - vbWidth * uniformScale) / 2;
+      const offsetY = (viewport.height - vbHeight * uniformScale) / 2;
+      return { vbMinX, vbMinY, uniformScale, offsetX, offsetY };
+    }
+  }
+  const fallbackScale = viewport.fallbackScale && viewport.fallbackScale > 0 ? viewport.fallbackScale : 1;
+  return { vbMinX: 0, vbMinY: 0, uniformScale: fallbackScale, offsetX: 0, offsetY: 0 };
+};
+
+/** 将 `viewBox` 局部坐标映射到画布逻辑像素坐标（对齐 SVG `preserveAspectRatio="xMidYMid meet"`）。 */
+export const projectPathPointToCanvas = (
+  point: SvgPathPoint,
+  viewport: PathCanvasViewport
+): SvgPathPoint => {
+  const { vbMinX, vbMinY, uniformScale, offsetX, offsetY } = resolveViewportMapping(viewport);
+  return {
+    x: viewport.left + offsetX + (point.x - vbMinX) * uniformScale,
+    y: viewport.top + offsetY + (point.y - vbMinY) * uniformScale
+  };
+};
+
+/** 将画布逻辑像素坐标反向映射回 `viewBox` 局部坐标。 */
+export const unprojectCanvasPointToPath = (
+  point: SvgPathPoint,
+  viewport: PathCanvasViewport
+): SvgPathPoint => {
+  const { vbMinX, vbMinY, uniformScale, offsetX, offsetY } = resolveViewportMapping(viewport);
+  if (uniformScale <= 1e-9) return { x: vbMinX, y: vbMinY };
+  return {
+    x: vbMinX + (point.x - viewport.left - offsetX) / uniformScale,
+    y: vbMinY + (point.y - viewport.top - offsetY) / uniformScale
+  };
+};

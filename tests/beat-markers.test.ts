@@ -278,3 +278,63 @@ test("store generateBeatMarkers & clearBeatMarkers integrate with snapping, mark
     else Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: prevHTMLElement });
   }
 });
+
+test("store generateBeatMarkers preserves existing beat markers when endMs < startOffsetMs or maxCount === 0", () => {
+  const { timeline } = setup();
+  timeline.loadTimeline([
+    {
+      id: "t1",
+      name: "Track 1",
+      type: "danmu",
+      visible: true,
+      muted: false,
+      locked: false,
+      clips: [
+        {
+          id: "c1",
+          kind: "resource",
+          resourceId: "text",
+          trackId: "t1",
+          startTime: 0,
+          duration: 3000,
+          keyframes: []
+        }
+      ]
+    }
+  ]);
+
+  const initial = timeline.generateBeatMarkers({
+    bpm: 120,
+    startOffsetMs: 0,
+    endMs: 2000,
+    subdivision: 1
+  });
+  assert.deepEqual(
+    initial.map((m) => m.timeMs),
+    [0, 500, 1000, 1500, 2000]
+  );
+
+  // Inverted range (e.g. stale offset > group duration) must NOT wipe existing beat markers
+  const afterInvalidRange = timeline.generateBeatMarkers({
+    bpm: 120,
+    startOffsetMs: 2500,
+    endMs: 1000,
+    subdivision: 1
+  });
+  assert.deepEqual(
+    afterInvalidRange.map((m) => m.timeMs),
+    [0, 500, 1000, 1500, 2000]
+  );
+
+  const afterZeroCount = timeline.generateBeatMarkers({
+    bpm: 120,
+    startOffsetMs: 0,
+    endMs: 2000,
+    subdivision: 1,
+    maxCount: 0
+  });
+  assert.deepEqual(
+    afterZeroCount.map((m) => m.timeMs),
+    [0, 500, 1000, 1500, 2000]
+  );
+});

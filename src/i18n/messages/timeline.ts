@@ -94,6 +94,11 @@ const zhCN = {
     clearBeats: '仅清除节拍',
     beatItemTitle: '节拍标记 · {time}（点击跳转，右键或 Alt+点击删除）',
   },
+  workArea: {
+    rangeTitle: '工作区 · {start} – {end}（双击或 Alt+X 清除）',
+    inMarker: '入点 · {time}',
+    outMarker: '出点 · {time}',
+  },
   /** Names of the snap candidates and the snap tooltip itself. */
   snap: {
     toggle: '吸附对齐（拖动时按住 Shift 临时自由微调）',
@@ -113,10 +118,16 @@ const zhCN = {
     start: '起点: {time}',
     copyTo: '复制到: {time}',
     resize: '起点: {start} · 时长: {duration} · 终点: {end}',
+    keyframeTime: '关键帧: {time}',
+    keyframeBatchMove: '平移 {count} 帧 · {delta}',
+    keyframeStretch: '拉伸 {count} 帧 · {ratio}%',
   },
   /** Auto generated name of a new track; `n` is the 1-based track index. */
   defaultTrackName: '轨道 {n}',
   clipParentBadge: '父级：{name}',
+  zoom: {
+    fitToTimeline: '适配全长',
+  },
 }
 
 const en: typeof zhCN = {
@@ -203,6 +214,11 @@ const en: typeof zhCN = {
     clearBeats: 'Clear beats',
     beatItemTitle: 'Beat marker · {time} (click to seek, right-click or Alt+click to delete)',
   },
+  workArea: {
+    rangeTitle: 'Work area · {start} – {end} (double-click or Alt+X to clear)',
+    inMarker: 'Work area In · {time}',
+    outMarker: 'Work area Out · {time}',
+  },
   snap: {
     toggle: 'Snap to grid & targets (hold Shift while dragging to bypass)',
     playhead: 'Playhead',
@@ -220,9 +236,15 @@ const en: typeof zhCN = {
     start: 'Start: {time}',
     copyTo: 'Copy to: {time}',
     resize: 'Start: {start} · Duration: {duration} · End: {end}',
+    keyframeTime: 'Keyframe: {time}',
+    keyframeBatchMove: 'Move {count} keyframes · {delta}',
+    keyframeStretch: 'Stretch {count} keyframes · {ratio}%',
   },
   defaultTrackName: 'Track {n}',
   clipParentBadge: 'Parent: {name}',
+  zoom: {
+    fitToTimeline: 'Fit timeline',
+  },
 }
 
 const ja: typeof zhCN = {
@@ -309,6 +331,11 @@ const ja: typeof zhCN = {
     clearBeats: 'ビートのみ消去',
     beatItemTitle: 'ビートマーカー · {time}（クリックで移動、右クリックまたは Alt+クリックで削除）',
   },
+  workArea: {
+    rangeTitle: 'ワークエリア · {start} – {end}（ダブルクリックまたは Alt+X で消去）',
+    inMarker: 'ワークエリア IN · {time}',
+    outMarker: 'ワークエリア OUT · {time}',
+  },
   snap: {
     toggle: 'スナップ吸着（ドラッグ中に Shift を押すと一時解除）',
     playhead: '再生ヘッド',
@@ -326,9 +353,15 @@ const ja: typeof zhCN = {
     start: '開始: {time}',
     copyTo: 'コピー先: {time}',
     resize: '開始: {start} · 長さ: {duration} · 終了: {end}',
+    keyframeTime: 'キーフレーム: {time}',
+    keyframeBatchMove: '{count} 個移動 · {delta}',
+    keyframeStretch: '{count} 個伸縮 · {ratio}%',
   },
   defaultTrackName: 'トラック {n}',
   clipParentBadge: '親: {name}',
+  zoom: {
+    fitToTimeline: '全体を表示',
+  },
 }
 
 export default { 'zh-CN': zhCN, en, ja }

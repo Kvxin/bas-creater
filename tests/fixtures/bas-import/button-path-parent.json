@@ -105,7 +105,7 @@
         "borderAlpha": 1,
         "borderWidth": 0,
         "fillColor": 16777215,
-        "fillAlpha": 0.5,
+        "fillAlpha": 1,
         "x": "0%",
         "y": "0%",
         "zIndex": 0,
@@ -153,6 +153,13 @@
   ],
   "durationMs": 6000,
   "warnings": [
+    {
+      "code": "unsupportedAnimation",
+      "params": {
+        "object": "shape",
+        "property": "fillAlpha"
+      }
+    },
     {
       "code": "invalidParent",
       "params": {

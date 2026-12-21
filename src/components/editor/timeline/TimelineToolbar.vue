@@ -16,6 +16,7 @@ import {
   FolderPlus,
   Magnet,
   Music,
+  Scan,
   Scissors,
   ScissorsLineDashed,
   Trash2,
@@ -35,6 +36,7 @@ import {
   MIN_BEAT_BPM,
   MIN_TIMELINE_FPS,
   roundTimelineMs,
+  roundTimelineZoom,
   TIMELINE_FPS_PRESETS,
   type BeatSubdivision
 } from "@/core/timeline";
@@ -50,6 +52,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "zoom-in"): void;
   (e: "zoom-out"): void;
+  (e: "zoom-fit"): void;
 }>();
 
 const { t } = useI18n();
@@ -63,6 +66,8 @@ const formatPlatformShortcutText = (text: string) => text.replace(/Ctrl\/Cmd/g, 
 const splitElementTitle = computed(() => `${t("menus.splitElement")} (${primaryModifierLabel}+Shift+D)`);
 const createGroupTitle = computed(() => formatPlatformShortcutText(t("groups.createHint")));
 const ungroupTitle = computed(() => formatPlatformShortcutText(t("groups.ungroupHint")));
+const zoomFitTitle = computed(() => `${t("timeline.zoom.fitToTimeline")} (Shift+Z)`);
+const formattedZoomLabel = computed(() => `${roundTimelineZoom(timelineStore.zoomScale)}%`);
 
 const isTimebaseOpen = ref(false);
 const triggerRef = ref<HTMLButtonElement | null>(null);
@@ -117,12 +122,20 @@ const isBeatPopoverOpen = ref(false);
 const beatTriggerRef = ref<HTMLButtonElement | null>(null);
 const beatPopoverRef = ref<HTMLDivElement | null>(null);
 const beatPopoverPosition = ref({ left: 8, top: 44 });
-const beatBpmInput = ref<number>(DEFAULT_BEAT_BPM);
-const beatOffsetMsInput = ref<number>(0);
-const beatEndMsInput = ref<number>(0);
+const beatBpmInput = ref<number | string>(DEFAULT_BEAT_BPM);
+const beatOffsetMsInput = ref<number | string>(0);
+const beatEndMsInput = ref<number | string>(0);
 const hasCustomBeatEnd = ref(false);
 const beatSubdivision = ref<BeatSubdivision>(1);
 const tapTimestamps = ref<number[]>([]);
+
+const parseFiniteNumberInput = (value: number | string): number | null => {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+};
 
 const resolveDefaultBeatEndMs = () => {
   if (timelineStore.duration > 0) return roundTimelineMs(timelineStore.duration);
@@ -132,6 +145,16 @@ const resolveDefaultBeatEndMs = () => {
   }
   return 0;
 };
+
+watch(
+  () => timelineStore.navigationRevision,
+  () => {
+    hasCustomBeatEnd.value = false;
+    beatOffsetMsInput.value = 0;
+    beatEndMsInput.value = resolveDefaultBeatEndMs();
+    tapTimestamps.value = [];
+  }
+);
 
 const updateBeatPopoverPosition = () => {
   const rect = beatTriggerRef.value?.getBoundingClientRect();
@@ -151,7 +174,8 @@ const toggleBeatPopover = () => {
   if (isBeatPopoverOpen.value) {
     isTimebaseOpen.value = false;
     tapTimestamps.value = [];
-    if (!hasCustomBeatEnd.value || beatEndMsInput.value <= 0) {
+    const currentEnd = parseFiniteNumberInput(beatEndMsInput.value);
+    if (!hasCustomBeatEnd.value || currentEnd === null || currentEnd <= 0) {
       beatEndMsInput.value = resolveDefaultBeatEndMs();
     }
     updateBeatPopoverPosition();
@@ -166,7 +190,8 @@ const subdivisionOptions = computed<Array<{ value: BeatSubdivision; label: strin
 ]);
 
 const commitBeatBpm = () => {
-  beatBpmInput.value = clampBeatBpm(Number(beatBpmInput.value));
+  const parsed = parseFiniteNumberInput(beatBpmInput.value);
+  beatBpmInput.value = parsed === null ? DEFAULT_BEAT_BPM : clampBeatBpm(parsed);
 };
 
 const handleTapTempo = () => {
@@ -187,15 +212,20 @@ const handleBeatEndInput = () => {
 };
 
 const handleGenerateBeats = () => {
-  const bpm = clampBeatBpm(Number(beatBpmInput.value));
-  const startOffsetMs = roundTimelineMs(Math.max(0, Number(beatOffsetMsInput.value) || 0));
-  const rawEnd = Number(beatEndMsInput.value);
+  const parsedBpm = parseFiniteNumberInput(beatBpmInput.value);
+  const bpm = parsedBpm === null ? DEFAULT_BEAT_BPM : clampBeatBpm(parsedBpm);
+  const parsedOffset = parseFiniteNumberInput(beatOffsetMsInput.value);
+  const startOffsetMs = roundTimelineMs(Math.max(0, parsedOffset ?? 0));
+  const parsedEnd = parseFiniteNumberInput(beatEndMsInput.value);
   const endMs = roundTimelineMs(
-    Number.isFinite(rawEnd) && rawEnd >= 0 ? rawEnd : resolveDefaultBeatEndMs()
+    parsedEnd !== null && parsedEnd >= 0 ? parsedEnd : resolveDefaultBeatEndMs()
   );
   beatBpmInput.value = bpm;
   beatOffsetMsInput.value = startOffsetMs;
   beatEndMsInput.value = endMs;
+  if (endMs < startOffsetMs) {
+    return;
+  }
   timelineStore.generateBeatMarkers({
     bpm,
     startOffsetMs,
@@ -462,9 +492,12 @@ const cancelJumpTimeInput = () => {
     </div>
 
     <div class="flex items-center gap-2 shrink-0">
-      <span class="font-mono text-xs w-12 text-right tabular-nums">{{ timelineStore.zoomScale }}%</span>
+      <span class="font-mono text-xs min-w-12 text-right tabular-nums" data-ui="timeline-zoom-label">{{
+        formattedZoomLabel
+      }}</span>
       <div class="flex gap-0.5 border border-border rounded-sm overflow-hidden bg-surface">
         <button
+          type="button"
           class="size-7 inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
           @click="emit('zoom-out')"
           :aria-label="t('preview.zoom.out')"
@@ -475,6 +508,18 @@ const cancelJumpTimeInput = () => {
         </button>
         <div class="w-px bg-border"></div>
         <button
+          type="button"
+          class="size-7 inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
+          @click="emit('zoom-fit')"
+          :aria-label="t('timeline.zoom.fitToTimeline')"
+          :title="zoomFitTitle"
+          data-ui="timeline-zoom-fit"
+        >
+          <Scan class="size-3.5" />
+        </button>
+        <div class="w-px bg-border"></div>
+        <button
+          type="button"
           class="size-7 inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
           @click="emit('zoom-in')"
           :aria-label="t('preview.zoom.in')"
@@ -733,6 +778,7 @@ const cancelJumpTimeInput = () => {
                   ? 'border-secondary-border bg-secondary text-secondary-foreground'
                   : 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground'
               "
+              :aria-pressed="beatSubdivision === option.value"
               :data-ui="`beat-subdivision-${option.value}`"
               @click="beatSubdivision = option.value"
             >

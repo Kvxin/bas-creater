@@ -3,6 +3,7 @@ import type {
   CameraTransformProperties,
   KeyframeChannelId,
   KeyframeInterpolation,
+  KeyframeSelectionKey,
   TimelineCameraKeyframe,
   TimelineClip,
   TimelineKeyframe,
@@ -26,6 +27,7 @@ export interface TimelineStoreContext {
   selectedTrackId: Ref<string | null>;
   selectedKeyframeId: Ref<string | null>;
   selectedKeyframeChannel: Ref<KeyframeChannelId | null>;
+  selectedKeyframeKeys: Ref<KeyframeSelectionKey[]>;
   findClipLocation: (clipId: string) => TimelineClipLocation | null;
   isTrackLocked: (trackId: string | null | undefined) => boolean;
   recalculateDuration: () => void;

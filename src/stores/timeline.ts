@@ -5,6 +5,7 @@ import type {
   CameraScopeMode,
   CameraTransformProperties,
   KeyframeChannelId,
+  KeyframeSelectionKey,
   TimelineCameraClip,
   TimelineTrack,
   TimelineClip,
@@ -41,11 +42,17 @@ import { findEffectTimingConflict } from "@/core/compiler";
 import type { CanvasAlignAction } from "@/core/canvasAlign";
 import { splitCameraClip, splitClipAnimation } from "@/core/splitClip";
 import {
+  filterCompatibleBatchOverrides,
+  resolveBatchEditableTargets,
+  SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE
+} from "@/core/batchClipProperties";
+import {
   createTimelineId,
   findClipGroupPath,
   getTimelineDuration,
   getTrackLanes,
   updateGroupDurations,
+  visitTimelineClipEntries,
   visitTimelineClips
 } from "@/core/timelineGroups";
 import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, roundKeyframeTime } from "@/core/keyframes";
@@ -54,6 +61,7 @@ import {
   DEFAULT_EXPANDED_DANMU_CHANNELS,
   getAnimatedChannelsForTrack,
   getSupportedChannelsForTrack,
+  isPropertyKeyframeChannel,
   resolveRevealAnimatedChannels,
   resolveTrackExpandedChannels
 } from "@/core/keyframeChannels";
@@ -66,9 +74,14 @@ import {
   MAX_TIMELINE_ZOOM,
   mergeBeatMarkers,
   MIN_TIMELINE_ZOOM,
+  normalizeWorkArea,
   parseTimelineJumpInput,
   removeBeatMarkers,
+  resolvePlaybackLoopBounds,
+  resolveWorkAreaRange,
   roundTimelineMs,
+  setWorkAreaInPoint,
+  setWorkAreaOutPoint,
   stepFrameTimeMs
 } from "@/core/timeline";
 import {
@@ -133,8 +146,12 @@ export const useTimelineStore = defineStore("timeline", () => {
   const canvasReferenceSize = ref<{ width: number; height: number } | null>(null);
   // BAS 在生成父子动画时按父文本定义基态计算局部尺寸，而非 DOM 的实时尺寸。
   const parentReferenceSizes = ref<Record<string, { width: number; height: number }>>({});
-  // 运行时画布多选对齐桥接（由 TransformControls 注册，不写入工程文件）。
+  // 运行时画布多选对齐桥接与路径节点编辑态（不写入工程文件）。
   const canvasAlignTargetIds = ref<string[]>([]);
+  const pathNodeEditClipId = ref<string | null>(null);
+  const setPathNodeEditClip = (clipId: string | null) => {
+    pathNodeEditClipId.value = clipId;
+  };
   let canvasAlignHandler: ((action: CanvasAlignAction) => boolean) | null = null;
   const setCanvasAlignTargetIds = (ids: string[]) => {
     canvasAlignTargetIds.value = ids;
@@ -146,6 +163,29 @@ export const useTimelineStore = defineStore("timeline", () => {
     return canvasAlignHandler ? canvasAlignHandler(action) : false;
   };
   const isPlaying = ref(false);
+  // 纯运行时预览循环与入/出点工作区状态，不写入 .basproj Schema，也不进入撤销栈。
+  const loopEnabled = ref(false);
+  const workAreaInMs = ref<number | null>(null);
+  const workAreaOutMs = ref<number | null>(null);
+  const workArea = computed(() =>
+    resolveWorkAreaRange({
+      inMs: workAreaInMs.value,
+      outMs: workAreaOutMs.value,
+      durationMs: duration.value,
+      fps: fps.value
+    })
+  );
+  const hasWorkArea = computed(() => workArea.value !== null);
+  const playbackLoopBounds = computed(() =>
+    loopEnabled.value
+      ? resolvePlaybackLoopBounds({
+          inMs: workAreaInMs.value,
+          outMs: workAreaOutMs.value,
+          durationMs: duration.value,
+          fps: fps.value
+        })
+      : null
+  );
   const zoomScale = ref(50);
   const fps = ref(DEFAULT_TIMELINE_FPS);
   const timeDisplayMode = ref<TimelineDisplayMode>("frames");
@@ -180,6 +220,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   });
   const selectedKeyframeId = ref<string | null>(null);
   const selectedKeyframeChannel = ref<KeyframeChannelId | null>(null);
+  const selectedKeyframeKeys = ref<KeyframeSelectionKey[]>([]);
   // 运行时 UI 展开态（按轨道记录展开的 AE 属性通道，不写入 .basproj Schema）
   const expandedTrackChannels = ref<Record<string, KeyframeChannelId[]>>({});
   const autoKeyframe = ref(true);
@@ -209,6 +250,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedTrackId,
     selectedKeyframeId,
     selectedKeyframeChannel,
+    selectedKeyframeKeys,
     findClipLocation,
     isTrackLocked: (trackId) => isTrackLocked(trackId),
     recalculateDuration: () => recalculateDuration(),
@@ -255,6 +297,14 @@ export const useTimelineStore = defineStore("timeline", () => {
       selectedTrackId.value = null;
     }
     currentTime.value = Math.max(0, Math.min(currentTime.value, duration.value));
+    if (workAreaInMs.value !== null || workAreaOutMs.value !== null) {
+      const normalized = normalizeWorkArea(
+        { inMs: workAreaInMs.value, outMs: workAreaOutMs.value },
+        { durationMs: duration.value, fps: fps.value }
+      );
+      workAreaInMs.value = normalized.inMs;
+      workAreaOutMs.value = normalized.outMs;
+    }
   };
 
   const effectScopeLocked = computed(() => {
@@ -266,7 +316,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     return false;
   });
 
-  function getEffectTarget(clipId: string | null) {
+  type EffectTarget = { clip: TimelineResourceClip; resource: AnyDanmu };
+
+  function getEffectTarget(clipId: string | null): EffectTarget | null {
     const location = clipId ? findClipLocation(clipId) : null;
     if (
       !location ||
@@ -279,6 +331,15 @@ export const useTimelineStore = defineStore("timeline", () => {
     const clip = location.clip;
     const resource = useDanmuStore().danmus.find((item) => item.id === clip.resourceId);
     return resource ? { clip, resource } : null;
+  }
+
+  function getEffectTargets(clipIds: readonly string[]): EffectTarget[] {
+    const targets: EffectTarget[] = [];
+    for (const clipId of new Set(clipIds)) {
+      const target = getEffectTarget(clipId);
+      if (target) targets.push(target);
+    }
+    return targets;
   }
 
   function attachEffect(clipId: string | null, plugin: EffectPlugin) {
@@ -296,6 +357,33 @@ export const useTimelineStore = defineStore("timeline", () => {
     target.clip.effects = [...effects, effect];
     setSelectedClip(target.clip.id);
     return effect.id;
+  }
+
+  function attachEffectToClips(clipIds: readonly string[], plugin: EffectPlugin, params?: EffectParams) {
+    const uniqueIds = [...new Set(clipIds)];
+    const compatible = getEffectTargets(uniqueIds).filter((target) => plugin.targets.includes(target.resource.type));
+    if (!compatible.length) throw new Error(i18n.global.t("effects.chooseClip"));
+    const available = compatible.filter((target) => (target.clip.effects?.length ?? 0) < MAX_CLIP_EFFECTS);
+    if (!available.length) throw new Error(i18n.global.t("effects.limit", { n: MAX_CLIP_EFFECTS }));
+    const resolvedParams = params ? { ...params } : defaultEffectParams(plugin);
+    // 按每个片段自身类型与时长生成独立实例，全部校验通过后再同步写入以保持原子性与单步撤销。
+    const built = available.map((target) => ({
+      target,
+      effect: buildInstance(
+        plugin,
+        target.resource.type,
+        resolvedParams,
+        { span: [0, target.clip.duration] },
+        target.clip.duration
+      )
+    }));
+    for (const { target, effect } of built) {
+      target.clip.effects = [...(target.clip.effects ?? []), effect];
+    }
+    return {
+      attached: built.map(({ target, effect }) => ({ clipId: target.clip.id, effectId: effect.id })),
+      skippedCount: uniqueIds.length - built.length
+    };
   }
 
   function updateEffect(clipId: string, effectId: string, plugin: EffectPlugin, params: EffectParams) {
@@ -745,6 +833,140 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   /**
+   * 同步批量更新多个未锁定弹幕片段的 `overrides` 与/或 `duration`（跳过锁定轨道、子轨锁定、音频、分组与摄像机片段）。
+   * 仅修改片段自身覆盖与时长，不修改共享资源母版，且保持当前多选状态以便单步撤销。
+   */
+  const batchUpdateResourceClips = (
+    clipIds: readonly string[],
+    patch: { overrides?: Record<string, unknown>; duration?: number }
+  ): number => {
+    const hasOverrides = Boolean(patch.overrides && Object.keys(patch.overrides).length > 0);
+    const hasDuration = patch.duration !== undefined && Number.isFinite(patch.duration);
+    if ((!hasOverrides && !hasDuration) || clipIds.length === 0) return 0;
+
+    const { editable } = resolveBatchEditableTargets(tracks.value, useDanmuStore().danmus, clipIds, {
+      scopeLocked: effectScopeLocked.value
+    });
+    if (editable.length === 0) return 0;
+
+    let updatedCount = 0;
+    for (const { clip, resource } of editable) {
+      const updates: Partial<TimelineResourceClip> = {};
+      if (hasOverrides) {
+        const compatible = filterCompatibleBatchOverrides(resource.type, patch.overrides!);
+        const compatibleEntries = Object.entries(compatible);
+        if (compatibleEntries.length > 0) {
+          const nextOverrides = { ...clip.overrides } as Record<string, unknown>;
+          for (const [key, value] of compatibleEntries) {
+            if (value === undefined) delete nextOverrides[key];
+            else nextOverrides[key] = value;
+          }
+          updates.overrides =
+            Object.keys(nextOverrides).length > 0 ? (nextOverrides as Partial<AnyDanmu>) : undefined;
+        }
+      }
+      if (hasDuration) {
+        updates.duration = Math.max(0, patch.duration!);
+      }
+      if (Object.keys(updates).length > 0) {
+        applyClipUpdates(clip, updates);
+        updatedCount += 1;
+      }
+    }
+
+    if (hasDuration && updatedCount > 0) {
+      recalculateDuration();
+    }
+    return updatedCount;
+  };
+
+  /**
+   * 将参考片段的样式与几何属性同步到同一共享资源的其余未锁定实例 `overrides`（保留各自文本内容与锁定实例）。
+   */
+  const syncClipStyleToUnlockedInstances = (sourceClipId: string): number => {
+    let sourceClip: TimelineResourceClip | null = null;
+    visitTimelineClipEntries(rootTracks.value, (entry) => {
+      if (!sourceClip && entry.clip.kind === "resource" && entry.clip.id === sourceClipId) {
+        sourceClip = entry.clip;
+      }
+    });
+    if (!sourceClip) return 0;
+    const resolvedSource = sourceClip as TimelineResourceClip;
+
+    const resource = useDanmuStore().danmus.find((item) => item.id === resolvedSource.resourceId);
+    if (!resource) return 0;
+
+    const fields = SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE[resource.type];
+    const sourceEffective = { ...resource, ...resolvedSource.overrides } as Record<string, unknown>;
+    const resourceRecord = resource as unknown as Record<string, unknown>;
+    let syncedCount = 0;
+
+    visitTimelineClipEntries(rootTracks.value, (entry) => {
+      if (entry.locked || entry.clip.kind !== "resource") return;
+      if (entry.clip.id === resolvedSource.id || entry.clip.resourceId !== resource.id) return;
+
+      const nextOverrides = { ...entry.clip.overrides } as Record<string, unknown>;
+      let changed = false;
+      for (const key of fields) {
+        const targetValue = sourceEffective[key];
+        const masterValue = resourceRecord[key];
+        if (targetValue === undefined || Object.is(targetValue, masterValue)) {
+          if (key in nextOverrides) {
+            delete nextOverrides[key];
+            changed = true;
+          }
+        } else if (!Object.is(nextOverrides[key], targetValue)) {
+          nextOverrides[key] = targetValue;
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        applyClipUpdates(entry.clip, {
+          overrides: Object.keys(nextOverrides).length > 0 ? (nextOverrides as Partial<AnyDanmu>) : undefined
+        });
+        syncedCount += 1;
+      }
+    });
+
+    return syncedCount;
+  };
+
+  /**
+   * 清除指定共享资源全部未锁定实例的样式与几何覆盖，使其对齐母版样式（保留各自内容与锁定实例）。
+   */
+  const clearUnlockedStyleOverrides = (resourceId: string): number => {
+    const resource = useDanmuStore().danmus.find((item) => item.id === resourceId);
+    if (!resource) return 0;
+
+    const syncFields = new Set(SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE[resource.type]);
+    let clearedCount = 0;
+
+    visitTimelineClipEntries(rootTracks.value, (entry) => {
+      if (entry.locked || entry.clip.kind !== "resource" || entry.clip.resourceId !== resourceId) return;
+      if (!entry.clip.overrides) return;
+
+      const nextOverrides = { ...entry.clip.overrides } as Record<string, unknown>;
+      let changed = false;
+      for (const key of Object.keys(nextOverrides)) {
+        if (syncFields.has(key)) {
+          delete nextOverrides[key];
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        applyClipUpdates(entry.clip, {
+          overrides: Object.keys(nextOverrides).length > 0 ? (nextOverrides as Partial<AnyDanmu>) : undefined
+        });
+        clearedCount += 1;
+      }
+    });
+
+    return clearedCount;
+  };
+
+  /**
    * 同步批量平移多个未锁定片段的起始时间（跳过锁定轨道及父轨锁定的子轨）。
    * 按实际可移动片段的最早起点钳制负偏移，保证相对间距不变且全部 `startTime >= 0`；
    * 一次批量修改并单次重算时长，使 `useProjectHistory` 将整次拖拽合并为单步撤销。
@@ -1030,6 +1252,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       recalculateDuration();
       selectedClipId.value = rightClip.id;
       selectedKeyframeId.value = BASE_KEYFRAME_ID;
+      selectedKeyframeKeys.value = [];
       return rightClip;
     }
     if (clip.kind !== "resource") return null;
@@ -1074,6 +1297,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     recalculateDuration();
     selectedClipId.value = rightClip.id;
     selectedKeyframeId.value = BASE_KEYFRAME_ID;
+    selectedKeyframeKeys.value = [];
     return rightClip;
   };
 
@@ -1091,6 +1315,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     removeClip(rightClip.id);
     selectedClipId.value = clipId;
     selectedKeyframeId.value = BASE_KEYFRAME_ID;
+    selectedKeyframeKeys.value = [];
     const leftClip = findClipLocation(clipId)?.clip ?? null;
     if (leftClip?.kind === "resource") useDanmuStore().select(leftClip.resourceId);
     return leftClip;
@@ -1120,14 +1345,19 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (selectedClipId.value !== id) {
       selectedKeyframeId.value = null;
       selectedKeyframeChannel.value = null;
+      selectedKeyframeKeys.value = [];
       editingEffectId.value = null;
     }
     selectedClipId.value = id;
+    if (pathNodeEditClipId.value && pathNodeEditClipId.value !== id) {
+      pathNodeEditClipId.value = null;
+    }
     const clip = id ? findClipLocation(id)?.clip : null;
     useDanmuStore().select(clip?.kind === "resource" ? clip.resourceId : null);
     if (id === null) {
       selectedKeyframeId.value = null;
       selectedKeyframeChannel.value = null;
+      selectedKeyframeKeys.value = [];
     }
   };
 
@@ -1143,8 +1373,12 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (changed || selectionCountChanged || validIds.length > 1) {
       selectedKeyframeId.value = null;
       selectedKeyframeChannel.value = null;
+      selectedKeyframeKeys.value = [];
       editingEffectId.value = null;
       useDanmuStore().select(validIds.length === 1 && clip?.kind === "resource" ? clip.resourceId : null);
+    }
+    if (pathNodeEditClipId.value && (validIds.length !== 1 || validIds[0] !== pathNodeEditClipId.value)) {
+      pathNodeEditClipId.value = null;
     }
   };
 
@@ -1165,8 +1399,52 @@ export const useTimelineStore = defineStore("timeline", () => {
     for (const id of ids) removeClip(id);
   };
 
+  const clearWorkArea = () => {
+    workAreaInMs.value = null;
+    workAreaOutMs.value = null;
+  };
+
+  const setLoopEnabled = (enabled: boolean) => {
+    loopEnabled.value = Boolean(enabled);
+  };
+
+  const toggleLoop = () => {
+    loopEnabled.value = !loopEnabled.value;
+  };
+
+  const setWorkArea = (inMs: number | null, outMs: number | null) => {
+    const next = normalizeWorkArea({ inMs, outMs }, { durationMs: duration.value, fps: fps.value });
+    workAreaInMs.value = next.inMs;
+    workAreaOutMs.value = next.outMs;
+    return workArea.value;
+  };
+
+  const setWorkAreaIn = (timeMs = currentTime.value) => {
+    const next = setWorkAreaInPoint(
+      { inMs: workAreaInMs.value, outMs: workAreaOutMs.value },
+      timeMs,
+      { durationMs: duration.value, fps: fps.value }
+    );
+    workAreaInMs.value = next.inMs;
+    workAreaOutMs.value = next.outMs;
+    return workArea.value;
+  };
+
+  const setWorkAreaOut = (timeMs = currentTime.value) => {
+    const next = setWorkAreaOutPoint(
+      { inMs: workAreaInMs.value, outMs: workAreaOutMs.value },
+      timeMs,
+      { durationMs: duration.value, fps: fps.value }
+    );
+    workAreaInMs.value = next.inMs;
+    workAreaOutMs.value = next.outMs;
+    return workArea.value;
+  };
+
   const clearEditingState = () => {
     isPlaying.value = false;
+    pathNodeEditClipId.value = null;
+    clearWorkArea();
     setSelectedClip(null);
     discardPreview();
   };
@@ -1256,6 +1534,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const loadTimeline = (nextTracks: TimelineTrack[], settings?: TimelineSettings & { zoomScale?: number }) => {
     clearEditingState();
+    loopEnabled.value = false;
     expandedTrackChannels.value = {};
     selectedKeyframeChannel.value = null;
     activeGroupPath.value = [];
@@ -1271,6 +1550,14 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const setFps = (nextFps: number) => {
     fps.value = clampTimelineFps(nextFps);
+    if (workAreaInMs.value !== null || workAreaOutMs.value !== null) {
+      const normalized = normalizeWorkArea(
+        { inMs: workAreaInMs.value, outMs: workAreaOutMs.value },
+        { durationMs: duration.value, fps: fps.value }
+      );
+      workAreaInMs.value = normalized.inMs;
+      workAreaOutMs.value = normalized.outMs;
+    }
   };
 
   const setTimeDisplayMode = (mode: TimelineDisplayMode) => {
@@ -1370,6 +1657,9 @@ export const useTimelineStore = defineStore("timeline", () => {
       subdivision: options.subdivision,
       maxCount: options.maxCount
     });
+    if (localBeatTimes.length === 0) {
+      return markers.value.filter((marker) => isBeatMarker(marker));
+    }
     const rootBeatTimes = localBeatTimes.map((timeMs) => roundTimelineMs(timeMs + offset));
     rootMarkers.value = mergeBeatMarkers({
       existingMarkers: rootMarkers.value,
@@ -1411,6 +1701,21 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const setSelectedKeyframe = (id: string | null) => {
     selectedKeyframeId.value = id;
+    if (!id || id === BASE_KEYFRAME_ID) {
+      selectedKeyframeKeys.value = [];
+      return;
+    }
+    if (
+      selectedClipId.value &&
+      selectedKeyframeChannel.value &&
+      isPropertyKeyframeChannel(selectedKeyframeChannel.value)
+    ) {
+      selectedKeyframeKeys.value = [
+        { clipId: selectedClipId.value, keyframeId: id, channel: selectedKeyframeChannel.value }
+      ];
+    } else {
+      selectedKeyframeKeys.value = [];
+    }
   };
 
   const setSelectedKeyframeChannel = (channel: KeyframeChannelId | null) => {
@@ -1526,13 +1831,25 @@ export const useTimelineStore = defineStore("timeline", () => {
     const location = findTrackLocation(tracks.value, trackId);
     if (!location) return;
     location.track.locked = !location.track.locked;
-    if (location.track.locked && editingEffectId.value) {
-      const editingLoc = selectedClipId.value ? findClipLocation(selectedClipId.value) : null;
-      if (
-        editingLoc &&
-        (editingLoc.track.id === location.track.id || editingLoc.parentTrack?.id === location.track.id)
-      ) {
-        editingEffectId.value = null;
+    if (location.track.locked) {
+      if (editingEffectId.value) {
+        const editingLoc = selectedClipId.value ? findClipLocation(selectedClipId.value) : null;
+        if (
+          editingLoc &&
+          (editingLoc.track.id === location.track.id || editingLoc.parentTrack?.id === location.track.id)
+        ) {
+          editingEffectId.value = null;
+        }
+      }
+      if (pathNodeEditClipId.value) {
+        const pathLoc = findClipLocation(pathNodeEditClipId.value);
+        if (
+          !pathLoc ||
+          pathLoc.track.id === location.track.id ||
+          pathLoc.parentTrack?.id === location.track.id
+        ) {
+          pathNodeEditClipId.value = null;
+        }
       }
     }
   };
@@ -1565,8 +1882,11 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedClipIds,
     selectedTrackId,
     selectTrack,
+    effectScopeLocked,
     getEffectTarget,
+    getEffectTargets,
     attachEffect,
+    attachEffectToClips,
     updateEffect,
     moveEffect,
     removeEffect,
@@ -1588,9 +1908,23 @@ export const useTimelineStore = defineStore("timeline", () => {
     parentReferenceSizes,
     canvasAlignTargetIds,
     setCanvasAlignTargetIds,
+    pathNodeEditClipId,
+    setPathNodeEditClip,
     registerCanvasAlignHandler,
     alignCanvasSelection,
     isPlaying,
+    loopEnabled,
+    workAreaInMs,
+    workAreaOutMs,
+    workArea,
+    hasWorkArea,
+    playbackLoopBounds,
+    setLoopEnabled,
+    toggleLoop,
+    setWorkArea,
+    setWorkAreaIn,
+    setWorkAreaOut,
+    clearWorkArea,
     duration,
     zoomScale,
     fps,
@@ -1615,6 +1949,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedClipId,
     selectedKeyframeId,
     selectedKeyframeChannel,
+    selectedKeyframeKeys,
     expandedTrackChannels,
     autoKeyframe,
     cameraPreviewEnabled,
@@ -1636,6 +1971,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     removeClip,
     removeClipsByResourceId,
     updateClip,
+    batchUpdateResourceClips,
+    syncClipStyleToUnlockedInstances,
+    clearUnlockedStyleOverrides,
     shiftClipsStartTime,
     trimClip,
     moveClipToTrack,

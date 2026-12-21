@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
 import type { TimelineClip, TimelineGroupClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import type { BasImportObject } from "../src/core/basImport";
+import { compileTimelineToBas } from "../src/core/compiler";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
 import { formatFrameTimecode, parseTimelineJumpInput } from "../src/core/timeline";
 import { GLOBAL_COMMANDS, MENU_REGISTRY } from "../src/config/menus";
@@ -222,6 +223,33 @@ test("importBasObjects groups multiple objects, links parents, and rolls back on
   const single = timeline.importBasObjects([basObject("solo")], { trackId: "t", startTimeMs: 250 });
   assert.equal(single.groupClipId, null);
   assert.deepEqual([timeline.tracks[0]!.type, timeline.tracks[0]!.clips[0]!.startTime], ["danmu", 250]);
+
+  // Issue #67: 延时显隐偏移在单片段和分组导入时按起点叠加，回编译时间精确对齐。
+  const delayedSingle = timeline.importBasObjects(
+    [basObject("delayed_path", { resource: { type: "path", d: "M0 0 H10 V10 Z", viewBox: "0 0 10 10", opacity: 1 }, durationMs: 4000, startTimeOffsetMs: 2000 })],
+    { createTrack: true, startTimeMs: 5000 }
+  );
+  const delayedClip = timeline.tracks.find((item) => item.id === delayedSingle.trackId)!.clips[0] as TimelineResourceClip;
+  assert.deepEqual([delayedClip.startTime, delayedClip.duration], [7000, 4000]);
+  const recompiledSingle = compileTimelineToBas(
+    [timeline.tracks.find((item) => item.id === delayedSingle.trackId)!],
+    danmu.danmus
+  );
+  assert.match(recompiledSingle, /duration = 11s/);
+  assert.match(recompiledSingle, /set obj_[^\s]+ \{\} 7s\nthen set obj_[^\s]+ \{ alpha = 1 \} 0s/);
+
+  const staggeredGroup = timeline.importBasObjects(
+    [
+      basObject("first", { durationMs: 2000 }),
+      basObject("second", { durationMs: 3000, startTimeOffsetMs: 2000 })
+    ],
+    { createTrack: true, startTimeMs: 1000 }
+  );
+  const groupClip = timeline.tracks.find((item) => item.id === staggeredGroup.trackId)!.clips[0] as TimelineGroupClip;
+  assert.deepEqual([groupClip.startTime, groupClip.duration], [1000, 5000]);
+  const [groupFirst, groupSecond] = groupClip.tracks.map((item) => item.clips[0] as TimelineResourceClip);
+  assert.deepEqual([groupFirst!.startTime, groupFirst!.duration], [0, 2000]);
+  assert.deepEqual([groupSecond!.startTime, groupSecond!.duration], [2000, 3000]);
 });
 
 test("disposing timeline drag and playhead scopes cancels active drags without committing on mouseup", async () => {

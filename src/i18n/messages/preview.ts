@@ -33,6 +33,16 @@ const zhCN = {
   guides: {
     toggle: '安全区与三分线参考线',
   },
+  reference: {
+    toggle: '画布背景与参考媒体',
+    backdropBlack: '纯黑',
+    backdropCheckerboard: '透明网格',
+    chooseMedia: '选择图片 / 视频',
+    clearMedia: '清除',
+    opacity: '透明度',
+    offsetMs: '时间偏移',
+    muteVideo: '参考视频静音',
+  },
   playback: {
     play: '播放',
     pause: '暂停',
@@ -44,6 +54,8 @@ const zhCN = {
     nextFrame: '下一帧 (→)',
     /** Jump forward by a fixed step. */
     skipForward: '快进',
+    /** Toggle loop playback (L). */
+    loop: '循环播放 (L)',
   },
   timecode: {
     /** Tooltip on the preview timecode button. */
@@ -67,6 +79,8 @@ const zhCN = {
     scaleHandle: '缩放 {corner}',
     rotateHandle: '旋转',
     anchorHandle: '移动变换锚点',
+    pathNodeHandle: '拖拽路径节点 {index}',
+    pathControlHandle: '拖拽贝塞尔控制柄',
     unsupportedTransformTitle: '当前变换或父级尺寸不支持画布操作，请使用属性面板编辑',
     childDragHintTitle: '支持单选或同一父级子对象多选拖动；其他多选、缩放、旋转和锚点请使用属性面板',
     mixedSelectionHintTitle: '根对象与子对象混合选择时不能拖动，请分别编辑',
@@ -93,6 +107,16 @@ const en: typeof zhCN = {
   guides: {
     toggle: 'Safe area & rule-of-thirds guides',
   },
+  reference: {
+    toggle: 'Canvas backdrop & reference media',
+    backdropBlack: 'Black',
+    backdropCheckerboard: 'Checkerboard',
+    chooseMedia: 'Choose image / video',
+    clearMedia: 'Clear',
+    opacity: 'Opacity',
+    offsetMs: 'Offset',
+    muteVideo: 'Mute reference video',
+  },
   playback: {
     play: 'Play',
     pause: 'Pause',
@@ -101,6 +125,7 @@ const en: typeof zhCN = {
     prevFrame: 'Previous frame (←)',
     nextFrame: 'Next frame (→)',
     skipForward: 'Skip forward',
+    loop: 'Loop playback (L)',
   },
   timecode: {
     triggerTitle: 'Click to toggle timecode format, double-click to jump to time',
@@ -118,6 +143,8 @@ const en: typeof zhCN = {
     scaleHandle: 'Scale {corner}',
     rotateHandle: 'Rotate',
     anchorHandle: 'Move transform anchor',
+    pathNodeHandle: 'Drag path node {index}',
+    pathControlHandle: 'Drag Bezier control handle',
     unsupportedTransformTitle: 'Current transform or parent size cannot be edited on stage; use the Properties panel',
     childDragHintTitle: 'Supports dragging single or sibling child items; use Properties for scale, rotation and anchor',
     mixedSelectionHintTitle: 'Root and child items cannot be dragged together; edit them separately',
@@ -144,6 +171,16 @@ const ja: typeof zhCN = {
   guides: {
     toggle: 'セーフエリアと三分割ガイド',
   },
+  reference: {
+    toggle: 'キャンバス背景と参照メディア',
+    backdropBlack: '黒',
+    backdropCheckerboard: '透過グリッド',
+    chooseMedia: '画像 / 動画を選択',
+    clearMedia: 'クリア',
+    opacity: '不透明度',
+    offsetMs: '時間オフセット',
+    muteVideo: '参照動画をミュート',
+  },
   playback: {
     play: '再生',
     pause: '一時停止',
@@ -152,6 +189,7 @@ const ja: typeof zhCN = {
     prevFrame: '前のフレーム (←)',
     nextFrame: '次のフレーム (→)',
     skipForward: '早送り',
+    loop: 'ループ再生 (L)',
   },
   timecode: {
     triggerTitle: 'クリックでタイムコード形式を切替、ダブルクリックで指定時刻へ移動',
@@ -169,6 +207,8 @@ const ja: typeof zhCN = {
     scaleHandle: '拡大縮小 {corner}',
     rotateHandle: '回転',
     anchorHandle: '変形の基準点を移動',
+    pathNodeHandle: 'パスノード {index} をドラッグ',
+    pathControlHandle: 'ベジェ制御ハンドルをドラッグ',
     unsupportedTransformTitle: '現在の変形または親サイズはキャンバス上で操作できません。プロパティパネルで編集してください',
     childDragHintTitle: '単一または同じ親の子要素のドラッグに対応しています。拡大縮小・回転・基準点はプロパティパネルを使用してください',
     mixedSelectionHintTitle: '親要素と子要素を混在選択した状態ではドラッグできません。個別に編集してください',
