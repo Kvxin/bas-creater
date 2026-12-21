@@ -1,15 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { TextDanmu } from "../src/types/danmu";
+import type { AnyDanmu, ButtonDanmu, PathDanmu, TextDanmu } from "../src/types/danmu";
 import type { BasParseResult } from "../src/utils/bas";
-import type { TimelineResourceClip } from "../src/types/timeline";
+import type { TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import {
   convertParsedBas,
   decodeBasText,
   formatStartTimeInput,
   parseStartTimeInput
 } from "../src/core/basImport";
-import { compileClipToBas } from "../src/core/compiler";
+import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
+import { buildInstance, defaultEffectParams } from "../src/core/effects";
+import fadeInPlugin from "../src/effects/plugins/fade-in/index";
+import { parseBas } from "./helpers/basParser";
 
 /**
  * 这些 fixture 直接取自 public/bas.js 解析真实源码后的输出形状：
@@ -371,4 +374,220 @@ test("bas import: start time input accepts seconds, units and clock notation", (
   assert.equal(formatStartTimeInput(5500), "00:05.500");
   assert.equal(formatStartTimeInput(3605000), "01:00:05.000");
   assert.equal(parseStartTimeInput(formatStartTimeInput(73250)), 73250);
+});
+
+test("bas import: Issue #67 restores delayed-reveal offset, duration, and opacity for text, button, and path", () => {
+  const pathDanmu: PathDanmu = {
+    id: "p_delay",
+    type: "path",
+    d: "M0 0 L100 0 L100 100 Z",
+    viewBox: "0 0 100 100",
+    opacity: 0.75
+  };
+  const buttonDanmu: ButtonDanmu = {
+    id: "b_delay",
+    type: "button",
+    text: "点我",
+    x: "20%",
+    y: "30%",
+    scale: 1.5,
+    opacity: 0.9
+  };
+  const textDanmu: TextDanmu = {
+    id: "t_delay",
+    type: "text",
+    content: "延迟文本",
+    opacity: 0.8
+  };
+  const tracks: TimelineTrack[] = [
+    {
+      id: "t1",
+      name: "t1",
+      type: "danmu",
+      visible: true,
+      muted: false,
+      locked: false,
+      clips: [
+        {
+          kind: "resource",
+          id: "cp",
+          resourceId: "p_delay",
+          trackId: "t1",
+          startTime: 2000,
+          duration: 3000,
+          keyframes: []
+        },
+        {
+          kind: "resource",
+          id: "cb",
+          resourceId: "b_delay",
+          trackId: "t1",
+          startTime: 1500,
+          duration: 2500,
+          keyframes: [{ id: "kb", timeMs: 1000, properties: { x: "60%" }, interpolation: "linear" }]
+        },
+        {
+          kind: "resource",
+          id: "ct",
+          resourceId: "t_delay",
+          trackId: "t1",
+          startTime: 500,
+          duration: 2000,
+          keyframes: []
+        }
+      ]
+    }
+  ];
+
+  const code = compileTimelineToBas(tracks, [pathDanmu, buttonDanmu, textDanmu]);
+  const imported = convertParsedBas(parseBas(code));
+  assert.deepEqual(imported.warnings, []);
+  assert.equal(imported.objects.length, 3);
+
+  const [impPath, impButton, impText] = imported.objects;
+  assert.equal(impPath!.startTimeOffsetMs, 2000);
+  assert.equal(impPath!.durationMs, 3000);
+  assert.equal(impPath!.resource.opacity, 0.75);
+  assert.deepEqual(impPath!.keyframes, []);
+
+  assert.equal(impButton!.startTimeOffsetMs, 1500);
+  assert.equal(impButton!.durationMs, 2500);
+  assert.equal(impButton!.resource.opacity, 0.9);
+  assert.equal(impButton!.resource.scale, 1.5);
+  assert.deepEqual(
+    impButton!.keyframes.map(kf => kf.timeMs),
+    [0, 1000]
+  );
+
+  assert.equal(impText!.startTimeOffsetMs, 500);
+  assert.equal(impText!.durationMs, 2000);
+  assert.equal(impText!.resource.opacity, 0.8);
+  assert.deepEqual(impText!.keyframes, []);
+  assert.equal(imported.durationMs, 5000);
+});
+
+test("bas import: Issue #67 4s path with core.fade-in warns and recovers opacity at 0s, and preserves offset at 2s", () => {
+  const pathDanmu: PathDanmu = {
+    id: "p_fade",
+    type: "path",
+    d: "M0 0 L100 0 L100 100 Z",
+    viewBox: "0 0 100 100"
+  };
+  const fadeEffect = buildInstance(
+    fadeInPlugin,
+    "path",
+    { ...defaultEffectParams(fadeInPlugin) },
+    { id: "fx_fade", span: [0, 4000] },
+    4000
+  );
+
+  // 从 0s 起播：丢失 1s 渐变时发出 unsupportedAnimation，但不再静默保留 opacity = 0。
+  const atZeroClip: TimelineResourceClip = {
+    kind: "resource",
+    id: "cf0",
+    resourceId: "p_fade",
+    trackId: "t1",
+    startTime: 0,
+    duration: 4000,
+    keyframes: [],
+    effects: [fadeEffect]
+  };
+  const zeroCode = compileClipToBas(atZeroClip, pathDanmu);
+  const zeroImported = convertParsedBas(parseBas(zeroCode));
+  assert.deepEqual(zeroImported.warnings, [
+    { code: "unsupportedAnimation", params: { object: "obj_cf0", property: "alpha" } }
+  ]);
+  assert.equal(zeroImported.objects[0]!.startTimeOffsetMs, undefined);
+  assert.equal(zeroImported.objects[0]!.durationMs, 4000);
+  assert.equal(zeroImported.objects[0]!.resource.opacity, 1);
+  assert.deepEqual(zeroImported.objects[0]!.keyframes, []);
+
+  // 从 2s 起播：淡入前仅有空等待，保留 2s 偏移与 4s 有效时长并恢复可见不透明度。
+  const atTwoClip: TimelineResourceClip = {
+    ...atZeroClip,
+    id: "cf2",
+    startTime: 2000
+  };
+  const twoCode = compileClipToBas(atTwoClip, pathDanmu);
+  const twoImported = convertParsedBas(parseBas(twoCode));
+  assert.deepEqual(twoImported.warnings, [
+    { code: "unsupportedAnimation", params: { object: "obj_cf2", property: "alpha" } }
+  ]);
+  assert.equal(twoImported.objects[0]!.startTimeOffsetMs, 2000);
+  assert.equal(twoImported.objects[0]!.durationMs, 4000);
+  assert.equal(twoImported.objects[0]!.resource.opacity, 1);
+  assert.deepEqual(twoImported.objects[0]!.keyframes, []);
+
+  // text 挂 core.fade-in 从 2s 起播：无损保留 2s 偏移、4s 时长与 0->1s 淡入关键帧且无警告。
+  const textDanmu: TextDanmu = { id: "t_fade", type: "text", content: "淡入" };
+  const textFade = buildInstance(
+    fadeInPlugin,
+    "text",
+    { ...defaultEffectParams(fadeInPlugin) },
+    { id: "fx_tfade", span: [0, 4000] },
+    4000
+  );
+  const textClip: TimelineResourceClip = {
+    kind: "resource",
+    id: "ctf2",
+    resourceId: "t_fade",
+    trackId: "t1",
+    startTime: 2000,
+    duration: 4000,
+    keyframes: [],
+    effects: [textFade]
+  };
+  const textImported = convertParsedBas(parseBas(compileClipToBas(textClip, textDanmu)));
+  assert.deepEqual(textImported.warnings, []);
+  assert.equal(textImported.objects[0]!.startTimeOffsetMs, 2000);
+  assert.equal(textImported.objects[0]!.durationMs, 4000);
+  assert.equal(textImported.objects[0]!.resource.opacity, 0);
+  assert.deepEqual(
+    textImported.objects[0]!.keyframes.map(kf => ({ timeMs: kf.timeMs, opacity: kf.properties.opacity })),
+    [
+      { timeMs: 0, opacity: 0 },
+      { timeMs: 1000, opacity: 1 }
+    ]
+  );
+});
+
+test("bas import: Issue #67 does not strip leading time when non-empty animation precedes reveal or alpha conflicts", () => {
+  const preAnimated = convertParsedBas(
+    parseBas(`
+def path p_anim {
+    d = "M0 0 L10 10"
+    viewBox = "0 0 10 10"
+    duration = 4s
+    alpha = 0
+}
+set p_anim { x = 50% } 1s
+then set p_anim { alpha = 1 } 0s
+`)
+  );
+  assert.equal(preAnimated.objects[0]!.startTimeOffsetMs, undefined);
+  assert.equal(preAnimated.objects[0]!.durationMs, 4000);
+  assert.equal(preAnimated.objects[0]!.resource.opacity, 1);
+  assert.deepEqual(
+    preAnimated.warnings.map(warning => warning.code),
+    ["unsupportedAnimation"]
+  );
+
+  const contradictory = convertParsedBas(
+    parse(
+      [
+        {
+          type: "DefText",
+          obj_type: "text",
+          name: "t_conflict",
+          attrs: { ...textDefaults, content: "c", alpha: number(0), duration: 4000 }
+        }
+      ],
+      [
+        { type: "Serial", items: [unit("t_conflict", 1000, {}), unit("t_conflict", 0, { alpha: number(1) })] },
+        { type: "Serial", items: [unit("t_conflict", 1000, {}), unit("t_conflict", 0, { alpha: number(0.3) })] }
+      ]
+    )
+  );
+  assert.equal(contradictory.objects[0]!.startTimeOffsetMs, undefined);
+  assert.equal(contradictory.objects[0]!.durationMs, 4000);
 });

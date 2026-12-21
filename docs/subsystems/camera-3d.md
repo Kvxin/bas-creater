@@ -60,6 +60,7 @@
 
 ## 重要不变量与已知限制
 
+- 局部 BAS 导出（`currentGroup` / `selection`）仍沿用 `buildCameraSceneContext(rootTracks)` 在原工程绝对时刻完成 `bakeClipWithCamera` 采样，仅在启用 `rebaseToZero` 时平移输出时间轴，确保分组穿透（`cameraPassthrough`）与 `inheritedTargets` 画面与完整工程一致。
 - `TimelineCameraClip` 自身绝不生成独立 BAS `def`；`compileClipToBas` 直接拒绝 `kind === "camera"`。
 - 导出 BAS 为单向烘焙（BAS 无 camera 语法），重导入时还原为普通关键帧弹幕。
 - 当 FOV 偏离 `55°` 时，锚点位置与整体缩放仍精确，但倾斜文字的局部透视收敛受 `bas.js` 硬编码 `55°` 限制为近似效果。

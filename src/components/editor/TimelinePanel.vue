@@ -17,6 +17,7 @@ import {
   formatTimelineTime,
   getKeyframeToleranceMs,
   getMinClipDurationMs,
+  isHorizontalTimelineWheelGesture,
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
   resolvePlayheadFollowScrollLeft,
@@ -122,6 +123,8 @@ const scrollLeft = ref(0);
 const isPlayheadFollowSuppressed = ref(false);
 let programmaticScrollTargetLeft: number | null = null;
 let programmaticScrollTimer: number | null = null;
+let pendingProgrammaticScrollCount = 0;
+let isUnmounted = false;
 const trackHeights = reactive(new Map<string, number>());
 
 const getTrackHeight = (trackId: string) => trackHeights.get(trackId) ?? DEFAULT_TRACK_HEIGHT;
@@ -133,6 +136,33 @@ const laneParents = computed(
 /** 右侧行与左侧轨道头保持相同顺序：普通轨道后紧跟其未折叠的子轨道。 */
 const visibleLanes = computed(() => getVisibleTrackLanes(timelineStore.tracks));
 const isLaneVisible = (track: TimelineTrack) => track.visible && laneParents.value.get(track.id)?.visible !== false;
+
+const danmuById = computed(() => new Map(danmuStore.danmus.map(item => [item.id, item])));
+const audioById = computed(() => new Map(audioStore.audioResources.map(resource => [resource.id, resource])));
+const clipLaneById = computed(() => {
+  const map = new Map<string, { clip: TimelineClip; track: TimelineTrack }>();
+  for (const track of timelineStore.trackLanes) {
+    for (const clip of track.clips) {
+      map.set(clip.id, { clip, track });
+    }
+  }
+  return map;
+});
+const trackLockMap = computed(() => {
+  const map = new Map<string, boolean>();
+  for (const track of timelineStore.tracks) {
+    const parentLocked = Boolean(track.locked);
+    map.set(track.id, parentLocked);
+    for (const sub of track.subTracks ?? []) {
+      map.set(sub.id, parentLocked || Boolean(sub.locked));
+    }
+  }
+  return map;
+});
+const isTrackLocked = (trackId: string | null | undefined): boolean => {
+  if (!trackId) return false;
+  return trackLockMap.value.get(trackId) ?? timelineStore.isTrackLocked(trackId);
+};
 
 const resizeTrack = (trackId: string, height: number) => {
   if (height === DEFAULT_TRACK_HEIGHT) trackHeights.delete(trackId);
@@ -166,9 +196,8 @@ const totalWidth = computed(() => {
 
 const inferTrackTypeFromClips = (track: TimelineTrack): TimelineTrackType | null => {
   if (track.clips.length === 0) return null;
-  return track.clips.some(clip => audioStore.audioResources.some(resource => resource.id === clip.resourceId))
-    ? "audio"
-    : "danmu";
+  const audios = audioById.value;
+  return track.clips.some(clip => clip.kind === "resource" && audios.has(clip.resourceId)) ? "audio" : "danmu";
 };
 
 const getTrackType = (track: TimelineTrack): TimelineTrackType | null => {
@@ -176,10 +205,10 @@ const getTrackType = (track: TimelineTrack): TimelineTrackType | null => {
 };
 
 const getClipTimelineType = (clip: TimelineClip): TimelineTrackType => {
-  const sourceTrack = timelineStore.trackLanes.find(track => track.clips.some(trackClip => trackClip.id === clip.id));
+  const sourceTrack = clipLaneById.value.get(clip.id)?.track;
   if (sourceTrack?.type) return sourceTrack.type;
 
-  return audioStore.audioResources.some(resource => resource.id === clip.resourceId) ? "audio" : "danmu";
+  return clip.kind === "resource" && audioById.value.has(clip.resourceId) ? "audio" : "danmu";
 };
 
 const {
@@ -200,6 +229,11 @@ const {
   scrollLeft,
   timelineContentRef,
   setCurrentTime: timeMs => timelineStore.setCurrentTime(timeMs),
+  onDragStart: () => {
+    if (timelineStore.isPlaying) {
+      timelineStore.isPlaying = false;
+    }
+  },
   translate: key => t(key),
   markers: computed(() => timelineStore.markers),
   mode: computed(() => timelineStore.timeDisplayMode),
@@ -249,7 +283,7 @@ const {
 });
 
 const beginGroupRename = (clip: TimelineClip) => {
-  if (clip.kind !== "group" || timelineStore.isTrackLocked(clip.trackId)) return;
+  if (clip.kind !== "group" || isTrackLocked(clip.trackId)) return;
   editingGroupName.value = clip.name ?? "";
   editingGroupId.value = clip.id;
   nextTick(() => {
@@ -278,9 +312,8 @@ const TIMELINE_CLIP_THEME: Record<string, { backgroundColor: string; borderColor
 const getClipThemeStyle = (clip: TimelineClip) => {
   if (clip.kind === "group") return { backgroundColor: "var(--clip-group)", borderColor: "var(--clip-group-border)" };
   if (clip.kind === "camera") return TIMELINE_CLIP_THEME.camera!;
-  const danmu = danmuStore.danmus.find(d => d.id === clip.resourceId);
-  const isAudio = audioStore.audioResources.some(resource => resource.id === clip.resourceId);
-  const type = isAudio ? "audio" : (danmu?.type ?? "default");
+  const isAudio = audioById.value.has(clip.resourceId);
+  const type = isAudio ? "audio" : (danmuById.value.get(clip.resourceId)?.type ?? "default");
   return TIMELINE_CLIP_THEME[type] ?? TIMELINE_CLIP_THEME.default;
 };
 
@@ -321,6 +354,7 @@ const clearProgrammaticScrollGuard = () => {
 };
 
 const setProgrammaticScrollLeft = (container: HTMLElement, nextLeft: number) => {
+  if (isUnmounted) return;
   const maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
   const clampedLeft = Math.max(0, Math.min(nextLeft, maxScrollLeft));
   if (Math.abs(container.scrollLeft - clampedLeft) < 0.5) {
@@ -342,7 +376,7 @@ const setProgrammaticScrollLeft = (container: HTMLElement, nextLeft: number) => 
 };
 
 const followPlayheadIfNeeded = () => {
-  if (!timelineStore.isPlaying || isPlayheadFollowSuppressed.value || isDraggingPlayhead.value) return;
+  if (isUnmounted || !timelineStore.isPlaying || isPlayheadFollowSuppressed.value || isDraggingPlayhead.value) return;
   const container = timelineContentRef.value;
   if (!container) return;
   const nextScrollLeft = resolvePlayheadFollowScrollLeft({
@@ -359,6 +393,13 @@ const followPlayheadIfNeeded = () => {
 const handleScroll = (e: Event) => {
   const target = e.target as HTMLElement;
   const nextLeft = target.scrollLeft;
+  if (pendingProgrammaticScrollCount > 0) {
+    scrollLeft.value = nextLeft;
+    timelineStore.timelineScroll = { left: nextLeft, top: target.scrollTop };
+    trackHeadersRef.value?.setScrollTop(target.scrollTop);
+    effectTrackMenu.value = null;
+    return;
+  }
   const deltaFromProgrammatic =
     programmaticScrollTargetLeft !== null ? Math.abs(nextLeft - programmaticScrollTargetLeft) : Infinity;
   if (deltaFromProgrammatic <= 2) {
@@ -385,29 +426,36 @@ const handleTrackHeaderScroll = (scrollTop: number) => {
 
 // 缩放控制：常规缩放保持 Playhead 在视口中的横向位置不变；适配全长时将 scrollLeft 归零。
 const setTimelineZoom = async (nextZoom: number, options: { anchor?: "playhead" | "start" } = {}) => {
-  const container = timelineContentRef.value;
+  if (isUnmounted) return;
   const anchor = options.anchor ?? "playhead";
   const previousPixelsPerSecond = pixelsPerSecond.value;
-  const currentScrollLeft = container?.scrollLeft ?? scrollLeft.value;
+  const currentScrollLeft = timelineContentRef.value?.scrollLeft ?? scrollLeft.value;
   const playheadOffset = (timelineStore.currentTime / 1000) * previousPixelsPerSecond - currentScrollLeft;
   const clampedZoom = roundTimelineZoom(Math.max(MIN_TIMELINE_ZOOM, Math.min(MAX_TIMELINE_ZOOM, nextZoom)));
   const zoomChanged = clampedZoom !== timelineStore.zoomScale;
 
-  if (zoomChanged) {
-    timelineStore.zoomScale = clampedZoom;
-    await nextTick();
+  pendingProgrammaticScrollCount += 1;
+  try {
+    if (zoomChanged) {
+      timelineStore.zoomScale = clampedZoom;
+      await nextTick();
+    }
+
+    if (isUnmounted) return;
+    const container = timelineContentRef.value;
+    if (!container) return;
+
+    if (anchor === "start") {
+      setProgrammaticScrollLeft(container, 0);
+      return;
+    }
+
+    if (!zoomChanged) return;
+    const nextScrollLeft = (timelineStore.currentTime / 1000) * pixelsPerSecond.value - playheadOffset;
+    setProgrammaticScrollLeft(container, nextScrollLeft);
+  } finally {
+    pendingProgrammaticScrollCount = Math.max(0, pendingProgrammaticScrollCount - 1);
   }
-
-  if (!container) return;
-
-  if (anchor === "start") {
-    setProgrammaticScrollLeft(container, 0);
-    return;
-  }
-
-  if (!zoomChanged) return;
-  const nextScrollLeft = (timelineStore.currentTime / 1000) * pixelsPerSecond.value - playheadOffset;
-  setProgrammaticScrollLeft(container, nextScrollLeft);
 };
 
 const getZoomStep = (currentZoom: number, direction: 1 | -1) => {
@@ -444,7 +492,7 @@ const zoomToFit = () => {
 
 const handleTimelineWheel = (event: WheelEvent) => {
   if (!event.ctrlKey && !event.metaKey) {
-    if (timelineStore.isPlaying && (Math.abs(event.deltaX) > 0 || (event.shiftKey && Math.abs(event.deltaY) > 0))) {
+    if (timelineStore.isPlaying && isHorizontalTimelineWheelGesture(event.deltaX, event.deltaY, event.shiftKey)) {
       isPlayheadFollowSuppressed.value = true;
     }
     return;
@@ -532,7 +580,7 @@ const selectEffect = (clip: TimelineClip, effect: EffectInstance, trackId = clip
 };
 
 const handleEffectMouseDown = (e: MouseEvent, track: TimelineTrack, clip: TimelineClip, effect: EffectInstance) => {
-  if (!timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)) {
+  if (!isTrackLocked(track.id) && isDynamicEffect(effect)) {
     startDragEffect(e, clip, effect, "move");
     return;
   }
@@ -616,32 +664,20 @@ const toggleTrackEffectMenu = (event: MouseEvent, track: TimelineTrack) => {
   };
 };
 
-const startDragEffect = (e: MouseEvent, clip: TimelineClip, effect: EffectInstance, mode: "move" | "left" | "right") => {
-  const ownerTrack = timelineStore.trackLanes.find(track => track.clips.some(item => item.id === clip.id));
-  if (
-    clip.kind !== "resource" ||
-    !isDynamicEffect(effect) ||
-    timelineStore.isTrackLocked(ownerTrack?.id)
-  ) {
-    return;
+let effectDragRafId: number | null = null;
+let pendingEffectDragEvent: MouseEvent | null = null;
+
+const cancelPendingEffectDragFrame = () => {
+  pendingEffectDragEvent = null;
+  if (effectDragRafId !== null) {
+    cancelAnimationFrame(effectDragRafId);
+    effectDragRafId = null;
   }
-  e.preventDefault();
-  e.stopPropagation();
-  selectEffect(clip, effect);
-  effectDragMode.value = mode;
-  effectDragClipId.value = clip.id;
-  effectDragId.value = effect.id;
-  effectDragStartX.value = e.clientX;
-  effectDragInitialSpan.value = [...effect.span];
-  effectDragSpan.value = [...effect.span];
-  document.body.style.cursor = mode === "move" ? "grabbing" : mode === "left" ? "w-resize" : "e-resize";
-  window.addEventListener("mousemove", onDragEffect);
-  window.addEventListener("mouseup", stopDragEffect);
 };
 
-const onDragEffect = (e: MouseEvent) => {
+const applyDragEffect = (e: MouseEvent) => {
   if (!effectDragMode.value || !effectDragClipId.value || !effectDragId.value) return;
-  const clip = timelineStore.trackLanes.flatMap(track => track.clips).find(item => item.id === effectDragClipId.value);
+  const clip = clipLaneById.value.get(effectDragClipId.value)?.clip;
   if (!clip || clip.kind !== "resource") return;
   const deltaMs = ((e.clientX - effectDragStartX.value) / pixelsPerSecond.value) * 1000;
   const [initialStart, initialEnd] = effectDragInitialSpan.value;
@@ -660,7 +696,51 @@ const onDragEffect = (e: MouseEvent) => {
   effectDragSpan.value = [roundTimelineMs(start), roundTimelineMs(end)];
 };
 
+const startDragEffect = (e: MouseEvent, clip: TimelineClip, effect: EffectInstance, mode: "move" | "left" | "right") => {
+  const ownerTrack = clipLaneById.value.get(clip.id)?.track;
+  if (
+    clip.kind !== "resource" ||
+    !isDynamicEffect(effect) ||
+    isTrackLocked(ownerTrack?.id)
+  ) {
+    return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  cancelPendingEffectDragFrame();
+  selectEffect(clip, effect);
+  effectDragMode.value = mode;
+  effectDragClipId.value = clip.id;
+  effectDragId.value = effect.id;
+  effectDragStartX.value = e.clientX;
+  effectDragInitialSpan.value = [...effect.span];
+  effectDragSpan.value = [...effect.span];
+  document.body.style.cursor = mode === "move" ? "grabbing" : mode === "left" ? "w-resize" : "e-resize";
+  window.addEventListener("mousemove", onDragEffect);
+  window.addEventListener("mouseup", stopDragEffect);
+};
+
+const onDragEffect = (e: MouseEvent) => {
+  if (!effectDragMode.value || !effectDragClipId.value || !effectDragId.value) return;
+  pendingEffectDragEvent = e;
+  if (effectDragRafId === null) {
+    effectDragRafId = requestAnimationFrame(() => {
+      effectDragRafId = null;
+      const next = pendingEffectDragEvent;
+      pendingEffectDragEvent = null;
+      if (next) applyDragEffect(next);
+    });
+  }
+};
+
 const stopDragEffect = () => {
+  if (pendingEffectDragEvent) {
+    const last = pendingEffectDragEvent;
+    cancelPendingEffectDragFrame();
+    applyDragEffect(last);
+  } else {
+    cancelPendingEffectDragFrame();
+  }
   const hasChanged =
     effectDragSpan.value[0] !== effectDragInitialSpan.value[0] ||
     effectDragSpan.value[1] !== effectDragInitialSpan.value[1];
@@ -757,7 +837,7 @@ const parentClipLabels = computed(() =>
 
 const getClipName = (clip: TimelineClip) => {
   if (clip.kind === "camera") return clip.name || t("camera.badge");
-  const danmu = clip.kind === "resource" ? danmuStore.danmus.find(d => d.id === clip.resourceId) : undefined;
+  const danmu = clip.kind === "resource" ? danmuById.value.get(clip.resourceId) : undefined;
   if (danmu) {
     return getItemName(danmu);
   }
@@ -791,7 +871,7 @@ const getActiveClipForTrack = (track: TimelineTrack): TimelineClip | null => {
 };
 
 const canEditTrackChannel = (track: TimelineTrack) =>
-  !timelineStore.isTrackLocked(track.id) && Boolean(getActiveClipForTrack(track));
+  !isTrackLocked(track.id) && Boolean(getActiveClipForTrack(track));
 
 const isChannelKeyframeActiveAtPlayhead = (track: TimelineTrack, channel: PropertyKeyframeChannelId) => {
   const clip = getActiveClipForTrack(track);
@@ -896,6 +976,14 @@ const handleRulerClick = (timeMs: number, shiftKey = false) => {
   updateTime(timeMs, shiftKey);
 };
 
+const handleRulerContextMenu = (event: MouseEvent, timeMs: number) => {
+  event.preventDefault();
+  event.stopPropagation();
+  contextMenu.show(event, "timeline-ruler", {
+    timeMs: Math.min(Math.max(0, timeMs), timelineStore.duration)
+  });
+};
+
 const handleTimelineClick = (e: MouseEvent) => {
   if (isDraggingPlayhead.value || consumeSuppressedClipClick()) return;
 
@@ -937,7 +1025,12 @@ const hasSelectedNonBaseKeyframe = (): boolean =>
 
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
-  if (isEditableEventTarget(document.activeElement) || isEditableEventTarget(e.target)) return;
+  if (
+    isEditableEventTarget(document.activeElement, "[role='slider'], [role='dialog']") ||
+    isEditableEventTarget(e.target, "[role='slider'], [role='dialog']")
+  ) {
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
     // 编组 / 解组：Ctrl/Cmd+G / Ctrl/Cmd+Shift+G
     if (e.code === "KeyG") {
@@ -1028,6 +1121,21 @@ const handleKeyDown = (e: KeyboardEvent) => {
     timelineStore.seekToAdjacentMarker(1);
     return;
   }
+  if (e.code === "KeyI" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
+    e.preventDefault();
+    timelineStore.setWorkAreaIn();
+    return;
+  }
+  if (e.code === "KeyO" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
+    e.preventDefault();
+    timelineStore.setWorkAreaOut();
+    return;
+  }
+  if (e.code === "KeyX" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat) {
+    e.preventDefault();
+    timelineStore.clearWorkArea();
+    return;
+  }
   // AE 风格单属性通道快捷键：P(位置) / S(缩放) / R(旋转) / T(不透明度) / E(特效)，按住 Shift 叠加；U 展开全部已设动画通道
   if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
     const channel = SHORTCUT_CODE_TO_CHANNEL[e.code];
@@ -1087,6 +1195,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  isUnmounted = true;
   window.removeEventListener("keydown", handleKeyDown);
   window.removeEventListener("mousedown", handleDocumentMouseDown);
   clearProgrammaticScrollGuard();
@@ -1121,10 +1230,16 @@ watch(
     cancelAllInteractions();
     stopDragPlayhead();
     stopDragEffect();
-    await nextTick();
-    if (timelineContentRef.value) {
-      timelineContentRef.value.scrollTop = timelineStore.timelineScroll.top;
-      setProgrammaticScrollLeft(timelineContentRef.value, timelineStore.timelineScroll.left);
+    pendingProgrammaticScrollCount += 1;
+    try {
+      await nextTick();
+      if (isUnmounted) return;
+      if (timelineContentRef.value) {
+        timelineContentRef.value.scrollTop = timelineStore.timelineScroll.top;
+        setProgrammaticScrollLeft(timelineContentRef.value, timelineStore.timelineScroll.left);
+      }
+    } finally {
+      pendingProgrammaticScrollCount = Math.max(0, pendingProgrammaticScrollCount - 1);
     }
   }
 );
@@ -1135,12 +1250,11 @@ watch(
 
 function getAudioUrl(clip: TimelineClip): string {
   if (clip.kind !== "resource") return "";
-  const resource = audioStore.audioResources.find(r => r.id === clip.resourceId);
-  return resource?.url ?? "";
+  return audioById.value.get(clip.resourceId)?.url ?? "";
 }
 
 function isAudioClip(clip: TimelineClip): boolean {
-  return clip.kind === "resource" && audioStore.audioResources.some(r => r.id === clip.resourceId);
+  return clip.kind === "resource" && audioById.value.has(clip.resourceId);
 }
 
 function getClipVolume(clip: TimelineClip): number {
@@ -1155,7 +1269,7 @@ function buildGainSamples(clip: TimelineClip): number[] {
   const volumeDb = getClipVolume(clip);
   const muted = isClipMuted(clip);
 
-  const track = timelineStore.trackLanes.find(t => t.clips.some(c => c.id === clip.id));
+  const track = clipLaneById.value.get(clip.id)?.track;
   const trackMuted = track?.muted === true;
 
   if (muted || trackMuted) {
@@ -1181,7 +1295,7 @@ function handleVolumeDiscard() {
 
 function handleVolumeSelect(clipId: string) {
   timelineStore.setSelectedClip(clipId);
-  const clip = timelineStore.trackLanes.flatMap(t => t.clips).find(c => c.id === clipId);
+  const clip = clipLaneById.value.get(clipId)?.clip;
   if (clip) {
     danmuStore.select(clip.kind === "resource" ? clip.resourceId : null);
   }
@@ -1216,9 +1330,13 @@ function handleVolumeSelect(clipId: string) {
           :mode="timelineStore.timeDisplayMode"
           :fps="timelineStore.fps"
           :markers="timelineStore.markers"
+          :work-area="timelineStore.workArea"
+          :loop-enabled="timelineStore.loopEnabled"
           @click="handleRulerClick"
           @select-marker="timeMs => timelineStore.setCurrentTime(timeMs)"
           @remove-marker="markerId => timelineStore.removeMarker(markerId)"
+          @clear-work-area="timelineStore.clearWorkArea()"
+          @ruler-contextmenu="handleRulerContextMenu"
         />
         <!-- 标尺上的游标指示器 -->
         <div
@@ -1246,7 +1364,7 @@ function handleVolumeSelect(clipId: string) {
         :is-channel-keyframe-active-at-playhead="isChannelKeyframeActiveAtPlayhead"
         :can-seek-channel-keyframe="canSeekChannelKeyframe"
         :can-edit-track-channel="canEditTrackChannel"
-        :is-track-locked="timelineStore.isTrackLocked"
+        :is-track-locked="isTrackLocked"
         @select-track="timelineStore.selectTrack"
         @rename-track="openRenameTrackDialog"
         @toggle-track-effect-menu="toggleTrackEffectMenu"
@@ -1291,7 +1409,7 @@ function handleVolumeSelect(clipId: string) {
               class="relative transition-colors border-b border-divider"
               :class="{
                 'opacity-45 saturate-50': !isLaneVisible(track),
-                'timeline-track-locked': timelineStore.isTrackLocked(track.id),
+                'timeline-track-locked': isTrackLocked(track.id),
                 'bg-muted/15': laneParents.has(track.id),
                 'bg-primary/10 ring-1 ring-inset ring-primary/35':
                   isDragTargetTrack(track) && canDropDraggedClipOnTrack(track),
@@ -1299,7 +1417,7 @@ function handleVolumeSelect(clipId: string) {
               }"
               :id="`timeline-track-row-${track.id}`"
               :data-timeline-track-id="track.id"
-              :data-track-locked="timelineStore.isTrackLocked(track.id) ? 'true' : undefined"
+              :data-track-locked="isTrackLocked(track.id) ? 'true' : undefined"
               :style="{ height: `${getTrackHeight(track.id)}px` }"
               @dragover="trackDragOver"
               @drop="handleDrop($event, track.id)"
@@ -1310,7 +1428,7 @@ function handleVolumeSelect(clipId: string) {
                 :key="clip.id"
                 class="absolute top-1 bottom-1 rounded-sm border text-xs text-white overflow-visible select-none transition-[filter,outline-color] hover:brightness-110 group/audio"
                 :class="[
-                  timelineStore.isTrackLocked(track.id) ? 'cursor-default' : 'cursor-move',
+                  isTrackLocked(track.id) ? 'cursor-default' : 'cursor-move',
                   isClipFilmstripMode(track, clip) ? 'flex flex-col' : 'flex items-center px-2',
                   {
                     'outline outline-1 outline-primary outline-offset-0 z-10': timelineStore.selectedClipIds.includes(
@@ -1369,7 +1487,7 @@ function handleVolumeSelect(clipId: string) {
                   data-clip-header
                 >
                   <Lock
-                    v-if="timelineStore.isTrackLocked(track.id)"
+                    v-if="isTrackLocked(track.id)"
                     class="size-2.5 shrink-0 mr-1 text-white/80 pointer-events-none"
                     aria-hidden="true"
                     data-ui="clip-locked-icon"
@@ -1472,14 +1590,14 @@ function handleVolumeSelect(clipId: string) {
                         isEditingEffect(clip, effect)
                           ? [
                               'z-20 border-primary bg-primary/55 text-primary-foreground shadow-sm ring-1 ring-inset ring-primary/50',
-                              !timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)
+                              !isTrackLocked(track.id) && isDynamicEffect(effect)
                                 ? 'cursor-grab active:cursor-grabbing'
                                 : 'cursor-default'
                             ]
                           : [
                               isDynamicEffect(effect) ? 'z-15' : 'z-10',
                               'border-primary/50 bg-primary/30 text-white/90 hover:z-18 hover:border-primary/85 hover:bg-primary/45 hover:text-white',
-                              !timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)
+                              !isTrackLocked(track.id) && isDynamicEffect(effect)
                                 ? 'cursor-grab active:cursor-grabbing'
                                 : 'cursor-pointer'
                             ]
@@ -1501,7 +1619,7 @@ function handleVolumeSelect(clipId: string) {
                       >
                         {{ getEffectSpanLabel(clip, effect) }}
                       </span>
-                      <template v-if="!timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)">
+                      <template v-if="!isTrackLocked(track.id) && isDynamicEffect(effect)">
                         <span
                           class="group/fx-handle absolute inset-y-0 left-0 flex w-2 cursor-w-resize items-center justify-center hover:bg-white/25"
                           :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"
@@ -1542,7 +1660,7 @@ function handleVolumeSelect(clipId: string) {
                   v-if="isAudioClip(clip)"
                   :clip-id="clip.id"
                   :current-volume="getClipVolume(clip)"
-                  :locked="timelineStore.isTrackLocked(track.id)"
+                  :locked="isTrackLocked(track.id)"
                   @volume-change="(db: number) => handleVolumeChange(clip.id, db)"
                   @volume-commit="(db: number) => handleVolumeCommit(clip.id, db)"
                   @volume-discard="handleVolumeDiscard()"
@@ -1555,7 +1673,7 @@ function handleVolumeSelect(clipId: string) {
                     clip.kind !== 'group' &&
                     timelineStore.selectedClipIds.length === 1 &&
                     timelineStore.selectedClipId === clip.id &&
-                    !timelineStore.isTrackLocked(track.id)
+                    !isTrackLocked(track.id)
                   "
                 >
                   <div
@@ -1607,7 +1725,7 @@ function handleVolumeSelect(clipId: string) {
               class="h-8 relative bg-muted/25 border-b border-divider"
               :class="{
                 'opacity-45 saturate-50': !isLaneVisible(track),
-                'timeline-track-locked': timelineStore.isTrackLocked(track.id),
+                'timeline-track-locked': isTrackLocked(track.id),
                 'bg-primary/5':
                   timelineStore.selectedTrackId === track.id && timelineStore.selectedKeyframeChannel === channel,
                 'bg-primary/10': isDragTargetTrack(track) && canDropDraggedClipOnTrack(track),
@@ -1615,7 +1733,7 @@ function handleVolumeSelect(clipId: string) {
               }"
               :data-timeline-track-id="track.id"
               :data-timeline-channel="channel"
-              :data-track-locked="timelineStore.isTrackLocked(track.id) ? 'true' : undefined"
+              :data-track-locked="isTrackLocked(track.id) ? 'true' : undefined"
             >
               <!-- Property Keyframe Channel Lane -->
               <template v-if="isPropertyKeyframeChannel(channel)">
@@ -1675,14 +1793,14 @@ function handleVolumeSelect(clipId: string) {
                       isEditingEffect(clip, effect)
                         ? [
                             'z-30 border-primary bg-primary/55 text-primary-foreground shadow-sm ring-1 ring-inset ring-primary/50',
-                            !timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)
+                            !isTrackLocked(track.id) && isDynamicEffect(effect)
                               ? 'cursor-grab active:cursor-grabbing'
                               : 'cursor-default'
                           ]
                         : [
                             isDynamicEffect(effect) ? 'z-25' : 'z-10',
                             'border-primary/50 bg-primary/30 text-foreground hover:z-30 hover:border-primary/85 hover:bg-primary/45',
-                            !timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)
+                            !isTrackLocked(track.id) && isDynamicEffect(effect)
                               ? 'cursor-grab active:cursor-grabbing'
                               : 'cursor-pointer'
                           ]
@@ -1704,7 +1822,7 @@ function handleVolumeSelect(clipId: string) {
                     >
                       {{ getEffectSpanLabel(clip, effect) }}
                     </span>
-                    <template v-if="!timelineStore.isTrackLocked(track.id) && isDynamicEffect(effect)">
+                    <template v-if="!isTrackLocked(track.id) && isDynamicEffect(effect)">
                       <span
                         class="group/fx-handle absolute inset-y-0 left-0 flex w-2 cursor-w-resize items-center justify-center hover:bg-white/25"
                         :aria-label="t('effects.editSpan', { name: getEffectTitle(effect) })"

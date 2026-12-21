@@ -186,6 +186,24 @@ test.describe("DanmakuCut Timeline Zoom to Fit & Playhead Auto-Follow E2E (#61)"
     await expect.poll(async () => tracksViewport.evaluate((el) => el.scrollLeft), { timeout: 5000 }).toBeGreaterThan(200);
     await pauseForVideo();
 
+    // 播放中模拟触控板竖向滚动伴随轻微横向抖动，以及缩小缩放导致 scrollWidth 收缩：两者均不得误抑制播放头自动跟随
+    await tracksViewport.hover();
+    await page.mouse.wheel(3, 60);
+    await page.locator('[data-ui="timeline-zoom-out"]').click();
+    await page.waitForTimeout(100);
+    const scrollBeforeNextPage = await tracksViewport.evaluate((el) => el.scrollLeft);
+    await page.evaluate(() => {
+      const app = (document.querySelector("#app") as unknown as { __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } } }).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      const viewport = document.querySelector<HTMLElement>('[data-ui="timeline-tracks"]')!;
+      const pps = timeline.zoomScale * 2;
+      const rightEdgeMs = Math.round(((viewport.scrollLeft + viewport.clientWidth) / pps) * 1000);
+      timeline.setCurrentTime(rightEdgeMs + 400);
+    });
+    await expect
+      .poll(async () => tracksViewport.evaluate((el) => el.scrollLeft), { timeout: 5000 })
+      .toBeGreaterThan(scrollBeforeNextPage + 100);
+
     // 播放中用户主动横向滚轮回滚至 0：本轮播放应让位，不再把 scrollLeft 拉回后方
     await tracksViewport.hover();
     await page.mouse.wheel(-1500, 0);

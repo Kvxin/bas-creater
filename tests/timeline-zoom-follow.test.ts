@@ -304,3 +304,18 @@ test("fractional zoomScale from Zoom to Fit survives project save, normalizeProj
     `Expected applyTimelineSettings to restore fractional zoomScale=${fitZoom}, got ${timeline.zoomScale}`
   );
 });
+
+test("isHorizontalTimelineWheelGesture ignores vertical trackpad scroll with slight horizontal jitter", () => {
+  assert.equal(timelineCore.isHorizontalTimelineWheelGesture(0, 0, false), false);
+  assert.equal(timelineCore.isHorizontalTimelineWheelGesture(0, 60, false), false);
+  // Vertical trackpad scroll with minor horizontal jitter must NOT suppress playhead follow
+  assert.equal(timelineCore.isHorizontalTimelineWheelGesture(2, 48, false), false);
+  assert.equal(timelineCore.isHorizontalTimelineWheelGesture(-6, 40, false), false);
+  assert.equal(timelineCore.isHorizontalTimelineWheelGesture(10, 10, false), false);
+  // Genuine horizontal scroll or Shift+vertical wheel must suppress playhead follow
+  assert.equal(timelineCore.isHorizontalTimelineWheelGesture(-24, 0, false), true);
+  assert.equal(timelineCore.isHorizontalTimelineWheelGesture(32, 6, false), true);
+  assert.equal(timelineCore.isHorizontalTimelineWheelGesture(0, 30, true), true);
+  assert.equal(timelineCore.isHorizontalTimelineWheelGesture(0, 0, true), false);
+});
+

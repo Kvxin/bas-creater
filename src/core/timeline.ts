@@ -2,11 +2,14 @@ import { parseStartTimeInput } from "@/core/basImport";
 import { getBaseKeyframeTimeMs, normalizeKeyframes } from "@/core/keyframes";
 import { getTrackLanes } from "@/core/timelineGroups";
 import type {
+  PlaybackLoopBounds,
   TimelineDisplayMode,
   TimelineMarker,
   TimelineSnapCandidate,
   TimelineSnapKind,
-  TimelineTrack
+  TimelineTrack,
+  TimelineWorkArea,
+  TimelineWorkAreaRange
 } from "@/types/timeline";
 
 export const DEFAULT_TIMELINE_FPS = 30;
@@ -22,6 +25,7 @@ export const TIMELINE_FIT_PADDING_PX = 8;
 export const TIMELINE_FIT_DEFAULT_TAIL_WIDTH_PX = 28;
 export const DEFAULT_PLAYHEAD_FOLLOW_LEAD_PX = 48;
 export const DEFAULT_PLAYHEAD_FOLLOW_RIGHT_MARGIN_PX = 24;
+export const MIN_WORK_AREA_DURATION_MS = 100;
 
 /**
  * 将时间量化到 0.1ms（与 BAS 编译器 `toFixed(4)` 秒的最小精度对齐），消除浮点累积尾差。
@@ -174,6 +178,22 @@ export function resolvePlayheadFollowScrollLeft(options: {
   const nextScroll = Math.max(0, Math.min(maxScrollLeft, playheadX - leadPadding));
   if (Math.abs(nextScroll - currentScroll) < 0.5) return null;
   return nextScroll;
+}
+
+/**
+ * 判定滚轮事件是否表达明确的横向滚动意图：
+ * - `Shift + 纵向滚轮` 视为横向滚动；
+ * - 非 Shift 时要求横向位移严格大于纵向位移，避免触控板竖滚伴随轻微横向抖动误触发播放跟随让位。
+ */
+export function isHorizontalTimelineWheelGesture(
+  deltaX: number,
+  deltaY: number,
+  shiftKey: boolean
+): boolean {
+  const absX = Number.isFinite(deltaX) ? Math.abs(deltaX) : 0;
+  const absY = Number.isFinite(deltaY) ? Math.abs(deltaY) : 0;
+  if (shiftKey && absY > 0) return true;
+  return absX > 0 && absX > absY;
 }
 
 /**
@@ -740,4 +760,193 @@ export function parseTimelineJumpInput(
   const parsedMs = parseStartTimeInput(text);
   if (parsedMs === null) return null;
   return clampResult(parsedMs);
+}
+
+export function getMinWorkAreaDurationMs(fps = DEFAULT_TIMELINE_FPS, durationMs?: number): number {
+  const baseMin = Math.max(MIN_WORK_AREA_DURATION_MS, getMinClipDurationMs(fps));
+  if (durationMs !== undefined && Number.isFinite(durationMs) && durationMs > 0) {
+    return Math.min(roundTimelineMs(durationMs), baseMin);
+  }
+  return baseMin;
+}
+
+/**
+ * 归一化入/出点工作区：自动交换反序 `in > out`、钳制最小跨度并约束在 `[0, durationMs]` 内。
+ */
+export function normalizeWorkArea(
+  workArea: TimelineWorkArea,
+  options: { durationMs: number; fps?: number }
+): TimelineWorkArea {
+  const safeDuration = Number.isFinite(options.durationMs) ? Math.max(0, roundTimelineMs(options.durationMs)) : 0;
+  if (safeDuration <= 0) {
+    return { inMs: null, outMs: null };
+  }
+
+  const clampPoint = (value: number | null): number | null =>
+    value !== null && Number.isFinite(value)
+      ? Math.min(safeDuration, Math.max(0, roundTimelineMs(value)))
+      : null;
+
+  let inMs = clampPoint(workArea.inMs);
+  let outMs = clampPoint(workArea.outMs);
+  if (inMs === null && outMs === null) {
+    return { inMs: null, outMs: null };
+  }
+
+  const minSpan = getMinWorkAreaDurationMs(options.fps, safeDuration);
+  if (inMs !== null && outMs !== null) {
+    if (inMs > outMs) {
+      [inMs, outMs] = [outMs, inMs];
+    }
+    if (outMs - inMs < minSpan) {
+      outMs = Math.min(safeDuration, roundTimelineMs(inMs + minSpan));
+      if (outMs - inMs < minSpan) {
+        inMs = Math.max(0, roundTimelineMs(outMs - minSpan));
+      }
+    }
+    return { inMs, outMs };
+  }
+
+  if (inMs !== null) {
+    return {
+      inMs: Math.min(inMs, Math.max(0, roundTimelineMs(safeDuration - minSpan))),
+      outMs: null
+    };
+  }
+
+  return {
+    inMs: null,
+    outMs: Math.min(safeDuration, Math.max(minSpan, outMs!))
+  };
+}
+
+/**
+ * 在保留已有合法出点（或在 `in > out` 时自动交换）的前提下更新入点。
+ */
+export function setWorkAreaInPoint(
+  workArea: TimelineWorkArea,
+  timeMs: number,
+  options: { durationMs: number; fps?: number }
+): TimelineWorkArea {
+  const safeDuration = Number.isFinite(options.durationMs) ? Math.max(0, roundTimelineMs(options.durationMs)) : 0;
+  if (safeDuration <= 0) return { inMs: null, outMs: null };
+
+  const normalized = normalizeWorkArea(workArea, options);
+  const nextPoint = Math.min(safeDuration, Math.max(0, Number.isFinite(timeMs) ? roundTimelineMs(timeMs) : 0));
+
+  if (normalized.outMs === null) {
+    return normalizeWorkArea({ inMs: nextPoint, outMs: null }, options);
+  }
+  if (nextPoint > normalized.outMs) {
+    return normalizeWorkArea({ inMs: normalized.outMs, outMs: nextPoint }, options);
+  }
+
+  const minSpan = getMinWorkAreaDurationMs(options.fps, safeDuration);
+  if (normalized.outMs - nextPoint < minSpan) {
+    const pulledIn = Math.max(0, roundTimelineMs(normalized.outMs - minSpan));
+    const adjustedOut =
+      normalized.outMs - pulledIn < minSpan
+        ? Math.min(safeDuration, roundTimelineMs(pulledIn + minSpan))
+        : normalized.outMs;
+    return { inMs: pulledIn, outMs: adjustedOut };
+  }
+
+  return { inMs: nextPoint, outMs: normalized.outMs };
+}
+
+/**
+ * 在保留已有合法入点（或在 `out < in` 时自动交换）的前提下更新出点。
+ */
+export function setWorkAreaOutPoint(
+  workArea: TimelineWorkArea,
+  timeMs: number,
+  options: { durationMs: number; fps?: number }
+): TimelineWorkArea {
+  const safeDuration = Number.isFinite(options.durationMs) ? Math.max(0, roundTimelineMs(options.durationMs)) : 0;
+  if (safeDuration <= 0) return { inMs: null, outMs: null };
+
+  const normalized = normalizeWorkArea(workArea, options);
+  const nextPoint = Math.min(safeDuration, Math.max(0, Number.isFinite(timeMs) ? roundTimelineMs(timeMs) : 0));
+
+  if (normalized.inMs === null) {
+    return normalizeWorkArea({ inMs: null, outMs: nextPoint }, options);
+  }
+  if (nextPoint < normalized.inMs) {
+    return normalizeWorkArea({ inMs: nextPoint, outMs: normalized.inMs }, options);
+  }
+
+  const minSpan = getMinWorkAreaDurationMs(options.fps, safeDuration);
+  if (nextPoint - normalized.inMs < minSpan) {
+    const pushedOut = Math.min(safeDuration, roundTimelineMs(normalized.inMs + minSpan));
+    const adjustedIn =
+      pushedOut - normalized.inMs < minSpan
+        ? Math.max(0, roundTimelineMs(pushedOut - minSpan))
+        : normalized.inMs;
+    return { inMs: adjustedIn, outMs: pushedOut };
+  }
+
+  return { inMs: normalized.inMs, outMs: nextPoint };
+}
+
+export function resolveWorkAreaRange(options: {
+  inMs: number | null;
+  outMs: number | null;
+  durationMs: number;
+  fps?: number;
+}): TimelineWorkAreaRange | null {
+  const safeDuration = Number.isFinite(options.durationMs) ? Math.max(0, roundTimelineMs(options.durationMs)) : 0;
+  if (safeDuration <= 0) return null;
+
+  const normalized = normalizeWorkArea(
+    { inMs: options.inMs, outMs: options.outMs },
+    { durationMs: safeDuration, fps: options.fps }
+  );
+  if (normalized.inMs === null && normalized.outMs === null) return null;
+
+  return {
+    startMs: normalized.inMs ?? 0,
+    endMs: normalized.outMs ?? safeDuration
+  };
+}
+
+/**
+ * 解析当前循环播放边界：未设置自定义工作区时回退到 `[0, durationMs)`。
+ */
+export function resolvePlaybackLoopBounds(options: {
+  inMs: number | null;
+  outMs: number | null;
+  durationMs: number;
+  fps?: number;
+}): PlaybackLoopBounds | null {
+  const safeDuration = Number.isFinite(options.durationMs) ? Math.max(0, roundTimelineMs(options.durationMs)) : 0;
+  if (safeDuration <= 0) return null;
+
+  const customRange = resolveWorkAreaRange({ ...options, durationMs: safeDuration });
+  if (customRange) {
+    return {
+      ...customRange,
+      isCustomWorkArea: true
+    };
+  }
+  return {
+    startMs: 0,
+    endMs: safeDuration,
+    isCustomWorkArea: false
+  };
+}
+
+/** 左闭右开 `[startMs, endMs)` 区间判定。 */
+export function isTimeWithinPlaybackLoop(
+  timeMs: number,
+  bounds: Pick<PlaybackLoopBounds, "startMs" | "endMs">
+): boolean {
+  return Number.isFinite(timeMs) && timeMs >= bounds.startMs && timeMs < bounds.endMs;
+}
+
+export function getPlaybackLoopEpsilonMs(
+  fps: number,
+  bounds: Pick<PlaybackLoopBounds, "startMs" | "endMs">
+): number {
+  const spanMs = Math.max(0, bounds.endMs - bounds.startMs);
+  return Math.min(1000 / 60, getFrameDurationMs(fps) * 0.5, spanMs * 0.25);
 }
