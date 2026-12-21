@@ -7,7 +7,7 @@
 | 能力 | 唯一事实源（文件与符号） | 说明 |
 | --- | --- | --- |
 | **类型与判别联合** | `src/types/timeline.ts`（`TimelineTrack`、`TimelineSubTrack`、`TimelineClip`、`TimelineResourceClip`、`TimelineGroupClip`、`TimelineCameraClip`、`TimelineMarker`、`TimelineTimeDisplayMode`、`PropertyKeyframeChannelId`、`KeyframeChannelId`） | 三种片段通过 `kind` 与 `never` 字段在编译期互斥，运行时由 `src/core/projectSchema.ts` 镜像校验 |
-| **帧率、时间码跳转、标尺、标记与磁吸** | `src/core/timeline.ts`（`roundTimelineMs`、`clampTimelineFps`、`getFrameDurationMs`、`getMinClipDurationMs`、`getKeyframeToleranceMs`、`formatFrameTimecode`、`parseTimelineJumpInput`、`stepFrameTimeMs`、`getRulerTicks`、`collectTimelineSnapCandidates`、`resolveTimelineSnap`、`resolveBatchClipDragDelta`、`normalizeWorkArea`、`setWorkAreaInPoint`、`setWorkAreaOutPoint`、`resolveWorkAreaRange`、`resolvePlaybackLoopBounds`、`isTimeWithinPlaybackLoop`、`getPlaybackLoopEpsilonMs`） | 全链路时间量化精度 `0.1ms`，对齐 BAS 编译器 `toFixed(4)` 秒；工作区采用左闭右开 `[入点, 出点)` 语义并自动交换反序及钳制最小跨度 |
+| **帧率、时间码跳转、标尺、缩放适配、播放跟随、工作区与磁吸** | `src/core/timeline.ts`（`roundTimelineMs`、`roundTimelineZoom`、`clampTimelineFps`、`getFrameDurationMs`、`getMinClipDurationMs`、`getKeyframeToleranceMs`、`formatFrameTimecode`、`parseTimelineJumpInput`、`stepFrameTimeMs`、`getRulerTicks`、`computeFitTimelineZoom`、`resolvePlayheadFollowScrollLeft`、`isHorizontalTimelineWheelGesture`、`collectTimelineSnapCandidates`、`resolveTimelineSnap`、`resolveBatchClipDragDelta`、`normalizeWorkArea`、`setWorkAreaInPoint`、`setWorkAreaOutPoint`、`resolveWorkAreaRange`、`resolvePlaybackLoopBounds`、`isTimeWithinPlaybackLoop`、`getPlaybackLoopEpsilonMs`） | 全链路时间量化精度 `0.1ms`，对齐 BAS 编译器 `toFixed(4)` 秒；支持 `MIN_TIMELINE_ZOOM = 0.1` 小数倍率与长工程粗粒度标尺；工作区采用左闭右开 `[入点, 出点)` 语义并自动交换反序及钳制最小跨度 |
 | **抽象关键帧通道与片段适配器** | `src/core/keyframeChannels.ts`（`KEYFRAME_CHANNEL_SPECS`、`ClipKeyframeAdapter`、`CLIP_KEYFRAME_ADAPTERS`、`getClipKeyframeAdapter`、`isClipKeyframeable`、`getSupportedChannelsForClip`、`getSupportedChannelsForTrack`、`getChannelLabelKeyForTrack`、`moveChannelKeyframeWithAdapter`、`removeChannelKeyframeWithAdapter`、`moveClipChannelKeyframe`、`removeClipChannelKeyframe`、`snapshotChannelPropertiesAtTime`、`findAdjacentChannelKeyframe`、`formatChannelKeyframeSummary`）、`src/utils/keyframeChannelUi.ts`、`src/components/editor/properties/KeyframeChannelFilterBar.vue` | 面向所有可入轨对象的抽象关键帧能力层：资源属性归属由 `src/core/danmuProperties.ts`（`DANMU_PROPERTY_CHANNEL_MAP`）自动派生，摄像机由 `src/core/camera.ts`（`CAMERA_PROPERTY_CHANNEL_MAP`）声明，未来任何新入轨片段只需注册适配器即可复用全套 AE 通道与单通道拆分/删除能力 |
 | **轨道树、子轨道、裁剪、父子诊断与克隆** | `src/core/timelineTracks.ts`（`areSubTracksExpanded`、`getVisibleTrackLanes`、`isTrackEmpty`、`clearTrackTypeIfEmpty`、`canTrackHoldClip`、`applyClipUpdates`、`collectResourceClipIdsFromClip`、`collectResourceClipIdsFromTrack`、`diagnoseParentClipLink`、`collectParentClipCandidates`、`buildParentClipLabelMap`、`cloneClipsWithRemap`、`cloneClip`） | 负责主/子轨道展开、类型隔离、非破坏性裁剪、级联引用收集、跨嵌套分组的父子全局生命周期/可见性诊断与单/多片段深拷贝 ID/引用重映射 |
 | **画布多选对齐与等距分布** | `src/core/canvasAlign.ts`（`CanvasAlignAction`、`CanvasBoundsItem`、`CanvasPositionDelta`、`isCanvasDistributeAction`、`getMinCanvasAlignItems`、`computeCanvasAlignment`）、`src/components/editor/PropertiesPanel.vue` | 纯函数计算 6 项视觉包围盒对齐（`>= 2` 项）与 2 项首尾固定等间隙分布（`>= 3` 项），经 `TransformControls` 与 `PreviewPanel.handleTransformCommit` 同步批量写入实现单步撤销，兼容 `anchorX/Y`、`scale`、`rotateZ`、`autoKeyframe` 与 3D 摄像机 |
@@ -28,8 +28,11 @@
 - **剪贴板与快捷键**：`TimelinePanel.vue` 在严格避开可编辑控件与弹窗的前提下提供 `Ctrl/Cmd+C`（优先复制选中非基态关键帧，否则多选片段）、`Ctrl/Cmd+X`（剪切非锁定轨道片段或非基态关键帧）、`Ctrl/Cmd+V`（按最近剪贴板类型粘贴关键帧至播放头或按相对时间/轨道偏移批量粘贴片段）与 `Ctrl/Cmd+D`（同轨紧邻选区末尾复刻，拦截浏览器书签弹窗且不覆盖剪贴板）；`TimelineToolbar.vue` 为既有快捷键动作在 `title` 附带平台自适应快捷键标识。
 - **成组与解组**：`createGroup` 保留摄像机子轨道在原父轨道并将移出片段写入 `inheritedTargets`；`ungroupClip` 将组内 `composition` 摄像机收敛为 `targets` 并继承 `scopePriority`/`scopeDepth`，保持视觉不变。
 
-### 2. 参考帧率、标尺与磁吸
+### 2. 参考帧率、标尺、缩放适配与播放跟随
 - 默认 `DEFAULT_TIMELINE_FPS = 30`，预设 `TIMELINE_FPS_PRESETS = [24, 25, 30, 60]`，钳制区间 `[1, 240]`。
+- 缩放倍率区间 `[MIN_TIMELINE_ZOOM, MAX_TIMELINE_ZOOM] = [0.1, 1200]`（默认 `DEFAULT_TIMELINE_ZOOM = 50`），保留 `0.01%` 小数精度（`roundTimelineZoom`）并随 `.basproj` `timeline.zoomScale` 持久化恢复；`getRulerTicks` 在低 `pps` 下自动切换 `1s`–`60s` 粗粒度刻度，保证主刻度标签间距不重叠。
+- **适配全长缩放（`computeFitTimelineZoom` / `TimelineToolbar.vue` / `Shift+Z`）**：按视口宽度与全长及片段最小渲染宽度（普通 `2px`、分组 `28px`）向下保留两位小数计算倍率并将 `scrollLeft` 归零，空工程回退 `DEFAULT_TIMELINE_ZOOM`（`50%`）。
+- **播放态自动跟随（`resolvePlayheadFollowScrollLeft` / `TimelinePanel.vue`）**：仅在 `isPlaying` 为 `true` 且播放头越出可视安全区时执行翻页式横向滚动（不扰动 `scrollTop`）；用户播放中主动横向滚动后本轮播放让位，直到重新起播或触发适配全长后恢复。
 - 关键帧合并容差 `getKeyframeToleranceMs` 动态随帧率收缩（`min(15, max(1, floor(450 / fps)))`），防止 60fps 相邻单帧（`16.7ms`）被误合并。
 - `formatFrameTimecode` 含 `+1e-2` 帧补偿消除 `0.1ms` 量化截断漂移；`parseTimelineJumpInput` 统一解析 `HH:MM:SS:FF`、`MM:SS:FF`（`frames` 模式）、`f<N>`/`frames` 纯整数帧号以及 `parseStartTimeInput` 复合时长文本，并量化钳制到 `[0, durationMs]`；`stepFrameTimeMs` 在偏离帧边界 `> 0.02` 帧时先落到紧邻帧边界。
 - **工作区入/出点与循环区间**：`normalizeWorkArea` / `resolvePlaybackLoopBounds` 将工作区定为左闭右开 `[inMs, outMs)`（未设工作区时循环回退至 `[0, durationMs)`），自动交换反序 `in > out` 并钳制最小跨度 `>= max(100ms, getMinClipDurationMs(fps))`；工作区与循环开关均为纯运行时状态，切换嵌套分组或加载工程时自动清空工作区，不写入 `.basproj` 亦不污染撤销栈。
@@ -53,7 +56,7 @@
 ## Verification
 
 ```sh
-node --import tsx --test tests/timeline-store.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts
+node --import tsx --test tests/timeline-store.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts tests/timeline-zoom-follow.test.ts
 pnpm test:storage
 pnpm test:architecture
 pnpm type-check

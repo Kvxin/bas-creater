@@ -17,9 +17,14 @@ export const TIMELINE_FPS_PRESETS = [24, 25, 30, 60] as const;
 export const MIN_TIMELINE_FPS = 1;
 export const MAX_TIMELINE_FPS = 240;
 
-export const MIN_TIMELINE_ZOOM = 10;
+export const MIN_TIMELINE_ZOOM = 0.1;
 export const MAX_TIMELINE_ZOOM = 1200;
+export const DEFAULT_TIMELINE_ZOOM = 50;
 export const DEFAULT_SNAP_SCREEN_PX = 6;
+export const TIMELINE_FIT_PADDING_PX = 8;
+export const TIMELINE_FIT_DEFAULT_TAIL_WIDTH_PX = 28;
+export const DEFAULT_PLAYHEAD_FOLLOW_LEAD_PX = 48;
+export const DEFAULT_PLAYHEAD_FOLLOW_RIGHT_MARGIN_PX = 24;
 export const MIN_WORK_AREA_DURATION_MS = 100;
 
 /**
@@ -53,6 +58,145 @@ export function getPixelsPerSecond(scale: number): number {
 }
 
 /**
+ * 将时间轴缩放倍率量化到 0.01%（保留适配长工程所需小数，避免浮点尾差）。
+ */
+export function roundTimelineZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return DEFAULT_TIMELINE_ZOOM;
+  return Math.round(zoom * 100) / 100;
+}
+
+/**
+ * 计算将工程全长（及末段最小显示宽度片段）完整纳入当前视口的缩放倍率。
+ * 空工程或视口无效时回退 `defaultZoom`（默认 50%）。
+ */
+export function computeFitTimelineZoom(
+  durationMs: number,
+  viewportWidthPx: number,
+  options: {
+    tracks?: TimelineTrack[];
+    paddingPx?: number;
+    minEndWidthPx?: number;
+    defaultZoom?: number;
+    minZoom?: number;
+    maxZoom?: number;
+  } = {}
+): number {
+  const minZoom = options.minZoom ?? MIN_TIMELINE_ZOOM;
+  const maxZoom = options.maxZoom ?? MAX_TIMELINE_ZOOM;
+  const clampZoom = (zoom: number) => Math.min(maxZoom, Math.max(minZoom, zoom));
+  const defaultZoom = clampZoom(roundTimelineZoom(options.defaultZoom ?? DEFAULT_TIMELINE_ZOOM));
+
+  if (!Number.isFinite(durationMs) || durationMs <= 0 || !Number.isFinite(viewportWidthPx) || viewportWidthPx <= 0) {
+    return defaultZoom;
+  }
+
+  const paddingPx = Math.max(0, options.paddingPx ?? TIMELINE_FIT_PADDING_PX);
+  const usableWidthPx = Math.max(1, viewportWidthPx - paddingPx);
+  const durationSec = durationMs / 1000;
+  let maxPps = usableWidthPx / durationSec;
+
+  const lanes = options.tracks ? getTrackLanes(options.tracks) : [];
+  let hasClips = false;
+  for (const track of lanes) {
+    for (const clip of track.clips) {
+      hasClips = true;
+      const startSec = Math.max(0, clip.startTime) / 1000;
+      const endSec = Math.max(startSec, (clip.startTime + clip.duration) / 1000);
+      const minClipWidthPx = clip.kind === "group" ? 28 : 2;
+      if (endSec > 0) {
+        maxPps = Math.min(maxPps, usableWidthPx / endSec);
+      }
+      if (startSec > 0 && usableWidthPx > minClipWidthPx) {
+        maxPps = Math.min(maxPps, (usableWidthPx - minClipWidthPx) / startSec);
+      }
+    }
+  }
+
+  if (!hasClips || options.minEndWidthPx !== undefined) {
+    const tailWidthPx = Math.max(0, options.minEndWidthPx ?? TIMELINE_FIT_DEFAULT_TAIL_WIDTH_PX);
+    if (usableWidthPx > tailWidthPx) {
+      maxPps = Math.min(maxPps, (usableWidthPx - tailWidthPx) / durationSec);
+    }
+  }
+
+  const rawZoom = maxPps / 2;
+  const flooredZoom = Math.floor((rawZoom + 1e-9) * 100) / 100;
+  return clampZoom(flooredZoom);
+}
+
+/**
+ * 播放态翻页式（Page-Scroll）自动跟随计算：
+ * - 内容不溢出或播放头仍在安全可视区间 `[scrollLeft, scrollLeft + viewport - margin)` 内时返回 `null`；
+ * - 越出右触发线或位于视口左侧时，返回将播放头置于左侧前导余量后的新 `scrollLeft`（钳制到可滚动范围）。
+ */
+export function resolvePlayheadFollowScrollLeft(options: {
+  playheadTimeMs: number;
+  pixelsPerSecond: number;
+  scrollLeft: number;
+  viewportWidthPx: number;
+  contentWidthPx: number;
+  leadPaddingPx?: number;
+  trailingTriggerMarginPx?: number;
+}): number | null {
+  const {
+    playheadTimeMs,
+    pixelsPerSecond,
+    scrollLeft,
+    viewportWidthPx,
+    contentWidthPx
+  } = options;
+
+  if (
+    !Number.isFinite(playheadTimeMs) ||
+    !Number.isFinite(pixelsPerSecond) ||
+    pixelsPerSecond <= 0 ||
+    !Number.isFinite(viewportWidthPx) ||
+    viewportWidthPx <= 0 ||
+    !Number.isFinite(contentWidthPx)
+  ) {
+    return null;
+  }
+
+  const maxScrollLeft = Math.max(0, contentWidthPx - viewportWidthPx);
+  if (maxScrollLeft <= 0) return null;
+
+  const currentScroll = Math.max(0, Math.min(Number.isFinite(scrollLeft) ? scrollLeft : 0, maxScrollLeft));
+  const playheadX = Math.max(0, (playheadTimeMs / 1000) * pixelsPerSecond);
+  const leadPadding = Math.min(
+    Math.max(0, options.leadPaddingPx ?? DEFAULT_PLAYHEAD_FOLLOW_LEAD_PX),
+    viewportWidthPx * 0.15
+  );
+  const trailingMargin = Math.min(
+    Math.max(0, options.trailingTriggerMarginPx ?? DEFAULT_PLAYHEAD_FOLLOW_RIGHT_MARGIN_PX),
+    viewportWidthPx * 0.1
+  );
+
+  const isOutLeft = playheadX < currentScroll;
+  const isOutRight = playheadX >= currentScroll + viewportWidthPx - trailingMargin;
+  if (!isOutLeft && !isOutRight) return null;
+
+  const nextScroll = Math.max(0, Math.min(maxScrollLeft, playheadX - leadPadding));
+  if (Math.abs(nextScroll - currentScroll) < 0.5) return null;
+  return nextScroll;
+}
+
+/**
+ * 判定滚轮事件是否表达明确的横向滚动意图：
+ * - `Shift + 纵向滚轮` 视为横向滚动；
+ * - 非 Shift 时要求横向位移严格大于纵向位移，避免触控板竖滚伴随轻微横向抖动误触发播放跟随让位。
+ */
+export function isHorizontalTimelineWheelGesture(
+  deltaX: number,
+  deltaY: number,
+  shiftKey: boolean
+): boolean {
+  const absX = Number.isFinite(deltaX) ? Math.abs(deltaX) : 0;
+  const absY = Number.isFinite(deltaY) ? Math.abs(deltaY) : 0;
+  if (shiftKey && absY > 0) return true;
+  return absX > 0 && absX > absY;
+}
+
+/**
  * 根据 scale 获取网格对齐的基准时间单元（毫秒）
  * 用于毫秒模式吸附和计算基础网格
  */
@@ -64,7 +208,11 @@ export function getGridSize(scale: number): number {
   if (pps >= 100) return 100;
   if (pps >= 40) return 250;
   if (pps >= 20) return 500;
-  return 1000;
+  if (pps >= 8) return 1000;
+  if (pps >= 4) return 2000;
+  if (pps >= 1.5) return 5000;
+  if (pps >= 0.5) return 10000;
+  return 30000;
 }
 
 /**
@@ -212,6 +360,21 @@ export type RulerTick = {
   label?: string;
 };
 
+function resolveCoarseRulerStep(pps: number): {
+  minorMs: number;
+  mediumEvery: number;
+  majorEvery: number;
+} {
+  if (pps >= 40) return { minorMs: 500, mediumEvery: 2, majorEvery: 10 };
+  if (pps >= 18) return { minorMs: 1000, mediumEvery: 5, majorEvery: 5 };
+  if (pps >= 9) return { minorMs: 1000, mediumEvery: 5, majorEvery: 10 };
+  if (pps >= 3) return { minorMs: 2000, mediumEvery: 5, majorEvery: 15 };
+  if (pps >= 1.5) return { minorMs: 5000, mediumEvery: 6, majorEvery: 12 };
+  if (pps >= 0.75) return { minorMs: 10_000, mediumEvery: 6, majorEvery: 12 };
+  if (pps >= 0.3) return { minorMs: 30_000, mediumEvery: 5, majorEvery: 10 };
+  return { minorMs: 60_000, mediumEvery: 5, majorEvery: 10 };
+}
+
 /**
  * 使用整数步进索引生成可视区标尺刻度，避免非整除帧长（如 33.33ms @ 30fps）的浮点取模误差。
  */
@@ -248,10 +411,8 @@ export function getRulerTicks(options: {
       const stepsPerSec = Math.max(2, Math.round(nominalFps / stepFrames));
       mediumEvery = stepsPerSec % 2 === 0 ? stepsPerSec / 2 : stepsPerSec;
       majorEvery = stepsPerSec;
-    } else if (pps >= 40) {
-      minorMs = 500;
-      mediumEvery = 2;
-      majorEvery = 10;
+    } else {
+      ({ minorMs, mediumEvery, majorEvery } = resolveCoarseRulerStep(pps));
     }
   } else {
     if (pps >= 800) {
@@ -270,10 +431,8 @@ export function getRulerTicks(options: {
       minorMs = 100;
       mediumEvery = 5;
       majorEvery = 10;
-    } else if (pps >= 40) {
-      minorMs = 500;
-      mediumEvery = 2;
-      majorEvery = 10;
+    } else {
+      ({ minorMs, mediumEvery, majorEvery } = resolveCoarseRulerStep(pps));
     }
   }
 

@@ -13,7 +13,7 @@ import {
 import type { TimelineDisplayMode, TimelineMarker, TimelineWorkAreaRange } from "@/types/timeline";
 
 type Props = {
-  scale?: number; // 缩放比例 (10-1200)
+  scale?: number; // 缩放比例 (MIN_TIMELINE_ZOOM..MAX_TIMELINE_ZOOM)
   scrollLeft?: number; // 滚动偏移量（像素）
   paddingLeft?: number; // 左侧内边距（像素），用于对齐轨道
   mode?: TimelineDisplayMode;
