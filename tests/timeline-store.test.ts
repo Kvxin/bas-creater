@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
 import type { TimelineClip, TimelineGroupClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import type { BasImportObject } from "../src/core/basImport";
+import { compileTimelineToBas } from "../src/core/compiler";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
 import { formatFrameTimecode, parseTimelineJumpInput } from "../src/core/timeline";
 import { GLOBAL_COMMANDS, MENU_REGISTRY } from "../src/config/menus";
@@ -222,6 +223,33 @@ test("importBasObjects groups multiple objects, links parents, and rolls back on
   const single = timeline.importBasObjects([basObject("solo")], { trackId: "t", startTimeMs: 250 });
   assert.equal(single.groupClipId, null);
   assert.deepEqual([timeline.tracks[0]!.type, timeline.tracks[0]!.clips[0]!.startTime], ["danmu", 250]);
+
+  // Issue #67: 延时显隐偏移在单片段和分组导入时按起点叠加，回编译时间精确对齐。
+  const delayedSingle = timeline.importBasObjects(
+    [basObject("delayed_path", { resource: { type: "path", d: "M0 0 H10 V10 Z", viewBox: "0 0 10 10", opacity: 1 }, durationMs: 4000, startTimeOffsetMs: 2000 })],
+    { createTrack: true, startTimeMs: 5000 }
+  );
+  const delayedClip = timeline.tracks.find((item) => item.id === delayedSingle.trackId)!.clips[0] as TimelineResourceClip;
+  assert.deepEqual([delayedClip.startTime, delayedClip.duration], [7000, 4000]);
+  const recompiledSingle = compileTimelineToBas(
+    [timeline.tracks.find((item) => item.id === delayedSingle.trackId)!],
+    danmu.danmus
+  );
+  assert.match(recompiledSingle, /duration = 11s/);
+  assert.match(recompiledSingle, /set obj_[^\s]+ \{\} 7s\nthen set obj_[^\s]+ \{ alpha = 1 \} 0s/);
+
+  const staggeredGroup = timeline.importBasObjects(
+    [
+      basObject("first", { durationMs: 2000 }),
+      basObject("second", { durationMs: 3000, startTimeOffsetMs: 2000 })
+    ],
+    { createTrack: true, startTimeMs: 1000 }
+  );
+  const groupClip = timeline.tracks.find((item) => item.id === staggeredGroup.trackId)!.clips[0] as TimelineGroupClip;
+  assert.deepEqual([groupClip.startTime, groupClip.duration], [1000, 5000]);
+  const [groupFirst, groupSecond] = groupClip.tracks.map((item) => item.clips[0] as TimelineResourceClip);
+  assert.deepEqual([groupFirst!.startTime, groupFirst!.duration], [0, 2000]);
+  assert.deepEqual([groupSecond!.startTime, groupSecond!.duration], [2000, 3000]);
 });
 
 test("disposing timeline drag and playhead scopes cancels active drags without committing on mouseup", async () => {
@@ -465,6 +493,63 @@ test("60fps consecutive single-frame keyframes, sub-frame splits, and timeline m
   assert.deepEqual(
     timeline.rootMarkers.map((marker) => marker.timeMs),
     [2750]
+  );
+
+  // 回归校验（#73）：根时间轴含组前/组内/组后节拍时，进组仅映射组内拍点（不把负时间钳为 0），组内删改/重生成/清除节拍均保留组外标记
+  const { normalizeProjectData, serializeProjectData } = await import("../src/core/projectSchema");
+  const { useAssetsStore } = await import("../src/stores/assets");
+  const assets = useAssetsStore();
+  timeline.leaveGroup();
+  timeline.clearMarkers();
+  timeline.loadTimeline([track("r", [group("g", "r", 2000, [track("in", [textClip("ic", "in", 0)])])])]);
+  timeline.generateBeatMarkers({ bpm: 120, startOffsetMs: 250, endMs: 4250, subdivision: 1 });
+  assert.deepEqual(
+    timeline.rootMarkers.map((marker) => marker.timeMs),
+    [250, 750, 1250, 1750, 2250, 2750, 3250, 3750, 4250]
+  );
+  const roundTripped = normalizeProjectData(
+    serializeProjectData({
+      version: 7,
+      id: "proj_group_beats",
+      name: "group-beats",
+      assets: assets.assets,
+      bins: assets.bins,
+      tracks: timeline.rootTracks,
+      timeline: timeline.getTimelineSettings()
+    })
+  );
+  timeline.loadTimeline(roundTripped.tracks, roundTripped.timeline);
+  timeline.enterGroup("g");
+  assert.deepEqual(
+    timeline.markers.map((marker) => marker.timeMs),
+    [250, 750]
+  );
+  // 删除组内第一个拍点（250ms -> 根 2250ms），绝不误删组外 250ms
+  timeline.removeMarker(timeline.markers[0]!.id);
+  assert.deepEqual(
+    timeline.rootMarkers.map((marker) => marker.timeMs),
+    [250, 750, 1250, 1750, 2750, 3250, 3750, 4250]
+  );
+  // 组内放置手动标记并重生成节拍：组外节拍与手动标记均保留
+  timeline.addMarker(400, "inside-manual");
+  timeline.generateBeatMarkers({ bpm: 240, startOffsetMs: 0, endMs: 1000, subdivision: 1 });
+  assert.deepEqual(
+    timeline.markers.map((marker) => marker.timeMs),
+    [0, 250, 400, 500, 750, 1000]
+  );
+  assert.deepEqual(
+    timeline.rootMarkers.map((marker) => marker.timeMs),
+    [250, 750, 1250, 1750, 2000, 2250, 2400, 2500, 2750, 3000, 3250, 3750, 4250]
+  );
+  // 组内仅清除节拍：保留组内手动标记与全部组外节拍
+  timeline.clearBeatMarkers();
+  assert.deepEqual(
+    timeline.markers.map((marker) => marker.timeMs),
+    [400]
+  );
+  assert.deepEqual(
+    timeline.rootMarkers.map((marker) => marker.timeMs),
+    [250, 750, 1250, 1750, 2400, 3250, 3750, 4250]
   );
 });
 

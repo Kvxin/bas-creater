@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
+import { decodeBasText } from "../src/core/basImport";
 import { compileTimelineToBas } from "../src/core/compiler";
 import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
+import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
+import { countResourceReferences, flattenTimelineClips } from "../src/core/timelineGroups";
+import { findClipLocation } from "../src/core/timelineTracks";
 import {
   decodeSubtitleBytes,
   MAX_SUBTITLE_IMPORT_CUES,
@@ -161,4 +165,92 @@ test("Issue #30: timeline.importSubtitleCues creates 1 shared TextDanmu template
   const bas = compileTimelineToBas(timeline.rootTracks, danmu.danmus);
   const basParsed = parseBas(bas);
   assert.equal(basParsed.defs.length, 2);
+});
+
+test("Issue #71: counts hidden shared-template instances via visitTimelineClips and keeps locked/hidden overrides isolated from unlocked batch edits", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const danmu = useDanmuStore();
+  const timeline = useTimelineStore();
+
+  const parsed = parseSrt(
+    [
+      "1",
+      "00:00:01,000 --> 00:00:02,500",
+      "字幕 A",
+      "",
+      "2",
+      "00:00:03,000 --> 00:00:04,500",
+      "字幕 B"
+    ].join("\n")
+  );
+
+  const imported = timeline.importSubtitleCues(parsed.cues, { name: "共享字幕" });
+  const [clipAId, clipBId] = imported.clipIds as [string, string];
+  const templateId = imported.templateResourceId;
+
+  // 将 B 移到另一轨并锁定、隐藏
+  const hiddenLockedTrackId = timeline.addTrack("锁定隐藏轨", "danmu")!;
+  assert.equal(timeline.moveClipToTrack(clipBId, hiddenLockedTrackId), true);
+  timeline.toggleTrackLock(hiddenLockedTrackId);
+  timeline.toggleTrackVisibility(hiddenLockedTrackId);
+
+  // flattenTimelineClips 仅统计可见轨（只数到 1 个），而统计母版引用必须用 visitTimelineClips 计入隐藏实例（2 个）
+  assert.equal(flattenTimelineClips(timeline.rootTracks).filter(c => c.resourceId === templateId).length, 1);
+  assert.equal(countResourceReferences(timeline.rootTracks, templateId), 2);
+
+  // 1. 仅写入选中且未锁定片段的 overrides（模拟批量样式更新）：A 改为 40，锁定隐藏的 B 保持默认 25
+  const updatedCount = timeline.batchUpdateResourceClips([clipAId, clipBId], {
+    overrides: { fontSize: 40 }
+  });
+  assert.equal(updatedCount, 1);
+
+  // 恢复显示 B 并模拟保存重开（serializeProjectData -> normalizeProjectData）
+  timeline.toggleTrackVisibility(hiddenLockedTrackId);
+  const serialized = serializeProjectData({
+    version: PROJECT_VERSION,
+    id: "proj_sub_lock",
+    name: "共享字幕隔离",
+    assets: assets.assets,
+    bins: assets.bins,
+    tracks: timeline.rootTracks
+  });
+  const reopened = normalizeProjectData(JSON.parse(JSON.stringify(serialized)));
+  const reopenedDanmus = reopened.assets.flatMap(a => (a.type === "audio-file" ? [] : [a.danmu]));
+  const basOverridesOnly = compileTimelineToBas(reopened.tracks, reopenedDanmus);
+  const parsedOverridesOnly = parseBas(basOverridesOnly);
+  const unwrapBasValue = (val: unknown): unknown =>
+    val && typeof val === "object" && "value" in val ? (val as { value: unknown }).value : val;
+
+  const fontSizesByText = new Map(
+    parsedOverridesOnly.defs.map(d => [decodeBasText(String(unwrapBasValue(d.attrs.content))), unwrapBasValue(d.attrs.fontSize)])
+  );
+  assert.equal(fontSizesByText.get("字幕 A"), 40);
+  assert.equal(fontSizesByText.get("字幕 B"), 25);
+
+  // 2. 对比：若再追加未锁定的片段 C 并从 A 同步样式到未锁定实例，C 同步为 40，锁定 B 仍保持 25
+  const extraTrackId = timeline.addTrack("未锁定轨", "danmu")!;
+  const clipC = timeline.addClip(danmu.danmus[0]!, extraTrackId, 5000)!;
+  timeline.updateClip(clipC.id, { overrides: { content: "字幕 C" } });
+  const synced = timeline.syncClipStyleToUnlockedInstances(clipAId);
+  assert.equal(synced, 1);
+  assert.equal(
+    getEffectiveDanmuAtTime(danmu.danmus[0]!, findClipLocation(timeline.rootTracks, clipC.id)!.clip, 5100).fontSize,
+    40
+  );
+  assert.equal(
+    getEffectiveDanmuAtTime(danmu.danmus[0]!, findClipLocation(timeline.rootTracks, clipBId)!.clip, 3100).fontSize,
+    25
+  );
+
+  // 3. 明确编辑母版：直接改共享模板 fontSize 到 40，所有未覆盖实例（含原锁定 B）都会继承 40
+  danmu.updateDanmu(templateId, { fontSize: 40 });
+  const basMasterEdit = compileTimelineToBas(timeline.rootTracks, danmu.danmus);
+  const parsedMasterEdit = parseBas(basMasterEdit);
+  const masterFontSizes = new Map(
+    parsedMasterEdit.defs.map(d => [decodeBasText(String(unwrapBasValue(d.attrs.content))), unwrapBasValue(d.attrs.fontSize)])
+  );
+  assert.equal(masterFontSizes.get("字幕 A"), 40);
+  assert.equal(masterFontSizes.get("字幕 B"), 40);
+  assert.equal(masterFontSizes.get("字幕 C"), 40);
 });

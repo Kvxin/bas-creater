@@ -71,6 +71,7 @@ const zhCN = {
     pathData: 'SVG 路径 (Path Data - d)',
     viewBox: '画布范围 (ViewBox)',
     autoViewBox: '自动适配 ViewBox',
+    editPathNodes: '画布节点编辑',
     pathPresets: {
       rect: '矩形',
       circle: '圆形',
@@ -177,6 +178,18 @@ const zhCN = {
     muteClip: '静音此片段',
     silencedByTrack: '所属轨道当前已静音或被其他独奏轨道屏蔽',
   },
+  context: {
+    instanceMode: '片段实例 · 共享 {count} 处引用',
+    masterMode: '母版模板 · 共享 {count} 处引用',
+    editMaster: '编辑母版',
+    syncUnlocked: '同步样式到未锁定实例',
+  },
+  batch: {
+    title: '批量属性',
+    mixed: '混合',
+    editableCount: '可编辑 {editable} / {total} 个片段',
+    noEditableClips: '当前选中的片段均位于锁定轨道或不支持批量编辑',
+  },
 }
 
 const en: typeof zhCN = {
@@ -225,6 +238,7 @@ const en: typeof zhCN = {
     pathData: 'SVG path (d)',
     viewBox: 'ViewBox',
     autoViewBox: 'Auto-fit ViewBox',
+    editPathNodes: 'Edit path nodes',
     pathPresets: {
       rect: 'Rectangle',
       circle: 'Circle',
@@ -329,6 +343,18 @@ const en: typeof zhCN = {
     muteClip: 'Mute this clip',
     silencedByTrack: 'Silenced by track mute or another soloed track',
   },
+  context: {
+    instanceMode: 'Clip instance · {count} shared refs',
+    masterMode: 'Master template · {count} shared refs',
+    editMaster: 'Edit master',
+    syncUnlocked: 'Sync style to unlocked',
+  },
+  batch: {
+    title: 'Batch properties',
+    mixed: 'Mixed',
+    editableCount: 'Editing {editable} of {total} clips',
+    noEditableClips: 'Selected clips are locked or unsupported for batch editing',
+  },
 }
 
 const ja: typeof zhCN = {
@@ -377,6 +403,7 @@ const ja: typeof zhCN = {
     pathData: 'SVG パス (d)',
     viewBox: 'ViewBox 範囲',
     autoViewBox: 'ViewBox を自動調整',
+    editPathNodes: 'パスノード編集',
     pathPresets: {
       rect: '四角形',
       circle: '円形',
@@ -480,6 +507,18 @@ const ja: typeof zhCN = {
     volume: '音量',
     muteClip: 'このクリップをミュート',
     silencedByTrack: '所属トラックがミュートまたは他トラックのソロにより消音されています',
+  },
+  context: {
+    instanceMode: 'クリップインスタンス · {count} 件共有',
+    masterMode: 'マスターテンプレート · {count} 件共有',
+    editMaster: 'マスターを編集',
+    syncUnlocked: '未ロックへ同期',
+  },
+  batch: {
+    title: '一括プロパティ',
+    mixed: '混在',
+    editableCount: '{editable} / {total} クリップを編集',
+    noEditableClips: '選択されたクリップはロック中または一括編集非対応です',
   },
 }
 

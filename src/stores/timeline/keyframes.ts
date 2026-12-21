@@ -2,6 +2,7 @@ import type { AnyDanmu } from "@/types/danmu";
 import type {
   CameraTransformProperties,
   KeyframeInterpolation,
+  KeyframeSelectionKey,
   PropertyKeyframeChannelId,
   TimelineCameraKeyframe,
   TimelineKeyframe,
@@ -23,13 +24,21 @@ import {
   roundKeyframeTime
 } from "@/core/keyframes";
 import {
+  applyBatchClipChannelKeyframes,
+  batchRemoveClipChannelKeyframes,
+  computeClipKeyframeBatchMovePlan,
+  computeClipKeyframeStretchPlan,
   findAdjacentChannelKeyframe,
   getClipChannelKeyframes,
   getClipKeyframeAdapter,
   isClipKeyframeable,
+  isPropertyKeyframeChannel,
+  keyframeHasChannel,
   moveClipChannelKeyframe,
   removeClipChannelKeyframe,
-  snapshotChannelPropertiesAtTime
+  snapshotChannelPropertiesAtTime,
+  type KeyframeChannelSelectionEntry,
+  type KeyframeChannelTargetItem
 } from "@/core/keyframeChannels";
 import { getKeyframeToleranceMs } from "@/core/timeline";
 import { useDanmuStore } from "@/stores/danmu";
@@ -41,12 +50,145 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     currentTime,
     canvasReferenceSize,
     selectedClipId,
+    selectedClipIds,
     selectedKeyframeId,
     selectedKeyframeChannel,
+    selectedKeyframeKeys,
     findClipLocation,
     isTrackLocked,
-    setCurrentTime
+    setCurrentTime,
+    setSelectedClip
   } = ctx;
+
+  const syncSelectedKeyframes = (
+    keys: ReadonlyArray<KeyframeSelectionKey>,
+    primary?: KeyframeSelectionKey | null
+  ) => {
+    const deduped: KeyframeSelectionKey[] = [];
+    const seen = new Set<string>();
+    for (const key of keys) {
+      if (!key.clipId || !key.keyframeId || key.keyframeId === BASE_KEYFRAME_ID) continue;
+      const token = `${key.clipId}::${key.keyframeId}::${key.channel}`;
+      if (seen.has(token)) continue;
+      seen.add(token);
+      deduped.push({ clipId: key.clipId, keyframeId: key.keyframeId, channel: key.channel });
+    }
+    selectedKeyframeKeys.value = deduped;
+    if (!deduped.length) return;
+    const head =
+      primary &&
+      deduped.some(
+        (item) =>
+          item.clipId === primary.clipId &&
+          item.keyframeId === primary.keyframeId &&
+          item.channel === primary.channel
+      )
+        ? primary
+        : deduped[deduped.length - 1]!;
+    if (selectedClipId.value !== head.clipId || selectedClipIds.value.length !== 1) {
+      setSelectedClip(head.clipId);
+      selectedKeyframeKeys.value = deduped;
+    }
+    selectedKeyframeId.value = head.keyframeId;
+    selectedKeyframeChannel.value = head.channel;
+  };
+
+  const clearSelectedKeyframes = () => {
+    selectedKeyframeKeys.value = [];
+  };
+
+  const selectChannelKeyframe = (
+    clipId: string,
+    keyframeId: string,
+    channel: PropertyKeyframeChannelId
+  ) => {
+    const location = findClipLocation(clipId);
+    if (!location || !isClipKeyframeable(location.clip)) return;
+    if (selectedClipId.value !== clipId || selectedClipIds.value.length !== 1) {
+      setSelectedClip(clipId);
+    }
+    if (keyframeId === BASE_KEYFRAME_ID) {
+      selectedKeyframeKeys.value = [];
+      selectedKeyframeId.value = BASE_KEYFRAME_ID;
+      selectedKeyframeChannel.value = channel;
+      return;
+    }
+    syncSelectedKeyframes([{ clipId, keyframeId, channel }]);
+  };
+
+  const toggleKeyframeSelection = (
+    clipId: string,
+    keyframeId: string,
+    channel: PropertyKeyframeChannelId
+  ) => {
+    if (keyframeId === BASE_KEYFRAME_ID) return;
+    const location = findClipLocation(clipId);
+    if (!location || !isClipKeyframeable(location.clip)) return;
+    const adapter = getClipKeyframeAdapter(location.clip);
+    if (!adapter) return;
+    const exists = adapter
+      .getKeyframes(location.clip)
+      .some((kf) => kf.id === keyframeId && keyframeHasChannel(kf.properties, location.clip, channel));
+    if (!exists) return;
+
+    const sameSingleClip = selectedClipId.value === clipId && selectedClipIds.value.length === 1;
+    let baseKeys = sameSingleClip
+      ? selectedKeyframeKeys.value.filter((item) => item.clipId === clipId)
+      : [];
+
+    if (
+      sameSingleClip &&
+      baseKeys.length === 0 &&
+      selectedKeyframeId.value &&
+      selectedKeyframeId.value !== BASE_KEYFRAME_ID &&
+      selectedKeyframeChannel.value &&
+      isPropertyKeyframeChannel(selectedKeyframeChannel.value)
+    ) {
+      baseKeys = [
+        {
+          clipId,
+          keyframeId: selectedKeyframeId.value,
+          channel: selectedKeyframeChannel.value
+        }
+      ];
+    }
+
+    if (!sameSingleClip) {
+      setSelectedClip(clipId);
+    }
+
+    const existingIndex = baseKeys.findIndex(
+      (item) => item.clipId === clipId && item.keyframeId === keyframeId && item.channel === channel
+    );
+    if (existingIndex !== -1) {
+      const next = baseKeys.filter((_, idx) => idx !== existingIndex);
+      if (next.length > 0) {
+        syncSelectedKeyframes(next, next[next.length - 1]!);
+      } else {
+        selectedKeyframeKeys.value = [];
+        selectedKeyframeId.value = null;
+      }
+      return;
+    }
+
+    const added: KeyframeSelectionKey = { clipId, keyframeId, channel };
+    syncSelectedKeyframes([...baseKeys, added], added);
+  };
+
+  const syncSelectionAfterSingleWrite = (clipId: string, keyframeId: string, properties: object) => {
+    const location = findClipLocation(clipId);
+    const channel = selectedKeyframeChannel.value;
+    if (
+      location &&
+      channel &&
+      isPropertyKeyframeChannel(channel) &&
+      keyframeHasChannel(properties as TimelineKeyframeProperties | CameraTransformProperties, location.clip, channel)
+    ) {
+      selectedKeyframeKeys.value = [{ clipId, keyframeId, channel }];
+    } else {
+      selectedKeyframeKeys.value = [];
+    }
+  };
 
   const addClipKeyframe = (
     clipId: string,
@@ -69,6 +211,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       if (nextTimeMs === baseTimeMs || (baseTimeMs === 0 && nextTimeMs <= 0)) {
         selectedClipId.value = clipId;
         selectedKeyframeId.value = BASE_KEYFRAME_ID;
+        selectedKeyframeKeys.value = [];
         return null;
       }
 
@@ -87,6 +230,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       if (options.select !== false) {
         selectedClipId.value = clipId;
         selectedKeyframeId.value = nextKeyframe.id;
+        syncSelectionAfterSingleWrite(clipId, nextKeyframe.id, nextKeyframe.properties);
       }
       return nextKeyframe;
     }
@@ -97,6 +241,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     if (nextTimeMs === baseTimeMs || (baseTimeMs === 0 && nextTimeMs <= 0)) {
       selectedClipId.value = clipId;
       selectedKeyframeId.value = BASE_KEYFRAME_ID;
+      selectedKeyframeKeys.value = [];
       return null;
     }
 
@@ -115,6 +260,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     if (options.select !== false) {
       selectedClipId.value = clipId;
       selectedKeyframeId.value = nextKeyframe.id;
+      syncSelectionAfterSingleWrite(clipId, nextKeyframe.id, nextKeyframe.properties);
     }
 
     return nextKeyframe;
@@ -140,6 +286,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       if (targetTime === baseTimeMs || (baseTimeMs === 0 && targetTime <= 0)) {
         selectedClipId.value = clipId;
         selectedKeyframeId.value = BASE_KEYFRAME_ID;
+        selectedKeyframeKeys.value = [];
         return null;
       }
 
@@ -169,6 +316,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
         if (options.select !== false) {
           selectedClipId.value = clipId;
           selectedKeyframeId.value = existing.id;
+          syncSelectionAfterSingleWrite(clipId, existing.id, existing.properties);
         }
         return existing;
       }
@@ -190,6 +338,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     if (targetTime === baseTimeMs || (baseTimeMs === 0 && targetTime <= 0)) {
       selectedClipId.value = clipId;
       selectedKeyframeId.value = BASE_KEYFRAME_ID;
+      selectedKeyframeKeys.value = [];
       return null;
     }
 
@@ -219,6 +368,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       if (options.select !== false) {
         selectedClipId.value = clipId;
         selectedKeyframeId.value = existing.id;
+        syncSelectionAfterSingleWrite(clipId, existing.id, existing.properties);
       }
 
       return existing;
@@ -327,6 +477,9 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     if (index === -1) return;
 
     location.clip.keyframes.splice(index, 1);
+    selectedKeyframeKeys.value = selectedKeyframeKeys.value.filter(
+      (item) => !(item.clipId === clipId && item.keyframeId === keyframeId)
+    );
     if (selectedKeyframeId.value === keyframeId) {
       selectedKeyframeId.value = BASE_KEYFRAME_ID;
     }
@@ -347,9 +500,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     if (!moved) return null;
 
     (location.clip as { keyframes?: unknown[] }).keyframes = moved.keyframes;
-    selectedClipId.value = clipId;
-    selectedKeyframeId.value = moved.selectedKeyframeId;
-    selectedKeyframeChannel.value = channel;
+    syncSelectedKeyframes([{ clipId, keyframeId: moved.selectedKeyframeId, channel }]);
     return moved.selectedKeyframeId;
   };
 
@@ -366,9 +517,117 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     if (!removed) return false;
 
     (location.clip as { keyframes?: unknown[] }).keyframes = removed.keyframes;
+    selectedKeyframeKeys.value = selectedKeyframeKeys.value.filter(
+      (item) =>
+        !(
+          item.clipId === clipId &&
+          item.keyframeId === keyframeId &&
+          (removed.removedWholeKeyframe || item.channel === channel)
+        )
+    );
     if (selectedKeyframeId.value === keyframeId && (removed.removedWholeKeyframe || selectedKeyframeChannel.value === channel)) {
       selectedKeyframeId.value = BASE_KEYFRAME_ID;
     }
+    return true;
+  };
+
+  /** 在单次 Store 事务中按 clip+channel 分组应用批量平移或时间拉伸目标时刻。 */
+  const applyBatchKeyframeTargets = (
+    clipId: string,
+    targets: ReadonlyArray<KeyframeChannelTargetItem>
+  ): boolean => {
+    const location = findClipLocation(clipId);
+    if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) return false;
+
+    const toleranceMs = getKeyframeToleranceMs(fps.value);
+    const moved = applyBatchClipChannelKeyframes(location.clip, targets, toleranceMs);
+    if (!moved) return false;
+
+    (location.clip as { keyframes?: unknown[] }).keyframes = moved.keyframes;
+    const nextKeys: KeyframeSelectionKey[] = moved.selectedEntries.map((entry) => ({
+      clipId,
+      keyframeId: entry.keyframeId,
+      channel: entry.channel
+    }));
+    syncSelectedKeyframes(nextKeys, nextKeys[nextKeys.length - 1] ?? null);
+    return true;
+  };
+
+  const resolveBatchTargetEntries = (
+    clipId?: string,
+    entries?: ReadonlyArray<KeyframeChannelSelectionEntry>
+  ): { clipId: string; entries: KeyframeChannelSelectionEntry[] } | null => {
+    const targetClipId = clipId ?? selectedClipId.value ?? selectedKeyframeKeys.value[0]?.clipId;
+    if (!targetClipId) return null;
+    if (entries) {
+      return entries.length ? { clipId: targetClipId, entries: [...entries] } : null;
+    }
+    const fromSelection = selectedKeyframeKeys.value
+      .filter((item) => item.clipId === targetClipId && item.keyframeId !== BASE_KEYFRAME_ID)
+      .map((item) => ({ keyframeId: item.keyframeId, channel: item.channel }));
+    if (fromSelection.length > 0) {
+      return { clipId: targetClipId, entries: fromSelection };
+    }
+    if (
+      selectedKeyframeId.value &&
+      selectedKeyframeId.value !== BASE_KEYFRAME_ID &&
+      selectedKeyframeChannel.value &&
+      isPropertyKeyframeChannel(selectedKeyframeChannel.value)
+    ) {
+      return {
+        clipId: targetClipId,
+        entries: [{ keyframeId: selectedKeyframeId.value, channel: selectedKeyframeChannel.value }]
+      };
+    }
+    return null;
+  };
+
+  /** 批量平移当前片段多选关键帧（单次同步事务 -> 单步撤销）。 */
+  const moveSelectedKeyframes = (
+    deltaMs: number,
+    options: { clipId?: string; entries?: ReadonlyArray<KeyframeChannelSelectionEntry> } = {}
+  ): boolean => {
+    const resolved = resolveBatchTargetEntries(options.clipId, options.entries);
+    if (!resolved) return false;
+    const location = findClipLocation(resolved.clipId);
+    if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) return false;
+
+    const plan = computeClipKeyframeBatchMovePlan(location.clip, resolved.entries, deltaMs);
+    if (!plan) return false;
+    return applyBatchKeyframeTargets(resolved.clipId, plan.targets);
+  };
+
+  /** 对当前片段多选关键帧按边界锚点执行等比时间拉伸（单次同步事务 -> 单步撤销）。 */
+  const stretchSelectedKeyframes = (
+    side: "left" | "right",
+    targetBoundaryTimeMs: number,
+    options: { clipId?: string; entries?: ReadonlyArray<KeyframeChannelSelectionEntry> } = {}
+  ): boolean => {
+    const resolved = resolveBatchTargetEntries(options.clipId, options.entries);
+    if (!resolved) return false;
+    const location = findClipLocation(resolved.clipId);
+    if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) return false;
+
+    const plan = computeClipKeyframeStretchPlan(location.clip, resolved.entries, side, targetBoundaryTimeMs);
+    if (!plan) return false;
+    return applyBatchKeyframeTargets(resolved.clipId, plan.targets);
+  };
+
+  /** 批量删除当前片段多选非基态通道关键帧（按通道剥离，受轨道/父轨锁门控，单步撤销）。 */
+  const removeSelectedKeyframes = (
+    options: { clipId?: string; entries?: ReadonlyArray<KeyframeChannelSelectionEntry> } = {}
+  ): boolean => {
+    const resolved = resolveBatchTargetEntries(options.clipId, options.entries);
+    if (!resolved) return false;
+    const location = findClipLocation(resolved.clipId);
+    if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) return false;
+
+    const removed = batchRemoveClipChannelKeyframes(location.clip, resolved.entries);
+    if (!removed) return false;
+
+    (location.clip as { keyframes?: unknown[] }).keyframes = removed.keyframes;
+    selectedKeyframeKeys.value = [];
+    selectedKeyframeId.value = BASE_KEYFRAME_ID;
     return true;
   };
 
@@ -391,6 +650,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       selectedClipId.value = clipId;
       selectedKeyframeId.value = BASE_KEYFRAME_ID;
       selectedKeyframeChannel.value = channel;
+      selectedKeyframeKeys.value = [];
       return { action: "base" as const };
     }
 
@@ -414,6 +674,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     });
     if (Object.keys(snapshot).length === 0) return null;
 
+    selectedKeyframeChannel.value = channel;
     const created = upsertClipKeyframeAtTime(clipId, targetTime, snapshot);
     if (!created) return null;
     selectedKeyframeChannel.value = channel;
@@ -437,16 +698,24 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     selectedClipId.value = clipId;
     selectedKeyframeId.value = found.id;
     selectedKeyframeChannel.value = channel;
+    selectedKeyframeKeys.value = found.id === BASE_KEYFRAME_ID ? [] : [{ clipId, keyframeId: found.id, channel }];
     return true;
   };
 
   return {
+    selectChannelKeyframe,
+    toggleKeyframeSelection,
+    clearSelectedKeyframes,
     addClipKeyframe,
     upsertClipKeyframeAtTime,
     updateClipKeyframe,
     removeClipKeyframe,
     moveChannelKeyframe,
     removeChannelKeyframe,
+    applyBatchKeyframeTargets,
+    moveSelectedKeyframes,
+    stretchSelectedKeyframes,
+    removeSelectedKeyframes,
     toggleChannelKeyframeAtTime,
     seekAdjacentChannelKeyframe
   };

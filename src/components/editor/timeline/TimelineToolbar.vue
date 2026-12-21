@@ -15,6 +15,8 @@ import {
   Clock,
   FolderPlus,
   Magnet,
+  Music,
+  Scan,
   Scissors,
   ScissorsLineDashed,
   Trash2,
@@ -23,12 +25,22 @@ import {
   ZoomOut
 } from "lucide-vue-next";
 import {
+  BEAT_SUBDIVISION_OPTIONS,
+  clampBeatBpm,
+  computeTapTempo,
+  DEFAULT_BEAT_BPM,
   formatTimelineTime,
   getKeyframeToleranceMs,
+  MAX_BEAT_BPM,
   MAX_TIMELINE_FPS,
+  MIN_BEAT_BPM,
   MIN_TIMELINE_FPS,
-  TIMELINE_FPS_PRESETS
+  roundTimelineMs,
+  roundTimelineZoom,
+  TIMELINE_FPS_PRESETS,
+  type BeatSubdivision
 } from "@/core/timeline";
+import { useAudioStore } from "@/stores/audio";
 import { useTimelineStore } from "@/stores/timeline";
 import type { TimelineDisplayMode } from "@/types/timeline";
 import { runSplitAction } from "@/utils/splitAction";
@@ -40,10 +52,12 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "zoom-in"): void;
   (e: "zoom-out"): void;
+  (e: "zoom-fit"): void;
 }>();
 
 const { t } = useI18n();
 const timelineStore = useTimelineStore();
+const audioStore = useAudioStore();
 
 const isMacPlatform =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
@@ -52,6 +66,8 @@ const formatPlatformShortcutText = (text: string) => text.replace(/Ctrl\/Cmd/g, 
 const splitElementTitle = computed(() => `${t("menus.splitElement")} (${primaryModifierLabel}+Shift+D)`);
 const createGroupTitle = computed(() => formatPlatformShortcutText(t("groups.createHint")));
 const ungroupTitle = computed(() => formatPlatformShortcutText(t("groups.ungroupHint")));
+const zoomFitTitle = computed(() => `${t("timeline.zoom.fitToTimeline")} (Shift+Z)`);
+const formattedZoomLabel = computed(() => `${roundTimelineZoom(timelineStore.zoomScale)}%`);
 
 const isTimebaseOpen = ref(false);
 const triggerRef = ref<HTMLButtonElement | null>(null);
@@ -95,10 +111,127 @@ const updatePopoverPosition = () => {
 const toggleTimebasePopover = () => {
   isTimebaseOpen.value = !isTimebaseOpen.value;
   if (isTimebaseOpen.value) {
+    isBeatPopoverOpen.value = false;
     jumpTimeInput.value = props.currentTimeDisplay;
     updatePopoverPosition();
     void nextTick(updatePopoverPosition);
   }
+};
+
+const isBeatPopoverOpen = ref(false);
+const beatTriggerRef = ref<HTMLButtonElement | null>(null);
+const beatPopoverRef = ref<HTMLDivElement | null>(null);
+const beatPopoverPosition = ref({ left: 8, top: 44 });
+const beatBpmInput = ref<number | string>(DEFAULT_BEAT_BPM);
+const beatOffsetMsInput = ref<number | string>(0);
+const beatEndMsInput = ref<number | string>(0);
+const hasCustomBeatEnd = ref(false);
+const beatSubdivision = ref<BeatSubdivision>(1);
+const tapTimestamps = ref<number[]>([]);
+
+const parseFiniteNumberInput = (value: number | string): number | null => {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+const resolveDefaultBeatEndMs = () => {
+  if (timelineStore.duration > 0) return roundTimelineMs(timelineStore.duration);
+  if (!timelineStore.activeGroupPath.length && audioStore.audioResources.length > 0) {
+    const maxAudioMs = audioStore.audioResources.reduce((max, item) => Math.max(max, item.duration || 0), 0);
+    if (maxAudioMs > 0) return roundTimelineMs(maxAudioMs);
+  }
+  return 0;
+};
+
+watch(
+  () => timelineStore.navigationRevision,
+  () => {
+    hasCustomBeatEnd.value = false;
+    beatOffsetMsInput.value = 0;
+    beatEndMsInput.value = resolveDefaultBeatEndMs();
+    tapTimestamps.value = [];
+  }
+);
+
+const updateBeatPopoverPosition = () => {
+  const rect = beatTriggerRef.value?.getBoundingClientRect();
+  if (!rect) return;
+  const width = 288;
+  const height = beatPopoverRef.value?.offsetHeight || 280;
+  const maxLeft = Math.max(8, window.innerWidth - width - 8);
+  const maxTop = Math.max(8, window.innerHeight - height - 8);
+  beatPopoverPosition.value = {
+    left: Math.min(Math.max(8, rect.left), maxLeft),
+    top: Math.min(rect.bottom + 4, maxTop)
+  };
+};
+
+const toggleBeatPopover = () => {
+  isBeatPopoverOpen.value = !isBeatPopoverOpen.value;
+  if (isBeatPopoverOpen.value) {
+    isTimebaseOpen.value = false;
+    tapTimestamps.value = [];
+    const currentEnd = parseFiniteNumberInput(beatEndMsInput.value);
+    if (!hasCustomBeatEnd.value || currentEnd === null || currentEnd <= 0) {
+      beatEndMsInput.value = resolveDefaultBeatEndMs();
+    }
+    updateBeatPopoverPosition();
+    void nextTick(updateBeatPopoverPosition);
+  }
+};
+
+const subdivisionOptions = computed<Array<{ value: BeatSubdivision; label: string }>>(() => [
+  { value: BEAT_SUBDIVISION_OPTIONS[0], label: t("timeline.beatMarkers.subdivisions.double") },
+  { value: BEAT_SUBDIVISION_OPTIONS[1], label: t("timeline.beatMarkers.subdivisions.beat") },
+  { value: BEAT_SUBDIVISION_OPTIONS[2], label: t("timeline.beatMarkers.subdivisions.half") }
+]);
+
+const commitBeatBpm = () => {
+  const parsed = parseFiniteNumberInput(beatBpmInput.value);
+  beatBpmInput.value = parsed === null ? DEFAULT_BEAT_BPM : clampBeatBpm(parsed);
+};
+
+const handleTapTempo = () => {
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const next = computeTapTempo(tapTimestamps.value, now);
+  tapTimestamps.value = next.timestampsMs;
+  if (next.bpm !== null) {
+    beatBpmInput.value = next.bpm;
+  }
+};
+
+const setOffsetFromPlayhead = () => {
+  beatOffsetMsInput.value = roundTimelineMs(timelineStore.currentTime);
+};
+
+const handleBeatEndInput = () => {
+  hasCustomBeatEnd.value = true;
+};
+
+const handleGenerateBeats = () => {
+  const parsedBpm = parseFiniteNumberInput(beatBpmInput.value);
+  const bpm = parsedBpm === null ? DEFAULT_BEAT_BPM : clampBeatBpm(parsedBpm);
+  const parsedOffset = parseFiniteNumberInput(beatOffsetMsInput.value);
+  const startOffsetMs = roundTimelineMs(Math.max(0, parsedOffset ?? 0));
+  const parsedEnd = parseFiniteNumberInput(beatEndMsInput.value);
+  const endMs = roundTimelineMs(
+    parsedEnd !== null && parsedEnd >= 0 ? parsedEnd : resolveDefaultBeatEndMs()
+  );
+  beatBpmInput.value = bpm;
+  beatOffsetMsInput.value = startOffsetMs;
+  beatEndMsInput.value = endMs;
+  if (endMs < startOffsetMs) {
+    return;
+  }
+  timelineStore.generateBeatMarkers({
+    bpm,
+    startOffsetMs,
+    endMs,
+    subdivision: beatSubdivision.value
+  });
 };
 
 onClickOutside(
@@ -109,17 +242,28 @@ onClickOutside(
   { ignore: [triggerRef] }
 );
 
+onClickOutside(
+  beatPopoverRef,
+  () => {
+    isBeatPopoverOpen.value = false;
+  },
+  { ignore: [beatTriggerRef] }
+);
+
 useEventListener("keydown", (event: KeyboardEvent) => {
-  if (event.key === "Escape" && isTimebaseOpen.value) {
-    isTimebaseOpen.value = false;
+  if (event.key === "Escape") {
+    if (isTimebaseOpen.value) isTimebaseOpen.value = false;
+    if (isBeatPopoverOpen.value) isBeatPopoverOpen.value = false;
   }
 });
 useEventListener("resize", () => {
   if (isTimebaseOpen.value) updatePopoverPosition();
+  if (isBeatPopoverOpen.value) updateBeatPopoverPosition();
 });
 
 onUnmounted(() => {
   isTimebaseOpen.value = false;
+  isBeatPopoverOpen.value = false;
 });
 
 const modeBadgeText = computed(() => {
@@ -219,6 +363,20 @@ const cancelJumpTimeInput = () => {
         @click="timelineStore.toggleMarkerAtCurrentTime()"
       >
         <Bookmark class="size-3.5" :class="{ 'fill-current': hasMarkerAtPlayhead }" />
+      </button>
+
+      <button
+        ref="beatTriggerRef"
+        type="button"
+        class="ui-icon-button border border-transparent"
+        :class="{ 'border-secondary-border bg-secondary text-secondary-foreground': isBeatPopoverOpen }"
+        :aria-expanded="isBeatPopoverOpen"
+        :title="t('timeline.beatMarkers.triggerTitle')"
+        :aria-label="t('timeline.beatMarkers.triggerTitle')"
+        data-ui="timeline-beat-trigger"
+        @click="toggleBeatPopover"
+      >
+        <Music class="size-3.5" />
       </button>
 
       <div
@@ -334,9 +492,12 @@ const cancelJumpTimeInput = () => {
     </div>
 
     <div class="flex items-center gap-2 shrink-0">
-      <span class="font-mono text-xs w-12 text-right tabular-nums">{{ timelineStore.zoomScale }}%</span>
+      <span class="font-mono text-xs min-w-12 text-right tabular-nums" data-ui="timeline-zoom-label">{{
+        formattedZoomLabel
+      }}</span>
       <div class="flex gap-0.5 border border-border rounded-sm overflow-hidden bg-surface">
         <button
+          type="button"
           class="size-7 inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
           @click="emit('zoom-out')"
           :aria-label="t('preview.zoom.out')"
@@ -347,6 +508,18 @@ const cancelJumpTimeInput = () => {
         </button>
         <div class="w-px bg-border"></div>
         <button
+          type="button"
+          class="size-7 inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
+          @click="emit('zoom-fit')"
+          :aria-label="t('timeline.zoom.fitToTimeline')"
+          :title="zoomFitTitle"
+          data-ui="timeline-zoom-fit"
+        >
+          <Scan class="size-3.5" />
+        </button>
+        <div class="w-px bg-border"></div>
+        <button
+          type="button"
           class="size-7 inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground cursor-pointer"
           @click="emit('zoom-in')"
           :aria-label="t('preview.zoom.in')"
@@ -503,6 +676,141 @@ const cancelJumpTimeInput = () => {
             {{ t("timeline.timebase.jumpConfirm") }}
           </Button>
         </div>
+      </div>
+    </div>
+
+    <div
+      v-if="isBeatPopoverOpen"
+      ref="beatPopoverRef"
+      class="timebase-popover fixed z-50 w-72 rounded-md border border-border bg-popover p-2.5 text-popover-foreground select-none"
+      :style="{ left: `${beatPopoverPosition.left}px`, top: `${beatPopoverPosition.top}px` }"
+      data-ui="beat-markers-popover"
+    >
+      <div class="space-y-1.5">
+        <span class="block text-[11px] font-medium text-muted-foreground">{{
+          t("timeline.beatMarkers.bpmLabel")
+        }}</span>
+        <div class="flex items-center gap-1.5">
+          <Input
+            v-model.number="beatBpmInput"
+            type="number"
+            :min="MIN_BEAT_BPM"
+            :max="MAX_BEAT_BPM"
+            step="0.1"
+            :aria-label="t('timeline.beatMarkers.bpmLabel')"
+            class="h-7 min-w-0 flex-1 px-2 font-mono text-xs tabular-nums select-text"
+            data-ui="beat-bpm-input"
+            @change="commitBeatBpm"
+            @keydown.enter.prevent.stop="commitBeatBpm"
+          />
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            class="h-7 shrink-0 px-2.5 text-xs"
+            :title="t('timeline.beatMarkers.tapTitle')"
+            data-ui="beat-tap-button"
+            @click="handleTapTempo"
+          >
+            {{ t("timeline.beatMarkers.tapButton") }}
+          </Button>
+        </div>
+      </div>
+
+      <div class="my-2.5 h-px bg-divider"></div>
+
+      <div class="space-y-2">
+        <div class="space-y-1">
+          <span class="block text-[11px] font-medium text-muted-foreground">{{
+            t("timeline.beatMarkers.offsetLabel")
+          }}</span>
+          <div class="flex items-center gap-1.5">
+            <Input
+              v-model.number="beatOffsetMsInput"
+              type="number"
+              min="0"
+              step="10"
+              :aria-label="t('timeline.beatMarkers.offsetLabel')"
+              class="h-7 min-w-0 flex-1 px-2 font-mono text-xs tabular-nums select-text"
+              data-ui="beat-offset-input"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-7 shrink-0 px-2 text-xs"
+              data-ui="beat-offset-playhead"
+              @click="setOffsetFromPlayhead"
+            >
+              {{ t("timeline.beatMarkers.usePlayhead") }}
+            </Button>
+          </div>
+        </div>
+
+        <div class="space-y-1">
+          <span class="block text-[11px] font-medium text-muted-foreground">{{
+            t("timeline.beatMarkers.endLabel")
+          }}</span>
+          <Input
+            v-model.number="beatEndMsInput"
+            type="number"
+            min="0"
+            step="100"
+            :aria-label="t('timeline.beatMarkers.endLabel')"
+            class="h-7 w-full px-2 font-mono text-xs tabular-nums select-text"
+            data-ui="beat-end-input"
+            @input="handleBeatEndInput"
+          />
+        </div>
+
+        <div class="space-y-1">
+          <span class="block text-[11px] font-medium text-muted-foreground">{{
+            t("timeline.beatMarkers.subdivisionLabel")
+          }}</span>
+          <div class="grid grid-cols-3 gap-0.5 rounded-sm border border-border bg-surface p-0.5">
+            <button
+              v-for="option in subdivisionOptions"
+              :key="option.value"
+              type="button"
+              class="h-6 rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors truncate"
+              :class="
+                beatSubdivision === option.value
+                  ? 'border-secondary-border bg-secondary text-secondary-foreground'
+                  : 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground'
+              "
+              :aria-pressed="beatSubdivision === option.value"
+              :data-ui="`beat-subdivision-${option.value}`"
+              @click="beatSubdivision = option.value"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="my-2.5 h-px bg-divider"></div>
+
+      <div class="flex items-center gap-1.5">
+        <Button
+          type="button"
+          size="sm"
+          class="h-7 flex-1 text-xs"
+          data-ui="beat-generate-submit"
+          @click="handleGenerateBeats"
+        >
+          {{ t("timeline.beatMarkers.generate") }}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          class="h-7 shrink-0 px-2.5 text-xs text-destructive hover:text-destructive"
+          :disabled="timelineStore.beatMarkerCount === 0"
+          data-ui="beat-clear-submit"
+          @click="timelineStore.clearBeatMarkers()"
+        >
+          {{ t("timeline.beatMarkers.clearBeats") }}
+        </Button>
       </div>
     </div>
   </Teleport>

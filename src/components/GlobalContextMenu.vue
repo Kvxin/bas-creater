@@ -59,6 +59,7 @@ const visibleItems = computed(() => {
         <ContextMenuItem
           v-else
           :class="item.class"
+          :data-menu-action="item.action || undefined"
           :disabled="typeof item.disabled === 'function' ? item.disabled(store.data) : item.disabled"
           @click="item.action && store.execute(item.action)"
         >

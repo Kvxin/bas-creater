@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { CornerUpRight, Crosshair, Square, Circle, Triangle, Star, ArrowRight, Scan } from "lucide-vue-next";
+import { CornerUpRight, Crosshair, Square, Circle, Triangle, Star, ArrowRight, Scan, Spline } from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -34,6 +34,8 @@ const props = defineProps<{
   parentCandidates: ParentClipCandidate[];
   parentDiagnosis: ParentClipLinkDiagnosis | null;
   currentTimeMs: number;
+  pathNodeEditing?: boolean;
+  canEditPathNodes?: boolean;
   inert?: boolean;
 }>();
 
@@ -42,6 +44,7 @@ const emit = defineEmits<{
   (e: "update-resource-field", key: string, value: unknown): void;
   (e: "update-parent-clip", parentClipId: string | undefined): void;
   (e: "locate-parent"): void;
+  (e: "toggle-path-node-edit"): void;
 }>();
 
 const { t } = useI18n();
@@ -530,6 +533,19 @@ const normalizeManualViewBox = (raw: string | number | undefined) => {
             @click="applyPathPreset(preset.id)"
           >
             <component :is="PATH_PRESET_ICONS[preset.id]" class="size-3.5" />
+          </button>
+          <button
+            type="button"
+            data-ui="toggle-path-node-edit"
+            class="ml-auto size-7 rounded-sm border border-border inline-flex items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none"
+            :class="props.pathNodeEditing ? 'bg-secondary text-secondary-foreground border-primary' : 'bg-surface text-muted-foreground hover:bg-accent hover:text-foreground'"
+            :disabled="!props.canEditPathNodes"
+            :aria-pressed="Boolean(props.pathNodeEditing)"
+            :title="t('properties.identity.editPathNodes')"
+            :aria-label="t('properties.identity.editPathNodes')"
+            @click="emit('toggle-path-node-edit')"
+          >
+            <Spline class="size-3.5" />
           </button>
         </div>
         <div class="space-y-1">

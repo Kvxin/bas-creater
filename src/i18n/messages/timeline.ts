@@ -78,6 +78,29 @@ const zhCN = {
     count: '{n} 个标记',
     itemTitle: '标记点 · {time}（点击跳转，右键或 Alt+点击删除）',
   },
+  beatMarkers: {
+    triggerTitle: 'BPM 节拍标记生成器与 Tap 测速',
+    bpmLabel: 'BPM',
+    tapButton: 'Tap 测速',
+    tapTitle: '连续点击测量 BPM（间隔超过 2 秒自动重置）',
+    offsetLabel: '起始偏移 (ms)',
+    usePlayhead: '取播放头',
+    endLabel: '结束位置 (ms)',
+    subdivisionLabel: '节拍划分',
+    subdivisions: {
+      double: '2 拍',
+      beat: '1 拍',
+      half: '1/2 拍',
+    },
+    generate: '生成节拍',
+    clearBeats: '仅清除节拍',
+    beatItemTitle: '节拍标记 · {time}（点击跳转，右键或 Alt+点击删除）',
+  },
+  workArea: {
+    rangeTitle: '工作区 · {start} – {end}（双击或 Alt+X 清除）',
+    inMarker: '入点 · {time}',
+    outMarker: '出点 · {time}',
+  },
   /** Names of the snap candidates and the snap tooltip itself. */
   snap: {
     toggle: '吸附对齐（拖动时按住 Shift 临时自由微调）',
@@ -97,10 +120,16 @@ const zhCN = {
     start: '起点: {time}',
     copyTo: '复制到: {time}',
     resize: '起点: {start} · 时长: {duration} · 终点: {end}',
+    keyframeTime: '关键帧: {time}',
+    keyframeBatchMove: '平移 {count} 帧 · {delta}',
+    keyframeStretch: '拉伸 {count} 帧 · {ratio}%',
   },
   /** Auto generated name of a new track; `n` is the 1-based track index. */
   defaultTrackName: '轨道 {n}',
   clipParentBadge: '父级：{name}',
+  zoom: {
+    fitToTimeline: '适配全长',
+  },
 }
 
 const en: typeof zhCN = {
@@ -171,6 +200,29 @@ const en: typeof zhCN = {
     count: '{n} markers',
     itemTitle: 'Marker · {time} (click to seek, right-click or Alt+click to delete)',
   },
+  beatMarkers: {
+    triggerTitle: 'BPM beat marker generator & Tap Tempo',
+    bpmLabel: 'BPM',
+    tapButton: 'Tap',
+    tapTitle: 'Click repeatedly to measure BPM (resets after 2s)',
+    offsetLabel: 'Start offset (ms)',
+    usePlayhead: 'Playhead',
+    endLabel: 'End time (ms)',
+    subdivisionLabel: 'Subdivision',
+    subdivisions: {
+      double: '2 beats',
+      beat: '1 beat',
+      half: '1/2 beat',
+    },
+    generate: 'Generate',
+    clearBeats: 'Clear beats',
+    beatItemTitle: 'Beat marker · {time} (click to seek, right-click or Alt+click to delete)',
+  },
+  workArea: {
+    rangeTitle: 'Work area · {start} – {end} (double-click or Alt+X to clear)',
+    inMarker: 'Work area In · {time}',
+    outMarker: 'Work area Out · {time}',
+  },
   snap: {
     toggle: 'Snap to grid & targets (hold Shift while dragging to bypass)',
     playhead: 'Playhead',
@@ -188,9 +240,15 @@ const en: typeof zhCN = {
     start: 'Start: {time}',
     copyTo: 'Copy to: {time}',
     resize: 'Start: {start} · Duration: {duration} · End: {end}',
+    keyframeTime: 'Keyframe: {time}',
+    keyframeBatchMove: 'Move {count} keyframes · {delta}',
+    keyframeStretch: 'Stretch {count} keyframes · {ratio}%',
   },
   defaultTrackName: 'Track {n}',
   clipParentBadge: 'Parent: {name}',
+  zoom: {
+    fitToTimeline: 'Fit timeline',
+  },
 }
 
 const ja: typeof zhCN = {
@@ -261,6 +319,29 @@ const ja: typeof zhCN = {
     count: '{n} 個のマーカー',
     itemTitle: 'マーカー · {time}（クリックで移動、右クリックまたは Alt+クリックで削除）',
   },
+  beatMarkers: {
+    triggerTitle: 'BPM ビートマーカー生成 & Tap 計測',
+    bpmLabel: 'BPM',
+    tapButton: 'Tap',
+    tapTitle: '連続クリックで BPM を計測（2 秒以上でリセット）',
+    offsetLabel: '開始オフセット (ms)',
+    usePlayhead: '再生ヘッド',
+    endLabel: '終了位置 (ms)',
+    subdivisionLabel: '分割',
+    subdivisions: {
+      double: '2 拍',
+      beat: '1 拍',
+      half: '1/2 拍',
+    },
+    generate: 'ビート生成',
+    clearBeats: 'ビートのみ消去',
+    beatItemTitle: 'ビートマーカー · {time}（クリックで移動、右クリックまたは Alt+クリックで削除）',
+  },
+  workArea: {
+    rangeTitle: 'ワークエリア · {start} – {end}（ダブルクリックまたは Alt+X で消去）',
+    inMarker: 'ワークエリア IN · {time}',
+    outMarker: 'ワークエリア OUT · {time}',
+  },
   snap: {
     toggle: 'スナップ吸着（ドラッグ中に Shift を押すと一時解除）',
     playhead: '再生ヘッド',
@@ -278,9 +359,15 @@ const ja: typeof zhCN = {
     start: '開始: {time}',
     copyTo: 'コピー先: {time}',
     resize: '開始: {start} · 長さ: {duration} · 終了: {end}',
+    keyframeTime: 'キーフレーム: {time}',
+    keyframeBatchMove: '{count} 個移動 · {delta}',
+    keyframeStretch: '{count} 個伸縮 · {ratio}%',
   },
   defaultTrackName: 'トラック {n}',
   clipParentBadge: '親: {name}',
+  zoom: {
+    fitToTimeline: '全体を表示',
+  },
 }
 
 export default { 'zh-CN': zhCN, en, ja }

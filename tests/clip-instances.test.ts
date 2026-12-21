@@ -3,15 +3,20 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { createPinia, setActivePinia } from "pinia";
-import type { TextDanmu } from "../src/types/danmu";
+import { createRenderer, defineComponent, h, ref } from "vue";
+import type { PathDanmu, TextDanmu } from "../src/types/danmu";
 import type { TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import { basNameForClip, compileTimelineToBas } from "../src/core/compiler";
 import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import { splitClipAnimation } from "../src/core/splitClip";
+import { updateSvgPathPoint } from "../src/core/svgPath";
 import { createTimelineId } from "../src/core/timelineGroups";
 import { cloneClip } from "../src/core/timelineTracks";
+import { useProjectHistory } from "../src/composables/useProjectHistory";
+import { i18n } from "../src/i18n";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
+import { parseBas } from "./helpers/basParser";
 
 const resource: TextDanmu = { id: "asset", type: "text", content: "shared", x: 0 };
 const clip = (id: string, overrides: Partial<TextDanmu> = {}): TimelineResourceClip => ({
@@ -161,3 +166,172 @@ test("all clip creation, cloning, splitting, and import paths emit compact BAS o
   assert.ok(legacyBasName.length <= 42, `Expected compacted legacy UUID BAS name, got ${legacyBasName}`);
   assert.notEqual(legacyBasName, basNameForClip("u_d67acc62965249178d881bec85dd4b08"));
 });
+
+test("Issue #60: editing path nodes writes only clip.overrides.d on unlocked clip, preserves shared asset and locked sibling, and undoes in one step", async () => {
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+  class StubHTMLElement {}
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: StubHTMLElement });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      addEventListener: (type: string, fn: (event: unknown) => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (event: unknown) => void) => {
+        listeners.get(type)?.delete(fn);
+      }
+    }
+  });
+
+  const noop = () => {};
+  const { createApp } = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+    patchProp: noop,
+    insert: noop,
+    remove: noop,
+    createElement: () => ({}),
+    createText: () => ({}),
+    createComment: () => ({}),
+    setText: noop,
+    setElementText: noop,
+    parentNode: () => null,
+    nextSibling: () => null
+  });
+
+  try {
+    setActivePinia(createPinia());
+    const danmuStore = useDanmuStore();
+    const timelineStore = useTimelineStore();
+    const isHydrating = ref(true);
+
+    let historyMounted = false;
+    const app = createApp(
+      defineComponent({
+        setup() {
+          useProjectHistory(isHydrating, "proj_path_instance");
+          historyMounted = true;
+          return () => h("root");
+        }
+      })
+    );
+    app.use(i18n);
+    app.mount({});
+    assert.equal(historyMounted, true);
+
+    try {
+      const rectD = "M0 0 H100 V100 H0 Z";
+      const triangleD = "M50 5 L95 95 H5 Z";
+      const pathResource = danmuStore.add("path", { d: rectD, viewBox: "0 0 100 100" });
+
+      timelineStore.loadTimeline([
+        { id: "track_unlocked", name: "Unlocked", type: "danmu", visible: true, locked: false, clips: [] },
+        { id: "track_locked", name: "Locked", type: "danmu", visible: true, locked: true, clips: [] }
+      ]);
+
+      const clipA = timelineStore.addClip(pathResource, "track_unlocked", 0)!;
+      timelineStore.updateClip(clipA.id, { overrides: { d: triangleD } });
+
+      // Temporarily unlock or load clip B on locked track directly
+      timelineStore.toggleTrackLock("track_locked");
+      const clipB = timelineStore.addClip(pathResource, "track_locked", 0)!;
+      timelineStore.toggleTrackLock("track_locked");
+
+      isHydrating.value = false;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      // Simulate dragging A's M50 5 vertex -> M60 5 and committing via clip.overrides (PreviewPanel.handleTransformCommit non-animatable path)
+      const currentEffectiveA = getEffectiveDanmuAtTime(
+        { ...danmuStore.danmus.find((d) => d.id === pathResource.id)!, ...clipA.overrides } as PathDanmu,
+        clipA,
+        0
+      ) as PathDanmu;
+      const nextD = updateSvgPathPoint(currentEffectiveA.d, { segmentIndex: 0, role: "anchor" }, { x: 60, y: 5 });
+      assert.equal(nextD, "M60 5 L95 95 H5 Z");
+
+      timelineStore.updateClip(clipA.id, { overrides: { ...clipA.overrides, d: nextD } });
+      // Locked clip B must ignore updateClip even if attempted
+      timelineStore.updateClip(clipB.id, { overrides: { ...clipB.overrides, d: nextD } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const sharedAsset = danmuStore.danmus.find((d) => d.id === pathResource.id) as PathDanmu;
+      assert.equal(sharedAsset.d, rectD);
+      assert.equal((timelineStore.tracks[0]!.clips[0] as TimelineResourceClip).overrides?.d, "M60 5 L95 95 H5 Z");
+      assert.equal((timelineStore.tracks[1]!.clips[0] as TimelineResourceClip).overrides?.d, undefined);
+
+      const bas = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus);
+      const parsed = parseBas(bas);
+      const defA = parsed.defs.find((def) => def.name === basNameForClip(clipA.id));
+      const defB = parsed.defs.find((def) => def.name === basNameForClip(clipB.id));
+      assert.equal(defA?.attrs.d, "M60 5 L95 95 H5 Z");
+      assert.equal(defB?.attrs.d, rectD);
+
+      // Single undo restores clip A back to original triangleD
+      for (const fn of listeners.get("keydown") ?? []) {
+        fn({
+          key: "z",
+          ctrlKey: true,
+          metaKey: false,
+          shiftKey: false,
+          altKey: false,
+          isComposing: false,
+          keyCode: 90,
+          target: null,
+          preventDefault: () => {}
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      assert.equal((timelineStore.tracks[0]!.clips[0] as TimelineResourceClip).overrides?.d, triangleD);
+      assert.equal((danmuStore.danmus.find((d) => d.id === pathResource.id) as PathDanmu).d, rectD);
+    } finally {
+      app.unmount();
+    }
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else Object.defineProperty(globalThis, "window", { configurable: true, value: prevWindow });
+    if (prevHTMLElement === undefined) delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
+    else Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: prevHTMLElement });
+  }
+});
+
+test("Issue #60: setSelectedClip to another clip/null and locking track clear pathNodeEditClipId", () => {
+  setActivePinia(createPinia());
+  const danmuStore = useDanmuStore();
+  const timelineStore = useTimelineStore();
+
+  const pathA = danmuStore.add("path", { d: "M0 0 H100 V100 H0 Z", viewBox: "0 0 100 100" });
+  const textB = danmuStore.add("text", { content: "other" });
+  timelineStore.loadTimeline([
+    { id: "t1", name: "Track 1", type: "danmu", visible: true, locked: false, clips: [] },
+    { id: "t2", name: "Track 2", type: "danmu", visible: true, locked: false, clips: [] }
+  ]);
+  const clipA = timelineStore.addClip(pathA, "t1", 0)!;
+  const clipB = timelineStore.addClip(textB, "t2", 0)!;
+
+  timelineStore.setSelectedClip(clipA.id);
+  timelineStore.setPathNodeEditClip(clipA.id);
+  assert.equal(timelineStore.pathNodeEditClipId, clipA.id);
+
+  // Selecting the same clip preserves path node editing
+  timelineStore.setSelectedClip(clipA.id);
+  assert.equal(timelineStore.pathNodeEditClipId, clipA.id);
+
+  // Switching to another clip clears path node editing
+  timelineStore.setSelectedClip(clipB.id);
+  assert.equal(timelineStore.pathNodeEditClipId, null);
+
+  // Clearing selection clears path node editing
+  timelineStore.setSelectedClip(clipA.id);
+  timelineStore.setPathNodeEditClip(clipA.id);
+  timelineStore.setSelectedClip(null);
+  assert.equal(timelineStore.pathNodeEditClipId, null);
+
+  // Locking the clip's track clears path node editing
+  timelineStore.setSelectedClip(clipA.id);
+  timelineStore.setPathNodeEditClip(clipA.id);
+  timelineStore.toggleTrackLock("t1");
+  assert.equal(timelineStore.pathNodeEditClipId, null);
+});
+

@@ -21,7 +21,7 @@ import {
   unprojectScreenDanmuChanges
 } from "../src/core/camera";
 import { frameLayer, sampleSceneLayers, sceneCameraChanges, sceneView } from "../src/core/cameraScene";
-import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
+import { compileClipToBas, compileTimelineToBas, type BasExportScopeOptions } from "../src/core/compiler";
 import { convertParsedBas } from "../src/core/basImport";
 import { evaluateEasing } from "../src/core/easing";
 import { buildInstance, defaultEffectParams } from "../src/core/effects";
@@ -1494,4 +1494,81 @@ test("early v7 camera tracks are not moved under a hidden track", () => {
   assert.equal(project.tracks[1]!.subTracks![0]!.id, "cam_track");
   const scene = buildCameraSceneContext(project.tracks);
   assert.equal(resolveActiveCameraForClipAtTime(scene, "c_title", 1000).cameraClipId, "cam");
+});
+
+test("Issue #84: scoped group export preserves full-project camera projection when rebased to 0s and respects cameraPassthrough", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const danmuStore = useDanmuStore();
+  const timeline = useTimelineStore();
+
+  const textRes = makeText("res_scoped_cam", { content: "CamGroup", x: "50%", y: "50%" });
+  const btnRes: AnyDanmu = { id: "res_scoped_btn", type: "button", text: "Go", x: "50%", y: "50%" };
+  assets.upsertAsset({ id: textRes.id, type: "text", binId: null, danmu: textRes });
+  assets.upsertAsset({ id: btnRes.id, type: "button", binId: null, danmu: btnRes });
+
+  const cam = makeCameraClip("cam_parent", "t_cam", {
+    startTime: 0,
+    duration: 20000,
+    scope: "track",
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 0 },
+    keyframes: [{ id: "ckf_end", timeMs: 20000, properties: { camX: 20 } }]
+  });
+  const textClip = makeResourceClip("clip_3d_txt", "t_host", textRes.id, {
+    startTime: 10000,
+    duration: 2000,
+    threeD: true
+  });
+  const btnClip = makeResourceClip("clip_3d_btn", "t_host", btnRes.id, {
+    startTime: 10000,
+    duration: 2000,
+    threeD: true
+  });
+  const hostTrack: TimelineTrack = {
+    ...makeTrack("t_host", [textClip, btnClip]),
+    subTracks: [{ ...makeTrack("t_cam", []), kind: "camera", clips: [cam] }]
+  };
+  timeline.loadTimeline([hostTrack]);
+
+  timeline.setSelectedClips([textClip.id, btnClip.id]);
+  const group = timeline.createGroup()!;
+  assert.equal(group.startTime, 10000);
+
+  const fullBas = compileTimelineToBas(timeline.rootTracks, danmuStore.danmus, { reference: REF });
+  assert.doesNotThrow(() => parseBas(fullBas));
+  assert.ok(Math.abs(basValueAt(fullBas, "obj_clip_3d_txt", "x", 10) - 40) < 0.1);
+  assert.ok(Math.abs(basValueAt(fullBas, "obj_clip_3d_txt", "x", 11) - 39) < 0.1);
+  assert.ok(Math.abs(basValueAt(fullBas, "obj_clip_3d_txt", "x", 12) - 38) < 0.1);
+
+  const scopedOptions: BasExportScopeOptions = {
+    scope: "currentGroup",
+    activeGroupPath: [group.id],
+    rebaseToZero: true
+  };
+  const rebasedGroupBas = compileTimelineToBas(timeline.rootTracks, danmuStore.danmus, {
+    reference: REF,
+    ...scopedOptions
+  });
+  assert.doesNotThrow(() => parseBas(rebasedGroupBas));
+  assert.doesNotMatch(rebasedGroupBas, /\bset obj_clip_3d_txt \{\} 10s\b/);
+  assert.doesNotMatch(rebasedGroupBas, /\bset obj_clip_3d_btn_cam \{\} 10s\b/);
+  assert.ok(Math.abs(basValueAt(rebasedGroupBas, "obj_clip_3d_txt", "x", 0) - 40) < 0.1);
+  assert.ok(Math.abs(basValueAt(rebasedGroupBas, "obj_clip_3d_txt", "x", 1) - 39) < 0.1);
+  assert.ok(Math.abs(basValueAt(rebasedGroupBas, "obj_clip_3d_txt", "x", 2) - 38) < 0.1);
+  assert.ok(Math.abs(basValueAt(rebasedGroupBas, "obj_clip_3d_btn_cam", "x", 0) - 40) < 0.1);
+  assert.ok(Math.abs(basValueAt(rebasedGroupBas, "obj_clip_3d_btn_cam", "x", 1) - 39) < 0.1);
+
+  // 原工程时间保持不变
+  assert.equal(group.startTime, 10000);
+  assert.equal(textClip.startTime, 0);
+
+  // 关闭 cameraPassthrough 后应不再受父轨外部摄像机影响，保持 50%
+  group.cameraPassthrough = false;
+  const blockedBas = compileTimelineToBas(timeline.rootTracks, danmuStore.danmus, {
+    reference: REF,
+    ...scopedOptions
+  });
+  assert.doesNotThrow(() => parseBas(blockedBas));
+  assert.ok(Math.abs(basValueAt(blockedBas, "obj_clip_3d_txt", "x", 0) - 50) < 0.05);
+  assert.ok(Math.abs(basValueAt(blockedBas, "obj_clip_3d_txt", "x", 1) - 50) < 0.05);
 });

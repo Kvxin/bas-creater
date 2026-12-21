@@ -8,17 +8,20 @@ import {
   getGridPixel,
   getPixelsPerSecond,
   getRulerTicks,
+  isBeatMarker,
   roundTimelineMs
 } from "@/core/timeline";
-import type { TimelineDisplayMode, TimelineMarker } from "@/types/timeline";
+import type { TimelineDisplayMode, TimelineMarker, TimelineWorkAreaRange } from "@/types/timeline";
 
 type Props = {
-  scale?: number; // 缩放比例 (10-1200)
+  scale?: number; // 缩放比例 (MIN_TIMELINE_ZOOM..MAX_TIMELINE_ZOOM)
   scrollLeft?: number; // 滚动偏移量（像素）
   paddingLeft?: number; // 左侧内边距（像素），用于对齐轨道
   mode?: TimelineDisplayMode;
   fps?: number;
   markers?: TimelineMarker[];
+  workArea?: TimelineWorkAreaRange | null;
+  loopEnabled?: boolean;
 };
 
 const props = withDefaults(defineProps<Props>(), {
@@ -27,13 +30,17 @@ const props = withDefaults(defineProps<Props>(), {
   paddingLeft: 8,
   mode: "frames",
   fps: DEFAULT_TIMELINE_FPS,
-  markers: () => []
+  markers: () => [],
+  workArea: null,
+  loopEnabled: false
 });
 
 const emit = defineEmits<{
   (e: "click", timeMs: number, shiftKey: boolean): void;
   (e: "select-marker", timeMs: number): void;
   (e: "remove-marker", markerId: string): void;
+  (e: "clear-work-area"): void;
+  (e: "ruler-contextmenu", event: MouseEvent, timeMs: number): void;
 }>();
 
 const { t } = useI18n();
@@ -77,6 +84,11 @@ const formatMarkerLabel = (timeMs: number) =>
     fps: props.fps
   });
 
+const getMarkerTitle = (marker: TimelineMarker) =>
+  t(isBeatMarker(marker) ? "timeline.beatMarkers.beatItemTitle" : "timeline.markers.itemTitle", {
+    time: formatMarkerLabel(marker.timeMs)
+  });
+
 const handleMarkerClick = (event: MouseEvent, marker: TimelineMarker) => {
   if (event.altKey) {
     emit("remove-marker", marker.id);
@@ -84,6 +96,28 @@ const handleMarkerClick = (event: MouseEvent, marker: TimelineMarker) => {
   }
   emit("select-marker", marker.timeMs);
 };
+
+const workAreaLayout = computed(() => {
+  if (!props.workArea) return null;
+  const rawStartX = props.paddingLeft + getGridPixel(props.scale, props.workArea.startMs) - props.scrollLeft;
+  const rawEndX = props.paddingLeft + getGridPixel(props.scale, props.workArea.endMs) - props.scrollLeft;
+  const maxWidth = containerWidth.value || 1600;
+  if (rawEndX < -16 || rawStartX > maxWidth + 16) return null;
+  const left = Math.max(-16, rawStartX);
+  const right = Math.min(maxWidth + 16, rawEndX);
+  return {
+    left,
+    width: Math.max(2, right - left),
+    showInEdge: rawStartX >= -8 && rawStartX <= maxWidth + 8,
+    showOutEdge: rawEndX >= -8 && rawEndX <= maxWidth + 8,
+    title: t("timeline.workArea.rangeTitle", {
+      start: formatMarkerLabel(props.workArea.startMs),
+      end: formatMarkerLabel(props.workArea.endMs)
+    }),
+    inLabel: t("timeline.workArea.inMarker", { time: formatMarkerLabel(props.workArea.startMs) }),
+    outLabel: t("timeline.workArea.outMarker", { time: formatMarkerLabel(props.workArea.endMs) })
+  };
+});
 
 // 颜色配置
 const getThemeColors = () => {
@@ -215,16 +249,47 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="containerRef" class="time-ruler w-full h-full relative cursor-pointer" @click="handleClick">
+  <div
+    ref="containerRef"
+    class="time-ruler w-full h-full relative cursor-pointer"
+    @click="handleClick"
+    @contextmenu.prevent.stop="emit('ruler-contextmenu', $event, getTimeFromX($event.clientX))"
+  >
+    <div
+      v-if="workAreaLayout"
+      class="ruler-work-area"
+      :class="{ 'ruler-work-area--active': props.loopEnabled }"
+      :style="{ left: `${workAreaLayout.left}px`, width: `${workAreaLayout.width}px` }"
+      :title="workAreaLayout.title"
+      :data-loop-active="props.loopEnabled ? 'true' : 'false'"
+      data-ui="timeline-work-area"
+      @dblclick.stop="emit('clear-work-area')"
+      @contextmenu.prevent.stop="emit('ruler-contextmenu', $event, getTimeFromX($event.clientX))"
+    >
+      <span
+        v-if="workAreaLayout.showInEdge"
+        class="ruler-work-area__edge ruler-work-area__edge--in"
+        :aria-label="workAreaLayout.inLabel"
+        data-ui="timeline-work-area-in"
+      ></span>
+      <span
+        v-if="workAreaLayout.showOutEdge"
+        class="ruler-work-area__edge ruler-work-area__edge--out"
+        :aria-label="workAreaLayout.outLabel"
+        data-ui="timeline-work-area-out"
+      ></span>
+    </div>
     <canvas ref="canvasRef" class="time-ruler-canvas absolute inset-0 pointer-events-none"></canvas>
     <button
       v-for="{ marker, x } in visibleMarkers"
       :key="marker.id"
       type="button"
       class="ruler-marker"
+      :class="{ 'ruler-marker--beat': isBeatMarker(marker) }"
       :style="{ left: `${x}px` }"
-      :title="t('timeline.markers.itemTitle', { time: formatMarkerLabel(marker.timeMs) })"
-      :aria-label="t('timeline.markers.itemTitle', { time: formatMarkerLabel(marker.timeMs) })"
+      :title="getMarkerTitle(marker)"
+      :aria-label="getMarkerTitle(marker)"
+      :data-marker-kind="isBeatMarker(marker) ? 'beat' : 'manual'"
       data-ui="timeline-ruler-marker"
       @click.stop="handleMarkerClick($event, marker)"
       @contextmenu.prevent.stop="emit('remove-marker', marker.id)"
@@ -256,5 +321,46 @@ onUnmounted(() => {
   opacity: 1;
   filter: brightness(1.12);
   transform: translateX(-50%) scale(1.12);
+}
+
+.ruler-marker--beat {
+  width: 7px;
+  height: 9px;
+  background: var(--constructive);
+}
+
+.ruler-work-area {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+  border-top: 2px solid color-mix(in oklab, var(--primary) 55%, transparent);
+  z-index: 5;
+}
+
+.ruler-work-area--active {
+  background: color-mix(in oklab, var(--primary) 22%, transparent);
+  border-top-color: var(--primary);
+}
+
+.ruler-work-area__edge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: color-mix(in oklab, var(--primary) 70%, transparent);
+  pointer-events: none;
+}
+
+.ruler-work-area--active .ruler-work-area__edge {
+  background: var(--primary);
+}
+
+.ruler-work-area__edge--in {
+  left: 0;
+}
+
+.ruler-work-area__edge--out {
+  right: 0;
 }
 </style>

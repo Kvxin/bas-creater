@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   Plus,
@@ -28,7 +28,7 @@ import type {
 } from "@/types/timeline";
 import { isPropertyKeyframeChannel } from "@/core/keyframeChannels";
 import { getChannelDiamondClass, getChannelDotClass, getTrackChannelLabel } from "@/utils/keyframeChannelUi";
-import { areSubTracksExpanded, isAudioTrackAudible } from "@/core/timelineTracks";
+import { areSubTracksExpanded, hasSoloAudioTrack } from "@/core/timelineTracks";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import TimelineTrackResizeHandle from "./TimelineTrackResizeHandle.vue";
 
@@ -130,31 +130,57 @@ const toggleTrackPrimaryAction = (track: TimelineTrack) => {
   emit("toggle-visibility", track.id);
 };
 
-const isTrackAudibleInList = (track: TimelineTrack) => isAudioTrackAudible(props.tracks, track);
+const hasSoloAudio = computed(() => hasSoloAudioTrack(props.tracks));
+
+const isTrackAudibleInList = (track: TimelineTrack): boolean => {
+  if (track.muted) return false;
+  if (track.type !== "audio") return track.visible;
+  return hasSoloAudio.value ? Boolean(track.solo) : true;
+};
 
 const draggingTrackId = ref<string | null>(null);
 const dropInsertSlot = ref<number | null>(null);
 let suppressTrailingClick = false;
+let suppressClickTimer: number | null = null;
 let cleanupDragListeners: (() => void) | null = null;
 
+const clearSuppressClickTimer = () => {
+  if (suppressClickTimer !== null) {
+    window.clearTimeout(suppressClickTimer);
+    suppressClickTimer = null;
+  }
+  suppressTrailingClick = false;
+};
+
+const draggingTrackIndex = computed(() =>
+  draggingTrackId.value ? props.tracks.findIndex((track) => track.id === draggingTrackId.value) : -1
+);
+
 const isEffectiveDropSlot = (slot: number): boolean => {
-  if (!draggingTrackId.value) return false;
-  const fromIndex = props.tracks.findIndex((track) => track.id === draggingTrackId.value);
+  const fromIndex = draggingTrackIndex.value;
   if (fromIndex === -1) return false;
   return slot !== fromIndex && slot !== fromIndex + 1;
 };
 
-const computeInsertSlot = (clientY: number): number | null => {
+const readTrackBlockMidYs = (): number[] | null => {
   const listEl = trackListRef.value;
   if (!listEl) return null;
-  const blocks = Array.from(listEl.querySelectorAll<HTMLElement>("[data-track-block-id]"));
+  const blocks = listEl.querySelectorAll<HTMLElement>("[data-track-block-id]");
   if (!blocks.length) return null;
+  const midYs: number[] = [];
   for (let index = 0; index < blocks.length; index++) {
     const rect = blocks[index]!.getBoundingClientRect();
-    const midY = (rect.top + rect.bottom) / 2;
-    if (clientY < midY) return index;
+    midYs.push((rect.top + rect.bottom) / 2);
   }
-  return blocks.length;
+  return midYs;
+};
+
+const resolveSlotFromMidYs = (midYs: readonly number[] | null, clientY: number): number | null => {
+  if (!midYs || !midYs.length) return null;
+  for (let index = 0; index < midYs.length; index++) {
+    if (clientY < midYs[index]!) return index;
+  }
+  return midYs.length;
 };
 
 const cancelTrackDrag = () => {
@@ -172,14 +198,44 @@ const startTrackDrag = (event: MouseEvent, trackId: string) => {
   cancelTrackDrag();
   const startY = event.clientY;
   let active = false;
+  let rafId: number | null = null;
+  let pendingClientY: number | null = null;
+  let cachedMidYs: number[] | null = null;
+  let cachedScrollTop = -1;
+
+  const getCurrentMidYs = (): number[] | null => {
+    const listEl = trackListRef.value;
+    if (!listEl) return null;
+    if (!cachedMidYs || cachedScrollTop !== listEl.scrollTop) {
+      cachedMidYs = readTrackBlockMidYs();
+      cachedScrollTop = listEl.scrollTop;
+    }
+    return cachedMidYs;
+  };
+
+  const cancelPendingRaf = () => {
+    if (rafId !== null) {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    pendingClientY = null;
+  };
 
   const onMouseMove = (moveEvent: MouseEvent) => {
     if (!active && Math.abs(moveEvent.clientY - startY) < 5) return;
     if (!active) {
       active = true;
       draggingTrackId.value = trackId;
+      getCurrentMidYs();
     }
-    dropInsertSlot.value = computeInsertSlot(moveEvent.clientY);
+    pendingClientY = moveEvent.clientY;
+    if (rafId === null) {
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (!active || pendingClientY === null) return;
+        dropInsertSlot.value = resolveSlotFromMidYs(getCurrentMidYs(), pendingClientY);
+      });
+    }
   };
 
   const onKeyDown = (keyEvent: KeyboardEvent) => {
@@ -187,13 +243,18 @@ const startTrackDrag = (event: MouseEvent, trackId: string) => {
   };
 
   const onMouseUp = (upEvent: MouseEvent) => {
+    cancelPendingRaf();
     const wasActive = active;
-    const finalSlot = wasActive ? (computeInsertSlot(upEvent.clientY) ?? dropInsertSlot.value) : null;
+    const finalSlot = wasActive
+      ? (resolveSlotFromMidYs(getCurrentMidYs(), upEvent.clientY) ?? dropInsertSlot.value)
+      : null;
     cancelTrackDrag();
     if (!wasActive) return;
 
+    clearSuppressClickTimer();
     suppressTrailingClick = true;
-    window.setTimeout(() => {
+    suppressClickTimer = window.setTimeout(() => {
+      suppressClickTimer = null;
       suppressTrailingClick = false;
     }, 0);
 
@@ -210,6 +271,8 @@ const startTrackDrag = (event: MouseEvent, trackId: string) => {
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("blur", cancelTrackDrag);
   cleanupDragListeners = () => {
+    cancelPendingRaf();
+    cachedMidYs = null;
     window.removeEventListener("mousemove", onMouseMove);
     window.removeEventListener("mouseup", onMouseUp);
     window.removeEventListener("keydown", onKeyDown);
@@ -219,13 +282,14 @@ const startTrackDrag = (event: MouseEvent, trackId: string) => {
 
 const handleTrackHeaderClickCapture = (event: MouseEvent) => {
   if (!suppressTrailingClick) return;
-  suppressTrailingClick = false;
+  clearSuppressClickTimer();
   event.stopPropagation();
   event.preventDefault();
 };
 
 onBeforeUnmount(() => {
   cancelTrackDrag();
+  clearSuppressClickTimer();
 });
 </script>
 
