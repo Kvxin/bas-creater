@@ -1,6 +1,6 @@
 import { parseStartTimeInput } from "@/core/basImport";
 import { getBaseKeyframeTimeMs, normalizeKeyframes } from "@/core/keyframes";
-import { getTrackLanes } from "@/core/timelineGroups";
+import { createTimelineId, getTrackLanes } from "@/core/timelineGroups";
 import type {
   PlaybackLoopBounds,
   TimelineDisplayMode,
@@ -950,4 +950,169 @@ export function getPlaybackLoopEpsilonMs(
 ): number {
   const spanMs = Math.max(0, bounds.endMs - bounds.startMs);
   return Math.min(1000 / 60, getFrameDurationMs(fps) * 0.5, spanMs * 0.25);
+}
+
+export const MIN_BEAT_BPM = 20;
+export const MAX_BEAT_BPM = 300;
+export const DEFAULT_BEAT_BPM = 120;
+export const MAX_GENERATED_BEAT_MARKERS = 512;
+export const BEAT_MARKER_LABEL = "beat";
+export const BEAT_MARKER_DEDUPE_TOLERANCE_MS = 0.5;
+export const BEAT_SUBDIVISION_OPTIONS = [0.5, 1, 2] as const;
+export type BeatSubdivision = (typeof BEAT_SUBDIVISION_OPTIONS)[number];
+export const TAP_TEMPO_RESET_MS = 2000;
+export const TAP_TEMPO_MAX_SAMPLES = 8;
+
+export function isBeatMarker(marker: Pick<TimelineMarker, "label">): boolean {
+  return marker.label?.trim().toLowerCase() === BEAT_MARKER_LABEL;
+}
+
+export function clampBeatBpm(bpm: number): number {
+  if (typeof bpm !== "number" || !Number.isFinite(bpm)) return DEFAULT_BEAT_BPM;
+  const clamped = Math.min(MAX_BEAT_BPM, Math.max(MIN_BEAT_BPM, bpm));
+  return Math.round(clamped * 10) / 10;
+}
+
+export function normalizeBeatSubdivision(subdivision?: number): number {
+  if (typeof subdivision !== "number" || !Number.isFinite(subdivision) || subdivision <= 0) {
+    return 1;
+  }
+  return Math.min(8, Math.max(0.25, subdivision));
+}
+
+/**
+ * 基于最近 N 次敲击间隔计算平均 BPM；若相邻两次间隔超过超时窗口则自动重置采样序列。
+ */
+export function computeTapTempo(
+  timestampsMs: readonly number[],
+  nextTapMs: number,
+  options: { resetAfterMs?: number; maxSamples?: number } = {}
+): { timestampsMs: number[]; bpm: number | null } {
+  if (!Number.isFinite(nextTapMs)) {
+    return { timestampsMs: [...timestampsMs], bpm: null };
+  }
+  const resetAfterMs = options.resetAfterMs ?? TAP_TEMPO_RESET_MS;
+  const maxSamples = Math.max(2, Math.floor(options.maxSamples ?? TAP_TEMPO_MAX_SAMPLES));
+  const lastTap = timestampsMs[timestampsMs.length - 1];
+
+  if (lastTap === undefined || nextTapMs < lastTap || nextTapMs - lastTap > resetAfterMs) {
+    return { timestampsMs: [nextTapMs], bpm: null };
+  }
+
+  const nextTimestamps = [...timestampsMs, nextTapMs].slice(-maxSamples);
+  if (nextTimestamps.length < 2) {
+    return { timestampsMs: nextTimestamps, bpm: null };
+  }
+
+  let intervalSum = 0;
+  let intervalCount = 0;
+  for (let index = 1; index < nextTimestamps.length; index += 1) {
+    const delta = nextTimestamps[index]! - nextTimestamps[index - 1]!;
+    if (delta > 0) {
+      intervalSum += delta;
+      intervalCount += 1;
+    }
+  }
+  if (intervalCount === 0 || intervalSum <= 0) {
+    return { timestampsMs: nextTimestamps, bpm: null };
+  }
+
+  const avgIntervalMs = intervalSum / intervalCount;
+  return {
+    timestampsMs: nextTimestamps,
+    bpm: clampBeatBpm(60000 / avgIntervalMs)
+  };
+}
+
+/**
+ * 生成量化到 0.1ms 的确定性节拍时刻列表（受 `maxCount` 安全上限保护）。
+ */
+export function generateBeatMarkerTimes(options: {
+  bpm: number;
+  startOffsetMs: number;
+  endMs: number;
+  subdivision?: number;
+  maxCount?: number;
+}): number[] {
+  const safeBpm = clampBeatBpm(options.bpm);
+  const safeSubdivision = normalizeBeatSubdivision(options.subdivision);
+  const stepMs = 60000 / (safeBpm * safeSubdivision);
+  const startMs = roundTimelineMs(Math.max(0, Number.isFinite(options.startOffsetMs) ? options.startOffsetMs : 0));
+  const endMs = roundTimelineMs(Math.max(0, Number.isFinite(options.endMs) ? options.endMs : 0));
+  const maxCount = Math.max(0, Math.floor(options.maxCount ?? MAX_GENERATED_BEAT_MARKERS));
+
+  if (maxCount === 0 || !Number.isFinite(stepMs) || stepMs <= 0 || endMs < startMs) {
+    return [];
+  }
+
+  const result: number[] = [];
+  for (let index = 0; index < maxCount; index += 1) {
+    const timeMs = roundTimelineMs(startMs + index * stepMs);
+    if (timeMs > endMs + 1e-6) break;
+    if (result.length === 0 || Math.abs(result[result.length - 1]! - timeMs) > 1e-6) {
+      result.push(timeMs);
+    }
+  }
+  return result;
+}
+
+const isTimeInOptionalScope = (timeMs: number, scopeRangeMs?: { minMs: number; maxMs: number } | null): boolean => {
+  if (!scopeRangeMs) return true;
+  return timeMs >= scopeRangeMs.minMs - 1e-6 && timeMs <= scopeRangeMs.maxMs + 1e-6;
+};
+
+/**
+ * 将新生成的节拍时刻合并进现有标记列表：
+ * - 始终保留手动标记与作用域外标记；
+ * - 按 `toleranceMs` 容差去重，冲突时优先保留既有手动标记/作用域外标记。
+ */
+export function mergeBeatMarkers(options: {
+  existingMarkers: readonly TimelineMarker[];
+  beatTimesMs: readonly number[];
+  toleranceMs?: number;
+  replaceExistingBeats?: boolean;
+  scopeRangeMs?: { minMs: number; maxMs: number } | null;
+  createId?: () => string;
+}): TimelineMarker[] {
+  const toleranceMs = options.toleranceMs ?? BEAT_MARKER_DEDUPE_TOLERANCE_MS;
+  const replaceExistingBeats = options.replaceExistingBeats ?? true;
+  const makeId = options.createId ?? (() => createTimelineId("marker"));
+
+  const preserved: TimelineMarker[] = [];
+  for (const marker of options.existingMarkers) {
+    const inScope = isTimeInOptionalScope(marker.timeMs, options.scopeRangeMs);
+    if (replaceExistingBeats && inScope && isBeatMarker(marker)) {
+      continue;
+    }
+    preserved.push({ ...marker });
+  }
+
+  const added: TimelineMarker[] = [];
+  for (const rawTime of options.beatTimesMs) {
+    const timeMs = roundTimelineMs(rawTime);
+    if (!isTimeInOptionalScope(timeMs, options.scopeRangeMs)) continue;
+    const collidesWithPreserved = preserved.some((item) => Math.abs(item.timeMs - timeMs) <= toleranceMs);
+    if (collidesWithPreserved) continue;
+    const collidesWithAdded = added.some((item) => Math.abs(item.timeMs - timeMs) <= toleranceMs);
+    if (collidesWithAdded) continue;
+    added.push({
+      id: makeId(),
+      timeMs,
+      label: BEAT_MARKER_LABEL
+    });
+  }
+
+  return [...preserved, ...added].sort((left, right) => left.timeMs - right.timeMs || left.id.localeCompare(right.id));
+}
+
+/**
+ * 仅移除（可选作用域内的）节拍标记，保留所有手动标记及作用域外标记。
+ */
+export function removeBeatMarkers(
+  existingMarkers: readonly TimelineMarker[],
+  scopeRangeMs?: { minMs: number; maxMs: number } | null
+): TimelineMarker[] {
+  return existingMarkers
+    .filter((marker) => !(isBeatMarker(marker) && isTimeInOptionalScope(marker.timeMs, scopeRangeMs)))
+    .map((marker) => ({ ...marker }));
 }

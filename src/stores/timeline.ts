@@ -68,11 +68,15 @@ import {
 import {
   clampTimelineFps,
   DEFAULT_TIMELINE_FPS,
+  generateBeatMarkerTimes,
   getKeyframeToleranceMs,
+  isBeatMarker,
   MAX_TIMELINE_ZOOM,
+  mergeBeatMarkers,
   MIN_TIMELINE_ZOOM,
   normalizeWorkArea,
   parseTimelineJumpInput,
+  removeBeatMarkers,
   resolvePlaybackLoopBounds,
   resolveWorkAreaRange,
   roundTimelineMs,
@@ -192,9 +196,13 @@ export const useTimelineStore = defineStore("timeline", () => {
     const offset = activeGroupOffsetMs.value;
     const maxDuration = duration.value;
     return rootMarkers.value
-      .map((marker) => ({ ...marker, timeMs: roundTimelineMs(marker.timeMs - offset) }))
-      .filter((marker) => marker.timeMs >= 0 && (maxDuration <= 0 || marker.timeMs <= maxDuration));
+      .filter((marker) => {
+        const localRaw = marker.timeMs - offset;
+        return localRaw >= -1e-6 && (maxDuration <= 0 || localRaw <= maxDuration + 1e-6);
+      })
+      .map((marker) => ({ ...marker, timeMs: roundTimelineMs(marker.timeMs - offset) }));
   });
+  const beatMarkerCount = computed(() => markers.value.filter((marker) => isBeatMarker(marker)).length);
   const selectedClipIds = ref<string[]>([]);
   const selectedTrackId = ref<string | null>(null);
   // 时间轴上正在调整区间的特效，只在它所属片段单选时有效。
@@ -1616,6 +1624,61 @@ export const useTimelineStore = defineStore("timeline", () => {
     rootMarkers.value = [];
   };
 
+  const getActiveMarkerScopeRangeMs = (): { minMs: number; maxMs: number } | null => {
+    if (!activeGroupPath.value.length) return null;
+    const minMs = activeGroupOffsetMs.value;
+    const maxDuration = duration.value;
+    return {
+      minMs,
+      maxMs: maxDuration > 0 ? minMs + maxDuration : Number.POSITIVE_INFINITY
+    };
+  };
+
+  const generateBeatMarkers = (options: {
+    bpm: number;
+    startOffsetMs?: number;
+    endMs?: number;
+    subdivision?: number;
+    maxCount?: number;
+    replaceExistingBeats?: boolean;
+  }): TimelineMarker[] => {
+    const offset = activeGroupOffsetMs.value;
+    const localStartMs = roundTimelineMs(Math.max(0, options.startOffsetMs ?? 0));
+    const fallbackEndMs = duration.value > 0 ? duration.value : localStartMs;
+    const rawLocalEndMs = roundTimelineMs(Math.max(0, options.endMs ?? fallbackEndMs));
+    const localEndMs =
+      activeGroupPath.value.length && duration.value > 0
+        ? Math.min(rawLocalEndMs, duration.value)
+        : rawLocalEndMs;
+    const localBeatTimes = generateBeatMarkerTimes({
+      bpm: options.bpm,
+      startOffsetMs: localStartMs,
+      endMs: localEndMs,
+      subdivision: options.subdivision,
+      maxCount: options.maxCount
+    });
+    if (localBeatTimes.length === 0) {
+      return markers.value.filter((marker) => isBeatMarker(marker));
+    }
+    const rootBeatTimes = localBeatTimes.map((timeMs) => roundTimelineMs(timeMs + offset));
+    rootMarkers.value = mergeBeatMarkers({
+      existingMarkers: rootMarkers.value,
+      beatTimesMs: rootBeatTimes,
+      replaceExistingBeats: options.replaceExistingBeats ?? true,
+      scopeRangeMs: getActiveMarkerScopeRangeMs()
+    });
+    return markers.value.filter((marker) => isBeatMarker(marker));
+  };
+
+  const clearBeatMarkers = (): number => {
+    const next = removeBeatMarkers(rootMarkers.value, getActiveMarkerScopeRangeMs());
+    const removedCount = rootMarkers.value.length - next.length;
+    if (removedCount > 0) {
+      rootMarkers.value = next;
+    }
+    return removedCount;
+  };
+
   const seekToAdjacentMarker = (direction: -1 | 1): boolean => {
     const visible = markers.value;
     if (!visible.length) return false;
@@ -1869,6 +1932,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     snapEnabled,
     rootMarkers,
     markers,
+    beatMarkerCount,
     setFps,
     setTimeDisplayMode,
     cycleTimeDisplayMode,
@@ -1879,6 +1943,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     removeMarker,
     toggleMarkerAtCurrentTime,
     clearMarkers,
+    generateBeatMarkers,
+    clearBeatMarkers,
     seekToAdjacentMarker,
     selectedClipId,
     selectedKeyframeId,

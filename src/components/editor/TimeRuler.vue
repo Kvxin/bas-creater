@@ -8,6 +8,7 @@ import {
   getGridPixel,
   getPixelsPerSecond,
   getRulerTicks,
+  isBeatMarker,
   roundTimelineMs
 } from "@/core/timeline";
 import type { TimelineDisplayMode, TimelineMarker, TimelineWorkAreaRange } from "@/types/timeline";
@@ -81,6 +82,11 @@ const formatMarkerLabel = (timeMs: number) =>
   formatTimelineTime(timeMs, {
     mode: props.mode,
     fps: props.fps
+  });
+
+const getMarkerTitle = (marker: TimelineMarker) =>
+  t(isBeatMarker(marker) ? "timeline.beatMarkers.beatItemTitle" : "timeline.markers.itemTitle", {
+    time: formatMarkerLabel(marker.timeMs)
   });
 
 const handleMarkerClick = (event: MouseEvent, marker: TimelineMarker) => {
@@ -279,9 +285,11 @@ onUnmounted(() => {
       :key="marker.id"
       type="button"
       class="ruler-marker"
+      :class="{ 'ruler-marker--beat': isBeatMarker(marker) }"
       :style="{ left: `${x}px` }"
-      :title="t('timeline.markers.itemTitle', { time: formatMarkerLabel(marker.timeMs) })"
-      :aria-label="t('timeline.markers.itemTitle', { time: formatMarkerLabel(marker.timeMs) })"
+      :title="getMarkerTitle(marker)"
+      :aria-label="getMarkerTitle(marker)"
+      :data-marker-kind="isBeatMarker(marker) ? 'beat' : 'manual'"
       data-ui="timeline-ruler-marker"
       @click.stop="handleMarkerClick($event, marker)"
       @contextmenu.prevent.stop="emit('remove-marker', marker.id)"
@@ -313,6 +321,12 @@ onUnmounted(() => {
   opacity: 1;
   filter: brightness(1.12);
   transform: translateX(-50%) scale(1.12);
+}
+
+.ruler-marker--beat {
+  width: 7px;
+  height: 9px;
+  background: var(--constructive);
 }
 
 .ruler-work-area {

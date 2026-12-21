@@ -17,6 +17,7 @@ import {
   formatTimelineTime,
   getKeyframeToleranceMs,
   getMinClipDurationMs,
+  isBeatMarker,
   isHorizontalTimelineWheelGesture,
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
@@ -193,6 +194,21 @@ const totalWidth = computed(() => {
   const viewPaddingMs = timelineStore.duration > 0 ? TIMELINE_END_PADDING_MS : 0;
   const contentWidth = ((timelineStore.duration + viewPaddingMs) / 1000) * pixelsPerSecond.value;
   return Math.max(timelineViewportWidth.value, contentWidth, 1);
+});
+
+const visibleMarkerGuides = computed(() => {
+  const pps = pixelsPerSecond.value;
+  if (pps <= 0) return [];
+  const viewportWidth = timelineViewportWidth.value || 1600;
+  const minLeft = scrollLeft.value - 16;
+  const maxLeft = scrollLeft.value + viewportWidth + 16;
+  return timelineStore.markers
+    .map(marker => ({
+      id: marker.id,
+      leftPx: (marker.timeMs / 1000) * pps,
+      isBeat: isBeatMarker(marker)
+    }))
+    .filter(guide => guide.leftPx >= minLeft && guide.leftPx <= maxLeft);
 });
 
 const inferTrackTypeFromClips = (track: TimelineTrack): TimelineTrackType | null => {
@@ -1483,12 +1499,13 @@ function handleVolumeSelect(clipId: string) {
         @contextmenu="handleContextMenu($event, 'background')"
       >
         <div class="timeline-track-surface relative" :style="{ width: totalWidth + 'px' }">
-          <!-- 时间轴标记纵向参考线 -->
+          <!-- 时间轴标记纵向参考线（仅渲染视口可见区间，避免长工程 DOM 膨胀） -->
           <div
-            v-for="marker in timelineStore.markers"
-            :key="`guide-${marker.id}`"
+            v-for="guide in visibleMarkerGuides"
+            :key="`guide-${guide.id}`"
             class="timeline-marker-guide absolute top-0 bottom-0 w-px z-20 pointer-events-none"
-            :style="{ left: `${(marker.timeMs / 1000) * pixelsPerSecond}px` }"
+            :class="{ 'timeline-marker-guide--beat': guide.isBeat }"
+            :style="{ left: `${guide.leftPx}px` }"
           ></div>
 
           <!-- 轨道列表 -->
@@ -2115,6 +2132,9 @@ function handleVolumeSelect(clipId: string) {
 }
 .timeline-marker-guide {
   border-left: 1px dashed color-mix(in oklab, var(--caution) 45%, transparent);
+}
+.timeline-marker-guide--beat {
+  border-left-color: color-mix(in oklab, var(--constructive) 35%, transparent);
 }
 .timeline-playhead::before {
   position: absolute;
