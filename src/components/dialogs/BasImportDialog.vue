@@ -124,8 +124,13 @@ const overlapCount = computed(() => {
   const track = currentTrack.value;
   if (!result || effectiveCreateTrack.value || !track) return 0;
   const start = startTimeMs.value ?? 0;
-  const end = start + result.durationMs;
-  return track.clips.filter(clip => clip.startTime < end && start < clip.startTime + clip.duration).length;
+  const clipStart =
+    result.objects.length === 1 ? start + (result.objects[0]!.startTimeOffsetMs ?? 0) : start;
+  const clipEnd =
+    result.objects.length === 1
+      ? clipStart + result.objects[0]!.durationMs
+      : start + result.durationMs;
+  return track.clips.filter(clip => clip.startTime < clipEnd && clipStart < clip.startTime + clip.duration).length;
 });
 
 let timer: ReturnType<typeof setTimeout> | undefined;
