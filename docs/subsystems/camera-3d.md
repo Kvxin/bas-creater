@@ -6,11 +6,11 @@
 
 | 关注点 | 唯一事实源（文件与符号） | 说明 |
 | --- | --- | --- |
-| **摄像机数学、作用域与烘焙** | `src/core/camera.ts`（`DEFAULT_CAMERA_FOV`、`DEFAULT_CAMERA_TRANSFORM`、`CAMERA_TRANSFORM_KEYS`、`CAMERA_BASE_KEYFRAME_ID`、`buildCameraSceneContext`、`resolveActiveCameraForClipAtTime`、`projectDanmuSampleWithCamera`、`unprojectScreenDanmuChanges`、`bakeClipWithCamera`、`splitCameraClip`、`splitCameraClipAnimation`、`normalizeCameraKeyframes`） | 全部为纯函数，零外部依赖 |
+| **摄像机数学、作用域与烘焙** | `src/core/camera.ts`（`DEFAULT_CAMERA_FOV`、`DEFAULT_CAMERA_TRANSFORM`、`CAMERA_TRANSFORM_KEYS`、`CAMERA_BASE_KEYFRAME_ID`、`buildCameraSceneContext`、`resolveActiveCameraForClipAtTime`、`getEffectiveCameraTransformAtTime`、`projectDanmuSampleWithCamera`、`unprojectScreenDanmuChanges`、`bakeClipWithCamera`、`splitCameraClip`、`splitCameraClipAnimation`、`normalizeCameraKeyframes`） | 全部为纯函数，零外部依赖 |
 | **类型定义** | `src/types/timeline.ts`（`TimelineCameraClip`、`CameraModel`、`CameraScope`、`CameraTransform`、`CameraKeyframe`、`TimelineSubTrack`） | `kind: "camera"` 与 `resource`/`group` 互斥 |
 | **隐藏支架与合流编译** | `src/core/compiler.ts`（`compileResolvedClip`、`compileCameraRig`、`composeOpacity`） | `text` 直接烘焙；`button`/`path` 经零宽字符 `def text <varName>_cam` 支架承载 3D 变换 |
 | **编组/解组作用域继承** | `src/stores/timeline/groups.ts`（`createTimelineGroups`）、`src/core/timelineTracks.ts`（`cloneClip`） | 保证成组与解组前后活动摄像机决策完全等价 |
-| **属性编辑与文案** | `src/components/editor/properties/CameraClipProperties.vue`、`src/i18n/messages/camera.ts` | 摄像机直接存在于时间轴子轨道，不在左侧资源栏增设分类 |
+| **属性编辑与文案** | `src/components/editor/properties/CameraClipProperties.vue`、`KeyframeEasingControls.vue`、`src/i18n/messages/camera.ts` | 摄像机直接存在于时间轴子轨道，不在左侧资源栏增设分类；复用完整缓动曲线（预设、`cubic-bezier`、`steps`）编辑与实时求值 |
 | **3D 场景与取景预览** | `src/components/editor/PreviewPanel.vue`、`src/components/editor/preview/CameraScene.vue`、`src/core/cameraScene.ts`（`sceneView`、`sceneCameraChanges`、`sampleSceneLayers`、`frameLayer`） | 编辑器正交观察视角与作品中的透视摄像机各自独立。场景手柄通过时间轴 Store 更新已有片段 |
 
 ---
@@ -50,11 +50,12 @@
 - 连续衔接的两台摄像机在边界处优先命中 `[start, end)`，避免前机位覆盖后机位。
 
 ### 2. 重采样、曲线压缩与通道合流（`bakeClipWithCamera`）
-1. 收集精确断点：片段起止、弹幕关键帧、受非单位摄像机或非零 `z` 影响的 `steps(...)` 阶梯缓动跳变时刻（作为硬切点防止被 30fps RDP 插值抹平，纯静态单位相机且零深度段则保留原生 `steps(...)` 缓动）、相关摄像机切入/切出点与摄像机关键帧。
-2. 对存在透视或旋转非线性变化的区间按约 30fps（`CAMERA_SAMPLE_STEP_MS`）采样，在硬切点前 `0.1ms` 补采旧态。多维 RDP（`rdpSimplifyRange`）先尝试线性抽稀，整段不可见或保守外包围盒完全在画布外时跳过冗余帧。
+1. 收集精确断点：片段起止、弹幕关键帧、受非单位摄像机或非零 `z` 影响的 `steps(...)` 阶梯缓动跳变时刻（作为硬切点防止被 30fps RDP 插值抹平，纯静态单位相机且零深度段则保留原生 `steps(...)` 缓动）、相关摄像机切入/切出点、摄像机关键帧及摄像机自身的 `steps(...)` 跳变时刻（经 `getStepsJumpTimesMs` 展开到 `cameraStepBreaks`）。
+2. `getEffectiveCameraTransformAtTime` 使用 `evaluateEasing` 统一求值摄像机预设、`cubic-bezier(...)`（保留过冲，仅对 `fov` 钳制到 `[MIN_CAMERA_FOV, MAX_CAMERA_FOV]`）与 `steps(...)`；对存在透视、缓动或旋转非线性变化的区间按约 30fps（`CAMERA_SAMPLE_STEP_MS`）采样，在硬切点前 `0.1ms` 补采旧态。多维 RDP（`rdpSimplifyRange`）先尝试线性抽稀，整段不可见或保守外包围盒完全在画布外时跳过冗余帧。
 3. 线性误差超限时，在同一对断点内尝试将多段推拉合并为 BAS 原生 `cubic-bezier`。`fitPerspectiveEasing` 用首尾缩放比估计透视曲线，同时旋转时按缩放和角度的变化量与容差加权。每段的所有变换共享缓动，按实际输出精度复查全部原始采样点（包括画面外）。每轴位置误差最多 0.15 个百分点、缩放绝对误差最多 0.008、每轴转角误差最多 0.5°。超限时保留子段。容差针对采样点，帧间由播放器插值。
-4. 遇到近裁剪、宿主颜色或透明度变化、与非零长动态特效（透明度或颜色，见 `isDynamicEffect`）重叠的区间，保留原线性抽稀，避免改变其他属性的时序、引入并行缓动冲突或在重导入时拉长颜色跳变。编译保留中间空保持点（只裁末尾空点）防止 BAS 提前插值。近裁剪可见度经 `composeOpacity` 与宿主 `opacity` 及特效 `opacityLimit` 相乘合并为唯一 `alpha` 链。
-5. `button`/`path` 因 `bas.js` 不支持对其动态 `set` 缩放与三维旋转，由 `compileCameraRig` 生成零宽字符隐藏 `def text <varName>_cam` 支架承担 `x/y/scale/rotateX/rotateY/rotateZ`，原元素挂载为子元素。
+4. `splitCameraClipAnimation`（及 `splitCameraClip`）在切点落入 `cubic-bezier(...)` 或预设缓动摄像机段内时通过 `splitEasingAtTime`（De Casteljau 细分）重归一化左右两侧子曲线；落入 `steps(...)` 段内时通过 `getStepsJumpTimesMs` 展开为离散 `step` 关键帧，保证拆分前后任一时刻摄像机位姿一致。
+5. 遇到近裁剪、宿主颜色或透明度变化、与非零长动态特效（透明度或颜色，见 `isDynamicEffect`）重叠的区间，保留原线性抽稀，避免改变其他属性的时序、引入并行缓动冲突或在重导入时拉长颜色跳变。编译保留中间空保持点（只裁末尾空点）防止 BAS 提前插值。近裁剪可见度经 `composeOpacity` 与宿主 `opacity` 及特效 `opacityLimit` 相乘合并为唯一 `alpha` 链。
+6. `button`/`path` 因 `bas.js` 不支持对其动态 `set` 缩放与三维旋转，由 `compileCameraRig` 生成零宽字符隐藏 `def text <varName>_cam` 支架承担 `x/y/scale/rotateX/rotateY/rotateZ`，原元素挂载为子元素。
 
 ---
 

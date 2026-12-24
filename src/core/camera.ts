@@ -17,12 +17,15 @@ import { DEFAULT_COORDINATE_REFERENCE, type CoordinateReferenceSize } from "@/co
 import {
   type CubicBezierPoints,
   evaluateCubicBezierAtU,
+  evaluateEasing,
   formatCubicBezier,
   getStepsJumpTimesMs,
   isDefaultLinearEasing,
+  isValidEasing,
   parseCubicBezier,
   parseStepsEasing,
-  solveCubicBezierUForX
+  solveCubicBezierUForX,
+  splitEasingAtTime
 } from "@/core/easing";
 import { isDynamicEffect } from "@/core/effects";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
@@ -232,15 +235,13 @@ export const getEffectiveCameraTransformAtTime = (
   const span = next.timeMs - previous.timeMs;
   if (span <= 0) return next.properties;
 
-  const progress =
-    next.interpolation === "step"
-      ? timeMs >= next.timeMs
-        ? 1
-        : 0
-      : clamp((timeMs - previous.timeMs) / span, 0, 1);
+  const rawProgress = clamp((timeMs - previous.timeMs) / span, 0, 1);
+  if (rawProgress <= 0) return previous.properties;
+  if (rawProgress >= 1) return next.properties;
+  if (next.interpolation === "step") return previous.properties;
 
-  if (progress <= 0) return previous.properties;
-  if (progress >= 1) return next.properties;
+  // 不对缓动输出做 [0, 1] 截断，以完整保留过冲曲线的弹性表现，仅对 fov 做物理边界钳制。
+  const progress = evaluateEasing(next.easing, rawProgress);
 
   const result = { ...previous.properties };
   for (const key of CAMERA_TRANSFORM_KEYS) {
@@ -256,6 +257,13 @@ export const splitCameraClipAnimation = (clip: TimelineCameraClip, offsetMs: num
   const keyframes = normalizeCameraKeyframes(clip.keyframes);
   const baseTimeMs = getCameraBaseKeyframeTimeMs(clip);
   const rightBaseKeyframeTimeMs = baseTimeMs > offsetMs ? roundTenths(baseTimeMs - offsetMs) : undefined;
+
+  for (const keyframe of keyframes) {
+    if (keyframe.easing !== undefined && !isValidEasing(keyframe.easing)) {
+      throw new Error(`Cannot split a camera clip with unsupported keyframe easing: ${keyframe.easing}`);
+    }
+  }
+
   const rightCamera = getEffectiveCameraTransformAtTime(clip, offsetMs);
 
   if (!keyframes.length) {
@@ -268,15 +276,102 @@ export const splitCameraClipAnimation = (clip: TimelineCameraClip, offsetMs: num
   }
 
   const leftKeyframes = keyframes.filter((kf) => kf.timeMs <= offsetMs);
-  const next = keyframes.find((kf) => kf.timeMs > offsetMs);
+  const points = getCameraKeyframeTimelinePoints(clip);
+  let prevPoint = points[0];
+  for (const point of points) {
+    if (point.timeMs <= offsetMs) prevPoint = point;
+    else break;
+  }
+  const nextPoint = points.find((point) => point.timeMs > offsetMs);
+  const nextKeyframe = keyframes.find((kf) => kf.timeMs > offsetMs);
 
-  if (next && !leftKeyframes.some((kf) => kf.timeMs === offsetMs)) {
+  const isMidSegmentSplit =
+    Boolean(nextPoint) &&
+    nextPoint!.interpolation !== "step" &&
+    !leftKeyframes.some((kf) => kf.timeMs === offsetMs) &&
+    Boolean(prevPoint) &&
+    prevPoint!.timeMs < offsetMs &&
+    nextPoint!.timeMs > offsetMs;
+
+  const midSegmentSteps = isMidSegmentSplit && nextPoint ? parseStepsEasing(nextPoint.easing) : null;
+
+  if (isMidSegmentSplit && nextPoint && prevPoint && midSegmentSteps) {
+    const jumpTimes = getStepsJumpTimesMs(midSegmentSteps, prevPoint.timeMs, nextPoint.timeMs);
+    for (const jt of jumpTimes) {
+      if (jt > offsetMs || leftKeyframes.some((kf) => kf.timeMs === jt)) continue;
+      leftKeyframes.push({
+        id: createCameraKeyframeId(),
+        timeMs: jt,
+        properties: pickCameraTransformProperties(getEffectiveCameraTransformAtTime(clip, jt)),
+        interpolation: "step"
+      });
+    }
+    if (!leftKeyframes.some((kf) => kf.timeMs === offsetMs)) {
+      leftKeyframes.push({
+        id: createCameraKeyframeId(),
+        timeMs: offsetMs,
+        properties: pickCameraTransformProperties(rightCamera),
+        interpolation: "step"
+      });
+    }
+
+    const rightKeyframes: TimelineCameraKeyframe[] = [];
+    for (const jt of jumpTimes) {
+      if (jt <= offsetMs || jt >= nextPoint.timeMs) continue;
+      rightKeyframes.push({
+        id: createCameraKeyframeId(),
+        timeMs: roundTenths(jt - offsetMs),
+        properties: pickCameraTransformProperties(getEffectiveCameraTransformAtTime(clip, jt)),
+        interpolation: "step"
+      });
+    }
+    for (const [index, kf] of keyframes.filter((item) => item.timeMs > offsetMs).entries()) {
+      const { easing: _oldEasing, ...rest } = kf;
+      const isSplitTarget = index === 0 && kf.id === nextPoint.id;
+      rightKeyframes.push({
+        ...rest,
+        id: createCameraKeyframeId(),
+        timeMs: roundTenths(kf.timeMs - offsetMs),
+        properties: pickCameraTransformProperties(resolveCameraKeyframeProperties(clip, kf.id)),
+        interpolation: isSplitTarget ? "step" : kf.interpolation,
+        ...(!isSplitTarget && kf.easing ? { easing: kf.easing } : {})
+      });
+    }
+    if (rightBaseKeyframeTimeMs !== undefined && !rightKeyframes.some((kf) => kf.timeMs === 0)) {
+      rightKeyframes.unshift({
+        id: createCameraKeyframeId(),
+        timeMs: 0,
+        properties: pickCameraTransformProperties(rightCamera),
+        interpolation: "step"
+      });
+    }
+
+    return {
+      leftKeyframes,
+      rightKeyframes,
+      rightCamera,
+      rightBaseKeyframeTimeMs
+    };
+  }
+
+  let splitLeftEasing = nextPoint?.easing;
+  let splitRightEasing = nextPoint?.easing;
+  if (isMidSegmentSplit && nextPoint && prevPoint) {
+    const span = nextPoint.timeMs - prevPoint.timeMs;
+    const tSplit = (offsetMs - prevPoint.timeMs) / span;
+    const divided = splitEasingAtTime(nextPoint.easing, tSplit);
+    splitLeftEasing = divided.left.easing;
+    splitRightEasing = divided.right.easing;
+  }
+
+  if (nextKeyframe && !leftKeyframes.some((kf) => kf.timeMs === offsetMs)) {
+    const splitInterpolation = nextPoint?.interpolation ?? nextKeyframe.interpolation;
     leftKeyframes.push({
       id: createCameraKeyframeId(),
       timeMs: offsetMs,
       properties: pickCameraTransformProperties(rightCamera),
-      interpolation: next.interpolation,
-      easing: next.easing
+      interpolation: splitInterpolation,
+      ...(splitLeftEasing ? { easing: splitLeftEasing } : {})
     });
   }
 
@@ -284,12 +379,18 @@ export const splitCameraClipAnimation = (clip: TimelineCameraClip, offsetMs: num
     leftKeyframes,
     rightKeyframes: keyframes
       .filter((kf) => kf.timeMs > offsetMs)
-      .map((kf) => ({
-        ...kf,
-        id: createCameraKeyframeId(),
-        timeMs: roundTenths(kf.timeMs - offsetMs),
-        properties: pickCameraTransformProperties(resolveCameraKeyframeProperties(clip, kf.id))
-      })),
+      .map((kf, index) => {
+        const isSplitTarget = index === 0 && isMidSegmentSplit && kf.id === nextPoint?.id;
+        const nextEasing = isSplitTarget ? splitRightEasing : kf.easing;
+        const { easing: _oldEasing, ...rest } = kf;
+        return {
+          ...rest,
+          id: createCameraKeyframeId(),
+          timeMs: roundTenths(kf.timeMs - offsetMs),
+          properties: pickCameraTransformProperties(resolveCameraKeyframeProperties(clip, kf.id)),
+          ...(nextEasing ? { easing: nextEasing } : {})
+        };
+      }),
     rightCamera,
     rightBaseKeyframeTimeMs
   };
@@ -1249,11 +1350,27 @@ export const bakeClipWithCamera = (params: {
       boundarySet.add(localCamEnd);
       cameraStepBreaks.add(localCamEnd);
     }
-    for (const point of getCameraKeyframeTimelinePoints(cam.clip)) {
+    const camPoints = getCameraKeyframeTimelinePoints(cam.clip);
+    for (let i = 0; i < camPoints.length; i += 1) {
+      const point = camPoints[i]!;
       const localPt = roundTenths(cam.absStartMs + point.timeMs - clip.startTime);
       if (localPt > 0 && localPt < clip.duration) {
         boundarySet.add(localPt);
         if (point.interpolation === "step") cameraStepBreaks.add(localPt);
+      } else if (localPt === clipEndMs && point.interpolation === "step") {
+        cameraStepBreaks.add(localPt);
+      }
+      if (i > 0 && point.interpolation !== "step") {
+        const prevPoint = camPoints[i - 1]!;
+        const stepsEasing = parseStepsEasing(point.easing);
+        if (stepsEasing && point.timeMs > prevPoint.timeMs) {
+          for (const jt of getStepsJumpTimesMs(stepsEasing, prevPoint.timeMs, point.timeMs)) {
+            if (jt <= 0 || jt > cam.clip.duration) continue;
+            const localJt = roundTenths(cam.absStartMs + jt - clip.startTime);
+            if (localJt > 0 && localJt < clipEndMs) boundarySet.add(localJt);
+            if (localJt > 0 && localJt <= clipEndMs) cameraStepBreaks.add(localJt);
+          }
+        }
       }
     }
   }
@@ -1387,8 +1504,13 @@ export const bakeClipWithCamera = (params: {
     const evalEnd = isHardBreak ? tA - eps : tA;
     const midTime = tPrev + span / 2;
     const camStart = resolveActiveCameraForClipAtTime(scene, clip.id, clip.startTime + tPrev + eps);
+    const camMid = resolveActiveCameraForClipAtTime(scene, clip.id, clip.startTime + midTime);
     const camEnd = resolveActiveCameraForClipAtTime(scene, clip.id, clip.startTime + evalEnd);
-    const camChanged = camStart.cameraClipId !== camEnd.cameraClipId || !hasSameTransform(camStart.transform, camEnd.transform);
+    const camChanged =
+      camStart.cameraClipId !== camEnd.cameraClipId ||
+      camStart.cameraClipId !== camMid.cameraClipId ||
+      !hasSameTransform(camStart.transform, camEnd.transform) ||
+      !hasSameTransform(camStart.transform, camMid.transform);
     const danmuStart = getEffectivePropsAtTime(tPrev);
     const danmuMid = getEffectivePropsAtTime(midTime);
     const danmuEnd = getEffectivePropsAtTime(evalEnd);

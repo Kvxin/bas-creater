@@ -544,3 +544,92 @@ export const buildCubicBezierSvgPath = (points: CubicBezierPoints, layout: Cubic
   const p3 = bezierPointToCanvas(1, 1, layout);
   return `M ${p0.x} ${p0.y} C ${p1.x} ${p1.y}, ${p2.x} ${p2.y}, ${p3.x} ${p3.y}`;
 };
+
+export type EasingSelectValue = EasingPreset | "step" | "steps" | "custom";
+
+export const DEFAULT_STEPS_EASING: StepsEasing = { count: 4, position: "end" };
+export const DEFAULT_CUSTOM_BEZIER_POINTS: CubicBezierPoints = [0.25, 0.1, 0.25, 1];
+
+export const resolveEasingMode = (
+  interpolation: "linear" | "step" | undefined,
+  easing: string | undefined
+): EasingSelectValue => {
+  if (interpolation === "step") return "step";
+  if (isDefaultLinearEasing(easing)) return "linear";
+  const lower = easing!.trim().toLowerCase();
+  if (PRESET_SET.has(lower)) return lower as EasingSelectValue;
+  if (parseStepsEasing(easing!)) return "steps";
+  return parseCubicBezier(easing!) ? "custom" : "linear";
+};
+
+export const resolveCubicBezierPoints = (
+  interpolation: "linear" | "step" | undefined,
+  easing: string | undefined
+): CubicBezierPoints => {
+  if (interpolation === "step") return DEFAULT_CUSTOM_BEZIER_POINTS;
+  return parseCubicBezier(easing ?? "") ?? easingToCubicBezier(easing) ?? DEFAULT_CUSTOM_BEZIER_POINTS;
+};
+
+export const resolveStepsEasingValue = (
+  interpolation: "linear" | "step" | undefined,
+  easing: string | undefined
+): StepsEasing => {
+  if (interpolation === "step") return DEFAULT_STEPS_EASING;
+  return parseStepsEasing(easing) ?? DEFAULT_STEPS_EASING;
+};
+
+export const resolveEasingModeUpdate = (
+  mode: EasingSelectValue,
+  currentInterpolation: "linear" | "step" | undefined,
+  currentEasing: string | undefined
+): { interpolation: "linear" | "step"; easing?: string } => {
+  if (mode === "step") {
+    return { interpolation: "step", easing: undefined };
+  }
+  if (mode === "linear") {
+    return { interpolation: "linear", easing: undefined };
+  }
+  if (mode === "steps") {
+    const baseSteps = parseStepsEasing(currentEasing) ?? DEFAULT_STEPS_EASING;
+    return { interpolation: "linear", easing: formatStepsEasing(baseSteps) };
+  }
+  if (mode === "custom") {
+    const currentMode = resolveEasingMode(currentInterpolation, currentEasing);
+    const basePoints =
+      currentMode === "custom"
+        ? resolveCubicBezierPoints(currentInterpolation, currentEasing)
+        : currentMode === "linear" || currentMode === "step" || currentMode === "steps"
+          ? DEFAULT_CUSTOM_BEZIER_POINTS
+          : (easingToCubicBezier(currentEasing) ?? DEFAULT_CUSTOM_BEZIER_POINTS);
+    return { interpolation: "linear", easing: formatCubicBezier(basePoints) };
+  }
+  return { interpolation: "linear", easing: mode };
+};
+
+export const resolveQuickBezierId = (
+  interpolation: "linear" | "step" | undefined,
+  easing: string | undefined
+): string | null => {
+  const mode = resolveEasingMode(interpolation, easing);
+  if (mode === "step" || mode === "steps") return null;
+  const canonical = easing?.trim().toLowerCase();
+  if (!canonical) return null;
+  return BEZIER_QUICK_CURVES.find(curve => curve.easing === canonical)?.id ?? null;
+};
+
+export type EasingBadgeDescriptor =
+  | { kind: "none" }
+  | { kind: "preset"; label: string }
+  | { kind: "step" | "steps" | "custom" };
+
+export const resolveEasingBadge = (
+  interpolation: "linear" | "step" | undefined,
+  easing: string | undefined
+): EasingBadgeDescriptor => {
+  if (interpolation === "step") return { kind: "step" };
+  if (isDefaultLinearEasing(easing)) return { kind: "none" };
+  const lower = easing!.trim().toLowerCase();
+  if (PRESET_SET.has(lower)) return { kind: "preset", label: lower };
+  if (parseStepsEasing(easing!)) return { kind: "steps" };
+  return { kind: "custom" };
+};

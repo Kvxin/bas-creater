@@ -18,6 +18,7 @@ const MAX_PREVIEW_DOTS = 16;
 
 const props = defineProps<{
   steps: StepsEasing;
+  disabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -82,6 +83,7 @@ const triggerPreview = () => {
 onBeforeUnmount(stopPreview);
 
 const onCountUpdate = (raw: string | number) => {
+  if (props.disabled) return;
   const parsed = Number(raw);
   if (!Number.isSafeInteger(parsed) || parsed < minStepCount.value || parsed > MAX_STEP_COUNT) return;
   if (parsed !== props.steps.count) {
@@ -90,6 +92,7 @@ const onCountUpdate = (raw: string | number) => {
 };
 
 const onCountChange = (event: Event) => {
+  if (props.disabled) return;
   const target = event.target as HTMLInputElement | null;
   if (!target) return;
   const parsed = Number.parseInt(target.value, 10);
@@ -104,7 +107,7 @@ const onCountChange = (event: Event) => {
 };
 
 const onPositionChange = (value: unknown) => {
-  if (typeof value !== "string") return;
+  if (props.disabled || typeof value !== "string") return;
   const position = value as NormalizedStepsPosition;
   if (position !== "end" && position !== "start" && position !== "jump-none" && position !== "jump-both") return;
   const count = position === "jump-none" && props.steps.count < 2 ? 2 : props.steps.count;
@@ -169,6 +172,7 @@ const onPositionChange = (value: unknown) => {
         :min="minStepCount"
         :max="MAX_STEP_COUNT"
         step="1"
+        :disabled="props.disabled"
         :model-value="props.steps.count"
         data-ui="steps-count-input"
         :title="t('properties.animation.stepsCountLabel')"
@@ -179,7 +183,7 @@ const onPositionChange = (value: unknown) => {
         @update:model-value="onCountUpdate"
         @change="onCountChange"
       />
-      <Select :model-value="props.steps.position" @update:model-value="onPositionChange">
+      <Select :disabled="props.disabled" :model-value="props.steps.position" @update:model-value="onPositionChange">
         <SelectTrigger
           size="sm"
           data-ui="steps-position-select"
