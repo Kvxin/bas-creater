@@ -72,6 +72,10 @@ const zhCN = {
     viewBox: '画布范围 (ViewBox)',
     autoViewBox: '自动适配 ViewBox',
     editPathNodes: '画布节点编辑',
+    flipHorizontal: '水平翻转',
+    flipVertical: '垂直翻转',
+    rotateCw90: '顺时针旋转 90°',
+    rotateCcw90: '逆时针旋转 90°',
     pathPresets: {
       rect: '矩形',
       circle: '圆形',
@@ -260,6 +264,10 @@ const en: typeof zhCN = {
     viewBox: 'ViewBox',
     autoViewBox: 'Auto-fit ViewBox',
     editPathNodes: 'Edit path nodes',
+    flipHorizontal: 'Flip horizontal',
+    flipVertical: 'Flip vertical',
+    rotateCw90: 'Rotate 90° clockwise',
+    rotateCcw90: 'Rotate 90° counter-clockwise',
     pathPresets: {
       rect: 'Rectangle',
       circle: 'Circle',
@@ -446,6 +454,10 @@ const ja: typeof zhCN = {
     viewBox: 'ViewBox 範囲',
     autoViewBox: 'ViewBox を自動調整',
     editPathNodes: 'パスノード編集',
+    flipHorizontal: '水平方向に反転',
+    flipVertical: '垂直方向に反転',
+    rotateCw90: '時計回りに 90° 回転',
+    rotateCcw90: '反時計回りに 90° 回転',
     pathPresets: {
       rect: '四角形',
       circle: '円形',

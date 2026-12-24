@@ -1010,6 +1010,69 @@ export const computeAutoPathViewBox = (d: string, strokeWidth = 0): AutoViewBoxR
   };
 };
 
+export type SvgPathGeometryOp = "flip-x" | "flip-y" | "rotate-90" | "rotate-270";
+
+export interface SvgPathGeometryTransformResult {
+  d: string;
+  viewBox?: string;
+}
+
+/**
+ * 围绕 viewBox（缺失或非法时回退路径包围盒）中心执行离散正交变换并烘焙回路径 `d` 与 `viewBox`。
+ * - `flip-x` / `flip-y`：水平/垂直镜像，保持 `viewBox` 尺寸不变（规范化输出）；
+ * - `rotate-90` / `rotate-270`：顺/逆时针旋转 90°，围绕中心同步交换 `viewBox` 宽高。
+ */
+export const transformSvgPathGeometry = (
+  d: string,
+  viewBox: string | undefined,
+  op: SvgPathGeometryOp
+): SvgPathGeometryTransformResult | null => {
+  if (parseSvgPathCommands(d).length === 0) return null;
+
+  const parsedViewBox = parseViewBox(viewBox);
+  let cx: number;
+  let cy: number;
+  if (parsedViewBox) {
+    const [vx, vy, vw, vh] = parsedViewBox;
+    cx = vx + vw / 2;
+    cy = vy + vh / 2;
+  } else {
+    const box = computePathBoundingBox(d);
+    if (!box) return null;
+    cx = box.minX + box.width / 2;
+    cy = box.minY + box.height / 2;
+  }
+
+  let matrix: SvgTransformMatrix;
+  switch (op) {
+    case "flip-x":
+      matrix = { a: -1, b: 0, c: 0, d: 1, e: 2 * cx, f: 0 };
+      break;
+    case "flip-y":
+      matrix = { a: 1, b: 0, c: 0, d: -1, e: 0, f: 2 * cy };
+      break;
+    case "rotate-90":
+      matrix = { a: 0, b: 1, c: -1, d: 0, e: cx + cy, f: cy - cx };
+      break;
+    case "rotate-270":
+      matrix = { a: 0, b: -1, c: 1, d: 0, e: cx - cy, f: cy + cx };
+      break;
+  }
+
+  const nextD = applyTransformToPathD(d, matrix);
+  if (!parsedViewBox) {
+    return { d: nextD };
+  }
+
+  const [vx, vy, vw, vh] = parsedViewBox;
+  const nextViewBox =
+    op === "flip-x" || op === "flip-y"
+      ? formatViewBox(vx, vy, vw, vh)
+      : formatViewBox(cx - vh / 2, cy - vw / 2, vh, vw);
+
+  return { d: nextD, viewBox: nextViewBox };
+};
+
 // ============================================================================
 // CSS 颜色与透明度提取
 // ============================================================================

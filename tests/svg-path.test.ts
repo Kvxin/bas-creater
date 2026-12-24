@@ -27,6 +27,7 @@ import {
   projectPathPointToCanvas,
   rectToPathD,
   SVG_PATH_PRESETS,
+  transformSvgPathGeometry,
   unprojectCanvasPointToPath,
   updateSvgPathPoint
 } from "../src/core/svgPath";
@@ -542,4 +543,113 @@ test("editable svgPath model expands relative multi-subpath commands, promotes H
   const projected = projectPathPointToCanvas({ x: 50, y: 25 }, viewport);
   assert.deepEqual(projected, { x: 200, y: 75 });
   assert.deepEqual(unprojectCanvasPointToPath(projected, viewport), { x: 50, y: 25 });
+});
+
+test("transformSvgPathGeometry flips and rotates polylines, Beziers, arcs, relative paths, and non-square viewBox", () => {
+  const closeTo = (actual: number, expected: number, eps = 0.01) =>
+    assert.ok(Math.abs(actual - expected) <= eps, `Expected ${actual} to be within ${eps} of ${expected}`);
+
+  // 1. Arrow preset (0 0 100 100): flip-x, flip-y, rotate-90, rotate-270 and round-trip closure
+  const arrowD = "M5 35 H58 V15 L95 50 L58 85 V65 H5 Z";
+  const flippedX = transformSvgPathGeometry(arrowD, "0 0 100 100", "flip-x")!;
+  assert.equal(flippedX.viewBox, "0 0 100 100");
+  const flippedXNodes = parseEditableSvgPath(flippedX.d).nodes;
+  closeTo(flippedXNodes[0]!.x, 95);
+  closeTo(flippedXNodes[3]!.x, 5);
+  const flippedXTwice = transformSvgPathGeometry(flippedX.d, flippedX.viewBox, "flip-x")!;
+  assert.equal(flippedXTwice.d, arrowD);
+
+  const flippedY = transformSvgPathGeometry("M50 5 L95 95 H5 Z", "0 0 100 100", "flip-y")!;
+  assert.equal(flippedY.viewBox, "0 0 100 100");
+  const flippedYBox = computePathBoundingBox(flippedY.d)!;
+  closeTo(flippedYBox.minY, 5);
+  closeTo(flippedYBox.maxY, 95);
+  closeTo(parseEditableSvgPath(flippedY.d).nodes[0]!.y, 95);
+
+  // Rotate 90 CW turns right-pointing arrow into down-pointing arrow; 4x restores original
+  let curD = arrowD;
+  let curVb: string | undefined = "0 0 100 100";
+  for (let i = 0; i < 4; i++) {
+    const rot = transformSvgPathGeometry(curD, curVb, "rotate-90")!;
+    curD = rot.d;
+    curVb = rot.viewBox;
+    if (i === 0) {
+      const tip = parseEditableSvgPath(curD).nodes[3]!;
+      closeTo(tip.x, 50);
+      closeTo(tip.y, 95);
+      assert.equal(curVb, "0 0 100 100");
+    }
+  }
+  assert.deepEqual(computePathBoundingBox(curD), computePathBoundingBox(arrowD));
+  closeTo(parseEditableSvgPath(curD).nodes[3]!.x, 95);
+  closeTo(parseEditableSvgPath(curD).nodes[3]!.y, 50);
+
+  // rotate-90 followed by rotate-270 cancels out
+  const rotCw = transformSvgPathGeometry(arrowD, "0 0 100 100", "rotate-90")!;
+  const rotBack = transformSvgPathGeometry(rotCw.d, rotCw.viewBox, "rotate-270")!;
+  closeTo(parseEditableSvgPath(rotBack.d).nodes[3]!.x, 95);
+  closeTo(parseEditableSvgPath(rotBack.d).nodes[3]!.y, 50);
+
+  // 2. Non-square offset viewBox: swaps width/height around viewBox center and closes after 4x rotate-90
+  const rectD = "M20 30 H120 V90 H20 Z";
+  const rectVb = "10 20 200 100";
+  const rectFlipX = transformSvgPathGeometry(rectD, rectVb, "flip-x")!;
+  assert.equal(rectFlipX.viewBox, "10 20 200 100");
+  assert.deepEqual(computePathBoundingBox(rectFlipX.d), { minX: 100, minY: 30, maxX: 200, maxY: 90, width: 100, height: 60 });
+
+  let nonSqD = rectD;
+  let nonSqVb: string | undefined = rectVb;
+  for (let i = 0; i < 4; i++) {
+    const step = transformSvgPathGeometry(nonSqD, nonSqVb, "rotate-90")!;
+    nonSqD = step.d;
+    nonSqVb = step.viewBox;
+    if (i === 0) {
+      assert.equal(nonSqVb, "60 -30 100 200");
+      assert.deepEqual(computePathBoundingBox(nonSqD), { minX: 90, minY: -20, maxX: 150, maxY: 80, width: 60, height: 100 });
+    }
+  }
+  assert.equal(nonSqVb, rectVb);
+  assert.deepEqual(computePathBoundingBox(nonSqD), computePathBoundingBox(rectD));
+
+  // 3. Fallback to bounding-box center when viewBox is missing or invalid (never invents a viewBox)
+  const noVb = transformSvgPathGeometry("M10 10 L50 10 L10 30 Z", undefined, "rotate-90")!;
+  assert.equal(noVb.viewBox, undefined);
+  assert.deepEqual(computePathBoundingBox(noVb.d), { minX: 20, minY: 0, maxX: 40, maxY: 40, width: 20, height: 40 });
+  const badVb = transformSvgPathGeometry("M10 10 L50 10 L10 30 Z", "not-a-viewbox", "flip-x")!;
+  assert.equal(badVb.viewBox, undefined);
+
+  // 4. Arc (A/a), Cubic/Quadratic Beziers (C/S/Q/T), and lowercase relative commands
+  const arcD = "M20 50 A30 15 0 0 1 80 50";
+  const arcFlippedX = transformSvgPathGeometry(arcD, "0 0 100 100", "flip-x")!;
+  assert.match(arcFlippedX.d, /A30 15 0 0 0 20 50/, "flip-x must flip arc sweep flag");
+  const arcFlippedY = transformSvgPathGeometry(arcD, "0 0 100 100", "flip-y")!;
+  assert.match(arcFlippedY.d, /A30 15 0 0 0 80 50/, "flip-y must flip arc sweep flag");
+  const arcRot90 = transformSvgPathGeometry(arcD, "0 0 100 100", "rotate-90")!;
+  assert.match(arcRot90.d, /A30 15 90 0 1 50 80/, "rotate-90 must preserve sweep and rotate arc axis");
+  const arcRotBox = computePathBoundingBox(arcRot90.d)!;
+  closeTo(arcRotBox.width, 15, 0.2);
+  closeTo(arcRotBox.height, 60, 0.2);
+
+  const relCommands = "m10 20 l20 0 c5 0 10 10 10 20 s10 10 20 0 q10 -20 20 0 t20 0 a10 5 0 0 1 0 10 z";
+  const absCommands = "M10 20 L30 20 C35 20 40 30 40 40 S50 50 60 40 Q70 20 80 40 T100 40 A10 5 0 0 1 100 50 Z";
+  for (const op of ["flip-x", "flip-y", "rotate-90", "rotate-270"] as const) {
+    assert.deepEqual(
+      transformSvgPathGeometry(relCommands, "0 0 120 80", op),
+      transformSvgPathGeometry(absCommands, "0 0 120 80", op)
+    );
+  }
+
+  // 5. Compiled BAS stays valid and contains no negative scale or rotateZ
+  const compiledBas = compileClipToBas(
+    { kind: "resource", id: "c_rot", resourceId: "p_rot", trackId: "t1", startTime: 0, duration: 1500, keyframes: [] },
+    { id: "p_rot", type: "path", d: nonSqD, viewBox: rotCw.viewBox }
+  );
+  assert.doesNotMatch(compiledBas, /rotate[XYZ]|scale\s*=\s*-/);
+  const parsed = parseBas(compiledBas);
+  assert.equal(parsed.defs.length, 1);
+  assert.equal(parsed.defs[0]!.type, "DefPath");
+
+  // 6. Empty/invalid d returns null
+  assert.equal(transformSvgPathGeometry("", "0 0 100 100", "flip-x"), null);
+  assert.equal(transformSvgPathGeometry("   ", undefined, "rotate-90"), null);
 });

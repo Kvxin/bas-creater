@@ -1,7 +1,21 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { CornerUpRight, Crosshair, Square, Circle, Triangle, Star, ArrowRight, Scan, Spline } from "lucide-vue-next";
+import {
+  CornerUpRight,
+  Crosshair,
+  Square,
+  Circle,
+  Triangle,
+  Star,
+  ArrowRight,
+  Scan,
+  Spline,
+  FlipHorizontal2,
+  FlipVertical2,
+  RotateCw,
+  RotateCcw
+} from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -17,7 +31,10 @@ import {
 import {
   computeAutoPathViewBox,
   normalizeViewBoxString,
+  parseSvgPathCommands,
   SVG_PATH_PRESETS,
+  transformSvgPathGeometry,
+  type SvgPathGeometryOp,
   type SvgPathPresetId
 } from "@/core/svgPath";
 import type { AnyDanmu, ButtonDanmu, PathDanmu } from "@/types/danmu";
@@ -36,12 +53,14 @@ const props = defineProps<{
   currentTimeMs: number;
   pathNodeEditing?: boolean;
   canEditPathNodes?: boolean;
+  locked?: boolean;
   inert?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "update-field", key: string, value: unknown): void;
   (e: "update-resource-field", key: string, value: unknown): void;
+  (e: "update-resource-fields", fields: Record<string, unknown>): void;
   (e: "update-parent-clip", parentClipId: string | undefined): void;
   (e: "locate-parent"): void;
   (e: "toggle-path-node-edit"): void;
@@ -287,24 +306,64 @@ const PATH_PRESET_LABEL_KEYS: Record<SvgPathPresetId, string> = {
   arrow: "properties.identity.pathPresets.arrow"
 };
 
+const PATH_GEOMETRY_ACTIONS: ReadonlyArray<{
+  op: SvgPathGeometryOp;
+  dataUi: string;
+  icon: typeof FlipHorizontal2;
+  labelKey: string;
+}> = [
+  { op: "flip-x", dataUi: "path-flip-horizontal", icon: FlipHorizontal2, labelKey: "properties.identity.flipHorizontal" },
+  { op: "flip-y", dataUi: "path-flip-vertical", icon: FlipVertical2, labelKey: "properties.identity.flipVertical" },
+  { op: "rotate-90", dataUi: "path-rotate-cw", icon: RotateCw, labelKey: "properties.identity.rotateCw90" },
+  { op: "rotate-270", dataUi: "path-rotate-ccw", icon: RotateCcw, labelKey: "properties.identity.rotateCcw90" }
+];
+
+const resolvedPathD = computed(() => {
+  if (props.selected.type !== "path") return "";
+  const resolved = props.resolvedSelected as PathDanmu | null;
+  return resolved?.d ?? props.selected.d ?? "";
+});
+
+const resolvedPathViewBox = computed(() => {
+  if (props.selected.type !== "path") return undefined;
+  const resolved = props.resolvedSelected as PathDanmu | null;
+  return resolved?.viewBox ?? props.selected.viewBox;
+});
+
+const canTransformPathGeometry = computed(
+  () => !props.locked && props.selected.type === "path" && parseSvgPathCommands(resolvedPathD.value).length > 0
+);
+
 const applyPathPreset = (id: SvgPathPresetId) => {
+  if (props.locked) return;
   const preset = SVG_PATH_PRESETS.find(item => item.id === id);
   if (!preset) return;
-  emit("update-resource-field", "d", preset.d);
-  emit("update-resource-field", "viewBox", preset.viewBox);
+  emit("update-resource-fields", { d: preset.d, viewBox: preset.viewBox });
 };
 
 const autoFitPathViewBox = () => {
-  if (props.selected.type !== "path") return;
+  if (props.locked || props.selected.type !== "path") return;
   const resolved = props.resolvedSelected as PathDanmu | null;
   const d = resolved?.d ?? props.selected.d ?? "";
   const strokeWidth = resolved?.borderWidth ?? props.selected.borderWidth ?? 0;
   const result = computeAutoPathViewBox(d, strokeWidth);
   if (!result) return;
+  const patch: Record<string, unknown> = { viewBox: result.viewBox };
   if (result.scaled) {
-    emit("update-resource-field", "d", result.d);
+    patch.d = result.d;
   }
-  emit("update-resource-field", "viewBox", result.viewBox);
+  emit("update-resource-fields", patch);
+};
+
+const applyPathGeometryTransform = (op: SvgPathGeometryOp) => {
+  if (!canTransformPathGeometry.value) return;
+  const result = transformSvgPathGeometry(resolvedPathD.value, resolvedPathViewBox.value, op);
+  if (!result) return;
+  const patch: Record<string, unknown> = { d: result.d };
+  if (result.viewBox !== undefined) {
+    patch.viewBox = result.viewBox;
+  }
+  emit("update-resource-fields", patch);
 };
 
 const normalizeManualViewBox = (raw: string | number | undefined) => {
@@ -579,6 +638,21 @@ const normalizeManualViewBox = (raw: string | number | undefined) => {
               @click="autoFitPathViewBox"
             >
               <Scan class="size-3.5" />
+            </button>
+          </div>
+          <div class="flex items-center gap-1 pt-0.5" data-ui="path-geometry-actions">
+            <button
+              v-for="action in PATH_GEOMETRY_ACTIONS"
+              :key="action.op"
+              type="button"
+              :data-ui="action.dataUi"
+              :disabled="!canTransformPathGeometry"
+              class="size-7 shrink-0 rounded-sm border border-border bg-surface inline-flex items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground transition-colors disabled:opacity-40 disabled:pointer-events-none"
+              :title="t(action.labelKey)"
+              :aria-label="t(action.labelKey)"
+              @click="applyPathGeometryTransform(action.op)"
+            >
+              <component :is="action.icon" class="size-3.5" />
             </button>
           </div>
         </div>
