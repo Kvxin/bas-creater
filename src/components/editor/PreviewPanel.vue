@@ -50,7 +50,7 @@ import {
   clampCanvasDimension,
   toPreviewTimecode
 } from "./preview/previewConstants";
-import { getFrameDurationMs, getPlaybackLoopEpsilonMs } from "@/core/timeline";
+import { getFrameDurationMs, getKeyframeToleranceMs, getPlaybackLoopEpsilonMs } from "@/core/timeline";
 import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip } from "@/types/timeline";
@@ -60,6 +60,7 @@ import {
   evaluateClipZAtTime,
   getBaseKeyframeTimeMs,
   getEffectiveDanmuAtTime,
+  pickKeyframeProperties,
   pickKeyframePropertiesForResource
 } from "@/core/keyframes";
 
@@ -252,6 +253,63 @@ const previewTransformItems = computed(() => {
 
   return items;
 });
+
+const selectedMotionPathContext = computed(() => {
+  if (isPlaying.value || sceneMode.value) return null;
+  if (timelineStore.selectedClipIds.length !== 1) return null;
+  const clipId = timelineStore.selectedClipId;
+  if (!clipId) return null;
+  const entry = previewEntryMeta.value.find(item => item.clip.id === clipId);
+  if (!entry || entry.clip.parentClipId) return null;
+  return {
+    clip: entry.clip,
+    resource: entry.danmu,
+    cameraScene: previewCameraScene.value,
+    trackLocked: entry.trackLocked
+  };
+});
+
+const handleSelectMotionPathWaypoint = (payload: {
+  clipId: string;
+  waypointId: string;
+  absoluteTimeMs: number;
+}) => {
+  timelineStore.selectChannelKeyframe(payload.clipId, payload.waypointId, "position");
+  timelineStore.setCurrentTime(payload.absoluteTimeMs);
+};
+
+const handleCommitMotionPathWaypoint = (payload: {
+  clipId: string;
+  waypointId: string;
+  isBase: boolean;
+  worldX: string;
+  worldY: string;
+}) => {
+  const track = timelineStore.trackLanes.find(item => item.clips.some(clip => clip.id === payload.clipId));
+  const clip = track?.clips.find(item => item.id === payload.clipId);
+  if (!track || !clip || clip.kind !== "resource" || clip.parentClipId) return;
+  if (timelineStore.isTrackLocked(track.id)) return;
+  const changes = pickKeyframeProperties({ x: payload.worldX, y: payload.worldY });
+  if (payload.isBase) {
+    timelineStore.updateClip(clip.id, {
+      overrides: {
+        ...clip.overrides,
+        ...changes
+      }
+    });
+    timelineStore.selectChannelKeyframe(clip.id, BASE_KEYFRAME_ID, "position");
+    return;
+  }
+  const existing = clip.keyframes?.find(kf => kf.id === payload.waypointId);
+  if (!existing) return;
+  timelineStore.updateClipKeyframe(clip.id, payload.waypointId, {
+    properties: {
+      ...existing.properties,
+      ...changes
+    }
+  });
+  timelineStore.selectChannelKeyframe(clip.id, payload.waypointId, "position");
+};
 
 /** 设置画布分辨率 */
 const setCanvasResolution = (w: number, h: number) => {
@@ -1383,8 +1441,14 @@ const handleTimecodeJump = (timeMs: number) => {
             :container-width="canvasWidth"
             :container-height="canvasHeight"
             :canvas-scale="scale"
+            :motion-path-context="selectedMotionPathContext"
+            :selected-keyframe-id="timelineStore.selectedKeyframeId"
+            :current-time-ms="timelineStore.currentTime"
+            :keyframe-tolerance-ms="getKeyframeToleranceMs(timelineStore.fps)"
             @select="handleTransformSelection"
             @commit="handleTransformCommit"
+            @select-motion-path-waypoint="handleSelectMotionPathWaypoint"
+            @commit-motion-path-waypoint="handleCommitMotionPathWaypoint"
           />
         </div>
       </div>
