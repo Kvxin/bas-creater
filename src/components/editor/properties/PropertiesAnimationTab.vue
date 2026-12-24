@@ -24,7 +24,11 @@ import {
   getSupportedPropertyChannelsForResourceType,
   isPropertyKeyframeChannel,
   keyframeHasChannel,
-  snapshotChannelPropertiesAtTime
+  PROPERTY_KEYFRAME_CHANNEL_IDS,
+  resolveBatchEasingTargets,
+  snapshotChannelPropertiesAtTime,
+  summarizeBatchKeyframeEasing,
+  type KeyframeEasingPatch
 } from "@/core/keyframeChannels";
 import { formatEasingBadge, getClipChannelLabel, translateChannelLabelKey } from "@/utils/keyframeChannelUi";
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
@@ -36,6 +40,7 @@ import type { ResolvedDanmu } from "@/core/danmuDefaults";
 import type {
   KeyframeChannelId,
   KeyframeInterpolation,
+  KeyframeSelectionKey,
   PropertyKeyframeChannelId,
   TimelineClip,
   TimelineKeyframeProperties
@@ -60,6 +65,7 @@ const props = defineProps<{
   selectedClip: TimelineClip | null;
   selectedKeyframeId: string | null;
   selectedChannel: KeyframeChannelId | null;
+  selectedKeyframeKeys?: ReadonlyArray<KeyframeSelectionKey>;
   currentTimeMs: number;
   autoKeyframe: boolean;
   canvasReferenceSize: CoordinateReferenceSize | null;
@@ -83,6 +89,7 @@ const emit = defineEmits<{
       easing?: string;
     }
   ): void;
+  (e: "batch-update-easing", patch: KeyframeEasingPatch): void;
   (e: "update-resource-field", key: string, value: unknown): void;
 }>();
 
@@ -165,12 +172,41 @@ const activeKeyframeStoredProperties = computed<TimelineKeyframeProperties>(
   () => activeKeyframeRecord.value?.properties ?? {}
 );
 
-const updateKeyframeEasing = (patch: { interpolation: KeyframeInterpolation; easing?: string }) => {
+const batchResolution = computed(() =>
+  resolveBatchEasingTargets(timelineStore.tracks, props.selectedKeyframeKeys ?? [], {
+    scopeLocked: timelineStore.effectScopeLocked
+  })
+);
+const batchSummary = computed(() => summarizeBatchKeyframeEasing(batchResolution.value.editable));
+const isBatchEasingMode = computed(() => batchSummary.value.editableCount > 1);
+
+const selectedClipKeyframeIdSet = computed(() => {
+  const clipId = props.selectedClip?.id;
+  const keys = props.selectedKeyframeKeys ?? [];
+  if (!clipId || keys.length === 0) return null;
+  const ids = new Set<string>();
+  for (const item of keys) {
+    if (item.clipId === clipId && item.keyframeId !== BASE_KEYFRAME_ID) {
+      ids.add(item.keyframeId);
+    }
+  }
+  return ids.size > 0 ? ids : null;
+});
+
+const isKeyframeRowSelected = (keyframeId: string) => {
+  if (selectedClipKeyframeIdSet.value) {
+    return selectedClipKeyframeIdSet.value.has(keyframeId);
+  }
+  return activeKeyframeId.value === keyframeId;
+};
+
+const updateKeyframeEasing = (patch: KeyframeEasingPatch) => {
+  if (isBatchEasingMode.value) {
+    emit("batch-update-easing", patch);
+    return;
+  }
   if (!props.selectedClip || activeKeyframeId.value === BASE_KEYFRAME_ID) return;
-  emit("update-keyframe", props.selectedClip.id, activeKeyframeId.value, {
-    interpolation: patch.interpolation,
-    easing: patch.easing
-  });
+  emit("update-keyframe", props.selectedClip.id, activeKeyframeId.value, patch);
 };
 
 const activeKeyframeZ = computed(() => {
@@ -243,8 +279,36 @@ const keyframeRows = computed(() => {
   ];
 });
 
-const selectKeyframe = (keyframeId: string) => {
+const resolveRowChannel = (properties: TimelineKeyframeProperties): PropertyKeyframeChannelId | null => {
+  const clip = props.selectedClip;
+  if (!clip) return null;
+  if (activeChannel.value && keyframeHasChannel(properties, clip, activeChannel.value)) {
+    return activeChannel.value;
+  }
+  return PROPERTY_KEYFRAME_CHANNEL_IDS.find(ch => keyframeHasChannel(properties, clip, ch)) ?? null;
+};
+
+const selectKeyframe = (keyframeId: string, event?: MouseEvent) => {
   const keyframe = keyframeRows.value.find(row => row.id === keyframeId);
+  if (
+    event &&
+    (event.ctrlKey || event.metaKey || event.shiftKey) &&
+    keyframeId !== BASE_KEYFRAME_ID &&
+    props.selectedClip &&
+    keyframe
+  ) {
+    const channel = resolveRowChannel(keyframe.properties);
+    if (!channel) return;
+    if ((props.selectedKeyframeKeys?.length ?? 0) === 0 && activeKeyframeId.value !== BASE_KEYFRAME_ID) {
+      const activeRow = keyframeRows.value.find(row => row.id === activeKeyframeId.value);
+      const seedChannel = activeRow ? resolveRowChannel(activeRow.properties) : null;
+      if (seedChannel) {
+        timelineStore.selectChannelKeyframe(props.selectedClip.id, activeKeyframeId.value, seedChannel);
+      }
+    }
+    timelineStore.toggleKeyframeSelection(props.selectedClip.id, keyframeId, channel);
+    return;
+  }
   const absoluteTimeMs =
     props.selectedClip && keyframe ? Math.max(0, props.selectedClip.startTime + keyframe.timeMs) : undefined;
   emit("select-keyframe", keyframeId, absoluteTimeMs);
@@ -276,6 +340,10 @@ const addKeyframe = () => {
 };
 
 const removeSelectedKeyframe = () => {
+  if (isBatchEasingMode.value) {
+    timelineStore.removeSelectedKeyframes();
+    return;
+  }
   if (!props.selectedClip || activeKeyframeId.value === BASE_KEYFRAME_ID) return;
   if (activeChannel.value) {
     emit("remove-channel-keyframe", props.selectedClip.id, activeKeyframeId.value, activeChannel.value);
@@ -476,13 +544,13 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
           type="button"
           class="w-full rounded-sm border px-2.5 py-2 text-left transition-colors"
           :class="[
-            activeKeyframeId === keyframe.id
+            isKeyframeRowSelected(keyframe.id)
               ? 'border-primary/50 bg-primary/10 text-foreground'
               : 'border-border bg-accent/40 hover:border-border/80 hover:bg-accent text-muted-foreground',
             keyframe.isOutOfBounds ? 'opacity-60' : ''
           ]"
           :data-keyframe-row="keyframe.id"
-          @click="selectKeyframe(keyframe.id)"
+          @click="selectKeyframe(keyframe.id, $event)"
         >
           <div class="flex min-w-0 items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-2">
@@ -515,22 +583,29 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
 
       <div class="space-y-4 border-t border-border/70 pt-4">
         <div class="flex items-center justify-between">
-          <Label class="text-xs font-semibold text-primary">
+          <Label
+            class="text-xs font-semibold text-primary"
+            :data-ui="isBatchEasingMode ? 'batch-keyframe-count' : undefined"
+          >
             {{
-              activeKeyframeId === BASE_KEYFRAME_ID
-                ? t("properties.animation.baseProperties")
-                : t("properties.animation.keyframeProperties")
+              isBatchEasingMode
+                ? t("properties.animation.batchSelectedCount", { count: batchSummary.editableCount })
+                : activeKeyframeId === BASE_KEYFRAME_ID
+                  ? t("properties.animation.baseProperties")
+                  : t("properties.animation.keyframeProperties")
             }}
           </Label>
           <button
-            v-if="activeKeyframeId !== BASE_KEYFRAME_ID"
+            v-if="isBatchEasingMode ? !timelineStore.isTrackLocked(props.selectedClip.trackId) : activeKeyframeId !== BASE_KEYFRAME_ID"
             @click="removeSelectedKeyframe"
             class="text-destructive hover:bg-destructive/10 size-7 rounded-sm inline-flex items-center justify-center transition-colors"
             data-ui="animation-remove-keyframe"
             :title="
-              activeChannel
-                ? t('properties.animation.removeChannelKeyframe', { channel: getChannelLabel(activeChannel) })
-                : t('properties.animation.removeKeyframe')
+              isBatchEasingMode
+                ? t('properties.animation.removeSelectedKeyframes')
+                : activeChannel
+                  ? t('properties.animation.removeChannelKeyframe', { channel: getChannelLabel(activeChannel) })
+                  : t('properties.animation.removeKeyframe')
             "
           >
             <Trash2 class="size-4" />
@@ -538,6 +613,7 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
         </div>
 
         <div
+          v-if="!isBatchEasingMode"
           class="grid gap-3"
           :class="isChannelVisible('opacity') ? 'grid-cols-2' : 'grid-cols-1'"
         >
@@ -574,11 +650,30 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
         </div>
 
         <KeyframeEasingControls
-          v-if="activeKeyframeId !== BASE_KEYFRAME_ID"
-          :interpolation="activeKeyframeRecord?.interpolation"
-          :easing="activeKeyframeRecord?.easing"
+          v-if="isBatchEasingMode || activeKeyframeId !== BASE_KEYFRAME_ID"
+          :interpolation="
+            isBatchEasingMode
+              ? batchSummary.isMixed || batchSummary.interpolation === 'mixed'
+                ? undefined
+                : batchSummary.interpolation
+              : activeKeyframeRecord?.interpolation
+          "
+          :easing="
+            isBatchEasingMode
+              ? batchSummary.isMixed || !batchSummary.canonicalEasing || batchSummary.canonicalEasing === 'mixed'
+                ? undefined
+                : batchSummary.canonicalEasing
+              : activeKeyframeRecord?.easing
+          "
+          :is-mixed="isBatchEasingMode && batchSummary.isMixed"
+          :mixed-placeholder="t('properties.batch.mixed')"
+          :cubic-bezier="isBatchEasingMode ? batchSummary.cubicBezier : undefined"
+          :steps="isBatchEasingMode ? batchSummary.steps : undefined"
+          :quick-curve-id="isBatchEasingMode ? batchSummary.quickCurveId : undefined"
           @update="updateKeyframeEasing"
         />
+
+        <template v-if="!isBatchEasingMode">
 
         <div
           v-if="(props.selected.type === 'text' || props.selected.type === 'button') && isChannelVisible('style')"
@@ -752,6 +847,7 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
             />
           </div>
         </div>
+        </template>
       </div>
     </div>
 

@@ -61,6 +61,10 @@ const zhCN = {
   addToTrack: '添加到轨道',
   keyframeActions: '关键帧操作',
   reverseKeyframes: '时间反转关键帧',
+  setEasingLinear: '缓动：线性 (linear)',
+  setEasingEaseOut: '缓动：缓出 (ease-out)',
+  setEasingEaseInOut: '缓动：缓入缓出 (ease-in-out)',
+  setEasingStep: '插值：定格 (step)',
   /** Fallback for a menu id that has no entry in MENU_REGISTRY. */
   undefined: '未定义的菜单: {menuId}',
 }
@@ -107,6 +111,10 @@ const en: typeof zhCN = {
   addToTrack: 'Add to track',
   keyframeActions: 'Keyframe actions',
   reverseKeyframes: 'Reverse keyframes',
+  setEasingLinear: 'Easing: Linear',
+  setEasingEaseOut: 'Easing: Ease out',
+  setEasingEaseInOut: 'Easing: Ease in-out',
+  setEasingStep: 'Interpolation: Step',
   undefined: 'Undefined menu: {menuId}',
 }
 
@@ -152,6 +160,10 @@ const ja: typeof zhCN = {
   addToTrack: 'トラックに追加',
   keyframeActions: 'キーフレームの操作',
   reverseKeyframes: 'キーフレームを時間反転',
+  setEasingLinear: 'イージング: リニア (linear)',
+  setEasingEaseOut: 'イージング: イーズアウト (ease-out)',
+  setEasingEaseInOut: 'イージング: イーズインアウト (ease-in-out)',
+  setEasingStep: '補間: ステップ (step)',
   undefined: '未定義のメニュー: {menuId}',
 }
 

@@ -243,6 +243,85 @@ test.describe("DanmakuCut Multi-Select Keyframes, Batch Move & Alt Time-Stretch 
       { timeMs: 4500, easing: "ease-in", x: "60%" }
     ]);
 
+    // 7. Issue #94：多选关键帧批量修改缓动（含同帧多通道去重、混合态提示、右键菜单与单步撤销）
+    // 先仅选中同一关键帧 kf_1 的 P + S 两个通道：去重后只有 1 个关键帧，仍维持单帧编辑视图
+    await p1.click();
+    await s1.click({ modifiers: ["ControlOrMeta"] });
+    await expect(page.locator('[data-ui="batch-keyframe-count"]')).toHaveCount(0);
+    await expect(page.locator('[data-kf-input="scale"]')).toBeVisible();
+
+    // 再 Shift+Click 选中 kf_2（ease-in），去重后为 2 个关键帧且缓动混合（linear vs ease-in）
+    await p2.click({ modifiers: ["Shift"] });
+    const batchCount = page.locator('[data-ui="batch-keyframe-count"]');
+    await expect(batchCount).toHaveText("已选 2 个关键帧");
+    await expect(page.locator('[data-kf-input="scale"]')).toHaveCount(0);
+    await expect(page.locator('[data-kf-input="x"]')).toHaveCount(0);
+    const easingSelect = page.locator('[data-ui="keyframe-easing-select"]');
+    await expect(easingSelect).toContainText("混合");
+    await pauseForVideo();
+
+    // 在属性面板批量设为 ease-out
+    await easingSelect.click();
+    await page.locator('[role="option"][data-value="ease-out"]').click();
+    await expect(easingSelect).toContainText("缓出 (ease-out)");
+    await expect(page.locator('[data-ui="bezier-readout"]')).toHaveText("0, 0, 0.58, 1");
+
+    const afterBatchEaseOut = await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      const clip = timeline.tracks.flatMap((t: any) => t.clips)[0];
+      return {
+        kf1: { interpolation: clip.keyframes[0].interpolation, easing: clip.keyframes[0].easing },
+        kf2: { interpolation: clip.keyframes[1].interpolation, easing: clip.keyframes[1].easing },
+        selectedCount: timeline.selectedKeyframeKeys.length
+      };
+    });
+    expect(afterBatchEaseOut).toEqual({
+      kf1: { interpolation: "linear", easing: "ease-out" },
+      kf2: { interpolation: "linear", easing: "ease-out" },
+      selectedCount: 3
+    });
+    await pauseForVideo();
+
+    // 校验导出 BAS 弹窗代码预览包含批量写入的 ease-out
+    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出" }).click();
+    const exportDialog = page.getByRole("dialog");
+    await expect(exportDialog.locator('[data-ui="bas-export-preview"]')).toHaveValue(/ease-out/);
+    await page.keyboard.press("Escape");
+    await expect(exportDialog).toBeHidden();
+
+    // 右键多选中的关键帧菱形批量切换为定格 (step)
+    await p2.click({ button: "right" });
+    await page.locator('[data-menu-action="keyframe.easing.step"]').click();
+    await expect(easingSelect).toContainText("定格 (step)");
+
+    // 连续两步 Ctrl/Cmd+Z：先回退到 ease-out，再一步恢复各自原值 (linear & ease-in)
+    await page.keyboard.press("ControlOrMeta+KeyZ");
+    await expect(easingSelect).toContainText("缓出 (ease-out)");
+    await page.keyboard.press("ControlOrMeta+KeyZ");
+    await expect(easingSelect).toContainText("混合");
+    const afterUndoBatchEasing = await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      const clip = timeline.tracks.flatMap((t: any) => t.clips)[0];
+      return {
+        kf1: { interpolation: clip.keyframes[0].interpolation, easing: clip.keyframes[0].easing },
+        kf2: { interpolation: clip.keyframes[1].interpolation, easing: clip.keyframes[1].easing }
+      };
+    });
+    expect(afterUndoBatchEasing).toEqual({
+      kf1: { interpolation: "linear", easing: undefined },
+      kf2: { interpolation: "linear", easing: "ease-in" }
+    });
+
     await holdEndFrame();
     expect(pageErrors, "Page must not throw uncaught runtime errors").toEqual([]);
     expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();

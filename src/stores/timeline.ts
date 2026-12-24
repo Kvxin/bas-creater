@@ -266,6 +266,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     selectedKeyframeKeys,
     findClipLocation,
     isTrackLocked: (trackId) => isTrackLocked(trackId),
+    isScopeLocked: () => effectScopeLocked.value,
     recalculateDuration: () => recalculateDuration(),
     setCurrentTime: (time) => setCurrentTime(time),
     setSelectedClip: (id) => setSelectedClip(id),

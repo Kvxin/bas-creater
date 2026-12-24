@@ -25,6 +25,7 @@ import {
 } from "@/core/keyframes";
 import {
   applyBatchClipChannelKeyframes,
+  applyBatchKeyframesEasing,
   batchRemoveClipChannelKeyframes,
   canReverseClipKeyframes,
   computeClipKeyframeBatchMovePlan,
@@ -39,8 +40,10 @@ import {
   removeClipChannelKeyframe,
   reverseClipKeyframes,
   snapshotChannelPropertiesAtTime,
+  type BatchUpdateKeyframesEasingResult,
   type KeyframeChannelSelectionEntry,
-  type KeyframeChannelTargetItem
+  type KeyframeChannelTargetItem,
+  type KeyframeEasingPatch
 } from "@/core/keyframeChannels";
 import { getKeyframeToleranceMs } from "@/core/timeline";
 import { useDanmuStore } from "@/stores/danmu";
@@ -48,6 +51,7 @@ import type { TimelineStoreContext } from "./context";
 
 export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
   const {
+    tracks,
     fps,
     currentTime,
     canvasReferenceSize,
@@ -58,6 +62,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     selectedKeyframeKeys,
     findClipLocation,
     isTrackLocked,
+    isScopeLocked,
     setCurrentTime,
     setSelectedClip
   } = ctx;
@@ -806,6 +811,15 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     } = {}
   ): boolean => reverseKeyframesWithDetail(options).reversed;
 
+  /** 批量更新所选关键帧的插值模式与缓动曲线（单次同步写回 -> 单步撤销，保留选区）。 */
+  const batchUpdateKeyframesEasing = (
+    keys: ReadonlyArray<KeyframeSelectionKey>,
+    patch: KeyframeEasingPatch
+  ): BatchUpdateKeyframesEasingResult =>
+    applyBatchKeyframesEasing(tracks.value, keys, patch, {
+      scopeLocked: isScopeLocked?.() ?? false
+    });
+
   return {
     selectChannelKeyframe,
     toggleKeyframeSelection,
@@ -823,6 +837,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     canReverseKeyframes,
     reverseKeyframesWithDetail,
     reverseSelectedKeyframes,
+    batchUpdateKeyframesEasing,
     toggleChannelKeyframeAtTime,
     seekAdjacentChannelKeyframe
   };

@@ -23,10 +23,16 @@ const props = withDefaults(
   defineProps<{
     interpolation?: KeyframeInterpolation;
     easing?: string;
+    isMixed?: boolean;
+    mixedPlaceholder?: string;
+    cubicBezier?: CubicBezierPoints;
+    steps?: StepsEasing;
+    quickCurveId?: string | null;
     disabled?: boolean;
     selectId?: string;
   }>(),
   {
+    isMixed: false,
     disabled: false,
     selectId: "keyframe-easing-select"
   }
@@ -38,25 +44,34 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-const activeEasingMode = computed<EasingSelectValue>(() =>
-  resolveEasingMode(props.interpolation, props.easing)
+const activeEasingMode = computed<EasingSelectValue | undefined>(() =>
+  props.isMixed ? undefined : resolveEasingMode(props.interpolation, props.easing)
 );
 
 const activeCubicBezier = computed<CubicBezierPoints>(() =>
-  resolveCubicBezierPoints(props.interpolation, props.easing)
+  props.cubicBezier ?? resolveCubicBezierPoints(props.interpolation, props.easing)
 );
 
 const activeStepsEasing = computed<StepsEasing>(() =>
-  resolveStepsEasingValue(props.interpolation, props.easing)
+  props.steps ?? resolveStepsEasingValue(props.interpolation, props.easing)
 );
 
 const activeQuickCurveId = computed<string | null>(() =>
-  resolveQuickBezierId(props.interpolation, props.easing)
+  props.quickCurveId !== undefined
+    ? props.quickCurveId
+    : resolveQuickBezierId(props.interpolation, props.easing)
 );
 
 const onEasingModeChange = (value: unknown) => {
   if (props.disabled || typeof value !== "string") return;
-  emit("update", resolveEasingModeUpdate(value as EasingSelectValue, props.interpolation, props.easing));
+  emit(
+    "update",
+    resolveEasingModeUpdate(
+      value as EasingSelectValue,
+      props.isMixed ? undefined : props.interpolation,
+      props.isMixed ? undefined : props.easing
+    )
+  );
 };
 
 const commitCustomBezier = (points: CubicBezierPoints) => {
@@ -92,7 +107,7 @@ const applyQuickEasing = (easing: string) => {
       </Label>
       <Select :disabled="props.disabled" :model-value="activeEasingMode" @update:model-value="onEasingModeChange">
         <SelectTrigger :id="props.selectId" size="sm" data-ui="keyframe-easing-select">
-          <SelectValue />
+          <SelectValue :placeholder="props.isMixed ? props.mixedPlaceholder : undefined" />
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="linear">{{ t("properties.animation.easingPresets.linear") }}</SelectItem>
