@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { useI18n } from "vue-i18n";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import type { CanvasAlignAction } from "@/core/canvasAlign";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip } from "@/types/timeline";
 import type { ResolvedDanmu } from "@/core/danmuDefaults";
+import { CANVAS_ALIGN_BUTTONS } from "./canvasAlignUi";
 import {
   handleNumericInputChange,
   handleNumericInputFocus,
@@ -18,6 +21,7 @@ const props = defineProps<{
   selected: AnyDanmu;
   resolvedSelected: ResolvedDanmu<AnyDanmu> | null;
   selectedClip: TimelineClip | null;
+  canAlignToCanvas?: boolean;
   effectiveZ?: number;
   anchorPercentageMode: Record<AnchorAxis, boolean>;
   getPercentageInputValue: (field: PercentageField) => string | number | undefined;
@@ -30,6 +34,7 @@ const emit = defineEmits<{
   (e: "update-clip-3d", patch: { threeD?: boolean; billboard?: boolean; z?: number }): void;
   (e: "update-percentage-value", field: PercentageField, value: string | number): void;
   (e: "update-anchor-percentage-mode", axis: AnchorAxis, enabled: boolean): void;
+  (e: "align-to-canvas", action: CanvasAlignAction): void;
 }>();
 
 const { t } = useI18n();
@@ -185,6 +190,31 @@ const updateAnchorValue = (axis: AnchorAxis, value: string | number) => {
             @change="(e: Event) => handleNumericInputChange(e, v => emit('update-field', 'rotateZ', v, true))"
             class="h-7 text-xs font-mono"
           />
+        </div>
+      </div>
+
+      <div
+        v-if="props.selectedClip?.kind === 'resource'"
+        class="space-y-2 border-t border-border/70 pt-3"
+        data-ui="transform-align-controls"
+      >
+        <Label class="text-xs font-medium text-muted-foreground">{{ t("properties.align.toCanvasTitle") }}</Label>
+        <div class="grid grid-cols-6 gap-1">
+          <Button
+            v-for="item in CANVAS_ALIGN_BUTTONS"
+            :key="item.action"
+            type="button"
+            variant="outline"
+            size="icon"
+            class="h-7 w-full"
+            :data-ui="`canvas-${item.action}`"
+            :title="t(item.labelKey)"
+            :aria-label="t(item.labelKey)"
+            :disabled="!props.canAlignToCanvas"
+            @click="emit('align-to-canvas', item.action)"
+          >
+            <component :is="item.icon" class="size-3.5" />
+          </Button>
         </div>
       </div>
 

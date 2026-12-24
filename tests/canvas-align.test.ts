@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   computeCanvasAlignment,
   getMinCanvasAlignItems,
+  type CanvasAlignTarget,
   type CanvasBoundsItem
 } from "../src/core/canvasAlign";
 
@@ -188,4 +189,130 @@ test("Issue #35: boundary counts (<2 align, <3 distribute) and overlapping items
   approx(afterOverlap[1]!.left, 40);
   approx(afterOverlap[2]!.left, 80);
   approx(afterOverlap[1]!.left - afterOverlap[0]!.right, afterOverlap[2]!.left - afterOverlap[1]!.right);
+});
+
+test("Issue #102: single-item align to canvas supports text (anchor/rotateZ), button, and path across all 6 directions", () => {
+  const canvasBounds = { left: 0, top: 0, right: 1920, bottom: 1080 };
+  const target: CanvasAlignTarget = "canvas";
+  assert.equal(getMinCanvasAlignItems("align-left", target), 1);
+  assert.equal(getMinCanvasAlignItems("align-center-x", target), 1);
+  assert.equal(getMinCanvasAlignItems("distribute-x", target), 3);
+  assert.equal(getMinCanvasAlignItems("distribute-y", target), 3);
+
+  // 带非零 anchorX/Y、scale 与 rotateZ 的文本
+  const textDraft = {
+    clipId: "text1",
+    x: 340,
+    y: 260,
+    width: 180,
+    height: 48,
+    scale: 1.5,
+    rotateZ: 35,
+    anchorX: 0.25,
+    anchorY: 0.75
+  };
+  // 按钮（anchor=0, rotateZ=0, scale=1.2）
+  const buttonDraft = {
+    clipId: "btn1",
+    x: 600,
+    y: 400,
+    width: 140,
+    height: 44,
+    scale: 1.2,
+    rotateZ: 0,
+    anchorX: 0,
+    anchorY: 0
+  };
+  // 矢量路径（viewBox 包围盒）
+  const pathDraft = {
+    clipId: "path1",
+    x: 1100,
+    y: 720,
+    width: 100,
+    height: 100,
+    scale: 0.8,
+    rotateZ: 0,
+    anchorX: 0,
+    anchorY: 0
+  };
+
+  for (const draft of [textDraft, buttonDraft, pathDraft]) {
+    const box = draftAabb(draft);
+
+    const leftDelta = computeCanvasAlignment([box], "align-left", { target, canvasBounds });
+    assert.equal(leftDelta.length, 1);
+    approx(draftAabb({ ...draft, x: draft.x + leftDelta[0]!.deltaX }).left, canvasBounds.left, `${draft.clipId} left`);
+
+    const cxDelta = computeCanvasAlignment([box], "align-center-x", { target, canvasBounds });
+    assert.equal(cxDelta.length, 1);
+    const afterCx = draftAabb({ ...draft, x: draft.x + cxDelta[0]!.deltaX });
+    approx((afterCx.left + afterCx.right) / 2, 960, `${draft.clipId} centerX`);
+    // 已居中后再次对齐不产生位移或空撤销记录
+    assert.deepEqual(computeCanvasAlignment([afterCx], "align-center-x", { target, canvasBounds }), []);
+
+    const rightDelta = computeCanvasAlignment([box], "align-right", { target, canvasBounds });
+    assert.equal(rightDelta.length, 1);
+    approx(draftAabb({ ...draft, x: draft.x + rightDelta[0]!.deltaX }).right, canvasBounds.right, `${draft.clipId} right`);
+
+    const topDelta = computeCanvasAlignment([box], "align-top", { target, canvasBounds });
+    assert.equal(topDelta.length, 1);
+    approx(draftAabb({ ...draft, y: draft.y + topDelta[0]!.deltaY }).top, canvasBounds.top, `${draft.clipId} top`);
+
+    const cyDelta = computeCanvasAlignment([box], "align-center-y", { target, canvasBounds });
+    assert.equal(cyDelta.length, 1);
+    const afterCy = draftAabb({ ...draft, y: draft.y + cyDelta[0]!.deltaY });
+    approx((afterCy.top + afterCy.bottom) / 2, 540, `${draft.clipId} centerY`);
+    assert.deepEqual(computeCanvasAlignment([afterCy], "align-center-y", { target, canvasBounds }), []);
+
+    const bottomDelta = computeCanvasAlignment([box], "align-bottom", { target, canvasBounds });
+    assert.equal(bottomDelta.length, 1);
+    approx(draftAabb({ ...draft, y: draft.y + bottomDelta[0]!.deltaY }).bottom, canvasBounds.bottom, `${draft.clipId} bottom`);
+  }
+
+  // 缺失或退化画布外接框安全返回空
+  const oneBox = [draftAabb(buttonDraft)];
+  assert.deepEqual(computeCanvasAlignment(oneBox, "align-left", { target: "canvas" }), []);
+  assert.deepEqual(
+    computeCanvasAlignment(oneBox, "align-left", {
+      target: "canvas",
+      canvasBounds: { left: 0, top: 0, right: 0, bottom: 1080 }
+    }),
+    []
+  );
+  assert.deepEqual(
+    computeCanvasAlignment(oneBox, "distribute-x", { target: "canvas", canvasBounds }),
+    []
+  );
+});
+
+test("Issue #102: multi-select with target='canvas' aligns all items to canvas while distribute ignores target", () => {
+  const canvasBounds = { left: 0, top: 0, right: 1280, bottom: 720 };
+  const items: CanvasBoundsItem[] = [
+    { clipId: "a", left: 100, right: 200, top: 80, bottom: 140 },
+    { clipId: "b", left: 400, right: 560, top: 200, bottom: 300 },
+    { clipId: "c", left: 820, right: 900, top: 450, bottom: 530 }
+  ];
+
+  const centerXDeltas = computeCanvasAlignment(items, "align-center-x", {
+    target: "canvas",
+    canvasBounds
+  });
+  const afterCx = applyDeltas(items, centerXDeltas);
+  for (const item of afterCx) {
+    approx((item.left + item.right) / 2, 640, `${item.clipId} canvas centerX`);
+  }
+
+  const bottomDeltas = computeCanvasAlignment(items, "align-bottom", {
+    target: "canvas",
+    canvasBounds
+  });
+  const afterBottom = applyDeltas(items, bottomDeltas);
+  for (const item of afterBottom) {
+    approx(item.bottom, 720, `${item.clipId} canvas bottom`);
+  }
+
+  // distribute-x 不受 target='canvas' 影响，仍按首尾元素等间距分布
+  const distCanvas = computeCanvasAlignment(items, "distribute-x", { target: "canvas", canvasBounds });
+  const distSelection = computeCanvasAlignment(items, "distribute-x", { target: "selection" });
+  assert.deepEqual(distCanvas, distSelection);
 });

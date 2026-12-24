@@ -8,6 +8,7 @@ import { basNameForClip, buttonScaleRigNameForClip } from '@/core/compiler'
 import {
   computeCanvasAlignment,
   type CanvasAlignAction,
+  type CanvasAlignTarget,
   type CanvasBoundsItem
 } from '@/core/canvasAlign'
 import {
@@ -303,7 +304,7 @@ const alignableClipIds = computed(() =>
   })
 )
 
-function alignSelection(action: CanvasAlignAction): boolean {
+function alignSelection(action: CanvasAlignAction, target: CanvasAlignTarget = 'selection'): boolean {
   const targetIds = alignableClipIds.value
   const boundsItems: CanvasBoundsItem[] = []
   const initialDrafts = new Map<string, DraftTransform>()
@@ -321,11 +322,25 @@ function alignSelection(action: CanvasAlignAction): boolean {
     initialDrafts.set(clipId, cloneDraft(draft))
   }
 
-  const deltas = computeCanvasAlignment(boundsItems, action)
+  const deltas = computeCanvasAlignment(boundsItems, action, {
+    target,
+    canvasBounds: {
+      left: 0,
+      top: 0,
+      right: props.containerWidth,
+      bottom: props.containerHeight,
+    },
+  })
   if (!deltas.length) return false
 
   const movedIds: string[] = []
   for (const delta of deltas) {
+    if (
+      Math.abs(delta.deltaX) <= DRAFT_CHANGE_EPSILON &&
+      Math.abs(delta.deltaY) <= DRAFT_CHANGE_EPSILON
+    ) {
+      continue
+    }
     const initial = initialDrafts.get(delta.clipId)
     if (!initial) continue
     applyGestureDraft(delta.clipId, {
@@ -337,8 +352,9 @@ function alignSelection(action: CanvasAlignAction): boolean {
   }
 
   if (!movedIds.length) return false
-  commitDrafts(movedIds, ['x', 'y'], initialDrafts)
-  return true
+  const committed = commitDrafts(movedIds, ['x', 'y'], initialDrafts)
+  if (!committed) restoreGestureInlineTransforms()
+  return committed
 }
 
 const percentToPixels = (val: number | string | undefined, dimension: 'x' | 'y'): number => {

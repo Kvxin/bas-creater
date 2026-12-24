@@ -40,7 +40,7 @@ import { i18n } from "@/i18n";
 import { getItemName } from "@/utils/resourceUtils";
 import { useDanmuStore } from "@/stores/danmu";
 import { findEffectTimingConflict } from "@/core/compiler";
-import type { CanvasAlignAction } from "@/core/canvasAlign";
+import type { CanvasAlignAction, CanvasAlignTarget } from "@/core/canvasAlign";
 import { splitCameraClip, splitClipAnimation } from "@/core/splitClip";
 import {
   filterCompatibleBatchOverrides,
@@ -163,15 +163,17 @@ export const useTimelineStore = defineStore("timeline", () => {
   const setPathNodeEditClip = (clipId: string | null) => {
     pathNodeEditClipId.value = clipId;
   };
-  let canvasAlignHandler: ((action: CanvasAlignAction) => boolean) | null = null;
+  let canvasAlignHandler: ((action: CanvasAlignAction, target: CanvasAlignTarget) => boolean) | null = null;
   const setCanvasAlignTargetIds = (ids: string[]) => {
     canvasAlignTargetIds.value = ids;
   };
-  const registerCanvasAlignHandler = (handler: ((action: CanvasAlignAction) => boolean) | null) => {
+  const registerCanvasAlignHandler = (
+    handler: ((action: CanvasAlignAction, target: CanvasAlignTarget) => boolean) | null
+  ) => {
     canvasAlignHandler = handler;
   };
-  const alignCanvasSelection = (action: CanvasAlignAction): boolean => {
-    return canvasAlignHandler ? canvasAlignHandler(action) : false;
+  const alignCanvasSelection = (action: CanvasAlignAction, target: CanvasAlignTarget = "selection"): boolean => {
+    return canvasAlignHandler ? canvasAlignHandler(action, target) : false;
   };
   const isPlaying = ref(false);
   // 纯运行时预览循环与入/出点工作区状态，不写入 .basproj Schema，也不进入撤销栈。

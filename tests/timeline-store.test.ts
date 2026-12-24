@@ -1001,3 +1001,20 @@ test("toggleTrackSolo enforces single/multi-solo audibility, restores muted stat
     })
   );
 });
+
+test("Issue #102: alignCanvasSelection forwards align target defaulting to selection", () => {
+  const { timeline } = setup();
+  const calls: Array<{ action: string; target?: string }> = [];
+  timeline.registerCanvasAlignHandler((action, target) => {
+    calls.push({ action, target });
+    return true;
+  });
+  assert.equal(timeline.alignCanvasSelection("align-left"), true);
+  assert.equal(timeline.alignCanvasSelection("align-center-x", "canvas"), true);
+  assert.deepEqual(calls, [
+    { action: "align-left", target: "selection" },
+    { action: "align-center-x", target: "canvas" }
+  ]);
+  timeline.registerCanvasAlignHandler(null);
+  assert.equal(timeline.alignCanvasSelection("align-left", "canvas"), false);
+});

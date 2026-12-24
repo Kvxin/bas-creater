@@ -3,14 +3,6 @@ import { isCoordinateField } from "@/core/coordinates";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import {
-  AlignCenterHorizontal,
-  AlignCenterVertical,
-  AlignEndHorizontal,
-  AlignEndVertical,
-  AlignHorizontalSpaceBetween,
-  AlignStartHorizontal,
-  AlignStartVertical,
-  AlignVerticalSpaceBetween,
   Settings,
   FileText,
   Move,
@@ -18,7 +10,7 @@ import {
   Sparkles,
   Layers2
 } from "lucide-vue-next";
-import { getMinCanvasAlignItems, type CanvasAlignAction } from "@/core/canvasAlign";
+import { getMinCanvasAlignItems, type CanvasAlignAction, type CanvasAlignTarget } from "@/core/canvasAlign";
 import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
@@ -63,6 +55,11 @@ import PropertiesAnimationTab from "./properties/PropertiesAnimationTab.vue";
 import PropertiesIdentityTab from "./properties/PropertiesIdentityTab.vue";
 import PropertiesStyleTab from "./properties/PropertiesStyleTab.vue";
 import PropertiesTransformTab from "./properties/PropertiesTransformTab.vue";
+import {
+  CANVAS_ALIGN_BUTTONS,
+  CANVAS_ALIGN_TARGET_OPTIONS,
+  CANVAS_DISTRIBUTE_BUTTONS
+} from "./properties/canvasAlignUi";
 import {
   convertPercentagePropertyValue,
   isUnsetPropertyValue,
@@ -176,26 +173,23 @@ const toggleAudioClipMuted = () => {
   timelineStore.toggleClipMuted(selectedAudioClip.value.id);
 };
 
+const canvasAlignTarget = ref<CanvasAlignTarget>("selection");
+
 const canvasAlignableCount = computed(() =>
   timelineStore.isPlaying ? 0 : timelineStore.canvasAlignTargetIds.length
 );
 
-const canvasAlignButtons = computed(() => [
-  { action: "align-left" as const, icon: AlignStartVertical, label: t("properties.align.left") },
-  { action: "align-center-x" as const, icon: AlignCenterVertical, label: t("properties.align.centerX") },
-  { action: "align-right" as const, icon: AlignEndVertical, label: t("properties.align.right") },
-  { action: "align-top" as const, icon: AlignStartHorizontal, label: t("properties.align.top") },
-  { action: "align-center-y" as const, icon: AlignCenterHorizontal, label: t("properties.align.centerY") },
-  { action: "align-bottom" as const, icon: AlignEndHorizontal, label: t("properties.align.bottom") }
-]);
+const canAlignSingleToCanvas = computed(() =>
+  Boolean(
+    boundSelectedClip.value &&
+      !effectiveSelection.value.error &&
+      !timelineStore.isPlaying &&
+      timelineStore.canvasAlignTargetIds.includes(boundSelectedClip.value.id)
+  )
+);
 
-const canvasDistributeButtons = computed(() => [
-  { action: "distribute-x" as const, icon: AlignHorizontalSpaceBetween, label: t("properties.align.distributeX") },
-  { action: "distribute-y" as const, icon: AlignVerticalSpaceBetween, label: t("properties.align.distributeY") }
-]);
-
-const handleCanvasAlign = (action: CanvasAlignAction) => {
-  timelineStore.alignCanvasSelection(action);
+const handleCanvasAlign = (action: CanvasAlignAction, target: CanvasAlignTarget = canvasAlignTarget.value) => {
+  timelineStore.alignCanvasSelection(action, target);
 };
 
 const batchTargets = computed(() =>
@@ -636,19 +630,44 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
       <p class="font-medium">{{ t("groups.selection", { n: timelineStore.selectedClipIds.length }) }}</p>
 
       <div class="space-y-2 border-t border-border/70 pt-3" data-ui="canvas-align-controls">
-        <Label class="text-xs font-medium text-muted-foreground">{{ t("properties.align.title") }}</Label>
+        <div class="flex items-center justify-between gap-2">
+          <Label class="text-xs font-medium text-muted-foreground">{{ t("properties.align.title") }}</Label>
+          <div
+            class="inline-grid grid-cols-2 gap-0.5 rounded-sm border border-border bg-surface p-0.5 shrink-0"
+            role="group"
+            :aria-label="t('properties.align.targetLabel')"
+            data-ui="canvas-align-target-toggle"
+          >
+            <button
+              v-for="option in CANVAS_ALIGN_TARGET_OPTIONS"
+              :key="option.value"
+              type="button"
+              class="h-5 rounded-[3px] px-1.5 text-[11px] font-medium transition-colors"
+              :class="
+                canvasAlignTarget === option.value
+                  ? 'bg-secondary text-secondary-foreground'
+                  : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+              "
+              :aria-pressed="canvasAlignTarget === option.value"
+              :data-ui="`canvas-align-target-${option.value}`"
+              @click="canvasAlignTarget = option.value"
+            >
+              {{ t(option.labelKey) }}
+            </button>
+          </div>
+        </div>
         <div class="grid grid-cols-6 gap-1">
           <Button
-            v-for="item in canvasAlignButtons"
+            v-for="item in CANVAS_ALIGN_BUTTONS"
             :key="item.action"
             type="button"
             variant="outline"
             size="icon"
             class="h-7 w-full"
             :data-ui="`canvas-${item.action}`"
-            :title="item.label"
-            :aria-label="item.label"
-            :disabled="canvasAlignableCount < getMinCanvasAlignItems(item.action)"
+            :title="t(item.labelKey)"
+            :aria-label="t(item.labelKey)"
+            :disabled="canvasAlignableCount < getMinCanvasAlignItems(item.action, canvasAlignTarget)"
             @click="handleCanvasAlign(item.action)"
           >
             <component :is="item.icon" class="size-3.5" />
@@ -656,17 +675,17 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
         </div>
         <div class="grid grid-cols-2 gap-1">
           <Button
-            v-for="item in canvasDistributeButtons"
+            v-for="item in CANVAS_DISTRIBUTE_BUTTONS"
             :key="item.action"
             type="button"
             variant="outline"
             size="icon"
             class="h-7 w-full"
             :data-ui="`canvas-${item.action}`"
-            :title="item.label"
-            :aria-label="item.label"
-            :disabled="canvasAlignableCount < getMinCanvasAlignItems(item.action)"
-            @click="handleCanvasAlign(item.action)"
+            :title="t(item.labelKey)"
+            :aria-label="t(item.labelKey)"
+            :disabled="canvasAlignableCount < getMinCanvasAlignItems(item.action, canvasAlignTarget)"
+            @click="handleCanvasAlign(item.action, 'selection')"
           >
             <component :is="item.icon" class="size-3.5" />
           </Button>
@@ -905,6 +924,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :selected="selected"
           :resolved-selected="resolvedSelected"
           :selected-clip="boundSelectedClip"
+          :can-align-to-canvas="canAlignSingleToCanvas"
           :effective-z="effectiveClipZ"
           :anchor-percentage-mode="anchorPercentageMode"
           :get-percentage-input-value="getPercentageInputValue"
@@ -914,6 +934,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           @update-clip-3d="updateClip3d"
           @update-percentage-value="updatePercentageValue"
           @update-anchor-percentage-mode="updateAnchorPercentageMode"
+          @align-to-canvas="action => handleCanvasAlign(action, 'canvas')"
         />
 
         <PropertiesStyleTab
