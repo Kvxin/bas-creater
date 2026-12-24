@@ -9,7 +9,13 @@ import type { TimelineResourceClip, TimelineTrack } from "../src/types/timeline"
 import { basNameForClip, compileTimelineToBas } from "../src/core/compiler";
 import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import { splitClipAnimation } from "../src/core/splitClip";
-import { updateSvgPathPoint } from "../src/core/svgPath";
+import {
+  insertSvgPathNodeAtSegment,
+  removeSvgPathNode,
+  toggleSvgPathClosed,
+  toggleSvgPathSegmentCurve,
+  updateSvgPathPoint
+} from "../src/core/svgPath";
 import { createTimelineId } from "../src/core/timelineGroups";
 import { cloneClip } from "../src/core/timelineTracks";
 import { useProjectHistory } from "../src/composables/useProjectHistory";
@@ -333,5 +339,102 @@ test("Issue #60: setSelectedClip to another clip/null and locking track clear pa
   timelineStore.setPathNodeEditClip(clipA.id);
   timelineStore.toggleTrackLock("t1");
   assert.equal(timelineStore.pathNodeEditClipId, null);
+});
+
+test("Issue #87: path topology edits isolate shared PathDanmu instances and undo in one step", async () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+  const keyListeners: Array<(e: unknown) => void> = [];
+  (globalThis as { HTMLElement?: unknown }).HTMLElement = class {};
+  (globalThis as { window?: unknown }).window = {
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      if (type === "keydown") keyListeners.push(fn);
+    },
+    removeEventListener() {}
+  };
+
+  try {
+    setActivePinia(createPinia());
+    const danmuStore = useDanmuStore();
+    const timelineStore = useTimelineStore();
+    const isHydrating = ref(true);
+
+    const Harness = defineComponent({
+      setup() {
+        useProjectHistory(isHydrating, "proj_path_topo_undo");
+        return () => h("div");
+      }
+    });
+    const app = createRenderer({
+      createElement: () => ({}),
+      createText: () => ({}),
+      createComment: () => ({}),
+      setText() {},
+      setElementText() {},
+      insert() {},
+      remove() {},
+      patchProp() {},
+      parentNode: () => null,
+      nextSibling: () => null
+    }).createApp(Harness);
+
+    app.use(i18n);
+    app.mount({});
+    try {
+      const rectD = "M0 0 H100 V100 H0 Z";
+      const pathResource = danmuStore.add("path", { d: rectD, viewBox: "0 0 100 100" }) as PathDanmu;
+      timelineStore.loadTimeline([
+        { id: "t1", name: "Track 1", type: "danmu", visible: true, locked: false, clips: [] },
+        { id: "t2", name: "Track 2", type: "danmu", visible: true, locked: false, clips: [] }
+      ]);
+      const clipA = timelineStore.addClip(pathResource, "t1", 0)!;
+      const clipB = timelineStore.addClip(pathResource, "t2", 0)!;
+
+      isHydrating.value = false;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const insertedD = insertSvgPathNodeAtSegment(rectD, 1, 0.5);
+      const curvedD = toggleSvgPathSegmentCurve(insertedD, 1);
+      const openedD = toggleSvgPathClosed(curvedD, 0);
+      const trimmedD = removeSvgPathNode(openedD, 2);
+
+      timelineStore.updateClip(clipA.id, { overrides: { d: trimmedD } });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      assert.equal((timelineStore.tracks[0]!.clips[0] as TimelineResourceClip).overrides?.d, trimmedD);
+      assert.equal((timelineStore.tracks[1]!.clips[0] as TimelineResourceClip).overrides?.d, undefined);
+      assert.equal((danmuStore.danmus.find((d) => d.id === pathResource.id) as PathDanmu).d, rectD);
+
+      // Single Ctrl+Z undoes the topology commit completely
+      for (const listener of keyListeners) {
+        listener({
+          key: "z",
+          code: "KeyZ",
+          ctrlKey: true,
+          metaKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+          preventDefault: () => {}
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      assert.equal((timelineStore.tracks[0]!.clips[0] as TimelineResourceClip).overrides?.d, undefined);
+      assert.equal((danmuStore.danmus.find((d) => d.id === pathResource.id) as PathDanmu).d, rectD);
+
+      // Locked track refuses updateClip
+      timelineStore.toggleTrackLock("t1");
+      timelineStore.updateClip(clipA.id, { overrides: { d: insertedD } });
+      assert.equal((timelineStore.tracks[0]!.clips[0] as TimelineResourceClip).overrides?.d, undefined);
+    } finally {
+      app.unmount();
+    }
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else Object.defineProperty(globalThis, "window", { configurable: true, value: prevWindow });
+    if (prevHTMLElement === undefined) delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
+    else Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: prevHTMLElement });
+  }
 });
 
