@@ -245,20 +245,47 @@ test("bas import: unsupported animations warn, single t=0 sets merge into the re
     attrs: { ...pathDefaults, d: "M0 0 H10 V10 Z" }
   };
 
-  const merged = convertParsedBas(parse([pathDef], [unit("p", 0, { alpha: number(0.5) })]));
+  const merged = convertParsedBas(parse([pathDef], [unit("p", 0, { fillAlpha: number(0.5) })]));
   assert.equal(merged.warnings.length, 0);
-  assert.equal((merged.objects[0]!.resource as Record<string, unknown>).opacity, 0.5);
+  assert.equal((merged.objects[0]!.resource as Record<string, unknown>).fillAlpha, 0.5);
   assert.deepEqual(merged.objects[0]!.keyframes, []);
 
   const ignored = convertParsedBas(
     parse(
       [pathDef],
-      [{ type: "Serial", items: [unit("p", 1000, { alpha: number(0) }), unit("p", 1000, { alpha: number(1) })] }]
+      [{ type: "Serial", items: [unit("p", 1000, { fillAlpha: number(0) }), unit("p", 1000, { fillAlpha: number(1) })] }]
     )
   );
   assert.deepEqual(ignored.warnings.map(warning => warning.code), ["unsupportedAnimation"]);
-  assert.deepEqual(ignored.warnings[0]?.params, { object: "p", property: "alpha" });
+  assert.deepEqual(ignored.warnings[0]?.params, { object: "p", property: "fillAlpha" });
   assert.deepEqual(ignored.objects[0]!.keyframes, []);
+
+  // Issue #86: button/path alpha 动画不再报 unsupportedAnimation，无损还原为 opacity 关键帧
+  const losslessAlpha = convertParsedBas(
+    parseBas(`
+      def path p { d = "M0 0 H100 V100 H0 Z" viewBox = "0 0 100 100" alpha = 0 duration = 2s }
+      set p { alpha = 1 } 1s
+      def button b { text = "hi" alpha = 0 duration = 2s }
+      set b { alpha = 0.8 } 1s
+    `)
+  );
+  assert.deepEqual(losslessAlpha.warnings, []);
+  assert.equal(losslessAlpha.objects[0]!.resource.opacity, 0);
+  assert.deepEqual(
+    losslessAlpha.objects[0]!.keyframes.map(kf => ({ timeMs: kf.timeMs, opacity: kf.properties.opacity })),
+    [
+      { timeMs: 0, opacity: 0 },
+      { timeMs: 1000, opacity: 1 }
+    ]
+  );
+  assert.equal(losslessAlpha.objects[1]!.resource.opacity, 0);
+  assert.deepEqual(
+    losslessAlpha.objects[1]!.keyframes.map(kf => ({ timeMs: kf.timeMs, opacity: kf.properties.opacity })),
+    [
+      { timeMs: 0, opacity: 0 },
+      { timeMs: 1000, opacity: 0.8 }
+    ]
+  );
 });
 
 test("bas import: parent references are validated against text objects", () => {
@@ -466,7 +493,7 @@ test("bas import: Issue #67 restores delayed-reveal offset, duration, and opacit
   assert.equal(imported.durationMs, 5000);
 });
 
-test("bas import: Issue #67 4s path with core.fade-in warns and recovers opacity at 0s, and preserves offset at 2s", () => {
+test("bas import: Issue #86 4s path with core.fade-in round-trips opacity keyframes losslessly at 0s and 2s", () => {
   const pathDanmu: PathDanmu = {
     id: "p_fade",
     type: "path",
@@ -481,7 +508,7 @@ test("bas import: Issue #67 4s path with core.fade-in warns and recovers opacity
     4000
   );
 
-  // 从 0s 起播：丢失 1s 渐变时发出 unsupportedAnimation，但不再静默保留 opacity = 0。
+  // 从 0s 起播：无损保留 0->1s 淡入关键帧且无警告。
   const atZeroClip: TimelineResourceClip = {
     kind: "resource",
     id: "cf0",
@@ -494,15 +521,19 @@ test("bas import: Issue #67 4s path with core.fade-in warns and recovers opacity
   };
   const zeroCode = compileClipToBas(atZeroClip, pathDanmu);
   const zeroImported = convertParsedBas(parseBas(zeroCode));
-  assert.deepEqual(zeroImported.warnings, [
-    { code: "unsupportedAnimation", params: { object: "obj_cf0", property: "alpha" } }
-  ]);
+  assert.deepEqual(zeroImported.warnings, []);
   assert.equal(zeroImported.objects[0]!.startTimeOffsetMs, undefined);
   assert.equal(zeroImported.objects[0]!.durationMs, 4000);
-  assert.equal(zeroImported.objects[0]!.resource.opacity, 1);
-  assert.deepEqual(zeroImported.objects[0]!.keyframes, []);
+  assert.equal(zeroImported.objects[0]!.resource.opacity, 0);
+  assert.deepEqual(
+    zeroImported.objects[0]!.keyframes.map(kf => ({ timeMs: kf.timeMs, opacity: kf.properties.opacity })),
+    [
+      { timeMs: 0, opacity: 0 },
+      { timeMs: 1000, opacity: 1 }
+    ]
+  );
 
-  // 从 2s 起播：淡入前仅有空等待，保留 2s 偏移与 4s 有效时长并恢复可见不透明度。
+  // 从 2s 起播：淡入前仅有空等待，保留 2s 偏移、4s 有效时长与 0->1s 淡入关键帧且无警告。
   const atTwoClip: TimelineResourceClip = {
     ...atZeroClip,
     id: "cf2",
@@ -510,13 +541,17 @@ test("bas import: Issue #67 4s path with core.fade-in warns and recovers opacity
   };
   const twoCode = compileClipToBas(atTwoClip, pathDanmu);
   const twoImported = convertParsedBas(parseBas(twoCode));
-  assert.deepEqual(twoImported.warnings, [
-    { code: "unsupportedAnimation", params: { object: "obj_cf2", property: "alpha" } }
-  ]);
+  assert.deepEqual(twoImported.warnings, []);
   assert.equal(twoImported.objects[0]!.startTimeOffsetMs, 2000);
   assert.equal(twoImported.objects[0]!.durationMs, 4000);
-  assert.equal(twoImported.objects[0]!.resource.opacity, 1);
-  assert.deepEqual(twoImported.objects[0]!.keyframes, []);
+  assert.equal(twoImported.objects[0]!.resource.opacity, 0);
+  assert.deepEqual(
+    twoImported.objects[0]!.keyframes.map(kf => ({ timeMs: kf.timeMs, opacity: kf.properties.opacity })),
+    [
+      { timeMs: 0, opacity: 0 },
+      { timeMs: 1000, opacity: 1 }
+    ]
+  );
 
   // text 挂 core.fade-in 从 2s 起播：无损保留 2s 偏移、4s 时长与 0->1s 淡入关键帧且无警告。
   const textDanmu: TextDanmu = { id: "t_fade", type: "text", content: "淡入" };
@@ -566,10 +601,19 @@ then set p_anim { alpha = 1 } 0s
   );
   assert.equal(preAnimated.objects[0]!.startTimeOffsetMs, undefined);
   assert.equal(preAnimated.objects[0]!.durationMs, 4000);
-  assert.equal(preAnimated.objects[0]!.resource.opacity, 1);
+  assert.equal(preAnimated.objects[0]!.resource.opacity, 0);
+  assert.deepEqual(preAnimated.warnings, []);
   assert.deepEqual(
-    preAnimated.warnings.map(warning => warning.code),
-    ["unsupportedAnimation"]
+    preAnimated.objects[0]!.keyframes.map(kf => ({
+      timeMs: kf.timeMs,
+      x: kf.properties.x,
+      opacity: kf.properties.opacity,
+      interpolation: kf.interpolation
+    })),
+    [
+      { timeMs: 0, x: "0%", opacity: 0, interpolation: "linear" },
+      { timeMs: 1000, x: "50%", opacity: 1, interpolation: "linear" }
+    ]
   );
 
   const contradictory = convertParsedBas(
@@ -590,4 +634,92 @@ then set p_anim { alpha = 1 } 0s
   );
   assert.equal(contradictory.objects[0]!.startTimeOffsetMs, undefined);
   assert.equal(contradictory.objects[0]!.durationMs, 4000);
+});
+
+test("bas import & compiler: Issue #86 button and path opacity keyframes (easing, steps, delayed reveal, _scale rig, and fade-in composition) round-trip cleanly", () => {
+  const buttonDanmu: ButtonDanmu = {
+    id: "b_op",
+    type: "button",
+    text: "Click",
+    x: "20%",
+    y: "30%",
+    scale: 1.5,
+    opacity: 0.2
+  };
+  const pathDanmu: PathDanmu = {
+    id: "p_op",
+    type: "path",
+    d: "M0 0 H100 V100 H0 Z",
+    viewBox: "0 0 100 100"
+  };
+
+  const buttonClip: TimelineResourceClip = {
+    kind: "resource",
+    id: "cb_op",
+    resourceId: "b_op",
+    trackId: "t1",
+    startTime: 1000,
+    duration: 3000,
+    keyframes: [
+      { id: "kb1", timeMs: 1000, properties: { x: "50%", opacity: 0.9 }, interpolation: "linear", easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+      { id: "kb2", timeMs: 2000, properties: { opacity: 0.4 }, interpolation: "linear", easing: "steps(4, end)" }
+    ]
+  };
+  const fadeEffect = buildInstance(
+    fadeInPlugin,
+    "path",
+    { ...defaultEffectParams(fadeInPlugin) },
+    { id: "fx_p_fade", span: [0, 4000] },
+    4000
+  );
+  const pathClip: TimelineResourceClip = {
+    kind: "resource",
+    id: "cp_op",
+    resourceId: "p_op",
+    trackId: "t1",
+    startTime: 0,
+    duration: 4000,
+    keyframes: [
+      { id: "kp1", timeMs: 2000, properties: { opacity: 0.6 }, interpolation: "linear" }
+    ],
+    effects: [fadeEffect]
+  };
+
+  const tracks: TimelineTrack[] = [
+    {
+      id: "t1",
+      name: "t1",
+      type: "danmu",
+      visible: true,
+      muted: false,
+      locked: false,
+      clips: [buttonClip, pathClip]
+    }
+  ];
+
+  const code = compileTimelineToBas(tracks, [buttonDanmu, pathDanmu]);
+  // button 初始 opacity=0.2、startTime=1000 -> def alpha=0, 1s 显现为 0.2, _scale 支架承载移动
+  assert.match(code, /def text obj_cb_op_scale \{/);
+  assert.doesNotMatch(code, /def path obj_cp_op \{[^}]*alpha = 1/);
+
+  const parsed = parseBas(code);
+  const imported = convertParsedBas(parsed);
+  assert.deepEqual(imported.warnings, []);
+  assert.equal(imported.objects.length, 2);
+
+  const [impButton, impPath] = imported.objects;
+  assert.equal(impButton!.name, "obj_cb_op");
+  assert.equal(impButton!.startTimeOffsetMs, 1000);
+  assert.equal(impButton!.resource.opacity, 0.2);
+  assert.equal(impButton!.resource.scale, 1.5);
+  assert.equal(impButton!.keyframes[1]!.properties.opacity, 0.9);
+  assert.equal(impButton!.keyframes[1]!.easing, "cubic-bezier(0.2, 0.8, 0.2, 1)");
+  assert.equal(impButton!.keyframes[2]!.properties.opacity, 0.4);
+  assert.equal(impButton!.keyframes[2]!.easing, "steps(4, end)");
+
+  assert.equal(impPath!.name, "obj_cp_op");
+  assert.equal(impPath!.resource.opacity, 0);
+  const pathEndKf = impPath!.keyframes.find(kf => kf.timeMs === 2000);
+  assert.ok(pathEndKf);
+  assert.equal(pathEndKf.properties.opacity, 0.6);
 });

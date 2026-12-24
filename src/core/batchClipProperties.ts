@@ -9,15 +9,17 @@ import {
 import { findClipLocation } from "@/core/timelineTracks";
 
 export const COMMON_BATCH_TRANSFORM_FIELDS = ["x", "y", "scale", "zIndex"] as const;
+export const COMMON_BATCH_STYLE_FIELDS = ["opacity"] as const;
 
 export const BATCH_STYLE_FIELDS_BY_TYPE = {
-  text: ["fontSize", "fontFamily", "color", "opacity", "bold", "textShadow", "strokeWidth", "strokeColor"],
+  text: ["fontSize", "fontFamily", "color", "bold", "textShadow", "strokeWidth", "strokeColor"],
   button: ["fontSize", "textColor", "textAlpha", "fillColor", "fillAlpha"],
   path: ["fillColor", "fillAlpha", "borderColor", "borderWidth", "borderAlpha"]
 } as const satisfies Record<DanmuType, readonly string[]>;
 
 export type BatchEditableFieldKey =
   | (typeof COMMON_BATCH_TRANSFORM_FIELDS)[number]
+  | (typeof COMMON_BATCH_STYLE_FIELDS)[number]
   | "duration"
   | (typeof BATCH_STYLE_FIELDS_BY_TYPE)[DanmuType][number];
 
@@ -147,6 +149,7 @@ const readBatchFieldValue = (
 ): unknown => {
   if (key === "duration") return target.clip.duration;
   const raw = resolved[key];
+  if (key === "opacity") return typeof raw === "number" && Number.isFinite(raw) ? raw : 1;
   if (BOOLEAN_INT_FIELDS.has(key)) return raw ? 1 : 0;
   return raw;
 };
@@ -163,6 +166,7 @@ export const summarizeBatchClipFields = (
   const commonType = targets.every((entry) => entry.resource.type === firstType) ? firstType : null;
   const fieldKeys: BatchEditableFieldKey[] = [
     ...COMMON_BATCH_TRANSFORM_FIELDS,
+    ...COMMON_BATCH_STYLE_FIELDS,
     "duration",
     ...(commonType ? BATCH_STYLE_FIELDS_BY_TYPE[commonType] : [])
   ];

@@ -167,7 +167,7 @@ const opacityPercentLabel = computed(() => {
     </p>
 
     <div v-else class="space-y-3">
-      <!-- 通用变换与时长 -->
+      <!-- 通用变换、不透明度与时长 -->
       <div class="grid grid-cols-2 gap-2">
         <div class="space-y-1">
           <span class="text-xs text-muted-foreground">{{ t("properties.transform.x") }}</span>
@@ -236,6 +236,20 @@ const opacityPercentLabel = computed(() => {
             class="h-7 text-xs font-mono tabular-nums"
           />
         </div>
+        <div class="col-span-2 space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="text-xs text-muted-foreground">{{ t("properties.style.opacity") }}</span>
+            <span class="text-xs text-muted-foreground font-mono tabular-nums">{{ opacityPercentLabel }}</span>
+          </div>
+          <Slider
+            data-ui="batch-field-opacity"
+            :model-value="[field('opacity')?.mixed ? 1 : Number(field('opacity')?.value ?? 1)]"
+            :max="1"
+            :step="0.01"
+            @update:model-value="v => v && emit('update-override', 'opacity', v[0])"
+            class="w-full h-7"
+          />
+        </div>
       </div>
 
       <!-- 文本同类型批量样式 -->
@@ -277,21 +291,6 @@ const opacityPercentLabel = computed(() => {
               @change="(e: Event) => onTextCommit('fontFamily', e)"
               @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
               class="h-7 text-xs"
-            />
-          </div>
-
-          <div class="col-span-2 space-y-1">
-            <div class="flex items-center justify-between">
-              <span class="text-xs text-muted-foreground">{{ t("properties.style.opacity") }}</span>
-              <span class="text-xs text-muted-foreground font-mono tabular-nums">{{ opacityPercentLabel }}</span>
-            </div>
-            <Slider
-              data-ui="batch-field-opacity"
-              :model-value="[field('opacity')?.mixed ? 1 : Number(field('opacity')?.value ?? 1)]"
-              :max="1"
-              :step="0.01"
-              @update:model-value="v => v && emit('update-override', 'opacity', v[0])"
-              class="w-full h-7"
             />
           </div>
 
