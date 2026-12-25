@@ -34,6 +34,7 @@ import {
   type EffectParams,
   type EffectPlugin
 } from "@/core/effects";
+import { useAssetsStore } from "@/stores/assets";
 import { useAudioStore } from "@/stores/audio";
 import { i18n } from "@/i18n";
 import { getItemName } from "@/utils/resourceUtils";
@@ -95,14 +96,17 @@ import {
   cloneClip,
   canTrackHoldClip,
   computeAlignClipsToPlayhead,
+  computeSameTrackRippleDeletePlan,
   computeStaggerClipStarts,
+  computeTrimClipToPlayhead,
   findClipLocation as findClipLocationIn,
   findTrackLocation,
   getResourceTrackType,
   hasSoloAudioTrack,
   isAudioTrackAudible,
   isTrackEmpty,
-  moveTrackInList
+  moveTrackInList,
+  type TrimClipEdge
 } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "@/stores/timeline/context";
 import { createTimelineClipboard } from "@/stores/timeline/clipboard";
@@ -1163,19 +1167,27 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   };
 
-  const trimClip = (clipId: string, startTime: number, duration: number) => {
-    const location = findClipLocation(clipId);
-    if (
-      !location ||
-      isTrackLocked(location.track.id) ||
-      effectScopeLocked.value ||
-      !Number.isFinite(startTime) ||
-      startTime < 0 ||
-      !Number.isFinite(duration) ||
-      duration <= 0
-    )
-      return;
-    const { clip } = location;
+  const resolveAudioTrimMeta = (clip: TimelineResourceClip, track?: TimelineTrack) => {
+    const liveAudio = useAudioStore().audioResources.find((resource) => resource.id === clip.resourceId);
+    const audioAsset = useAssetsStore().assets.find(
+      (item) => item.id === clip.resourceId && item.type === "audio-file"
+    );
+    const isAudio =
+      Boolean(liveAudio) ||
+      audioAsset?.type === "audio-file" ||
+      track?.type === "audio" ||
+      clip.sourceInMs !== undefined;
+    const audioDurationMs =
+      liveAudio?.duration ?? (audioAsset?.type === "audio-file" ? audioAsset.audio.duration : undefined) ?? null;
+    return { isAudio, audioDurationMs };
+  };
+
+  const buildTrimClipPatch = (
+    clip: TimelineClip,
+    startTime: number,
+    duration: number,
+    track?: TimelineTrack
+  ): Partial<TimelineClip> | null => {
     if (clip.kind === "camera") {
       const deltaStart = roundKeyframeTime(startTime - clip.startTime);
       const patch: Partial<TimelineCameraClip> = { startTime, duration };
@@ -1188,16 +1200,30 @@ export const useTimelineStore = defineStore("timeline", () => {
           }));
         }
       }
-      updateClip(clipId, patch);
-    } else if (clip.kind === "resource") {
+      return patch;
+    }
+    if (clip.kind === "resource") {
       const deltaStart = roundKeyframeTime(startTime - clip.startTime);
-      const isAudio = useAudioStore().audioResources.some((resource) => resource.id === clip.resourceId);
+      const { isAudio, audioDurationMs } = resolveAudioTrimMeta(clip, track);
       const patch: Partial<TimelineResourceClip> = { startTime, duration };
       if (clip.effects?.length) {
-        patch.effects = sliceEffects(clip.effects, startTime - clip.startTime, duration);
+        patch.effects = sliceEffects(clip.effects, deltaStart, duration);
       }
-      // 方向 A：左边缘裁剪时反向平移基础帧与关键帧，使其保持锚定在绝对时间轴原位，右边缘裁剪完全不动关键帧。
-      if (!isAudio && deltaStart !== 0 && (clip.keyframes?.length || clip.baseKeyframeTimeMs)) {
+      if (isAudio) {
+        const nextSourceInMs = roundKeyframeTime((clip.sourceInMs ?? 0) + deltaStart);
+        if (nextSourceInMs < 0) return null;
+        if (typeof audioDurationMs === "number" && Number.isFinite(audioDurationMs) && audioDurationMs > 0) {
+          const oldSourceEnd = roundTimelineMs((clip.sourceInMs ?? 0) + clip.duration);
+          const nextSourceEnd = roundTimelineMs(nextSourceInMs + duration);
+          if (nextSourceEnd > roundTimelineMs(audioDurationMs) + 0.05 && nextSourceEnd > oldSourceEnd + 0.05) {
+            return null;
+          }
+        }
+        if (deltaStart !== 0) {
+          patch.sourceInMs = nextSourceInMs;
+        }
+      } else if (deltaStart !== 0 && (clip.keyframes?.length || clip.baseKeyframeTimeMs)) {
+        // 方向 A：左边缘裁剪时反向平移基础帧与关键帧，使其保持锚定在绝对时间轴原位，右边缘裁剪完全不动关键帧。
         patch.baseKeyframeTimeMs = roundKeyframeTime(getBaseKeyframeTimeMs(clip) - deltaStart);
         if (clip.keyframes?.length) {
           patch.keyframes = clip.keyframes.map((keyframe) => ({
@@ -1206,11 +1232,115 @@ export const useTimelineStore = defineStore("timeline", () => {
           }));
         }
       }
-      updateClip(clipId, patch);
-    } else {
-      updateClip(clipId, { startTime, duration });
+      return patch;
     }
+    return { startTime, duration };
   };
+
+  const trimClip = (clipId: string, startTime: number, duration: number) => {
+    const location = findClipLocation(clipId);
+    if (
+      !location ||
+      isTrackLocked(location.track.id) ||
+      effectScopeLocked.value ||
+      !Number.isFinite(startTime) ||
+      startTime < 0 ||
+      !Number.isFinite(duration) ||
+      duration <= 0
+    )
+      return;
+    const patch = buildTrimClipPatch(location.clip, startTime, duration, location.track);
+    if (!patch) return;
+    updateClip(clipId, patch);
+  };
+
+  const resolveTrimToPlayheadPlan = (clipId: string, edge: TrimClipEdge, timeMs = currentTime.value) => {
+    if (effectScopeLocked.value) return null;
+    const location = findClipLocation(clipId);
+    if (!location || isTrackLocked(location.track.id)) return null;
+    const audioMeta =
+      location.clip.kind === "resource"
+        ? resolveAudioTrimMeta(location.clip, location.track)
+        : { isAudio: false, audioDurationMs: null };
+    const plan = computeTrimClipToPlayhead(location.clip, edge, timeMs, {
+      minDurationMs: getMinClipDurationMs(fps.value),
+      isAudio: audioMeta.isAudio,
+      audioDurationMs: audioMeta.audioDurationMs
+    });
+    if (!plan) return null;
+    return { location, plan };
+  };
+
+  const canTrimClipStartToPlayhead = (clipId?: string | null, timeMs = currentTime.value): boolean => {
+    if (clipId === undefined) {
+      return selectedClipIds.value.some((id) => resolveTrimToPlayheadPlan(id, "start", timeMs) !== null);
+    }
+    if (!clipId) return false;
+    return resolveTrimToPlayheadPlan(clipId, "start", timeMs) !== null;
+  };
+
+  const canTrimClipEndToPlayhead = (clipId?: string | null, timeMs = currentTime.value): boolean => {
+    if (clipId === undefined) {
+      return selectedClipIds.value.some((id) => resolveTrimToPlayheadPlan(id, "end", timeMs) !== null);
+    }
+    if (!clipId) return false;
+    return resolveTrimToPlayheadPlan(clipId, "end", timeMs) !== null;
+  };
+
+  const canTrimClipsStartToPlayhead = (
+    clipIds: readonly string[] = selectedClipIds.value,
+    timeMs = currentTime.value
+  ): boolean => clipIds.some((id) => resolveTrimToPlayheadPlan(id, "start", timeMs) !== null);
+
+  const canTrimClipsEndToPlayhead = (
+    clipIds: readonly string[] = selectedClipIds.value,
+    timeMs = currentTime.value
+  ): boolean => clipIds.some((id) => resolveTrimToPlayheadPlan(id, "end", timeMs) !== null);
+
+  const trimClipsToPlayhead = (
+    edge: TrimClipEdge,
+    clipIds: readonly string[] = selectedClipIds.value,
+    timeMs = currentTime.value
+  ): number => {
+    if (effectScopeLocked.value || clipIds.length === 0) return 0;
+    const touchedTracks = new Set<TimelineTrack>();
+    let trimmedCount = 0;
+
+    for (const clipId of new Set(clipIds)) {
+      const resolved = resolveTrimToPlayheadPlan(clipId, edge, timeMs);
+      if (!resolved) continue;
+      const { location, plan } = resolved;
+      const patch = buildTrimClipPatch(location.clip, plan.startTime, plan.duration, location.track);
+      if (!patch) continue;
+      applyClipUpdates(location.clip, patch);
+      touchedTracks.add(location.track);
+      trimmedCount += 1;
+    }
+
+    if (trimmedCount > 0) {
+      for (const track of touchedTracks) {
+        track.clips.sort((a, b) => a.startTime - b.startTime);
+      }
+      recalculateDuration();
+    }
+    return trimmedCount;
+  };
+
+  const trimClipsStartToPlayhead = (
+    clipIds: readonly string[] = selectedClipIds.value,
+    timeMs = currentTime.value
+  ): number => trimClipsToPlayhead("start", clipIds, timeMs);
+
+  const trimClipsEndToPlayhead = (
+    clipIds: readonly string[] = selectedClipIds.value,
+    timeMs = currentTime.value
+  ): number => trimClipsToPlayhead("end", clipIds, timeMs);
+
+  const trimSelectedClipsStartToPlayhead = (timeMs = currentTime.value): number =>
+    trimClipsToPlayhead("start", selectedClipIds.value, timeMs);
+
+  const trimSelectedClipsEndToPlayhead = (timeMs = currentTime.value): number =>
+    trimClipsToPlayhead("end", selectedClipIds.value, timeMs);
 
   const moveClipToTrack = (
     clipId: string,
@@ -1537,6 +1667,71 @@ export const useTimelineStore = defineStore("timeline", () => {
     const ids = [...selectedClipIds.value];
     for (const id of ids) removeClip(id);
   };
+
+  const canRippleRemoveClips = (clipIds: readonly string[] = selectedClipIds.value): boolean => {
+    if (effectScopeLocked.value || clipIds.length === 0) return false;
+    return computeSameTrackRippleDeletePlan(tracks.value, clipIds).length > 0;
+  };
+
+  const canRippleRemoveSelectedClips = (): boolean => canRippleRemoveClips(selectedClipIds.value);
+
+  const rippleRemoveClips = (clipIds: readonly string[] = selectedClipIds.value): number => {
+    if (effectScopeLocked.value || clipIds.length === 0) return 0;
+    const plans = computeSameTrackRippleDeletePlan(tracks.value, clipIds);
+    if (plans.length === 0) return 0;
+
+    const laneMap = new Map<string, { track: TimelineTrack; parentTrack?: TimelineTrack }>();
+    for (const parent of tracks.value) {
+      laneMap.set(parent.id, { track: parent });
+      for (const sub of parent.subTracks ?? []) {
+        laneMap.set(sub.id, { track: sub, parentTrack: parent });
+      }
+    }
+
+    const removedResourceIds: string[] = [];
+    const touchedParentTracks = new Set<TimelineTrack>();
+    let removedCount = 0;
+
+    for (const plan of plans) {
+      const entry = laneMap.get(plan.trackId);
+      if (!entry) continue;
+      const { track, parentTrack } = entry;
+      const removeSet = new Set(plan.removedClipIds);
+      const shiftMap = new Map(plan.shifts.map((item) => [item.clipId, item.startTime]));
+      const kept: TimelineClip[] = [];
+
+      for (const clip of track.clips) {
+        if (removeSet.has(clip.id)) {
+          collectResourceClipIdsFromClip(clip, removedResourceIds);
+          removedCount += 1;
+          continue;
+        }
+        const nextStart = shiftMap.get(clip.id);
+        if (nextStart !== undefined) {
+          clip.startTime = nextStart;
+        }
+        kept.push(clip);
+      }
+
+      kept.sort((a, b) => a.startTime - b.startTime);
+      track.clips = kept;
+      clearTrackTypeIfEmpty(track);
+      if (parentTrack) {
+        touchedParentTracks.add(parentTrack);
+      }
+    }
+
+    if (removedCount === 0) return 0;
+
+    for (const parentTrack of touchedParentTracks) {
+      removeEmptySubTracks(parentTrack);
+    }
+    cleanupRemovedClipReferences(removedResourceIds);
+    recalculateDuration();
+    return removedCount;
+  };
+
+  const rippleRemoveSelectedClips = (): number => rippleRemoveClips(selectedClipIds.value);
 
   const clearWorkArea = () => {
     workAreaInMs.value = null;
@@ -2069,6 +2264,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     setSelectedClips,
     toggleClipSelection,
     removeSelectedClips,
+    canRippleRemoveClips,
+    canRippleRemoveSelectedClips,
+    rippleRemoveClips,
+    rippleRemoveSelectedClips,
     enterGroup,
     leaveGroup,
     navigateToGroup,
@@ -2152,6 +2351,14 @@ export const useTimelineStore = defineStore("timeline", () => {
     setClipsEqualDuration,
     staggerClips,
     trimClip,
+    canTrimClipStartToPlayhead,
+    canTrimClipEndToPlayhead,
+    canTrimClipsStartToPlayhead,
+    canTrimClipsEndToPlayhead,
+    trimClipsStartToPlayhead,
+    trimClipsEndToPlayhead,
+    trimSelectedClipsStartToPlayhead,
+    trimSelectedClipsEndToPlayhead,
     moveClipToTrack,
     copyClipToTrack,
     canSplitClip,

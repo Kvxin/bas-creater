@@ -531,3 +531,162 @@ export const computeStaggerClipStarts = (
     startTime: roundTimelineMs(anchor + index * safeStep)
   }));
 };
+
+export type TrimClipEdge = "start" | "end";
+
+export interface TrimClipToPlayheadPlan {
+  startTime: number;
+  duration: number;
+  sourceInMs?: number;
+}
+
+export interface ComputeTrimClipToPlayheadOptions {
+  minDurationMs: number;
+  isAudio?: boolean;
+  audioDurationMs?: number | null;
+}
+
+/**
+ * 计算将单个非分组片段的起点或终点裁剪到播放头的目标区间：
+ * - 播放头必须严格落在 `(startTime, startTime + duration)` 内且裁剪后时长 `>= minDurationMs`；
+ * - 音频片段左裁同步推进 `sourceInMs` 并校验 `sourceInMs + duration` 不超过音频源总长。
+ */
+export const computeTrimClipToPlayhead = (
+  clip: TimelineClip,
+  edge: TrimClipEdge,
+  playheadMs: number,
+  options: ComputeTrimClipToPlayheadOptions
+): TrimClipToPlayheadPlan | null => {
+  if (clip.kind === "group") return null;
+  if (
+    !Number.isFinite(playheadMs) ||
+    !Number.isFinite(clip.startTime) ||
+    !Number.isFinite(clip.duration) ||
+    clip.duration <= 0
+  ) {
+    return null;
+  }
+
+  const minDurationMs = Math.max(1, roundTimelineMs(options.minDurationMs));
+  const targetMs = roundTimelineMs(playheadMs);
+  const clipStart = roundTimelineMs(clip.startTime);
+  const clipEnd = roundTimelineMs(clip.startTime + clip.duration);
+
+  if (targetMs <= clipStart || targetMs >= clipEnd) {
+    return null;
+  }
+
+  if (edge === "start") {
+    const nextDuration = roundTimelineMs(clipEnd - targetMs);
+    if (nextDuration < minDurationMs) return null;
+
+    const isAudio = Boolean(options.isAudio) || (clip.kind === "resource" && clip.sourceInMs !== undefined);
+    if (clip.kind === "resource" && isAudio) {
+      const deltaStart = roundKeyframeTime(targetMs - clipStart);
+      const nextSourceInMs = roundKeyframeTime((clip.sourceInMs ?? 0) + deltaStart);
+      if (nextSourceInMs < 0) return null;
+      if (
+        typeof options.audioDurationMs === "number" &&
+        Number.isFinite(options.audioDurationMs) &&
+        options.audioDurationMs > 0 &&
+        roundTimelineMs(nextSourceInMs + nextDuration) > roundTimelineMs(options.audioDurationMs) + 0.05
+      ) {
+        return null;
+      }
+      return {
+        startTime: targetMs,
+        duration: nextDuration,
+        sourceInMs: nextSourceInMs
+      };
+    }
+
+    return {
+      startTime: targetMs,
+      duration: nextDuration
+    };
+  }
+
+  const nextDuration = roundTimelineMs(targetMs - clipStart);
+  if (nextDuration < minDurationMs) return null;
+  return {
+    startTime: clipStart,
+    duration: nextDuration
+  };
+};
+
+export interface RippleDeleteTrackPlan {
+  trackId: string;
+  removedClipIds: string[];
+  shifts: BatchClipStartUpdate[];
+}
+
+/**
+ * 计算同轨涟漪删除方案：
+ * - 遍历当前作用域全部未锁定普通轨道与未锁定（含父轨未锁定）子轨道；
+ * - 移除目标片段后，将同轨后续片段按非负无重叠边界左移闭合空隙，保留未删除区间内部相对间距；
+ * - 跨轨道与跨子轨道互不联动。
+ */
+export const computeSameTrackRippleDeletePlan = (
+  tracks: ReadonlyArray<TimelineTrack>,
+  targetClipIds: ReadonlyArray<string>
+): RippleDeleteTrackPlan[] => {
+  const wanted = new Set(targetClipIds);
+  if (wanted.size === 0) return [];
+
+  const plans: RippleDeleteTrackPlan[] = [];
+  for (const parent of tracks) {
+    const lanes: Array<{ track: TimelineTrack; locked: boolean }> = [
+      { track: parent, locked: Boolean(parent.locked) },
+      ...(parent.subTracks ?? []).map((sub) => ({
+        track: sub,
+        locked: Boolean(parent.locked || sub.locked)
+      }))
+    ];
+
+    for (const { track, locked } of lanes) {
+      if (locked || track.clips.length === 0) continue;
+      if (!track.clips.some((clip) => wanted.has(clip.id))) continue;
+
+      const sorted = [...track.clips].sort(
+        (a, b) =>
+          a.startTime - b.startTime ||
+          a.duration - b.duration ||
+          a.id.localeCompare(b.id)
+      );
+
+      const removedClipIds: string[] = [];
+      const shifts: BatchClipStartUpdate[] = [];
+      let accumulatedShift = 0;
+      let maxKeptEnd = 0;
+      let pendingRipple = false;
+
+      for (const clip of sorted) {
+        if (wanted.has(clip.id)) {
+          removedClipIds.push(clip.id);
+          pendingRipple = true;
+          continue;
+        }
+        const shiftedStart = roundTimelineMs(clip.startTime - accumulatedShift);
+        let nextStart = shiftedStart;
+        if (pendingRipple) {
+          if (shiftedStart > maxKeptEnd) {
+            accumulatedShift = roundTimelineMs(accumulatedShift + (shiftedStart - maxKeptEnd));
+            nextStart = maxKeptEnd;
+          }
+          pendingRipple = false;
+        }
+        nextStart = roundTimelineMs(Math.max(0, nextStart));
+        if (nextStart !== clip.startTime) {
+          shifts.push({ clipId: clip.id, startTime: nextStart });
+        }
+        maxKeptEnd = Math.max(maxKeptEnd, roundTimelineMs(nextStart + Math.max(0, clip.duration)));
+      }
+
+      if (removedClipIds.length > 0) {
+        plans.push({ trackId: track.id, removedClipIds, shifts });
+      }
+    }
+  }
+
+  return plans;
+};

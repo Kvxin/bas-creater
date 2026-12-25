@@ -1488,6 +1488,16 @@ const handleKeyDown = (e: KeyboardEvent) => {
     timelineStore.seekToAdjacentMarker(1);
     return;
   }
+  if (e.code === "BracketLeft" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat) {
+    e.preventDefault();
+    timelineStore.trimSelectedClipsStartToPlayhead();
+    return;
+  }
+  if (e.code === "BracketRight" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat) {
+    e.preventDefault();
+    timelineStore.trimSelectedClipsEndToPlayhead();
+    return;
+  }
   if (e.code === "KeyI" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
     e.preventDefault();
     timelineStore.setWorkAreaIn();
@@ -1528,34 +1538,45 @@ const handleKeyDown = (e: KeyboardEvent) => {
     if (
       activeTag === "input" ||
       activeTag === "textarea" ||
-      (document.activeElement as HTMLElement).isContentEditable
+      (document.activeElement as HTMLElement | null)?.isContentEditable
     ) {
       return;
     }
 
     if (timelineStore.selectedKeyframeKeys.length > 0 && timelineStore.selectedClipId) {
-      e.preventDefault();
-      timelineStore.removeSelectedKeyframes();
+      if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        timelineStore.removeSelectedKeyframes();
+      }
     } else if (
       timelineStore.selectedKeyframeId &&
       timelineStore.selectedKeyframeId !== BASE_KEYFRAME_ID &&
       timelineStore.selectedClipId
     ) {
-      e.preventDefault();
-      if (
-        timelineStore.selectedKeyframeChannel &&
-        isPropertyKeyframeChannel(timelineStore.selectedKeyframeChannel)
-      ) {
-        timelineStore.removeChannelKeyframe(
-          timelineStore.selectedClipId,
-          timelineStore.selectedKeyframeId,
-          timelineStore.selectedKeyframeChannel
-        );
-      } else {
-        timelineStore.removeClipKeyframe(timelineStore.selectedClipId, timelineStore.selectedKeyframeId);
+      if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (
+          timelineStore.selectedKeyframeChannel &&
+          isPropertyKeyframeChannel(timelineStore.selectedKeyframeChannel)
+        ) {
+          timelineStore.removeChannelKeyframe(
+            timelineStore.selectedClipId,
+            timelineStore.selectedKeyframeId,
+            timelineStore.selectedKeyframeChannel
+          );
+        } else {
+          timelineStore.removeClipKeyframe(timelineStore.selectedClipId, timelineStore.selectedKeyframeId);
+        }
       }
-    } else if (timelineStore.selectedClipId) {
-      timelineStore.removeSelectedClips();
+    } else if (timelineStore.selectedClipIds.length > 0) {
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (!e.repeat) {
+          timelineStore.rippleRemoveSelectedClips();
+        }
+      } else if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        timelineStore.removeSelectedClips();
+      }
     }
   }
 };
