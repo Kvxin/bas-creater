@@ -2292,17 +2292,13 @@ export const resolveBatchEasingTargets = (
     resourceCount,
     cameraCount,
     hasCamera: cameraCount > 0,
-    supportsFullEasing: editable.length > 0 && cameraCount === 0
+    supportsFullEasing: editable.length > 0
   };
 };
 
 const resolveSingleTargetEasing = (
   target: BatchEasingTarget
 ): { mode: KeyframeEasingMode; canonical: string } => {
-  if (target.clip.kind === "camera") {
-    const mode = target.keyframe.interpolation === "step" ? "step" : "linear";
-    return { mode, canonical: mode };
-  }
   if (target.keyframe.interpolation === "step") {
     return { mode: "step", canonical: "step" };
   }
@@ -2337,7 +2333,7 @@ export const summarizeBatchKeyframeEasing = (
     else resourceCount += 1;
   }
   const hasCamera = cameraCount > 0;
-  const supportsFullEasing = targets.length > 0 && cameraCount === 0;
+  const supportsFullEasing = targets.length > 0;
 
   if (targets.length === 0) {
     return {
@@ -2399,7 +2395,7 @@ export const summarizeBatchKeyframeEasing = (
   };
 };
 
-/** 批量写入关键帧插值模式与标准化缓动；摄像机关键帧仅接受 `linear` / `step`。 */
+/** 批量写入关键帧插值模式与标准化缓动（资源与摄像机片段均支持完整缓动曲线与 `steps(...)`）。 */
 export const applyBatchKeyframesEasing = (
   tracks: TimelineTrack[],
   keys: ReadonlyArray<KeyframeSelectionKey>,
@@ -2407,13 +2403,13 @@ export const applyBatchKeyframesEasing = (
   options: { scopeLocked?: boolean } = {}
 ): BatchUpdateKeyframesEasingResult => {
   const resolution = resolveBatchEasingTargets(tracks, keys, options);
-  const emptyResult = (skippedCameraUnsupportedCount = 0): BatchUpdateKeyframesEasingResult => ({
+  const emptyResult = (): BatchUpdateKeyframesEasingResult => ({
     updatedCount: 0,
     resourceUpdatedCount: 0,
     cameraUpdatedCount: 0,
     skippedLockedCount: resolution.lockedCount,
     skippedBaseCount: resolution.skippedBaseCount,
-    skippedCameraUnsupportedCount
+    skippedCameraUnsupportedCount: 0
   });
 
   if (patch.interpolation !== undefined && patch.interpolation !== "linear" && patch.interpolation !== "step") {
@@ -2435,48 +2431,25 @@ export const applyBatchKeyframesEasing = (
     return emptyResult();
   }
 
-  const isNonLinearEasingRequested =
-    patch.interpolation !== "step" &&
-    hasEasingProp &&
-    canonicalPatchEasing !== undefined &&
-    canonicalPatchEasing !== "linear";
+  let nextInterp: KeyframeInterpolation;
+  let nextEasing: string | undefined;
+  if (patch.interpolation === "step") {
+    nextInterp = "step";
+    nextEasing = undefined;
+  } else if (hasEasingProp) {
+    nextInterp = patch.interpolation ?? "linear";
+    nextEasing = !canonicalPatchEasing || canonicalPatchEasing === "linear" ? undefined : canonicalPatchEasing;
+  } else {
+    nextInterp = "linear";
+    nextEasing = undefined;
+  }
 
   const dirtyClips = new Set<TimelineResourceClip | TimelineCameraClip>();
   let resourceUpdatedCount = 0;
   let cameraUpdatedCount = 0;
-  let skippedCameraUnsupportedCount = 0;
 
   for (const target of resolution.editable) {
-    if (target.clip.kind === "camera") {
-      if (isNonLinearEasingRequested) {
-        skippedCameraUnsupportedCount += 1;
-        continue;
-      }
-      const nextInterp: KeyframeInterpolation = patch.interpolation === "step" ? "step" : "linear";
-      const kf = target.keyframe as TimelineCameraKeyframe;
-      if ((kf.interpolation ?? "linear") !== nextInterp || kf.easing !== undefined) {
-        kf.interpolation = nextInterp;
-        delete kf.easing;
-        dirtyClips.add(target.clip);
-        cameraUpdatedCount += 1;
-      }
-      continue;
-    }
-
-    let nextInterp: KeyframeInterpolation;
-    let nextEasing: string | undefined;
-    if (patch.interpolation === "step") {
-      nextInterp = "step";
-      nextEasing = undefined;
-    } else if (hasEasingProp) {
-      nextInterp = patch.interpolation ?? "linear";
-      nextEasing = !canonicalPatchEasing || canonicalPatchEasing === "linear" ? undefined : canonicalPatchEasing;
-    } else {
-      nextInterp = "linear";
-      nextEasing = undefined;
-    }
-
-    const kf = target.keyframe as TimelineKeyframe;
+    const kf = target.keyframe;
     if ((kf.interpolation ?? "linear") !== nextInterp || kf.easing !== nextEasing) {
       kf.interpolation = nextInterp;
       if (nextEasing === undefined) {
@@ -2485,7 +2458,8 @@ export const applyBatchKeyframesEasing = (
         kf.easing = nextEasing;
       }
       dirtyClips.add(target.clip);
-      resourceUpdatedCount += 1;
+      if (target.clip.kind === "camera") cameraUpdatedCount += 1;
+      else resourceUpdatedCount += 1;
     }
   }
 
@@ -2503,6 +2477,6 @@ export const applyBatchKeyframesEasing = (
     cameraUpdatedCount,
     skippedLockedCount: resolution.lockedCount,
     skippedBaseCount: resolution.skippedBaseCount,
-    skippedCameraUnsupportedCount
+    skippedCameraUnsupportedCount: 0
   };
 };

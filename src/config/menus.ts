@@ -3,7 +3,7 @@ import { useDanmuStore } from "@/stores/danmu";
 import { useClipDetailsStore } from "@/stores/clipDetails";
 import { useBasImportStore } from "@/stores/basImport";
 import type { KeyframeEasingPatch } from "@/core/keyframeChannels";
-import { findClipLocation, findTrackLocation } from "@/core/timelineTracks";
+import { findTrackLocation } from "@/core/timelineTracks";
 import type { KeyframeSelectionKey } from "@/types/timeline";
 import { runSplitAction } from "@/utils/splitAction";
 
@@ -21,18 +21,6 @@ const resolveMenuKeyframeKeys = (store: ReturnType<typeof useTimelineStore>, dat
     ];
   }
   return [];
-};
-
-const isMenuCameraKeyframeContext = (data: any): boolean => {
-  const store = useTimelineStore();
-  const keys = resolveMenuKeyframeKeys(store, data);
-  for (const key of keys) {
-    if (findClipLocation(store.tracks, key.clipId)?.clip.kind === "camera") return true;
-  }
-  if (typeof data?.clipId === "string") {
-    return findClipLocation(store.tracks, data.clipId)?.clip.kind === "camera";
-  }
-  return false;
 };
 
 const applyMenuKeyframeEasing = (data: any, patch: KeyframeEasingPatch) => {
@@ -528,14 +516,14 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         id: "easingEaseOut",
         labelKey: "menus.setEasingEaseOut",
         action: "keyframe.easing.easeOut",
-        hidden: (data) => Boolean(data?.isBase) || isMenuCameraKeyframeContext(data),
+        hidden: (data) => Boolean(data?.isBase),
         disabled: (data) => useTimelineStore().isTrackLocked(data?.trackId)
       },
       {
         id: "easingEaseInOut",
         labelKey: "menus.setEasingEaseInOut",
         action: "keyframe.easing.easeInOut",
-        hidden: (data) => Boolean(data?.isBase) || isMenuCameraKeyframeContext(data),
+        hidden: (data) => Boolean(data?.isBase),
         disabled: (data) => useTimelineStore().isTrackLocked(data?.trackId)
       },
       {

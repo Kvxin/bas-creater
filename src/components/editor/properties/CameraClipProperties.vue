@@ -792,16 +792,18 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             v-if="isBatchInterpolationMode || activeKeyframeId !== CAMERA_BASE_KEYFRAME_ID"
             :interpolation="
               isBatchInterpolationMode
-                ? batchSummary.isMixed || batchSummary.interpolation === 'mixed'
+                ? batchSummary.isMixed
                   ? undefined
-                  : batchSummary.interpolation
+                  : batchSummary.mode === 'step'
+                    ? 'step'
+                    : 'linear'
                 : activeKeyframeRecord?.interpolation
             "
             :easing="
               isBatchInterpolationMode
-                ? batchSummary.isMixed || !batchSummary.canonicalEasing || batchSummary.canonicalEasing === 'mixed'
+                ? batchSummary.isMixed || batchSummary.mode === 'step' || batchSummary.mode === 'linear'
                   ? undefined
-                  : batchSummary.canonicalEasing
+                  : (batchSummary.canonicalEasing ?? undefined)
                 : activeKeyframeRecord?.easing
             "
             :is-mixed="isBatchInterpolationMode && batchSummary.isMixed"

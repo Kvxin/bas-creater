@@ -168,7 +168,7 @@ test("pure resolveBatchEasingTargets and summarizeBatchKeyframeEasing deduplicat
   assert.equal(summaryMixed.isMixed, true);
   assert.equal(summaryMixed.mode, "mixed");
 
-  // Mixed resource + camera restricts supportsFullEasing to false
+  // Mixed resource + camera supports full easing (PR #101 + #95)
   const resolvedWithCam = resolveBatchEasingTargets(tracks, [
     { clipId: "clip_1", keyframeId: "kf_1", channel: "position" },
     { clipId: "cam_1", keyframeId: CAMERA_BASE_KEYFRAME_ID, channel: "position" },
@@ -176,7 +176,7 @@ test("pure resolveBatchEasingTargets and summarizeBatchKeyframeEasing deduplicat
   ]);
   assert.equal(resolvedWithCam.editable.length, 2);
   assert.equal(resolvedWithCam.hasCamera, true);
-  assert.equal(resolvedWithCam.supportsFullEasing, false);
+  assert.equal(resolvedWithCam.supportsFullEasing, true);
 });
 
 test("store batchUpdateKeyframesEasing updates same-clip and cross-clip resource keyframes, canonicalizes easing, cleans linear easing, and compiles valid BAS", () => {
@@ -248,9 +248,10 @@ test("store batchUpdateKeyframesEasing updates same-clip and cross-clip resource
   assert.equal(clipB.keyframes![0]!.interpolation, "step");
 });
 
-test("camera keyframes only accept linear/step interpolation, parent-track lock blocks edits, and menu commands reuse batchUpdateKeyframesEasing", () => {
-  const { timeline } = setupStores();
+test("camera keyframes support full batch easing (presets, cubic-bezier, steps), enforce parent-track lock, expose menu presets, and compile valid BAS", () => {
+  const { timeline, danmu } = setupStores();
   const resClip = createResourceClip("clip_res", "track_1", {
+    threeD: true,
     keyframes: [{ id: "kf_r1", timeMs: 1000, properties: { x: "50%" }, interpolation: "linear" }]
   });
   const camClip = createCameraClip("clip_cam", "cam_sub", {
@@ -282,17 +283,45 @@ test("camera keyframes only accept linear/step interpolation, parent-track lock 
     { clipId: "clip_cam", keyframeId: "ckf_2", channel: "position" }
   ];
 
-  // Non-linear easing updates resource keyframe only, never writes easing to camera or flips camera step -> linear
-  const partial = storeAny.batchUpdateKeyframesEasing(mixedKeys, {
+  // Full easing updates both resource and camera keyframes uniformly
+  const appliedEaseOut = storeAny.batchUpdateKeyframesEasing(mixedKeys, {
     interpolation: "linear",
     easing: "ease-out"
   });
-  assert.equal(partial.resourceUpdatedCount, 1);
-  assert.equal(partial.cameraUpdatedCount, 0);
-  assert.equal(partial.skippedCameraUnsupportedCount, 2);
+  assert.equal(appliedEaseOut.updatedCount, 3);
+  assert.equal(appliedEaseOut.resourceUpdatedCount, 1);
+  assert.equal(appliedEaseOut.cameraUpdatedCount, 2);
+  assert.equal(appliedEaseOut.skippedCameraUnsupportedCount, 0);
   assert.equal(resClip.keyframes![0]!.easing, "ease-out");
-  assert.equal(camClip.keyframes![0]!.easing, undefined);
-  assert.equal(camClip.keyframes![1]!.interpolation, "step");
+  assert.equal(camClip.keyframes![0]!.easing, "ease-out");
+  assert.equal(camClip.keyframes![1]!.interpolation, "linear");
+  assert.equal(camClip.keyframes![1]!.easing, "ease-out");
+
+  // Batch summary reflects unified non-linear easing across resource + camera keyframes
+  const unifiedResolution = keyframeChannels.resolveBatchEasingTargets(timeline.tracks, mixedKeys);
+  const unifiedSummary = keyframeChannels.summarizeBatchKeyframeEasing(unifiedResolution.editable);
+  assert.equal(unifiedSummary.isMixed, false);
+  assert.equal(unifiedSummary.mode, "ease-out");
+  assert.equal(unifiedSummary.supportsFullEasing, true);
+
+  // Custom cubic-bezier and steps(...) apply to camera keyframes and pass real public/bas.js parseBas
+  const appliedBezier = storeAny.batchUpdateKeyframesEasing(mixedKeys, {
+    interpolation: "linear",
+    easing: "cubic-bezier(0.34, 1.56, 0.64, 1)"
+  });
+  assert.equal(appliedBezier.cameraUpdatedCount, 2);
+  assert.equal(camClip.keyframes![0]!.easing, "cubic-bezier(0.34, 1.56, 0.64, 1)");
+  const basBezier = compileTimelineToBas(timeline.tracks, [danmu]);
+  assert.ok(parseBas(basBezier));
+
+  const appliedSteps = storeAny.batchUpdateKeyframesEasing(mixedKeys, {
+    interpolation: "linear",
+    easing: "steps(4, jump-end)"
+  });
+  assert.equal(appliedSteps.cameraUpdatedCount, 2);
+  assert.equal(camClip.keyframes![0]!.easing, "steps(4, end)");
+  const basSteps = compileTimelineToBas(timeline.tracks, [danmu]);
+  assert.ok(parseBas(basSteps));
 
   // Parent track lock blocks batch easing updates on child camera sub-track and resource track
   timeline.tracks[0]!.locked = true;
@@ -301,20 +330,32 @@ test("camera keyframes only accept linear/step interpolation, parent-track lock 
   assert.equal(blocked.skippedLockedCount, 3);
   timeline.tracks[0]!.locked = false;
 
-  // Common step interpolation updates both resource and camera keyframes
+  // Common step interpolation updates both resource and camera keyframes and clears easing
   const commonStep = storeAny.batchUpdateKeyframesEasing(mixedKeys, { interpolation: "step" });
   assert.equal(commonStep.resourceUpdatedCount, 1);
-  assert.equal(commonStep.cameraUpdatedCount, 1);
+  assert.equal(commonStep.cameraUpdatedCount, 2);
   assert.equal(resClip.keyframes![0]!.interpolation, "step");
   assert.equal(resClip.keyframes![0]!.easing, undefined);
   assert.equal(camClip.keyframes![0]!.interpolation, "step");
+  assert.equal(camClip.keyframes![0]!.easing, undefined);
   assert.equal(camClip.keyframes![1]!.interpolation, "step");
 
-  // Context menu action reuses batchUpdateKeyframesEasing
+  // Context menu action reuses batchUpdateKeyframesEasing including ease-out on camera keyframes
   timeline.selectedKeyframeKeys = [
     { clipId: "clip_cam", keyframeId: "ckf_1", channel: "position" },
     { clipId: "clip_cam", keyframeId: "ckf_2", channel: "position" }
   ];
+  GLOBAL_COMMANDS["keyframe.easing.easeOut"]?.({
+    clipId: "clip_cam",
+    keyframeId: "ckf_1",
+    channel: "position",
+    isBase: false
+  });
+  assert.equal(camClip.keyframes![0]!.interpolation, "linear");
+  assert.equal(camClip.keyframes![0]!.easing, "ease-out");
+  assert.equal(camClip.keyframes![1]!.interpolation, "linear");
+  assert.equal(camClip.keyframes![1]!.easing, "ease-out");
+
   GLOBAL_COMMANDS["keyframe.easing.linear"]?.({
     clipId: "clip_cam",
     keyframeId: "ckf_1",
@@ -322,7 +363,9 @@ test("camera keyframes only accept linear/step interpolation, parent-track lock 
     isBase: false
   });
   assert.equal(camClip.keyframes![0]!.interpolation, "linear");
+  assert.equal(camClip.keyframes![0]!.easing, undefined);
   assert.equal(camClip.keyframes![1]!.interpolation, "linear");
+  assert.equal(camClip.keyframes![1]!.easing, undefined);
 });
 
 test("useProjectHistory records single undo step for cross-clip batch easing and restores each keyframe original easing + selection", async () => {
