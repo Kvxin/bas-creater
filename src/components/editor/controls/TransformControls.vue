@@ -2,8 +2,17 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import type { AnyDanmu } from '@/types/danmu'
+import type { TimelineClip } from '@/types/timeline'
 import { useI18n } from 'vue-i18n'
 import { Pentagon, RotateCw, Spline, Trash2 } from "lucide-vue-next";
+import { unprojectScreenDanmuChanges, type CameraSceneContext } from '@/core/camera'
+import { KEYFRAME_TOLERANCE_MS } from '@/core/keyframes'
+import {
+  buildClipMotionPath,
+  constrainMotionPathDragPoint,
+  type MotionPathWaypoint,
+  type MotionPathWaypointOverride
+} from '@/core/motionPath'
 import { basNameForClip, buttonScaleRigNameForClip } from '@/core/compiler'
 import {
   computeCanvasAlignment,
@@ -69,7 +78,22 @@ const ROTATION_SNAP_STEP = 90
 const ROTATION_SNAP_THRESHOLD = 5
 
 type Corner = 'nw' | 'ne' | 'se' | 'sw'
-type ActiveGesture = DragGesture | ChildDragGesture | ScaleGesture | RotateGesture | AnchorGesture | PathNodeGesture | null
+type ActiveGesture =
+  | DragGesture
+  | ChildDragGesture
+  | ScaleGesture
+  | RotateGesture
+  | AnchorGesture
+  | PathNodeGesture
+  | MotionPathWaypointGesture
+  | null
+
+interface MotionPathContext {
+  clip: Extract<TimelineClip, { kind: 'resource' }>
+  resource: AnyDanmu
+  cameraScene?: CameraSceneContext
+  trackLocked?: boolean
+}
 
 interface TransformOverlayItem {
   clipId: string
@@ -184,6 +208,25 @@ interface PathNodeGesture extends CapturedGesture {
   moved: boolean
 }
 
+interface MotionPathWaypointGesture extends CapturedGesture {
+  type: 'motion-path-waypoint'
+  clipId: string
+  waypointId: string
+  isBase: boolean
+  timeMs: number
+  absoluteTimeMs: number
+  worldZ: number
+  startScreenPoint: Point
+  pointerOffset: Point
+  startWorldX: string
+  startWorldY: string
+  startDraft: DraftTransform | null
+  syncsCurrentDraft: boolean
+  cameraScene?: CameraSceneContext
+  threeD: boolean
+  moved: boolean
+}
+
 interface TextEditorState {
   clipId: string
   field: 'content' | 'text'
@@ -213,11 +256,20 @@ const props = defineProps<{
   containerWidth: number
   containerHeight: number
   canvasScale: number
+  motionPathContext?: MotionPathContext | null
+  selectedKeyframeId?: string | null
+  currentTimeMs?: number
+  keyframeToleranceMs?: number
 }>()
 
 const emit = defineEmits<{
   (e: 'select', payload: { clipIds: string[]; primaryClipId: string | null; primaryDanmuId: string | null }): void
   (e: 'commit', updates: Array<{ clipId: string; changes: Partial<AnyDanmu> }>): void
+  (e: 'select-motion-path-waypoint', payload: { clipId: string; waypointId: string; absoluteTimeMs: number }): void
+  (
+    e: 'commit-motion-path-waypoint',
+    payload: { clipId: string; waypointId: string; isBase: boolean; worldX?: string; worldY?: string }
+  ): void
 }>()
 
 const overlayRootRef = ref<HTMLElement | null>(null)
@@ -229,6 +281,7 @@ const unsupportedTransforms = ref<Set<string>>(new Set())
 const marquee = ref<MarqueeState | null>(null)
 const textEditor = ref<TextEditorState | null>(null)
 const pathEditor = ref<PathEditorState | null>(null)
+const motionPathDragOverride = ref<(MotionPathWaypointOverride & { clipId: string }) | null>(null)
 const pathSvgRects = ref<Record<string, { left: number; top: number; width: number; height: number }>>({})
 const snapLines = ref<CanvasSnapLine[]>([])
 const parentReferenceBoxStyle = ref<CSSProperties | null>(null)
@@ -252,6 +305,8 @@ let mutationObserver: MutationObserver | null = null
 let observedStageElement: HTMLElement | null = null
 let mounted = false
 let syncFrame = 0
+let waypointMoveFrame = 0
+let pendingWaypointMove: { pointerId: number; clientX: number; clientY: number; shiftKey: boolean } | null = null
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max)
 const round = (value: number, digits = 4) => Number(value.toFixed(digits))
@@ -783,6 +838,34 @@ const pathToolbarStyle = computed<CSSProperties | null>(() => {
   }
 })
 
+const motionPathView = computed(() => {
+  const context = props.motionPathContext
+  if (!context || textEditor.value || pathNodeView.value) return null
+  if (props.selectedClipIds.length !== 1 || props.selectedClipId !== context.clip.id) return null
+  if (context.clip.parentClipId) return null
+
+  const override =
+    motionPathDragOverride.value && motionPathDragOverride.value.clipId === context.clip.id
+      ? motionPathDragOverride.value
+      : null
+
+  return buildClipMotionPath({
+    clip: context.clip,
+    resource: context.resource,
+    reference: {
+      width: props.containerWidth,
+      height: props.containerHeight,
+    },
+    cameraScene: context.cameraScene,
+    waypointOverride: override,
+  })
+})
+
+const isMotionWaypointActive = (waypoint: MotionPathWaypoint): boolean => {
+  if (props.selectedKeyframeId && props.selectedKeyframeId === waypoint.id) return true
+  const tolerance = props.keyframeToleranceMs ?? KEYFRAME_TOLERANCE_MS
+  return Math.abs((props.currentTimeMs ?? 0) - waypoint.absoluteTimeMs) <= tolerance
+}
 const cornerEntries = computed(() => {
   const draft = selectedDraft.value
   if (!draft || textEditor.value || pathNodeView.value || !selectedTransformSupported.value) return []
@@ -1598,6 +1681,183 @@ function updatePathNodeGesture(gesture: PathNodeGesture, point: Point, event: Po
   applyLivePathDomD(gesture.clipId, nextD)
 }
 
+function formatWorldPercentValue(raw: number | string | undefined, pixelFallback: number, axis: 'x' | 'y'): string {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (trimmed.endsWith('%')) {
+      const parsed = Number.parseFloat(trimmed)
+      if (Number.isFinite(parsed)) return `${round(parsed)}%`
+    }
+    const numeric = Number.parseFloat(trimmed)
+    if (Number.isFinite(numeric)) return `${round(pixelsToPercent(numeric, axis))}%`
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return `${round(pixelsToPercent(raw, axis))}%`
+  }
+  return `${round(pixelsToPercent(pixelFallback, axis))}%`
+}
+
+function cancelPendingWaypointMove() {
+  if (waypointMoveFrame) {
+    cancelAnimationFrame(waypointMoveFrame)
+    waypointMoveFrame = 0
+  }
+  pendingWaypointMove = null
+}
+
+function flushPendingWaypointMove() {
+  if (waypointMoveFrame) {
+    cancelAnimationFrame(waypointMoveFrame)
+    waypointMoveFrame = 0
+  }
+  const pending = pendingWaypointMove
+  pendingWaypointMove = null
+  const gesture = activeGesture.value
+  if (!pending || gesture?.type !== 'motion-path-waypoint' || gesture.pointerId !== pending.pointerId) {
+    return
+  }
+  const point = screenToCanvas(pending.clientX, pending.clientY)
+  if (!point) return
+  updateMotionPathWaypointGesture(gesture, point, pending.shiftKey)
+}
+
+function abortMotionPathWaypointGesture() {
+  const gesture = activeGesture.value
+  if (gesture?.type !== 'motion-path-waypoint') return
+  cancelPendingWaypointMove()
+  releasePointer(gesture.pointerId)
+  motionPathDragOverride.value = null
+  if (gesture.syncsCurrentDraft && gesture.startDraft) {
+    applyGestureDraft(gesture.clipId, cloneDraft(gesture.startDraft))
+    restoreGestureInlineTransforms()
+  }
+  activeGesture.value = null
+}
+
+function onMotionWaypointPointerDown(event: PointerEvent, waypoint: MotionPathWaypoint) {
+  if (event.button !== 0 || event.altKey) return
+  const context = props.motionPathContext
+  if (!context || context.clip.parentClipId) return
+
+  event.preventDefault()
+  event.stopPropagation()
+  penetrationCycle.value = null
+
+  if (textEditor.value) {
+    commitTextEdit()
+  }
+  if (pathEditor.value) {
+    exitPathNodeEdit()
+  }
+
+  if (context.trackLocked || isClipLocked(context.clip.id)) {
+    emit('select-motion-path-waypoint', {
+      clipId: context.clip.id,
+      waypointId: waypoint.id,
+      absoluteTimeMs: waypoint.absoluteTimeMs,
+    })
+    return
+  }
+
+  const pointer = screenToCanvas(event.clientX, event.clientY)
+  if (!pointer) return
+
+  cancelPendingWaypointMove()
+  const tolerance = props.keyframeToleranceMs ?? KEYFRAME_TOLERANCE_MS
+  const atPlayhead = Math.abs((props.currentTimeMs ?? 0) - waypoint.absoluteTimeMs) <= tolerance
+  const currentDraft = getDraft(context.clip.id)
+  const syncsCurrentDraft = Boolean(
+    atPlayhead &&
+      currentDraft &&
+      itemByClipId.value.has(context.clip.id) &&
+      !unsupportedTransforms.value.has(context.clip.id)
+  )
+
+  activeGesture.value = {
+    type: 'motion-path-waypoint',
+    pointerId: event.pointerId,
+    clipId: context.clip.id,
+    waypointId: waypoint.id,
+    isBase: waypoint.isBase,
+    timeMs: waypoint.timeMs,
+    absoluteTimeMs: waypoint.absoluteTimeMs,
+    worldZ: waypoint.worldZ,
+    startScreenPoint: { x: waypoint.x, y: waypoint.y },
+    pointerOffset: {
+      x: pointer.x - waypoint.x,
+      y: pointer.y - waypoint.y,
+    },
+    startWorldX: formatWorldPercentValue(waypoint.worldX, waypoint.x, 'x'),
+    startWorldY: formatWorldPercentValue(waypoint.worldY, waypoint.y, 'y'),
+    startDraft: syncsCurrentDraft && currentDraft ? cloneDraft(currentDraft) : null,
+    syncsCurrentDraft,
+    cameraScene: context.cameraScene,
+    threeD: Boolean(context.clip.threeD),
+    moved: false,
+  }
+  capturePointer(event.pointerId)
+}
+
+function updateMotionPathWaypointGesture(
+  gesture: MotionPathWaypointGesture,
+  point: Point,
+  shiftKey: boolean
+) {
+  const rawTarget: Point = {
+    x: point.x - gesture.pointerOffset.x,
+    y: point.y - gesture.pointerOffset.y,
+  }
+  const screenDx = (rawTarget.x - gesture.startScreenPoint.x) * getCanvasScale()
+  const screenDy = (rawTarget.y - gesture.startScreenPoint.y) * getCanvasScale()
+  if (!gesture.moved && Math.hypot(screenDx, screenDy) <= 2) {
+    return
+  }
+  gesture.moved = true
+
+  const constrained = constrainMotionPathDragPoint(gesture.startScreenPoint, rawTarget, shiftKey)
+  const screenXPct = `${round(pixelsToPercent(constrained.x, 'x'))}%`
+  const screenYPct = `${round(pixelsToPercent(constrained.y, 'y'))}%`
+
+  let worldX = screenXPct
+  let worldY = screenYPct
+  if (gesture.threeD && gesture.cameraScene && !gesture.cameraScene.disabled) {
+    const unprojected = unprojectScreenDanmuChanges({
+      changes: { x: screenXPct, y: screenYPct },
+      currentScreenDanmu: { x: screenXPct, y: screenYPct } as AnyDanmu,
+      zWorld: gesture.worldZ,
+      clipId: gesture.clipId,
+      timelineTimeMs: gesture.absoluteTimeMs,
+      scene: gesture.cameraScene,
+      reference: {
+        width: props.containerWidth,
+        height: props.containerHeight,
+      },
+    })
+    if (typeof unprojected.x === 'string') worldX = unprojected.x
+    if (typeof unprojected.y === 'string') worldY = unprojected.y
+  }
+
+  const changedX = worldX !== gesture.startWorldX ? worldX : undefined
+  const changedY = worldY !== gesture.startWorldY ? worldY : undefined
+  motionPathDragOverride.value =
+    changedX !== undefined || changedY !== undefined
+      ? {
+          clipId: gesture.clipId,
+          waypointId: gesture.waypointId,
+          ...(changedX !== undefined ? { x: changedX } : {}),
+          ...(changedY !== undefined ? { y: changedY } : {}),
+        }
+      : null
+
+  if (gesture.syncsCurrentDraft && gesture.startDraft) {
+    applyGestureDraft(gesture.clipId, {
+      ...gesture.startDraft,
+      x: constrained.x,
+      y: constrained.y,
+    })
+  }
+}
+
 function onRotatePointerDown(event: PointerEvent) {
   const clipId = primarySelectedClipId.value
   const draft = clipId ? getDraft(clipId) : null
@@ -1846,6 +2106,48 @@ function finishGesture(event?: PointerEvent) {
     return
   }
 
+  if (gesture.type === 'motion-path-waypoint') {
+    if (event?.type === 'pointercancel') {
+      cancelPendingWaypointMove()
+    } else {
+      flushPendingWaypointMove()
+    }
+    const override = motionPathDragOverride.value
+    motionPathDragOverride.value = null
+    const contextLocked = Boolean(props.motionPathContext?.trackLocked)
+    if (event?.type === 'pointercancel' || contextLocked || isClipLocked(gesture.clipId)) {
+      if (gesture.syncsCurrentDraft && gesture.startDraft) {
+        applyGestureDraft(gesture.clipId, cloneDraft(gesture.startDraft))
+        restoreGestureInlineTransforms()
+      }
+      return
+    }
+    if (!gesture.moved) {
+      restoreGestureInlineTransforms()
+      emit('select-motion-path-waypoint', {
+        clipId: gesture.clipId,
+        waypointId: gesture.waypointId,
+        absoluteTimeMs: gesture.absoluteTimeMs,
+      })
+      return
+    }
+    const changedX = override?.x !== undefined ? String(override.x) : undefined
+    const changedY = override?.y !== undefined ? String(override.y) : undefined
+    if (changedX !== undefined || changedY !== undefined) {
+      emit('commit-motion-path-waypoint', {
+        clipId: gesture.clipId,
+        waypointId: gesture.waypointId,
+        isBase: gesture.isBase,
+        ...(changedX !== undefined ? { worldX: changedX } : {}),
+        ...(changedY !== undefined ? { worldY: changedY } : {}),
+      })
+      gestureInlineTransformBackups.clear()
+    } else {
+      restoreGestureInlineTransforms()
+    }
+    return
+  }
+
   if (event?.type === 'pointercancel') {
     applyGestureDraft(gesture.clipId, cloneDraft(gesture.startDraft))
     restoreGestureInlineTransforms()
@@ -2011,6 +2313,7 @@ function onStagePointerDown(event: PointerEvent) {
     target?.closest('.transform-path-handle') ||
     target?.closest('.transform-path-hit') ||
     target?.closest('.transform-path-toolbar') ||
+    target?.closest('.transform-motion-waypoint') ||
     target?.closest('.transform-target') ||
     target?.closest('.transform-text-editor')
   ) {
@@ -2081,6 +2384,20 @@ function onWindowPointerMove(event: PointerEvent) {
   const gesture = activeGesture.value
   if (gesture) {
     if (event.pointerId !== gesture.pointerId) return
+    if (gesture.type === 'motion-path-waypoint') {
+      pendingWaypointMove = {
+        pointerId: event.pointerId,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        shiftKey: event.shiftKey,
+      }
+      if (!waypointMoveFrame) {
+        waypointMoveFrame = requestAnimationFrame(() => {
+          flushPendingWaypointMove()
+        })
+      }
+      return
+    }
     const point = screenToCanvas(event.clientX, event.clientY)
     if (!point) return
 
@@ -2112,6 +2429,13 @@ function onWindowPointerMove(event: PointerEvent) {
 function onWindowPointerUp(event: PointerEvent) {
   if (activeGesture.value) {
     if (event.pointerId !== activeGesture.value.pointerId) return
+    if (activeGesture.value.type === 'motion-path-waypoint') {
+      if (event.type === 'pointercancel') {
+        cancelPendingWaypointMove()
+      } else {
+        flushPendingWaypointMove()
+      }
+    }
     finishGesture(event)
     return
   }
@@ -2182,6 +2506,13 @@ function onTextEditorKeydown(event: KeyboardEvent) {
 }
 
 function onWindowKeyDown(event: KeyboardEvent) {
+  if (activeGesture.value?.type === 'motion-path-waypoint' && event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    event.stopImmediatePropagation()
+    abortMotionPathWaypointGesture()
+    return
+  }
   if (activeGesture.value?.type === 'path-node' && event.key === 'Escape') {
     const gesture = activeGesture.value
     event.preventDefault()
@@ -2278,12 +2609,14 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   mounted = false
+  cancelPendingWaypointMove()
   timelineStore.registerCanvasAlignHandler(null)
   timelineStore.setCanvasAlignTargetIds([])
   const gesture = activeGesture.value
   if (gesture?.type === 'path-node') {
     applyLivePathDomD(gesture.clipId, gesture.startD)
   }
+  motionPathDragOverride.value = null
   if (timelineStore.pathNodeEditClipId) {
     timelineStore.setPathNodeEditClip(null)
   }
@@ -2312,6 +2645,18 @@ onBeforeUnmount(() => {
 })
 
 watch(
+  () => [props.motionPathContext?.clip.id ?? null, Boolean(props.motionPathContext?.trackLocked)] as const,
+  ([clipId, locked]) => {
+    const gesture = activeGesture.value
+    if (gesture?.type === 'motion-path-waypoint') {
+      if (!clipId || clipId !== gesture.clipId || locked || isClipLocked(gesture.clipId)) {
+        abortMotionPathWaypointGesture()
+      }
+    }
+  }
+)
+
+watch(
   () => [props.selectedClipIds, props.selectedClipId] as const,
   ([clipIds, propPrimaryId]) => {
     if (marquee.value || activeGesture.value) return
@@ -2331,6 +2676,7 @@ watch(
     if (penetrationCycle.value && primaryClipId !== penetrationCycle.value.clipId) {
       penetrationCycle.value = null
     }
+    motionPathDragOverride.value = null
     scheduleStageSync()
   },
   { immediate: true, deep: true }
@@ -2442,6 +2788,80 @@ watch(
         <div v-if="(!selectedBoundsStyle && pathNodeView?.clipId !== item.clipId) || !activeSelectedClipIdSet.has(item.clipId)" class="transform-target__chrome" />
       </div>
     </div>
+
+    <svg
+      v-if="motionPathView"
+      data-ui="motion-path-overlay"
+      class="transform-motion-path-overlay pointer-events-none absolute inset-0 overflow-visible"
+      :viewBox="`0 0 ${containerWidth} ${containerHeight}`"
+      :width="containerWidth"
+      :height="containerHeight"
+    >
+      <polyline
+        v-for="(polyline, lineIdx) in motionPathView.polylines"
+        :key="`mp-line-${lineIdx}`"
+        data-ui="motion-path-line"
+        class="transform-motion-path-overlay__line"
+        fill="none"
+        :points="polyline.map((pt) => `${pt.x},${pt.y}`).join(' ')"
+      />
+      <line
+        v-for="(jump, jumpIdx) in motionPathView.stepJumps"
+        :key="`mp-jump-${jumpIdx}`"
+        data-ui="motion-path-step-jump"
+        class="transform-motion-path-overlay__step"
+        :x1="jump.from.x"
+        :y1="jump.from.y"
+        :x2="jump.to.x"
+        :y2="jump.to.y"
+      />
+      <circle
+        v-for="(marker, markerIdx) in motionPathView.stepMarkers"
+        :key="`mp-step-marker-${markerIdx}`"
+        data-ui="motion-path-step-marker"
+        class="transform-motion-path-overlay__step-marker"
+        :cx="marker.x"
+        :cy="marker.y"
+        :r="2.4 * getInverseCanvasScale()"
+      />
+      <circle
+        v-for="(dot, dotIdx) in motionPathView.speedDots"
+        :key="`mp-dot-${dotIdx}`"
+        data-ui="motion-path-speed-dot"
+        class="transform-motion-path-overlay__dot"
+        :cx="dot.x"
+        :cy="dot.y"
+        :r="1.75 * getInverseCanvasScale()"
+      />
+    </svg>
+
+    <template v-if="motionPathView">
+      <button
+        v-for="(wp, wpIdx) in motionPathView.waypoints"
+        :key="`mp-wp-${wp.id}`"
+        type="button"
+        data-ui="motion-path-waypoint"
+        :data-waypoint-id="wp.id"
+        :data-waypoint-base="wp.isBase ? 'true' : 'false'"
+        :data-waypoint-oob="wp.isOutOfBounds ? 'true' : 'false'"
+        :data-waypoint-active="isMotionWaypointActive(wp) ? 'true' : 'false'"
+        class="transform-handle transform-motion-waypoint absolute"
+        :class="{
+          'transform-motion-waypoint--active': isMotionWaypointActive(wp),
+          'transform-motion-waypoint--base': wp.isBase,
+          'transform-motion-waypoint--oob': wp.isOutOfBounds,
+          'transform-motion-waypoint--locked': Boolean(props.motionPathContext?.trackLocked),
+          'transform-handle--engaged':
+            activeGesture?.type === 'motion-path-waypoint' && activeGesture.waypointId === wp.id,
+        }"
+        :style="getHandlePositionStyle({ x: wp.x, y: wp.y }, 16)"
+        :title="t('preview.transform.motionPathWaypoint', { index: wpIdx + 1 })"
+        :aria-label="t('preview.transform.motionPathWaypoint', { index: wpIdx + 1 })"
+        @pointerdown="(event) => onMotionWaypointPointerDown(event, wp)"
+      >
+        <span class="transform-handle__cap" />
+      </button>
+    </template>
 
     <svg
       v-if="pathNodeView"
@@ -2807,6 +3227,66 @@ watch(
 .transform-path-overlay {
   z-index: 22;
   pointer-events: none;
+}
+
+.transform-motion-path-overlay {
+  z-index: 14;
+  pointer-events: none;
+}
+
+.transform-motion-path-overlay__line {
+  stroke: color-mix(in oklab, var(--transform-selection) 88%, transparent);
+  stroke-width: calc(1.5 * var(--transform-screen-pixel));
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.transform-motion-path-overlay__step {
+  stroke: color-mix(in oklab, var(--transform-selection) 68%, transparent);
+  stroke-width: calc(1.25 * var(--transform-screen-pixel));
+  stroke-dasharray: calc(4 * var(--transform-screen-pixel)) calc(3 * var(--transform-screen-pixel));
+}
+
+.transform-motion-path-overlay__dot {
+  fill: color-mix(in oklab, var(--transform-selection) 78%, transparent);
+}
+
+.transform-motion-path-overlay__step-marker {
+  fill: var(--transform-ink);
+  stroke: var(--transform-selection);
+  stroke-width: calc(1.25 * var(--transform-screen-pixel));
+}
+
+.transform-motion-waypoint {
+  z-index: 23;
+  cursor: move;
+}
+
+.transform-motion-waypoint--locked {
+  cursor: pointer;
+}
+
+.transform-motion-waypoint .transform-handle__cap {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+  border: 1.5px solid var(--transform-selection);
+  background: var(--transform-ink);
+  box-shadow: 0 0 0 1px var(--transform-ink);
+  transform: scale(var(--transform-inverse-zoom)) rotate(45deg);
+}
+
+.transform-motion-waypoint--oob .transform-handle__cap {
+  border-style: dashed;
+  opacity: 0.78;
+}
+
+.transform-motion-waypoint--active .transform-handle__cap {
+  width: 9px;
+  height: 9px;
+  border-color: var(--primary-foreground);
+  background: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
 }
 
 .transform-path-overlay__wire {
