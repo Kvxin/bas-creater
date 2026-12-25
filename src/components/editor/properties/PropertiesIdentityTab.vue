@@ -363,6 +363,13 @@ const applyPathGeometryTransform = (op: SvgPathGeometryOp) => {
   if (result.viewBox !== undefined) {
     patch.viewBox = result.viewBox;
   }
+  if (result.scaled && result.scaleFactor && result.scaleFactor !== 1 && props.selected.type === "path") {
+    const resolved = props.resolvedSelected as PathDanmu | null;
+    const strokeWidth = resolved?.borderWidth ?? props.selected.borderWidth ?? 0;
+    if (strokeWidth > 0) {
+      patch.borderWidth = Number((strokeWidth * result.scaleFactor).toFixed(4));
+    }
+  }
   emit("update-resource-fields", patch);
 };
 

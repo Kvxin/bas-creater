@@ -630,8 +630,43 @@ test("transformSvgPathGeometry flips and rotates polylines, Beziers, arcs, relat
   closeTo(arcRotBox.width, 15, 0.2);
   closeTo(arcRotBox.height, 60, 0.2);
 
-  const relCommands = "m10 20 l20 0 c5 0 10 10 10 20 s10 10 20 0 q10 -20 20 0 t20 0 a10 5 0 0 1 0 10 z";
-  const absCommands = "M10 20 L30 20 C35 20 40 30 40 40 S50 50 60 40 Q70 20 80 40 T100 40 A10 5 0 0 1 100 50 Z";
+  // Rotated elliptical arc (rx != ry, xAxisRotation != 0): verifies angle reflection/rotation, sweep flip, and exact bbox transform
+  const rotEllArcD = "M15 40 A50 25 35 0 1 85 60";
+  const rotEllBox = computePathBoundingBox(rotEllArcD)!;
+  const rotEllFlipX = transformSvgPathGeometry(rotEllArcD, "0 0 100 100", "flip-x")!;
+  assert.match(rotEllFlipX.d, /A50 25 -35 0 0 15 60/);
+  const rotEllFlipXBox = computePathBoundingBox(rotEllFlipX.d)!;
+  closeTo(rotEllFlipXBox.minX, 100 - rotEllBox.maxX, 0.05);
+  closeTo(rotEllFlipXBox.maxX, 100 - rotEllBox.minX, 0.05);
+  closeTo(rotEllFlipXBox.minY, rotEllBox.minY, 0.05);
+  closeTo(rotEllFlipXBox.maxY, rotEllBox.maxY, 0.05);
+
+  const rotEllFlipY = transformSvgPathGeometry(rotEllArcD, "0 0 100 100", "flip-y")!;
+  assert.match(rotEllFlipY.d, /A50 25 -35 0 0 85 40/);
+  const rotEllFlipYBox = computePathBoundingBox(rotEllFlipY.d)!;
+  closeTo(rotEllFlipYBox.minX, rotEllBox.minX, 0.05);
+  closeTo(rotEllFlipYBox.maxX, rotEllBox.maxX, 0.05);
+  closeTo(rotEllFlipYBox.minY, 100 - rotEllBox.maxY, 0.05);
+  closeTo(rotEllFlipYBox.maxY, 100 - rotEllBox.minY, 0.05);
+
+  const rotEllCw = transformSvgPathGeometry(rotEllArcD, "0 0 100 100", "rotate-90")!;
+  assert.match(rotEllCw.d, /A50 25 -55 0 1 40 85/);
+  const rotEllCwBox = computePathBoundingBox(rotEllCw.d)!;
+  closeTo(rotEllCwBox.minX, 100 - rotEllBox.maxY, 0.05);
+  closeTo(rotEllCwBox.maxX, 100 - rotEllBox.minY, 0.05);
+  closeTo(rotEllCwBox.minY, rotEllBox.minX, 0.05);
+  closeTo(rotEllCwBox.maxY, rotEllBox.maxX, 0.05);
+
+  const rotEllCcw = transformSvgPathGeometry(rotEllArcD, "0 0 100 100", "rotate-270")!;
+  assert.match(rotEllCcw.d, /A50 25 -55 0 1 60 15/);
+  const rotEllCcwBox = computePathBoundingBox(rotEllCcw.d)!;
+  closeTo(rotEllCcwBox.minX, rotEllBox.minY, 0.05);
+  closeTo(rotEllCcwBox.maxX, rotEllBox.maxY, 0.05);
+  closeTo(rotEllCcwBox.minY, 100 - rotEllBox.maxX, 0.05);
+  closeTo(rotEllCcwBox.maxY, 100 - rotEllBox.minX, 0.05);
+
+  const relCommands = "m10 20 l20 0 c5 0 10 10 10 20 s10 10 20 0 q10 -20 20 0 t20 0 a10 5 0 0 1 0 10 z m5 5 l10 0 v10 z";
+  const absCommands = "M10 20 L30 20 C35 20 40 30 40 40 S50 50 60 40 Q70 20 80 40 T100 40 A10 5 0 0 1 100 50 Z M15 25 L25 25 V35 Z";
   for (const op of ["flip-x", "flip-y", "rotate-90", "rotate-270"] as const) {
     assert.deepEqual(
       transformSvgPathGeometry(relCommands, "0 0 120 80", op),
@@ -639,7 +674,23 @@ test("transformSvgPathGeometry flips and rotates polylines, Beziers, arcs, relat
     );
   }
 
-  // 5. Compiled BAS stays valid and contains no negative scale or rotateZ
+  // 5. Thin viewBox (height < 1 -> rotated width < 1) upscales d & viewBox so public/bas.js parseInt(w, 10) >= 1
+  const thinBarD = "M0 0 H10 V0.5 H0 Z";
+  const thinRot = transformSvgPathGeometry(thinBarD, "0 0 10 0.5", "rotate-90")!;
+  assert.equal(thinRot.scaled, true);
+  assert.equal(thinRot.scaleFactor, 200);
+  assert.equal(thinRot.viewBox, "950 -950 100 2000");
+  assert.ok(Number.parseInt(thinRot.viewBox!.split(" ")[2]!, 10) >= 1);
+  assert.deepEqual(computePathBoundingBox(thinRot.d), {
+    minX: 950,
+    minY: -950,
+    maxX: 1050,
+    maxY: 1050,
+    width: 100,
+    height: 2000
+  });
+
+  // 6. Compiled BAS stays valid and contains no negative scale or rotateZ
   const compiledBas = compileClipToBas(
     { kind: "resource", id: "c_rot", resourceId: "p_rot", trackId: "t1", startTime: 0, duration: 1500, keyframes: [] },
     { id: "p_rot", type: "path", d: nonSqD, viewBox: rotCw.viewBox }
@@ -649,7 +700,7 @@ test("transformSvgPathGeometry flips and rotates polylines, Beziers, arcs, relat
   assert.equal(parsed.defs.length, 1);
   assert.equal(parsed.defs[0]!.type, "DefPath");
 
-  // 6. Empty/invalid d returns null
+  // 7. Empty/invalid d returns null
   assert.equal(transformSvgPathGeometry("", "0 0 100 100", "flip-x"), null);
   assert.equal(transformSvgPathGeometry("   ", undefined, "rotate-90"), null);
 });

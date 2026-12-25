@@ -1015,12 +1015,15 @@ export type SvgPathGeometryOp = "flip-x" | "flip-y" | "rotate-90" | "rotate-270"
 export interface SvgPathGeometryTransformResult {
   d: string;
   viewBox?: string;
+  scaled?: boolean;
+  scaleFactor?: number;
 }
 
 /**
  * 围绕 viewBox（缺失或非法时回退路径包围盒）中心执行离散正交变换并烘焙回路径 `d` 与 `viewBox`。
  * - `flip-x` / `flip-y`：水平/垂直镜像，保持 `viewBox` 尺寸不变（规范化输出）；
- * - `rotate-90` / `rotate-270`：顺/逆时针旋转 90°，围绕中心同步交换 `viewBox` 宽高。
+ * - `rotate-90` / `rotate-270`：顺/逆时针旋转 90°，围绕中心同步交换 `viewBox` 宽高；
+ * - 若变换后 `viewBox` 宽度 `< 1`，同步等比放大 `d` 与 `viewBox` 使宽度 `>= 100`，规避 `public/bas.js` `parseInt(..., 10)` 截断为 `0`。
  */
 export const transformSvgPathGeometry = (
   d: string,
@@ -1059,18 +1062,38 @@ export const transformSvgPathGeometry = (
       break;
   }
 
-  const nextD = applyTransformToPathD(d, matrix);
   if (!parsedViewBox) {
-    return { d: nextD };
+    return { d: applyTransformToPathD(d, matrix) };
   }
 
   const [vx, vy, vw, vh] = parsedViewBox;
-  const nextViewBox =
+  let [nextVx, nextVy, nextVw, nextVh] =
     op === "flip-x" || op === "flip-y"
-      ? formatViewBox(vx, vy, vw, vh)
-      : formatViewBox(cx - vh / 2, cy - vw / 2, vh, vw);
+      ? [vx, vy, vw, vh]
+      : [cx - vh / 2, cy - vw / 2, vh, vw];
 
-  return { d: nextD, viewBox: nextViewBox };
+  if (nextVw < 1) {
+    const scaleFactor = Math.ceil(100 / nextVw);
+    nextVx *= scaleFactor;
+    nextVy *= scaleFactor;
+    nextVw *= scaleFactor;
+    nextVh *= scaleFactor;
+    const scaledMatrix = composeSvgTransforms(
+      { a: scaleFactor, b: 0, c: 0, d: scaleFactor, e: 0, f: 0 },
+      matrix
+    );
+    return {
+      d: applyTransformToPathD(d, scaledMatrix),
+      viewBox: formatViewBox(nextVx, nextVy, nextVw, nextVh),
+      scaled: true,
+      scaleFactor
+    };
+  }
+
+  return {
+    d: applyTransformToPathD(d, matrix),
+    viewBox: formatViewBox(nextVx, nextVy, nextVw, nextVh)
+  };
 };
 
 // ============================================================================
