@@ -177,5 +177,7 @@ export const isDanmuFieldBasDefault = (
 ) => {
   const defaultKey = toEditorPropertyKey(rawKey);
   const defaults = getBasDanmuDefaults(resource.type) as unknown as Record<string, unknown>;
-  return areEquivalentValues(defaultKey, rawValue, defaults[defaultKey]);
+  // public/bas.js 仅在 DefText 解析结果补齐 alpha = 1，button/path 的隐式 CSS 默认不透明度同样为 1。
+  const expectedDefault = defaultKey === "opacity" && defaults[defaultKey] === undefined ? 1 : defaults[defaultKey];
+  return areEquivalentValues(defaultKey, rawValue, expectedDefault);
 };

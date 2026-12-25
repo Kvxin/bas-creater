@@ -293,3 +293,47 @@ test("Issue #71: batchUpdateResourceClips blocks edits inside a locked ancestor 
   }
 });
 
+test("Issue #86: summarizeBatchClipFields and batchUpdateResourceClips support opacity across button, path, and mixed selections", () => {
+  setActivePinia(createPinia());
+  const danmu = useDanmuStore();
+  const timeline = useTimelineStore();
+
+  const textRes = danmu.add("text", { content: "Text", opacity: 1 });
+  const btnRes = danmu.add("button", { text: "Button" });
+  const pathRes = danmu.add("path", { d: "M0 0 H40 V40 H0 Z", viewBox: "0 0 40 40" });
+
+  const t1 = timeline.addTrack("Track 1", "danmu")!;
+  const cText = timeline.addClip(textRes, t1, 0) as TimelineResourceClip;
+  const cBtn = timeline.addClip(btnRes, t1, 1000) as TimelineResourceClip;
+  const cPath = timeline.addClip(pathRes, t1, 2000) as TimelineResourceClip;
+
+  // Mixed text + button + path: default opacity (1 vs undefined) summarizes cleanly as unmixed 1
+  const mixedTargets = resolveBatchEditableTargets(timeline.tracks, danmu.danmus, [cText.id, cBtn.id, cPath.id]);
+  const mixedSummary = summarizeBatchClipFields(mixedTargets.editable);
+  assert.equal(mixedSummary.commonType, null);
+  assert.equal(mixedSummary.fields.opacity?.mixed, false);
+  assert.equal(mixedSummary.fields.opacity?.value, 1);
+
+  // Batch update opacity across mixed selection
+  const updatedMixed = timeline.batchUpdateResourceClips([cText.id, cBtn.id, cPath.id], {
+    overrides: { opacity: 0.45 }
+  });
+  assert.equal(updatedMixed, 3);
+  assert.equal(getEffectiveDanmuAtTime(textRes, findClipLocation(timeline.rootTracks, cText.id)!.clip, 100).opacity, 0.45);
+  assert.equal(getEffectiveDanmuAtTime(btnRes, findClipLocation(timeline.rootTracks, cBtn.id)!.clip, 1100).opacity, 0.45);
+  assert.equal(getEffectiveDanmuAtTime(pathRes, findClipLocation(timeline.rootTracks, cPath.id)!.clip, 2100).opacity, 0.45);
+
+  const bas = compileTimelineToBas(timeline.rootTracks, danmu.danmus);
+  assert.match(bas, /def button obj_[^\n]+\n[\s\S]*alpha = 0\.45/);
+  assert.match(bas, /def path obj_[^\n]+\n[\s\S]*alpha = 0\.45/);
+  assert.equal(parseBas(bas).defs.length, 3);
+
+  // Restoring opacity = 1 omits redundant alpha = 1 on button & path
+  timeline.batchUpdateResourceClips([cBtn.id, cPath.id], { overrides: { opacity: 1 } });
+  const restoredBas = compileTimelineToBas(timeline.rootTracks, danmu.danmus);
+  const btnClip = findClipLocation(timeline.rootTracks, cBtn.id)!.clip;
+  const pathClip = findClipLocation(timeline.rootTracks, cPath.id)!.clip;
+  assert.doesNotMatch(restoredBas, new RegExp(`def button obj_${btnClip.id} \\{[^}]*alpha = 1`));
+  assert.doesNotMatch(restoredBas, new RegExp(`def path obj_${pathClip.id} \\{[^}]*alpha = 1`));
+});
+

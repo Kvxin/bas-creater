@@ -5,6 +5,7 @@ import {
   ANIMATABLE_KEYS_BY_TYPE,
   COLOR_PROPERTY_KEYS,
   DANMU_PROPERTY_BY_KEY,
+  DANMU_PROPERTY_CHANNEL_MAP,
   DANMU_PROPERTY_LIST,
   DEFINITION_FIELDS_BY_TYPE,
   IDENTITY_FIELD_BY_TYPE,
@@ -15,6 +16,8 @@ import {
   toBasPropertyKey,
   toEditorPropertyKey
 } from "../src/core/danmuProperties";
+import { isDanmuFieldBasDefault } from "../src/core/danmuDefaults";
+import { getBaseKeyframeProperties } from "../src/core/keyframes";
 
 test("danmu property registry has unique keys and reversible BAS aliases", () => {
   assert.equal(DANMU_PROPERTY_BY_KEY.size, DANMU_PROPERTY_LIST.length);
@@ -129,4 +132,21 @@ test("color hex input helpers parse #RGB/#RRGGBB/0xRRGGBB/decimal, format upperc
   handleColorInputChange({ target: invalidInput } as unknown as Event, (v) => committed.push(v));
   assert.deepEqual(committed, [0x00a1d6]);
   assert.equal(invalidInput.value, "#00A1D6");
+});
+
+test("Issue #86: button and path support opacity keyframes, CSS default=1 omission, and base keyframe fallback", () => {
+  for (const type of ["text", "button", "path"] as const) {
+    assert.ok(ANIMATABLE_KEYS_BY_TYPE[type].includes("opacity"), `${type} must allow opacity keyframes`);
+  }
+  assert.equal(DANMU_PROPERTY_CHANNEL_MAP.opacity, "opacity");
+
+  const bareButton = { id: "b1", type: "button" as const, text: "Go" };
+  const barePath = { id: "p1", type: "path" as const, d: "M0 0 H10 V10 Z" };
+  for (const resource of [bareButton, barePath]) {
+    assert.equal(isDanmuFieldBasDefault(resource, "opacity", 1), true);
+    assert.equal(isDanmuFieldBasDefault(resource, "opacity", "1"), true);
+    assert.equal(isDanmuFieldBasDefault(resource, "opacity", 0.5), false);
+    assert.equal(isDanmuFieldBasDefault(resource, "opacity", 0), false);
+    assert.equal(getBaseKeyframeProperties(resource).opacity, 1);
+  }
 });

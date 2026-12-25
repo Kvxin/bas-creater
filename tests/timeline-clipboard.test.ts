@@ -259,20 +259,20 @@ test("Issue #36: keyframe clipboard copies/cuts/pastes easing & step keyframes a
   assert.equal(pastedSame.easing, "cubic-bezier(0.2, 0.8, 0.2, 1)");
   assert.deepEqual(pastedSame.properties, { x: "60%", y: "45%", scale: 1.8, opacity: 0.4 });
 
-  // 跨类型粘贴到 path 片段：自动过滤掉不支持的 scale 与 opacity，仅保留 x / y 与缓动
+  // 跨类型粘贴到 path 片段：自动过滤掉不支持的 scale，保留 x / y / opacity 与缓动
   timeline.setSelectedClip("c_path");
   timeline.setCurrentTime(1500);
   const pastedToPath = timeline.pasteKeyframeFromClipboard();
   assert.ok(pastedToPath);
   assert.equal(pastedToPath.timeMs, 1500);
   assert.equal(pastedToPath.easing, "cubic-bezier(0.2, 0.8, 0.2, 1)");
-  assert.deepEqual(pastedToPath.properties, { x: "60%", y: "45%" });
+  assert.deepEqual(pastedToPath.properties, { x: "60%", y: "45%", opacity: 0.4 });
 
   // 不能将弹幕关键帧粘贴到摄像机片段
   timeline.setSelectedClip("c_cam");
   assert.equal(timeline.pasteKeyframeFromClipboard(), null);
 
-  // 剪切仅含 opacity 的 step 关键帧：粘贴回文本保留 step；粘贴到 path 因无兼容属性返回 null
+  // 剪切仅含 opacity 的 step 关键帧：粘贴回文本与 path 均保留 step 与 opacity
   timeline.setSelectedClip("c_text");
   timeline.setSelectedKeyframe("kf_step");
   assert.equal(timeline.cutSelectedKeyframeToClipboard(), true);
@@ -288,6 +288,22 @@ test("Issue #36: keyframe clipboard copies/cuts/pastes easing & step keyframes a
 
   timeline.setSelectedClip("c_path");
   timeline.setCurrentTime(3000);
+  const pastedStepToPath = timeline.pasteKeyframeFromClipboard();
+  assert.ok(pastedStepToPath);
+  assert.equal(pastedStepToPath.interpolation, "step");
+  assert.deepEqual(pastedStepToPath.properties, { opacity: 0.2 });
+
+  // 仅含 scale 的关键帧粘贴到 path 因无兼容属性返回 null
+  const scaleOnly = timeline.addClipKeyframe("c_text", {
+    timeMs: 3500,
+    interpolation: "step",
+    properties: { scale: 2 }
+  })!;
+  timeline.setSelectedClip("c_text");
+  timeline.setSelectedKeyframe(scaleOnly.id);
+  assert.equal(timeline.copySelectedKeyframeToClipboard(), true);
+  timeline.setSelectedClip("c_path");
+  timeline.setCurrentTime(3500);
   assert.equal(timeline.pasteKeyframeFromClipboard(), null);
 
   // 摄像机关键帧复制粘贴往返（保留 easing）
@@ -441,7 +457,7 @@ test("Issue #72: multi-selected channel keyframes copy & paste across times and 
     ]
   );
 
-  // 跨类型粘贴到按钮片段局部 1200ms：自动剔除按钮不支持的 opacity，保留 x / y 与缓动
+  // 跨类型粘贴到按钮片段局部 1200ms：保留按钮支持的 x / y / opacity 与缓动
   timeline.setSelectedClip("c_dst_btn");
   timeline.setCurrentTime(1200);
   const pastedBtn = timeline.pasteKeyframesFromClipboard();
@@ -456,9 +472,9 @@ test("Issue #72: multi-selected channel keyframes copy & paste across times and 
       properties: kf.properties
     })),
     [
-      { timeMs: 1200, easing: undefined, properties: { x: "20%", y: "30%" } },
-      { timeMs: 1700, easing: "cubic-bezier(0.22, 1, 0.36, 1)", properties: { x: "55%", y: "45%" } },
-      { timeMs: 2200, easing: "ease-out", properties: { x: "85%", y: "60%" } }
+      { timeMs: 1200, easing: undefined, properties: { x: "20%", y: "30%", opacity: 0.2 } },
+      { timeMs: 1700, easing: "cubic-bezier(0.22, 1, 0.36, 1)", properties: { x: "55%", y: "45%", opacity: 0.7 } },
+      { timeMs: 2200, easing: "ease-out", properties: { x: "85%", y: "60%", opacity: 1 } }
     ]
   );
 

@@ -123,7 +123,7 @@ export const getBaseKeyframeProperties = (resource: AnyDanmu): TimelineKeyframeP
     rotateX: resolved.rotateX,
     rotateY: resolved.rotateY,
     rotateZ: resolved.rotateZ,
-    opacity: resolved.opacity,
+    opacity: resolved.opacity ?? 1,
     color:
       resolved.type === "text" ? resolved.color : undefined,
     fontSize:

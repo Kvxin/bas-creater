@@ -180,9 +180,9 @@ const updateResourceColor = (val: string | number) => {
                             <Label>{{ t('dialogs.fontSize') }}</Label>
                              <Input :model-value="(resolvedCurrentResource as any)?.fontSize" @update:model-value="v => updateResource('fontSize', isNaN(Number(v)) ? v : Number(v))" />
                         </div>
-                        <div v-if="currentResource.type === 'text'" class="space-y-1">
+                        <div class="space-y-1">
                              <Label>{{ t('dialogs.opacity') }}</Label>
-                             <Input type="number" step="0.1" min="0" max="1" :model-value="resolvedCurrentResource?.opacity ?? 1" @update:model-value="v => updateResource('opacity', Number(v))" />
+                             <Input type="number" step="0.1" min="0" max="1" :model-value="resolvedCurrentResource?.opacity ?? 1" @update:model-value="v => { const n = Number(v); if (Number.isFinite(n)) updateResource('opacity', Math.min(1, Math.max(0, n))) }" />
                         </div>
                     </div>
                     

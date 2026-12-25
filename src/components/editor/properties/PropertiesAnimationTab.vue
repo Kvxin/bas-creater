@@ -657,7 +657,7 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
 
         <div
           class="grid gap-3"
-          :class="props.selected.type === 'text' && isChannelVisible('opacity') ? 'grid-cols-2' : 'grid-cols-1'"
+          :class="isChannelVisible('opacity') ? 'grid-cols-2' : 'grid-cols-1'"
         >
           <div class="space-y-1">
             <Label class="text-xs text-muted-foreground">{{ t("properties.animation.timeMs") }}</Label>
@@ -674,7 +674,7 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
               class="h-8 text-xs font-mono"
             />
           </div>
-          <div v-if="props.selected.type === 'text' && isChannelVisible('opacity')" class="space-y-1">
+          <div v-if="isChannelVisible('opacity')" class="space-y-1">
             <Label class="text-xs text-muted-foreground">{{ t("properties.style.opacity") }}</Label>
             <Input
               type="number"
@@ -682,6 +682,7 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
               :min="0"
               :max="1"
               :model-value="activeKeyframeProperties.opacity"
+              data-kf-input="opacity"
               @focus="handleNumericInputFocus"
               @keydown="handleNumericInputKeydown"
               @change="(e: Event) => handleNumericInputChange(e, v => updateKeyframeProperty('opacity', v))"

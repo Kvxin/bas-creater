@@ -235,6 +235,20 @@ test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () 
     await expect(page.locator('[data-timeline-channel="scale"]')).toHaveCount(0);
     await page.locator('[data-ui="animation-add-keyframe"]').click();
     await expect(page.locator('[data-timeline-channel="position"] [data-keyframe-base="false"]')).toHaveCount(1);
+    // Issue #86: Path 支持 T（不透明度）通道与样式面板整体不透明度控件
+    await expect(page.locator('[data-channel-pill="opacity"]')).toBeVisible();
+    await page.keyboard.press("KeyT");
+    const pathOpacityLane = page.locator('[data-timeline-channel="opacity"]');
+    await expect(pathOpacityLane).toBeVisible();
+    await page.locator('[data-ui="animation-add-keyframe"]').click();
+    const pathOpacityInput = page.locator('[data-kf-input="opacity"]');
+    await expect(pathOpacityInput).toBeVisible();
+    await pathOpacityInput.fill("0.4");
+    await pathOpacityInput.press("Enter");
+    await pathOpacityInput.blur();
+    await expect(pathOpacityLane.locator('[data-keyframe-base="false"]')).toHaveCount(1);
+    await page.locator('[data-ui="properties-panel"] [role="tab"][aria-controls="properties-tab-style"]').click();
+    await expect(page.locator('[data-ui="style-opacity-slider"]')).toBeVisible();
     await pauseForVideo();
 
     // 3. 新建摄像机片段（Camera）：验证同一套 P / Shift+S(FOV) 快捷键、共享筛选条与独立拖拽拆分

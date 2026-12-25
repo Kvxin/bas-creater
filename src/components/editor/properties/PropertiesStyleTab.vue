@@ -66,16 +66,17 @@ const hasPathViewBox = computed(() => {
     </div>
 
     <div class="space-y-4 pt-1">
-      <!-- 文本不透明度与通用时长 -->
+      <!-- 整体不透明度与通用时长 -->
       <div class="grid grid-cols-2 gap-4">
-        <div v-if="props.selected.type === 'text'" class="space-y-1">
+        <div class="space-y-1">
           <div class="flex justify-between items-center mb-1">
             <span class="text-xs text-muted-foreground">{{ t("properties.style.opacity") }}</span>
-            <span class="text-xs text-muted-foreground font-mono"
+            <span class="text-xs text-muted-foreground font-mono tabular-nums"
               >{{ ((props.resolvedSelected?.opacity ?? 1) * 100).toFixed(0) }}%</span
             >
           </div>
           <Slider
+            data-ui="style-opacity-slider"
             :model-value="[props.resolvedSelected?.opacity ?? 1]"
             :max="1"
             :step="0.01"

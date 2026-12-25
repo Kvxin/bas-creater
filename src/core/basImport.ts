@@ -639,7 +639,6 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
   const grouped = new Map<string, ResolvedSegment[]>();
   const flat: ResolvedSegment[] = [];
   const reportedUnsupported = new Set<string>();
-  let rejectedPositiveOpacity: number | undefined;
 
   for (const segment of ordered) {
     for (const [basKey, rawValue] of Object.entries(segment.attrs)) {
@@ -654,9 +653,6 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
         if (canMergeAsInitial) {
           resource[key] = value;
         } else {
-          if (key === "opacity" && typeof value === "number" && value > 0 && rejectedPositiveOpacity === undefined) {
-            rejectedPositiveOpacity = value;
-          }
           if (!reportedUnsupported.has(key)) {
             reportedUnsupported.add(key);
             warnings.push({ code: "unsupportedAnimation", params: { object: name, property: basKey } });
@@ -680,11 +676,6 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
       grouped.set(key, list);
       flat.push(resolved);
     }
-  }
-
-  // 兜底保护：若 button/path 声明了 alpha = 0 且后续提升 alpha 的动画被拒绝，恢复可见透明度避免元素静默隐形。
-  if (rejectedPositiveOpacity !== undefined && resource.opacity === 0) {
-    resource.opacity = rejectedPositiveOpacity;
   }
 
   // 单位归一：同一属性在关键帧间混用 number / percent 时，预览插值需要参考

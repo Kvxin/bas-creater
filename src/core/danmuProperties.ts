@@ -96,7 +96,7 @@ export const DANMU_PROPERTY_LIST = [
     basKey: "alpha",
     valueType: "numeric",
     interpolatesNumerically: true,
-    animatableOn: TEXT_ONLY,
+    animatableOn: ALL_DANMU_TYPES,
     keyframeChannel: "opacity"
   },
   {

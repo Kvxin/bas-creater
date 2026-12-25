@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
-import type { TextDanmu } from "../src/types/danmu";
+import type { ButtonDanmu, PathDanmu, TextDanmu } from "../src/types/danmu";
 import type { TimelineCameraClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import { DEFAULT_CAMERA_TRANSFORM } from "../src/core/camera";
 import { compileTimelineToBas } from "../src/core/compiler";
@@ -113,8 +113,8 @@ test("supported channels follow resource and track capabilities", () => {
     "style",
     "effects"
   ]);
-  assert.deepEqual(getSupportedChannelsForResourceType("button"), ["position", "style", "effects"]);
-  assert.deepEqual(getSupportedChannelsForResourceType("path"), ["position", "effects"]);
+  assert.deepEqual(getSupportedChannelsForResourceType("button"), ["position", "opacity", "style", "effects"]);
+  assert.deepEqual(getSupportedChannelsForResourceType("path"), ["position", "opacity", "effects"]);
 
   assert.deepEqual(getSupportedChannelsForTrack(createTrack("audio", [], { type: "audio" })), []);
   assert.deepEqual(
@@ -123,7 +123,7 @@ test("supported channels follow resource and track capabilities", () => {
   );
   assert.deepEqual(
     getSupportedChannelsForTrack(createTrack("path_t", [createResourceClip("c1", "path_t")]), () => "path"),
-    ["position", "effects"]
+    ["position", "opacity", "effects"]
   );
 });
 
@@ -403,7 +403,7 @@ test("abstract ClipKeyframeAdapter handles path/camera capabilities and plugs in
   assert.equal(isClipKeyframeable(twoNodeCamera), true);
   assert.equal(isClipKeyframeable(groupClip), false);
 
-  assert.deepEqual(getSupportedChannelsForClip(pathClip, { resourceType: "path" }), ["position", "effects"]);
+  assert.deepEqual(getSupportedChannelsForClip(pathClip, { resourceType: "path" }), ["position", "opacity", "effects"]);
   assert.equal(getChannelLabelKeyForClip(pathClip, "scale"), "timeline.channels.scale");
   assert.equal(getChannelLabelKeyForClip(twoNodeCamera, "scale"), "timeline.channels.cameraFov");
 
@@ -506,4 +506,53 @@ test("locking parent track allows seeking camera keyframes while blocking channe
   assert.equal(timeline.removeChannelKeyframe(camClip.id, created.id, "scale"), true);
   assert.equal(liveCamera.keyframes!.length, 1);
   assert.deepEqual(liveCamera.keyframes![0]!.properties, { camX: 200 });
+});
+
+test("Issue #86: button and path support T (opacity) channel snapshots, toggle, move, delete, and BAS compilation", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const timeline = useTimelineStore();
+
+  const btn: ButtonDanmu = { id: "btn_t", type: "button", text: "Button" };
+  const shape: PathDanmu = { id: "path_t", type: "path", d: "M0 0 H50 V50 H0 Z", viewBox: "0 0 50 50" };
+  assets.upsertAsset({ id: btn.id, type: "button", binId: null, danmu: btn });
+  assets.upsertAsset({ id: shape.id, type: "path", binId: null, danmu: shape });
+
+  const btnClip = createResourceClip("clip_btn_t", "track_b", { resourceId: btn.id });
+  const pathClip = createResourceClip("clip_path_t", "track_p", { resourceId: shape.id });
+  timeline.loadTimeline([createTrack("track_b", [btnClip]), createTrack("track_p", [pathClip])]);
+
+  // Base snapshot for button/path without explicit opacity yields { opacity: 1 }
+  assert.deepEqual(snapshotChannelPropertiesAtTime(btnClip, "opacity", 500, { resource: btn }), { opacity: 1 });
+  assert.deepEqual(snapshotChannelPropertiesAtTime(pathClip, "opacity", 500, { resource: shape }), { opacity: 1 });
+
+  // T channel expands on both button and path tracks
+  assert.deepEqual(timeline.toggleTrackChannel("track_b", "opacity"), ["opacity"]);
+  assert.deepEqual(timeline.toggleTrackChannel("track_p", "opacity"), ["opacity"]);
+
+  // Add, modify, move, and compile opacity keyframes on both button and path
+  timeline.setCurrentTime(1000);
+  const addedBtn = timeline.toggleChannelKeyframeAtTime(btnClip.id, "opacity");
+  const addedPath = timeline.toggleChannelKeyframeAtTime(pathClip.id, "opacity");
+  assert.equal(addedBtn?.action, "added");
+  assert.equal(addedPath?.action, "added");
+
+  timeline.updateClipKeyframe(btnClip.id, addedBtn!.keyframe!.id, { properties: { opacity: 0.25 } });
+  timeline.updateClipKeyframe(pathClip.id, addedPath!.keyframe!.id, { properties: { opacity: 0.4 } });
+
+  const movedPathKf = timeline.moveChannelKeyframe(pathClip.id, addedPath!.keyframe!.id, "opacity", 2000);
+  assert.ok(movedPathKf);
+  assert.equal(timeline.seekAdjacentChannelKeyframe(pathClip.id, "opacity", -1), true);
+  assert.equal(timeline.currentTime, 0);
+  assert.equal(timeline.seekAdjacentChannelKeyframe(pathClip.id, "opacity", 1), true);
+  assert.equal(timeline.currentTime, 2000);
+
+  const bas = compileTimelineToBas(timeline.tracks, [btn, shape]);
+  assert.match(bas, /set obj_clip_btn_t \{ alpha = 0\.25 \} 1s/);
+  assert.match(bas, /set obj_clip_path_t \{ alpha = 0\.4 \} 2s/);
+  const parsed = parseBas(bas);
+  assert.equal(parsed.defs.length, 2);
+
+  assert.equal(timeline.removeChannelKeyframe(btnClip.id, addedBtn!.keyframe!.id, "opacity"), true);
+  assert.equal(getClipChannelKeyframes(timeline.tracks[0]!.clips[0]!, "opacity").length, 0);
 });
