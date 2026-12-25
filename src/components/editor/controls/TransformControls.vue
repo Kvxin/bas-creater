@@ -7,7 +7,9 @@ import { Pentagon, RotateCw, Spline, Trash2 } from "lucide-vue-next";
 import { basNameForClip, buttonScaleRigNameForClip } from '@/core/compiler'
 import {
   computeCanvasAlignment,
+  resolveCanvasAlignmentPercentUpdates,
   type CanvasAlignAction,
+  type CanvasAlignTarget,
   type CanvasBoundsItem
 } from '@/core/canvasAlign'
 import {
@@ -303,7 +305,7 @@ const alignableClipIds = computed(() =>
   })
 )
 
-function alignSelection(action: CanvasAlignAction): boolean {
+function alignSelection(action: CanvasAlignAction, target: CanvasAlignTarget = 'selection'): boolean {
   const targetIds = alignableClipIds.value
   const boundsItems: CanvasBoundsItem[] = []
   const initialDrafts = new Map<string, DraftTransform>()
@@ -321,23 +323,44 @@ function alignSelection(action: CanvasAlignAction): boolean {
     initialDrafts.set(clipId, cloneDraft(draft))
   }
 
-  const deltas = computeCanvasAlignment(boundsItems, action)
+  const deltas = computeCanvasAlignment(boundsItems, action, {
+    target,
+    canvasBounds: {
+      left: 0,
+      top: 0,
+      right: props.containerWidth,
+      bottom: props.containerHeight,
+    },
+  })
   if (!deltas.length) return false
 
-  const movedIds: string[] = []
-  for (const delta of deltas) {
-    const initial = initialDrafts.get(delta.clipId)
-    if (!initial) continue
-    applyGestureDraft(delta.clipId, {
+  const resolvedUpdates = resolveCanvasAlignmentPercentUpdates(deltas, initialDrafts, {
+    width: props.containerWidth,
+    height: props.containerHeight,
+  })
+  if (!resolvedUpdates.length) return false
+
+  const commitPayload: Array<{ clipId: string; changes: Partial<AnyDanmu> }> = []
+  for (const update of resolvedUpdates) {
+    const item = itemByClipId.value.get(update.clipId)
+    const initial = initialDrafts.get(update.clipId)
+    if (!item || !initial || item.trackLocked) continue
+    applyGestureDraft(update.clipId, {
       ...initial,
-      x: initial.x + delta.deltaX,
-      y: initial.y + delta.deltaY,
+      x: update.nextX,
+      y: update.nextY,
     })
-    movedIds.push(delta.clipId)
+    commitPayload.push({
+      clipId: update.clipId,
+      changes: update.changes,
+    })
   }
 
-  if (!movedIds.length) return false
-  commitDrafts(movedIds, ['x', 'y'], initialDrafts)
+  if (!commitPayload.length) {
+    restoreGestureInlineTransforms()
+    return false
+  }
+  emit('commit', commitPayload)
   return true
 }
 

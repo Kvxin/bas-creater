@@ -378,4 +378,139 @@ test.describe("DanmakuCut Path Transform (#31), Canvas Align/Distribute (#35), a
     expect(pageErrors).toEqual([]);
     expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();
   });
+
+  test("Issue #102: single-select align to canvas, locked/child disablement, multi-select target switch & Undo", async ({
+    page
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const pageErrors: Error[] = [];
+    page.on("pageerror", err => pageErrors.push(err));
+
+    await createFreshProject(page, `e2e-align-canvas-${Date.now()}`, "单选对齐画布演示");
+
+    // 1. 新建带旋转与偏置的文本弹幕并上轨
+    await page.locator('[data-ui="resources-header"] button[title="添加文本弹幕"]').click();
+    const textRow = page.locator('[data-ui="resources-list"] .resource-item').nth(0);
+    await textRow.hover();
+    await textRow.locator('button[aria-label="添加到新轨道"]').click();
+    await page.getByRole("tab", { name: "内容" }).click();
+    await page.locator("#properties-tab-identity textarea").first().fill("画布居中标题");
+    await page.locator("#properties-tab-identity textarea").first().blur();
+    await setTransformFields(page, { x: "12%", y: "15%", rotateZ: "25" });
+
+    const stageEl = page.locator("#danmaku");
+    const boundsEl = page.locator(".transform-selection-bounds");
+    const transformAlign = page.locator('[data-ui="transform-align-controls"]');
+    await expect(transformAlign).toBeVisible();
+    await expect(transformAlign.locator('[data-ui="canvas-align-center-x"]')).toBeEnabled();
+
+    const beforeBounds = (await boundsEl.boundingBox())!;
+    const stageBox = (await stageEl.boundingBox())!;
+    const stageCenterX = stageBox.x + stageBox.width / 2;
+    const stageCenterY = stageBox.y + stageBox.height / 2;
+    expect(beforeBounds.x + beforeBounds.width / 2).toBeLessThan(stageCenterX - 60);
+
+    // 2. 单选点击水平居中与垂直居中：验证选框与 BAS 渲染中心对齐画布中心
+    await transformAlign.locator('[data-ui="canvas-align-center-x"]').click();
+    await transformAlign.locator('[data-ui="canvas-align-center-y"]').click();
+    await expect(async () => {
+      const selBox = (await boundsEl.boundingBox())!;
+      const itemBox = (await page.locator(".bas-danmaku-item").first().boundingBox())!;
+      expect(Math.abs(selBox.x + selBox.width / 2 - stageCenterX)).toBeLessThan(3);
+      expect(Math.abs(selBox.y + selBox.height / 2 - stageCenterY)).toBeLessThan(3);
+      expect(Math.abs(itemBox.x + itemBox.width / 2 - stageCenterX)).toBeLessThan(5);
+      expect(Math.abs(itemBox.y + itemBox.height / 2 - stageCenterY)).toBeLessThan(5);
+    }).toPass({ timeout: 5000 });
+    await pauseForVideo();
+
+    // 两次 Ctrl+Z 分别撤销垂直居中与水平居中
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Control+z");
+    await expect(async () => {
+      const restored = (await boundsEl.boundingBox())!;
+      expect(restored.x + restored.width / 2).toBeLessThan(stageCenterX - 60);
+    }).toPass({ timeout: 5000 });
+
+    // 3. 单选左对齐 + 顶对齐画布
+    await transformAlign.locator('[data-ui="canvas-align-left"]').click();
+    await transformAlign.locator('[data-ui="canvas-align-top"]').click();
+    await expect(async () => {
+      const selBox = (await boundsEl.boundingBox())!;
+      expect(Math.abs(selBox.x - stageBox.x)).toBeLessThan(3);
+      expect(Math.abs(selBox.y - stageBox.y)).toBeLessThan(3);
+    }).toPass({ timeout: 5000 });
+    await pauseForVideo();
+
+    // 4. 锁定轨道后 6 项单选对齐画布按钮保持禁用，解锁后恢复
+    const lockToggle = page
+      .locator('[data-track-header-id]:not([data-sub-track-kind])')
+      .last()
+      .locator('[data-ui="track-lock-toggle"]');
+    await lockToggle.click();
+    for (const action of ["align-left", "align-center-x", "align-right", "align-top", "align-center-y", "align-bottom"]) {
+      await expect(transformAlign.locator(`[data-ui="canvas-${action}"]`)).toBeDisabled();
+    }
+    await lockToggle.click();
+    await expect(transformAlign.locator('[data-ui="canvas-align-center-x"]')).toBeEnabled();
+
+    // 5. 新建交互按钮并绑定为子片段：验证子片段在变换页签禁用「对齐到画布」，解绑后恢复可用
+    await page.locator('[data-ui="resources-header"] button[title="添加按钮弹幕"]').click();
+    const buttonRow = page.locator('[data-ui="resources-list"] .resource-item').nth(1);
+    await buttonRow.hover();
+    await buttonRow.locator('button[aria-label="添加到新轨道"]').click();
+    await page.getByRole("tab", { name: "内容" }).click();
+    await page.locator('[data-ui="parent-clip-select"]').click();
+    await page.getByRole("option", { name: /画布居中标题/ }).click();
+
+    await page.getByRole("tab", { name: "变换" }).click();
+    await expect(transformAlign.locator('[data-ui="canvas-align-center-x"]')).toBeDisabled();
+
+    await page.getByRole("tab", { name: "内容" }).click();
+    await page.locator('[data-ui="parent-clip-select"]').click();
+    await page.getByRole("option", { name: "无", exact: true }).click();
+    await setTransformFields(page, { x: "72%", y: "66%" });
+    await expect(transformAlign.locator('[data-ui="canvas-align-center-x"]')).toBeEnabled();
+    await pauseForVideo();
+
+    // 6. 多选 2 个片段：默认目标为「选区」，切换为「画布」后点击水平居中，两元素均居中到画布中心，分布按钮仍禁用
+    const clips = page.locator('[data-ui="timeline-tracks"] [data-clip-id]');
+    await expect(clips).toHaveCount(2);
+    await clips.nth(0).click();
+    await clips.nth(1).click({ modifiers: ["Control"] });
+
+    const multiAlign = page.locator('[data-ui="canvas-align-controls"]');
+    await expect(multiAlign).toBeVisible();
+    await expect(multiAlign.locator('[data-ui="canvas-align-target-selection"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(multiAlign.locator('[data-ui="canvas-align-target-canvas"]')).toHaveAttribute("aria-pressed", "false");
+
+    await multiAlign.locator('[data-ui="canvas-align-target-canvas"]').click();
+    await expect(multiAlign.locator('[data-ui="canvas-align-target-canvas"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(multiAlign.locator('[data-ui="canvas-distribute-x"]')).toBeDisabled();
+    await expect(multiAlign.locator('[data-ui="canvas-distribute-y"]')).toBeDisabled();
+
+    await multiAlign.locator('[data-ui="canvas-align-center-x"]').click();
+    await expect(async () => {
+      const box0 = (await page.locator(".transform-target").nth(0).boundingBox())!;
+      const box1 = (await page.locator(".transform-target").nth(1).boundingBox())!;
+      expect(Math.abs(box0.x + box0.width / 2 - stageCenterX)).toBeLessThan(3);
+      expect(Math.abs(box1.x + box1.width / 2 - stageCenterX)).toBeLessThan(3);
+    }).toPass({ timeout: 5000 });
+    await pauseForVideo();
+
+    // 单步 Ctrl+Z 同步还原两个元素
+    await page.keyboard.press("Control+z");
+    await expect(async () => {
+      const box0 = (await page.locator(".transform-target").nth(0).boundingBox())!;
+      expect(Math.abs(box0.x - stageBox.x)).toBeLessThan(3);
+    }).toPass({ timeout: 5000 });
+
+    // 7. 导出 BAS 并用真实 public/bas.js 解析校验
+    const exportedBas = await exportBasFromEditor(page, "align-to-canvas-check");
+    const parsed = parseBas(exportedBas);
+    expect(parsed.defs.length).toBe(2);
+    await holdEndFrame();
+
+    expect(pageErrors).toEqual([]);
+    expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();
+  });
 });

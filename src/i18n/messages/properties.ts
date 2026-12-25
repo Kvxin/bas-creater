@@ -98,6 +98,10 @@ const zhCN = {
   },
   align: {
     title: '画布对齐与分布',
+    toCanvasTitle: '对齐到画布',
+    targetLabel: '对齐目标',
+    targetSelection: '选区',
+    targetCanvas: '画布',
     left: '左对齐',
     centerX: '水平居中对齐',
     right: '右对齐',
@@ -290,6 +294,10 @@ const en: typeof zhCN = {
   },
   align: {
     title: 'Align & distribute',
+    toCanvasTitle: 'Align to canvas',
+    targetLabel: 'Alignment target',
+    targetSelection: 'Selection',
+    targetCanvas: 'Canvas',
     left: 'Align left',
     centerX: 'Align horizontal centers',
     right: 'Align right',
@@ -480,6 +488,10 @@ const ja: typeof zhCN = {
   },
   align: {
     title: '整列と分布',
+    toCanvasTitle: 'キャンバスに整列',
+    targetLabel: '整列基準',
+    targetSelection: '選択範囲',
+    targetCanvas: 'キャンバス',
     left: '左揃え',
     centerX: '水平方向中央揃え',
     right: '右揃え',
