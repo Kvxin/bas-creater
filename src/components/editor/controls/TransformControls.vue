@@ -7,6 +7,7 @@ import { Pentagon, RotateCw, Spline, Trash2 } from "lucide-vue-next";
 import { basNameForClip, buttonScaleRigNameForClip } from '@/core/compiler'
 import {
   computeCanvasAlignment,
+  resolveCanvasAlignmentPercentUpdates,
   type CanvasAlignAction,
   type CanvasAlignTarget,
   type CanvasBoundsItem
@@ -333,28 +334,34 @@ function alignSelection(action: CanvasAlignAction, target: CanvasAlignTarget = '
   })
   if (!deltas.length) return false
 
-  const movedIds: string[] = []
-  for (const delta of deltas) {
-    if (
-      Math.abs(delta.deltaX) <= DRAFT_CHANGE_EPSILON &&
-      Math.abs(delta.deltaY) <= DRAFT_CHANGE_EPSILON
-    ) {
-      continue
-    }
-    const initial = initialDrafts.get(delta.clipId)
-    if (!initial) continue
-    applyGestureDraft(delta.clipId, {
+  const resolvedUpdates = resolveCanvasAlignmentPercentUpdates(deltas, initialDrafts, {
+    width: props.containerWidth,
+    height: props.containerHeight,
+  })
+  if (!resolvedUpdates.length) return false
+
+  const commitPayload: Array<{ clipId: string; changes: Partial<AnyDanmu> }> = []
+  for (const update of resolvedUpdates) {
+    const item = itemByClipId.value.get(update.clipId)
+    const initial = initialDrafts.get(update.clipId)
+    if (!item || !initial || item.trackLocked) continue
+    applyGestureDraft(update.clipId, {
       ...initial,
-      x: initial.x + delta.deltaX,
-      y: initial.y + delta.deltaY,
+      x: update.nextX,
+      y: update.nextY,
     })
-    movedIds.push(delta.clipId)
+    commitPayload.push({
+      clipId: update.clipId,
+      changes: update.changes,
+    })
   }
 
-  if (!movedIds.length) return false
-  const committed = commitDrafts(movedIds, ['x', 'y'], initialDrafts)
-  if (!committed) restoreGestureInlineTransforms()
-  return committed
+  if (!commitPayload.length) {
+    restoreGestureInlineTransforms()
+    return false
+  }
+  emit('commit', commitPayload)
+  return true
 }
 
 const percentToPixels = (val: number | string | undefined, dimension: 'x' | 'y'): number => {

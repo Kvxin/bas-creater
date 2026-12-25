@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   computeCanvasAlignment,
   getMinCanvasAlignItems,
+  resolveCanvasAlignmentPercentUpdates,
   type CanvasAlignTarget,
   type CanvasBoundsItem
 } from "../src/core/canvasAlign";
@@ -315,4 +316,47 @@ test("Issue #102: multi-select with target='canvas' aligns all items to canvas w
   const distCanvas = computeCanvasAlignment(items, "distribute-x", { target: "canvas", canvasBounds });
   const distSelection = computeCanvasAlignment(items, "distribute-x", { target: "selection" });
   assert.deepEqual(distCanvas, distSelection);
+});
+
+test("Issue #102: resolveCanvasAlignmentPercentUpdates suppresses spurious repeat commits caused by 4-decimal % quantization", () => {
+  const canvasSize = { width: 1920, height: 1080 };
+  const canvasBounds = { left: 0, top: 0, right: 1920, bottom: 1080 };
+
+  // Odd-width element (101px) on 1920x1080 canvas: exact center x = 909.5px = 47.3697916...% -> quantizes to "47.3698%"
+  const initialDraft = {
+    clipId: "odd1",
+    x: 100,
+    y: 50,
+    width: 101,
+    height: 47,
+    scale: 1,
+    rotateZ: 0,
+    anchorX: 0,
+    anchorY: 0
+  };
+  const firstDeltas = computeCanvasAlignment([draftAabb(initialDraft)], "align-center-x", {
+    target: "canvas",
+    canvasBounds
+  });
+  const firstUpdates = resolveCanvasAlignmentPercentUpdates(
+    firstDeltas,
+    new Map([["odd1", { x: initialDraft.x, y: initialDraft.y }]]),
+    canvasSize
+  );
+  assert.equal(firstUpdates.length, 1);
+  assert.deepEqual(firstUpdates[0]!.changes, { x: "47.3698%" });
+
+  // Re-hydrated draft from committed "47.3698%" has x = 0.473698 * 1920 = 909.50016px (0.00016px > 0.0001px)
+  const rehydratedX = (Number.parseFloat(firstUpdates[0]!.changes.x!) / 100) * canvasSize.width;
+  const rehydratedDraft = { ...initialDraft, x: rehydratedX };
+  const secondDeltas = computeCanvasAlignment([draftAabb(rehydratedDraft)], "align-center-x", {
+    target: "canvas",
+    canvasBounds
+  });
+  const secondUpdates = resolveCanvasAlignmentPercentUpdates(
+    secondDeltas,
+    new Map([["odd1", { x: rehydratedDraft.x, y: rehydratedDraft.y }]]),
+    canvasSize
+  );
+  assert.deepEqual(secondUpdates, [], "Second align-center-x on already-quantized element must be a strict no-op");
 });

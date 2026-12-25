@@ -212,3 +212,56 @@ export const computeCanvasAlignment = (
   }
   return deltas;
 };
+
+export interface CanvasAlignedPercentUpdate {
+  clipId: string;
+  nextX: number;
+  nextY: number;
+  changes: {
+    x?: string;
+    y?: string;
+  };
+}
+
+const DRAFT_PIXEL_EPSILON = 0.0001;
+const roundPercent = (value: number, digits = 4): number => Number(value.toFixed(digits));
+
+export const resolveCanvasAlignmentPercentUpdates = (
+  deltas: readonly CanvasPositionDelta[],
+  initialPositions: ReadonlyMap<string, { x: number; y: number }>,
+  canvasSize: { width: number; height: number },
+  precision = 4
+): CanvasAlignedPercentUpdate[] => {
+  if (
+    !Number.isFinite(canvasSize.width) ||
+    !Number.isFinite(canvasSize.height) ||
+    canvasSize.width <= 0 ||
+    canvasSize.height <= 0
+  ) {
+    return [];
+  }
+  const updates: CanvasAlignedPercentUpdate[] = [];
+  for (const delta of deltas) {
+    const initial = initialPositions.get(delta.clipId);
+    if (!initial) continue;
+    const nextX = initial.x + delta.deltaX;
+    const nextY = initial.y + delta.deltaY;
+    const initialXPct = `${roundPercent((initial.x / canvasSize.width) * 100, precision)}%`;
+    const initialYPct = `${roundPercent((initial.y / canvasSize.height) * 100, precision)}%`;
+    const nextXPct = `${roundPercent((nextX / canvasSize.width) * 100, precision)}%`;
+    const nextYPct = `${roundPercent((nextY / canvasSize.height) * 100, precision)}%`;
+    const xChanged = Math.abs(delta.deltaX) > DRAFT_PIXEL_EPSILON && nextXPct !== initialXPct;
+    const yChanged = Math.abs(delta.deltaY) > DRAFT_PIXEL_EPSILON && nextYPct !== initialYPct;
+    if (!xChanged && !yChanged) continue;
+    updates.push({
+      clipId: delta.clipId,
+      nextX: xChanged ? nextX : initial.x,
+      nextY: yChanged ? nextY : initial.y,
+      changes: {
+        ...(xChanged ? { x: nextXPct } : {}),
+        ...(yChanged ? { y: nextYPct } : {})
+      }
+    });
+  }
+  return updates;
+};
