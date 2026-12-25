@@ -710,7 +710,18 @@ const addCubicExtrema = (
   evalAt((-b - root) / (2 * a));
 };
 
-const addArcBounds = (
+interface ArcCenterParams {
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  cosPhi: number;
+  sinPhi: number;
+  theta1: number;
+  deltaTheta: number;
+}
+
+const resolveArcCenterParams = (
   x0: number,
   y0: number,
   rxIn: number,
@@ -719,14 +730,11 @@ const addArcBounds = (
   largeArc: number,
   sweep: number,
   x1: number,
-  y1: number,
-  includePoint: (x: number, y: number) => void
-) => {
-  includePoint(x0, y0);
-  includePoint(x1, y1);
+  y1: number
+): ArcCenterParams | null => {
   let rx = Math.abs(rxIn);
   let ry = Math.abs(ryIn);
-  if (rx < 1e-9 || ry < 1e-9 || (Math.abs(x0 - x1) < 1e-9 && Math.abs(y0 - y1) < 1e-9)) return;
+  if (rx < 1e-9 || ry < 1e-9 || (Math.abs(x0 - x1) < 1e-9 && Math.abs(y0 - y1) < 1e-9)) return null;
 
   const phi = (xAxisRotDeg * Math.PI) / 180;
   const cosPhi = Math.cos(phi);
@@ -774,12 +782,40 @@ const addArcBounds = (
   if (!sweep && deltaTheta > 0) deltaTheta -= 2 * Math.PI;
   if (sweep && deltaTheta < 0) deltaTheta += 2 * Math.PI;
 
-  const steps = Math.max(16, Math.ceil((Math.abs(deltaTheta) / (Math.PI * 2)) * 64));
+  return { cx, cy, rx, ry, cosPhi, sinPhi, theta1, deltaTheta };
+};
+
+const evaluateArcCenterPoint = (params: ArcCenterParams, t: number): SvgPathPoint => {
+  const angle = params.theta1 + params.deltaTheta * t;
+  const ex = params.rx * Math.cos(angle);
+  const ey = params.ry * Math.sin(angle);
+  return {
+    x: params.cx + params.cosPhi * ex - params.sinPhi * ey,
+    y: params.cy + params.sinPhi * ex + params.cosPhi * ey
+  };
+};
+
+const addArcBounds = (
+  x0: number,
+  y0: number,
+  rxIn: number,
+  ryIn: number,
+  xAxisRotDeg: number,
+  largeArc: number,
+  sweep: number,
+  x1: number,
+  y1: number,
+  includePoint: (x: number, y: number) => void
+) => {
+  includePoint(x0, y0);
+  includePoint(x1, y1);
+  const params = resolveArcCenterParams(x0, y0, rxIn, ryIn, xAxisRotDeg, largeArc, sweep, x1, y1);
+  if (!params) return;
+
+  const steps = Math.max(16, Math.ceil((Math.abs(params.deltaTheta) / (Math.PI * 2)) * 64));
   for (let i = 1; i < steps; i += 1) {
-    const angle = theta1 + (deltaTheta * i) / steps;
-    const ex = rx * Math.cos(angle);
-    const ey = ry * Math.sin(angle);
-    includePoint(cx + cosPhi * ex - sinPhi * ey, cy + sinPhi * ex + cosPhi * ey);
+    const pt = evaluateArcCenterPoint(params, i / steps);
+    includePoint(pt.x, pt.y);
   }
 };
 
@@ -1983,4 +2019,558 @@ export const unprojectCanvasPointToPath = (
     x: vbMinX + (point.x - viewport.left - offsetX) / uniformScale,
     y: vbMinY + (point.y - viewport.top - offsetY) / uniformScale
   };
+};
+
+export interface SvgPathSegmentPreview {
+  segmentIndex: number;
+  subpathIndex: number;
+  kind: Exclude<SvgPathSegment["kind"], "M">;
+  start: SvgPathPoint;
+  end: SvgPathPoint;
+  midpoint: SvgPathPoint;
+  segmentD: string;
+  canToggleCurve: boolean;
+  isCurve: boolean;
+  isClosing: boolean;
+}
+
+export interface SvgPathSubpathState {
+  subpathIndex: number;
+  closed: boolean;
+  nodeCount: number;
+}
+
+export const getSvgPathSubpathStates = (d: string): SvgPathSubpathState[] => {
+  const { segments } = parseEditableSvgPath(d);
+  const ranges = collectSubpathRanges(segments);
+  return ranges.map((range) => {
+    let nodeCount = 0;
+    for (let i = range.startIndex; i < range.endIndex; i += 1) {
+      if (segments[i]!.kind !== "Z") nodeCount += 1;
+    }
+    const closed = segments[range.endIndex - 1]?.kind === "Z";
+    return {
+      subpathIndex: range.subpathIndex,
+      closed,
+      nodeCount
+    };
+  });
+};
+
+export const getSvgPathSegmentPreviews = (d: string): SvgPathSegmentPreview[] => {
+  const { segments } = parseEditableSvgPath(d);
+  const contexts = resolveSegmentContexts(segments);
+  const previews: SvgPathSegmentPreview[] = [];
+
+  for (const ctx of contexts) {
+    const seg = ctx.segment;
+    if (seg.kind === "M") continue;
+
+    if (seg.kind === "Z") {
+      if (Math.hypot(ctx.end.x - ctx.start.x, ctx.end.y - ctx.start.y) <= 1e-6) continue;
+      previews.push({
+        segmentIndex: ctx.segmentIndex,
+        subpathIndex: ctx.subpathIndex,
+        kind: "Z",
+        start: ctx.start,
+        end: ctx.end,
+        midpoint: lerpPoint(ctx.start, ctx.end, 0.5),
+        segmentD: `M${formatNum(ctx.start.x)} ${formatNum(ctx.start.y)} L${formatNum(ctx.end.x)} ${formatNum(ctx.end.y)}`,
+        canToggleCurve: true,
+        isCurve: false,
+        isClosing: true
+      });
+      continue;
+    }
+
+    if (seg.kind === "L" || seg.kind === "H" || seg.kind === "V") {
+      previews.push({
+        segmentIndex: ctx.segmentIndex,
+        subpathIndex: ctx.subpathIndex,
+        kind: seg.kind,
+        start: ctx.start,
+        end: ctx.end,
+        midpoint: lerpPoint(ctx.start, ctx.end, 0.5),
+        segmentD: `M${formatNum(ctx.start.x)} ${formatNum(ctx.start.y)} L${formatNum(ctx.end.x)} ${formatNum(ctx.end.y)}`,
+        canToggleCurve: true,
+        isCurve: false,
+        isClosing: false
+      });
+      continue;
+    }
+
+    if (seg.kind === "C" || seg.kind === "S") {
+      const cp1 = ctx.resolvedCubicCp1 ?? ctx.start;
+      const cp2 = { x: seg.x2, y: seg.y2 };
+      const midpoint = evaluateCubicPoint(ctx.start, cp1, cp2, ctx.end, 0.5);
+      previews.push({
+        segmentIndex: ctx.segmentIndex,
+        subpathIndex: ctx.subpathIndex,
+        kind: seg.kind,
+        start: ctx.start,
+        end: ctx.end,
+        midpoint,
+        segmentD: `M${formatNum(ctx.start.x)} ${formatNum(ctx.start.y)} C${formatNum(cp1.x)} ${formatNum(cp1.y)} ${formatNum(cp2.x)} ${formatNum(cp2.y)} ${formatNum(ctx.end.x)} ${formatNum(ctx.end.y)}`,
+        canToggleCurve: true,
+        isCurve: true,
+        isClosing: false
+      });
+      continue;
+    }
+
+    if (seg.kind === "Q" || seg.kind === "T") {
+      const cp1 = ctx.resolvedQuadCp1 ?? ctx.start;
+      const midpoint = evaluateQuadPoint(ctx.start, cp1, ctx.end, 0.5);
+      previews.push({
+        segmentIndex: ctx.segmentIndex,
+        subpathIndex: ctx.subpathIndex,
+        kind: seg.kind,
+        start: ctx.start,
+        end: ctx.end,
+        midpoint,
+        segmentD: `M${formatNum(ctx.start.x)} ${formatNum(ctx.start.y)} Q${formatNum(cp1.x)} ${formatNum(cp1.y)} ${formatNum(ctx.end.x)} ${formatNum(ctx.end.y)}`,
+        canToggleCurve: true,
+        isCurve: true,
+        isClosing: false
+      });
+      continue;
+    }
+
+    if (seg.kind === "A") {
+      const arcParams = resolveArcCenterParams(
+        ctx.start.x,
+        ctx.start.y,
+        seg.rx,
+        seg.ry,
+        seg.rot,
+        seg.largeArc,
+        seg.sweep,
+        ctx.end.x,
+        ctx.end.y
+      );
+      const midpoint = arcParams ? evaluateArcCenterPoint(arcParams, 0.5) : lerpPoint(ctx.start, ctx.end, 0.5);
+      previews.push({
+        segmentIndex: ctx.segmentIndex,
+        subpathIndex: ctx.subpathIndex,
+        kind: "A",
+        start: ctx.start,
+        end: ctx.end,
+        midpoint,
+        segmentD: `M${formatNum(ctx.start.x)} ${formatNum(ctx.start.y)} A${formatNum(seg.rx)} ${formatNum(seg.ry)} ${formatNum(seg.rot)} ${seg.largeArc} ${seg.sweep} ${formatNum(ctx.end.x)} ${formatNum(ctx.end.y)}`,
+        canToggleCurve: false,
+        isCurve: true,
+        isClosing: false
+      });
+    }
+  }
+
+  return previews;
+};
+
+const lerpPoint = (a: SvgPathPoint, b: SvgPathPoint, t: number): SvgPathPoint => ({
+  x: a.x + (b.x - a.x) * t,
+  y: a.y + (b.y - a.y) * t
+});
+
+const evaluateCubicPoint = (
+  p0: SvgPathPoint,
+  p1: SvgPathPoint,
+  p2: SvgPathPoint,
+  p3: SvgPathPoint,
+  t: number
+): SvgPathPoint => {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * mt * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t * t * t * p3.x,
+    y: mt * mt * mt * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p3.y
+  };
+};
+
+const evaluateQuadPoint = (p0: SvgPathPoint, p1: SvgPathPoint, p2: SvgPathPoint, t: number): SvgPathPoint => {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * p0.x + 2 * mt * t * p1.x + t * t * p2.x,
+    y: mt * mt * p0.y + 2 * mt * t * p1.y + t * t * p2.y
+  };
+};
+
+interface SubpathRange {
+  subpathIndex: number;
+  startIndex: number;
+  endIndex: number;
+}
+
+const collectSubpathRanges = (segments: readonly SvgPathSegment[]): SubpathRange[] => {
+  const ranges: SubpathRange[] = [];
+  let currentStart = -1;
+  let subpathIndex = -1;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    if (segments[i]!.kind === "M") {
+      if (currentStart !== -1) {
+        ranges.push({ subpathIndex, startIndex: currentStart, endIndex: i });
+      }
+      subpathIndex += 1;
+      currentStart = i;
+    }
+  }
+  if (currentStart !== -1) {
+    ranges.push({ subpathIndex, startIndex: currentStart, endIndex: segments.length });
+  }
+  return ranges;
+};
+
+interface ResolvedSegmentContext {
+  segmentIndex: number;
+  subpathIndex: number;
+  segment: SvgPathSegment;
+  start: SvgPathPoint;
+  end: SvgPathPoint;
+  subpathStart: SvgPathPoint;
+  resolvedCubicCp1?: SvgPathPoint;
+  resolvedQuadCp1?: SvgPathPoint;
+}
+
+const resolveSegmentContexts = (segments: readonly SvgPathSegment[]): ResolvedSegmentContext[] => {
+  const contexts: ResolvedSegmentContext[] = [];
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let subpathIndex = -1;
+  let prevCubicCp2: SvgPathPoint | null = null;
+  let prevQuadCp1: SvgPathPoint | null = null;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    const start = { x: cx, y: cy };
+    let end = start;
+    let resolvedCubicCp1: SvgPathPoint | undefined;
+    let resolvedQuadCp1: SvgPathPoint | undefined;
+
+    switch (seg.kind) {
+      case "M":
+        subpathIndex += 1;
+        end = { x: seg.x, y: seg.y };
+        sx = end.x;
+        sy = end.y;
+        prevCubicCp2 = null;
+        prevQuadCp1 = null;
+        break;
+      case "L":
+      case "H":
+      case "V":
+      case "A":
+        end = { x: seg.x, y: seg.y };
+        prevCubicCp2 = null;
+        prevQuadCp1 = null;
+        break;
+      case "C":
+        resolvedCubicCp1 = { x: seg.x1, y: seg.y1 };
+        end = { x: seg.x, y: seg.y };
+        prevCubicCp2 = { x: seg.x2, y: seg.y2 };
+        prevQuadCp1 = null;
+        break;
+      case "S":
+        resolvedCubicCp1 = prevCubicCp2
+          ? { x: 2 * start.x - prevCubicCp2.x, y: 2 * start.y - prevCubicCp2.y }
+          : { x: start.x, y: start.y };
+        end = { x: seg.x, y: seg.y };
+        prevCubicCp2 = { x: seg.x2, y: seg.y2 };
+        prevQuadCp1 = null;
+        break;
+      case "Q":
+        resolvedQuadCp1 = { x: seg.x1, y: seg.y1 };
+        end = { x: seg.x, y: seg.y };
+        prevQuadCp1 = resolvedQuadCp1;
+        prevCubicCp2 = null;
+        break;
+      case "T":
+        resolvedQuadCp1 = prevQuadCp1
+          ? { x: 2 * start.x - prevQuadCp1.x, y: 2 * start.y - prevQuadCp1.y }
+          : { x: start.x, y: start.y };
+        end = { x: seg.x, y: seg.y };
+        prevQuadCp1 = resolvedQuadCp1;
+        prevCubicCp2 = null;
+        break;
+      case "Z":
+        end = { x: sx, y: sy };
+        prevCubicCp2 = null;
+        prevQuadCp1 = null;
+        break;
+    }
+
+    contexts.push({
+      segmentIndex: i,
+      subpathIndex: Math.max(0, subpathIndex),
+      segment: seg,
+      start,
+      end,
+      subpathStart: { x: sx, y: sy },
+      resolvedCubicCp1,
+      resolvedQuadCp1
+    });
+    cx = end.x;
+    cy = end.y;
+  }
+
+  return contexts;
+};
+
+const materializeFollowingReflectionIfNeeded = (
+  nextSegments: SvgPathSegment[],
+  contexts: readonly ResolvedSegmentContext[],
+  index: number,
+  kinds: readonly ("S" | "T")[]
+) => {
+  const currCtx = contexts[index];
+  const nextCtx = contexts[index + 1];
+  if (!currCtx || !nextCtx || nextCtx.subpathIndex !== currCtx.subpathIndex) return;
+  const nextSeg = nextSegments[index + 1];
+  if (!nextSeg) return;
+
+  if (nextSeg.kind === "S" && kinds.includes("S")) {
+    const cp1 = nextCtx.resolvedCubicCp1 ?? nextCtx.start;
+    nextSegments[index + 1] = {
+      kind: "C",
+      x1: cp1.x,
+      y1: cp1.y,
+      x2: nextSeg.x2,
+      y2: nextSeg.y2,
+      x: nextSeg.x,
+      y: nextSeg.y
+    };
+  } else if (nextSeg.kind === "T" && kinds.includes("T")) {
+    const cp1 = nextCtx.resolvedQuadCp1 ?? nextCtx.start;
+    nextSegments[index + 1] = {
+      kind: "Q",
+      x1: cp1.x,
+      y1: cp1.y,
+      x: nextSeg.x,
+      y: nextSeg.y
+    };
+  }
+};
+
+/** 在指定路径段的参数 `t` 处插入新锚点（支持 `L`/`H`/`V`/`Z`/`C`/`S`/`Q`/`T`/`A`）。 */
+export const insertSvgPathNodeAtSegment = (d: string, segmentIndex: number, t = 0.5): string => {
+  if (!Number.isFinite(t) || t <= 0 || t >= 1) return d;
+  const { segments } = parseEditableSvgPath(d);
+  const contexts = resolveSegmentContexts(segments);
+  const ctx = contexts[segmentIndex];
+  if (!ctx) return d;
+
+  const seg = ctx.segment;
+  if (seg.kind === "M") return d;
+
+  const nextSegments = [...segments];
+
+  if (seg.kind === "Z") {
+    if (Math.hypot(ctx.end.x - ctx.start.x, ctx.end.y - ctx.start.y) <= 1e-6) return d;
+    const mid = lerpPoint(ctx.start, ctx.end, t);
+    nextSegments.splice(segmentIndex, 1, { kind: "L", x: mid.x, y: mid.y }, { kind: "Z" });
+    return serializeEditableSvgPathSegments(nextSegments);
+  }
+
+  if (seg.kind === "L" || seg.kind === "H" || seg.kind === "V") {
+    const mid = lerpPoint(ctx.start, ctx.end, t);
+    nextSegments.splice(
+      segmentIndex,
+      1,
+      { kind: "L", x: mid.x, y: mid.y },
+      { kind: "L", x: ctx.end.x, y: ctx.end.y }
+    );
+    return serializeEditableSvgPathSegments(nextSegments);
+  }
+
+  if (seg.kind === "C" || seg.kind === "S") {
+    materializeFollowingReflectionIfNeeded(nextSegments, contexts, segmentIndex, ["S"]);
+    const p0 = ctx.start;
+    const p1 = ctx.resolvedCubicCp1 ?? ctx.start;
+    const p2 = { x: seg.x2, y: seg.y2 };
+    const p3 = ctx.end;
+    const q0 = lerpPoint(p0, p1, t);
+    const q1 = lerpPoint(p1, p2, t);
+    const q2 = lerpPoint(p2, p3, t);
+    const r0 = lerpPoint(q0, q1, t);
+    const r1 = lerpPoint(q1, q2, t);
+    const mid = lerpPoint(r0, r1, t);
+    nextSegments.splice(
+      segmentIndex,
+      1,
+      { kind: "C", x1: q0.x, y1: q0.y, x2: r0.x, y2: r0.y, x: mid.x, y: mid.y },
+      { kind: "C", x1: r1.x, y1: r1.y, x2: q2.x, y2: q2.y, x: p3.x, y: p3.y }
+    );
+    return serializeEditableSvgPathSegments(nextSegments);
+  }
+
+  if (seg.kind === "Q" || seg.kind === "T") {
+    materializeFollowingReflectionIfNeeded(nextSegments, contexts, segmentIndex, ["T"]);
+    const p0 = ctx.start;
+    const p1 = ctx.resolvedQuadCp1 ?? ctx.start;
+    const p2 = ctx.end;
+    const q0 = lerpPoint(p0, p1, t);
+    const q1 = lerpPoint(p1, p2, t);
+    const mid = lerpPoint(q0, q1, t);
+    nextSegments.splice(
+      segmentIndex,
+      1,
+      { kind: "Q", x1: q0.x, y1: q0.y, x: mid.x, y: mid.y },
+      { kind: "Q", x1: q1.x, y1: q1.y, x: p2.x, y: p2.y }
+    );
+    return serializeEditableSvgPathSegments(nextSegments);
+  }
+
+  if (seg.kind === "A") {
+    const arcParams = resolveArcCenterParams(
+      ctx.start.x,
+      ctx.start.y,
+      seg.rx,
+      seg.ry,
+      seg.rot,
+      seg.largeArc,
+      seg.sweep,
+      ctx.end.x,
+      ctx.end.y
+    );
+    if (!arcParams) {
+      const mid = lerpPoint(ctx.start, ctx.end, t);
+      nextSegments.splice(
+        segmentIndex,
+        1,
+        { kind: "L", x: mid.x, y: mid.y },
+        { kind: "L", x: ctx.end.x, y: ctx.end.y }
+      );
+      return serializeEditableSvgPathSegments(nextSegments);
+    }
+    const mid = evaluateArcCenterPoint(arcParams, t);
+    const dTheta1 = arcParams.deltaTheta * t;
+    const dTheta2 = arcParams.deltaTheta * (1 - t);
+    const largeArc1 = Math.abs(dTheta1) > Math.PI ? 1 : 0;
+    const largeArc2 = Math.abs(dTheta2) > Math.PI ? 1 : 0;
+    nextSegments.splice(
+      segmentIndex,
+      1,
+      {
+        kind: "A",
+        rx: arcParams.rx,
+        ry: arcParams.ry,
+        rot: seg.rot,
+        largeArc: largeArc1,
+        sweep: seg.sweep,
+        x: mid.x,
+        y: mid.y
+      },
+      {
+        kind: "A",
+        rx: arcParams.rx,
+        ry: arcParams.ry,
+        rot: seg.rot,
+        largeArc: largeArc2,
+        sweep: seg.sweep,
+        x: ctx.end.x,
+        y: ctx.end.y
+      }
+    );
+    return serializeEditableSvgPathSegments(nextSegments);
+  }
+
+  return d;
+};
+
+/** 删除指定索引的锚点，拒绝把子路径删至不足 1 条有效绘制段（< 2 节点）。 */
+export const removeSvgPathNode = (d: string, segmentIndex: number): string => {
+  const { segments } = parseEditableSvgPath(d);
+  const contexts = resolveSegmentContexts(segments);
+  const ctx = contexts[segmentIndex];
+  if (!ctx || ctx.segment.kind === "Z") return d;
+
+  const ranges = collectSubpathRanges(segments);
+  const range = ranges.find((item) => item.subpathIndex === ctx.subpathIndex);
+  if (!range) return d;
+
+  let nodeCount = 0;
+  for (let i = range.startIndex; i < range.endIndex; i += 1) {
+    if (segments[i]!.kind !== "Z") nodeCount += 1;
+  }
+  // 至少保留 M + 1 个端点（2 个节点 / 1 条有效绘制段），避免生成退化空轮廓。
+  if (nodeCount <= 2) return d;
+
+  const nextSegments = [...segments];
+  if (ctx.segment.kind === "M") {
+    const promotedIndex = segmentIndex + 1;
+    const promotedCtx = contexts[promotedIndex];
+    if (!promotedCtx || promotedCtx.subpathIndex !== ctx.subpathIndex || promotedCtx.segment.kind === "Z") {
+      return d;
+    }
+    materializeFollowingReflectionIfNeeded(nextSegments, contexts, promotedIndex, ["S", "T"]);
+    nextSegments[promotedIndex] = { kind: "M", x: promotedCtx.end.x, y: promotedCtx.end.y };
+    nextSegments.splice(segmentIndex, 1);
+    return serializeEditableSvgPathSegments(nextSegments);
+  }
+
+  materializeFollowingReflectionIfNeeded(nextSegments, contexts, segmentIndex, ["S", "T"]);
+  nextSegments.splice(segmentIndex, 1);
+  return serializeEditableSvgPathSegments(nextSegments);
+};
+
+/** 在直线段（`L`/`H`/`V`/`Z`）与三次贝塞尔曲线段（`C`/`S`/`Q`/`T`）之间切换。 */
+export const toggleSvgPathSegmentCurve = (d: string, segmentIndex: number): string => {
+  const { segments } = parseEditableSvgPath(d);
+  const contexts = resolveSegmentContexts(segments);
+  const ctx = contexts[segmentIndex];
+  if (!ctx) return d;
+
+  const seg = ctx.segment;
+  if (seg.kind === "M" || seg.kind === "A") return d;
+
+  const nextSegments = [...segments];
+  if (seg.kind === "L" || seg.kind === "H" || seg.kind === "V" || seg.kind === "Z") {
+    if (seg.kind === "Z" && Math.hypot(ctx.end.x - ctx.start.x, ctx.end.y - ctx.start.y) <= 1e-6) {
+      return d;
+    }
+    materializeFollowingReflectionIfNeeded(nextSegments, contexts, segmentIndex, ["S", "T"]);
+    const p1 = lerpPoint(ctx.start, ctx.end, 1 / 3);
+    const p2 = lerpPoint(ctx.start, ctx.end, 2 / 3);
+    const cubicSeg: SvgPathSegment = {
+      kind: "C",
+      x1: p1.x,
+      y1: p1.y,
+      x2: p2.x,
+      y2: p2.y,
+      x: ctx.end.x,
+      y: ctx.end.y
+    };
+    if (seg.kind === "Z") {
+      nextSegments.splice(segmentIndex, 1, cubicSeg, { kind: "Z" });
+    } else {
+      nextSegments[segmentIndex] = cubicSeg;
+    }
+    return serializeEditableSvgPathSegments(nextSegments);
+  }
+
+  if (seg.kind === "C" || seg.kind === "S" || seg.kind === "Q" || seg.kind === "T") {
+    materializeFollowingReflectionIfNeeded(nextSegments, contexts, segmentIndex, ["S", "T"]);
+    nextSegments[segmentIndex] = { kind: "L", x: ctx.end.x, y: ctx.end.y };
+    return serializeEditableSvgPathSegments(nextSegments);
+  }
+
+  return d;
+};
+
+/** 切换指定子路径末尾的 `Z` 闭合状态。 */
+export const toggleSvgPathClosed = (d: string, subpathIndex = 0): string => {
+  const { segments } = parseEditableSvgPath(d);
+  const ranges = collectSubpathRanges(segments);
+  const range = ranges.find((item) => item.subpathIndex === subpathIndex);
+  if (!range || range.endIndex - range.startIndex < 2) return d;
+
+  const nextSegments = [...segments];
+  const lastIndex = range.endIndex - 1;
+  if (nextSegments[lastIndex]?.kind === "Z") {
+    nextSegments.splice(lastIndex, 1);
+  } else {
+    nextSegments.splice(range.endIndex, 0, { kind: "Z" });
+  }
+  return serializeEditableSvgPathSegments(nextSegments);
 };

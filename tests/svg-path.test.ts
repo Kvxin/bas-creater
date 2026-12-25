@@ -14,6 +14,9 @@ import {
   computePathBoundingBox,
   constrainPathDragPoint,
   ellipseToPathD,
+  getSvgPathSegmentPreviews,
+  getSvgPathSubpathStates,
+  insertSvgPathNodeAtSegment,
   lineToPathD,
   MAX_SVG_IMPORT_PATHS,
   normalizeSvgImportElements,
@@ -26,7 +29,10 @@ import {
   polylineToPathD,
   projectPathPointToCanvas,
   rectToPathD,
+  removeSvgPathNode,
   SVG_PATH_PRESETS,
+  toggleSvgPathClosed,
+  toggleSvgPathSegmentCurve,
   transformSvgPathGeometry,
   unprojectCanvasPointToPath,
   updateSvgPathPoint
@@ -703,4 +709,211 @@ test("transformSvgPathGeometry flips and rotates polylines, Beziers, arcs, relat
   // 7. Empty/invalid d returns null
   assert.equal(transformSvgPathGeometry("", "0 0 100 100", "flip-x"), null);
   assert.equal(transformSvgPathGeometry("   ", undefined, "rotate-90"), null);
+});
+
+test("Issue #87: insertSvgPathNodeAtSegment splits L/H/V/Z, preserves C/Q/S/T geometry via De Casteljau, and splits A arcs", () => {
+  // 1. Insert on H, V, and Z of rect preset
+  const rect = "M0 0 H100 V100 H0 Z";
+  const splitH = insertSvgPathNodeAtSegment(rect, 1, 0.5);
+  assert.equal(splitH, "M0 0 L50 0 L100 0 V100 H0 Z");
+
+  const splitV = insertSvgPathNodeAtSegment(rect, 2, 0.25);
+  assert.equal(splitV, "M0 0 H100 L100 25 L100 100 H0 Z");
+
+  const splitZ = insertSvgPathNodeAtSegment(rect, 4, 0.5);
+  assert.equal(splitZ, "M0 0 H100 V100 H0 L0 50 Z");
+
+  // 2. Cubic Bezier De Casteljau subdivision matches original curve within 1e-3
+  const cubicD = "M10 80 C25 10 75 10 90 80";
+  const splitCubicD = insertSvgPathNodeAtSegment(cubicD, 1, 0.5);
+  const splitCubic = parseEditableSvgPath(splitCubicD);
+  assert.equal(splitCubic.segments.length, 3);
+  assert.equal(splitCubic.segments[1]?.kind, "C");
+  assert.equal(splitCubic.segments[2]?.kind, "C");
+
+  const evalCubic = (
+    p0: { x: number; y: number },
+    p1: { x: number; y: number },
+    p2: { x: number; y: number },
+    p3: { x: number; y: number },
+    t: number
+  ) => {
+    const mt = 1 - t;
+    return {
+      x: mt * mt * mt * p0.x + 3 * mt * mt * t * p1.x + 3 * mt * t * t * p2.x + t * t * t * p3.x,
+      y: mt * mt * mt * p0.y + 3 * mt * mt * t * p1.y + 3 * mt * t * t * p2.y + t * t * t * p3.y
+    };
+  };
+
+  const c1 = splitCubic.segments[1]!;
+  const c2 = splitCubic.segments[2]!;
+  assert.equal(c1.kind, "C");
+  assert.equal(c2.kind, "C");
+  for (const u of [0, 0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9, 1]) {
+    const orig = evalCubic({ x: 10, y: 80 }, { x: 25, y: 10 }, { x: 75, y: 10 }, { x: 90, y: 80 }, u);
+    const piece =
+      u <= 0.5
+        ? evalCubic(
+            { x: 10, y: 80 },
+            { x: c1.x1, y: c1.y1 },
+            { x: c1.x2, y: c1.y2 },
+            { x: c1.x, y: c1.y },
+            u * 2
+          )
+        : evalCubic(
+            { x: c1.x, y: c1.y },
+            { x: c2.x1, y: c2.y1 },
+            { x: c2.x2, y: c2.y2 },
+            { x: c2.x, y: c2.y },
+            (u - 0.5) * 2
+          );
+    assert.ok(Math.hypot(orig.x - piece.x, orig.y - piece.y) < 1e-3, `Cubic mismatch at u=${u}`);
+  }
+
+  // 3. Quadratic Q & reflected S / T subdivision preserve curves and following reflections
+  const quadD = "M10 80 Q50 10 90 80 T170 80";
+  const splitQuadD = insertSvgPathNodeAtSegment(quadD, 1, 0.5);
+  const splitQuad = parseEditableSvgPath(splitQuadD);
+  assert.equal(splitQuad.segments[1]?.kind, "Q");
+  assert.equal(splitQuad.segments[2]?.kind, "Q");
+  // Following T must be materialized into Q so its reflected control point (130, 150) is preserved
+  assert.equal(splitQuad.segments[3]?.kind, "Q");
+  assert.deepEqual(
+    { x1: (splitQuad.segments[3] as { x1: number }).x1, y1: (splitQuad.segments[3] as { y1: number }).y1 },
+    { x1: 130, y1: 150 }
+  );
+
+  const smoothCubicD = "M0 50 C10 10 30 10 40 50 S70 90 80 50";
+  // Subdividing C (index 1) when followed by S (index 2) must materialize S -> C so its reflected cp1 (50, 90) is preserved
+  const splitLeadingCubicD = insertSvgPathNodeAtSegment(smoothCubicD, 1, 0.5);
+  const splitLeadingCubic = parseEditableSvgPath(splitLeadingCubicD);
+  assert.equal(splitLeadingCubic.segments[1]?.kind, "C");
+  assert.equal(splitLeadingCubic.segments[2]?.kind, "C");
+  assert.equal(splitLeadingCubic.segments[3]?.kind, "C");
+  assert.deepEqual(
+    {
+      x1: (splitLeadingCubic.segments[3] as { x1: number }).x1,
+      y1: (splitLeadingCubic.segments[3] as { y1: number }).y1
+    },
+    { x1: 50, y1: 90 }
+  );
+
+  // Subdividing S1 (index 2) in C -> S1 -> S2 must also materialize S2 -> C with reflected cp1 (90, 10)
+  const chainedSmoothCubicD = "M0 50 C10 10 30 10 40 50 S70 90 80 50 S110 10 120 50";
+  const splitChainedSmoothD = insertSvgPathNodeAtSegment(chainedSmoothCubicD, 2, 0.5);
+  const splitChainedSmooth = parseEditableSvgPath(splitChainedSmoothD);
+  assert.equal(splitChainedSmooth.segments[2]?.kind, "C");
+  assert.equal(splitChainedSmooth.segments[3]?.kind, "C");
+  assert.equal(splitChainedSmooth.segments[4]?.kind, "C");
+  assert.deepEqual(
+    {
+      x1: (splitChainedSmooth.segments[4] as { x1: number }).x1,
+      y1: (splitChainedSmooth.segments[4] as { y1: number }).y1
+    },
+    { x1: 90, y1: 10 }
+  );
+
+  const splitSmoothCubicD = insertSvgPathNodeAtSegment(smoothCubicD, 2, 0.5);
+  const splitSmoothCubic = parseEditableSvgPath(splitSmoothCubicD);
+  assert.equal(splitSmoothCubic.segments[2]?.kind, "C");
+  assert.equal(splitSmoothCubic.segments[3]?.kind, "C");
+  // S reflected cp1 = 2*(40,50) - (30,10) = (50,90); midpoint at t=0.5 of (40,50),(50,90),(70,90),(80,50) is (60,80)
+  assert.ok(Math.abs((splitSmoothCubic.segments[2] as { x: number }).x - 60) < 1e-3);
+  assert.ok(Math.abs((splitSmoothCubic.segments[2] as { y: number }).y - 80) < 1e-3);
+
+  // 4. Arc A subdivision on circle preset, rotated elliptical arc (rx != ry, rot != 0), and degenerate rx=0 arc
+  const circleSplitD = insertSvgPathNodeAtSegment("M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z", 1, 0.5);
+  const circleSplit = parseEditableSvgPath(circleSplitD);
+  assert.equal(circleSplit.nodes.length, 4);
+  assert.equal(circleSplit.segments[1]?.kind, "A");
+  assert.ok(Math.abs(circleSplit.nodes[1]!.x - 0) < 1e-2);
+  assert.ok(Math.abs(circleSplit.nodes[1]!.y - 50) < 1e-2);
+
+  const rotatedArcD = "M15 40 A35 18 35 0 1 85 60";
+  const rotatedArcSplitD = insertSvgPathNodeAtSegment(rotatedArcD, 1, 0.5);
+  const origRotArcBox = computePathBoundingBox(rotatedArcD)!;
+  const splitRotArcBox = computePathBoundingBox(rotatedArcSplitD)!;
+  for (const key of ["minX", "minY", "maxX", "maxY", "width", "height"] as const) {
+    assert.ok(Math.abs(splitRotArcBox[key] - origRotArcBox[key]) < 1e-2, `Rotated arc ${key} mismatch`);
+  }
+  const degenerateArcSplitD = insertSvgPathNodeAtSegment("M10 20 A0 25 0 0 1 90 20", 1, 0.5);
+  assert.equal(degenerateArcSplitD, "M10 20 L50 20 L90 20");
+
+  // 5. Multi-subpath with relative `m` after `Z` preserves second subpath origin across topology edits
+  const relMultiSubpathD = "M10 20 l30 0 v20 z m40 30 l20 0 v20 z";
+  const splitSecondSubpathD = insertSvgPathNodeAtSegment(relMultiSubpathD, 5, 0.5);
+  assert.equal(splitSecondSubpathD, "M10 20 L40 20 V40 Z M50 50 L60 50 L70 50 V70 Z");
+  assert.equal(toggleSvgPathClosed(splitSecondSubpathD, 1), "M10 20 L40 20 V40 Z M50 50 L60 50 L70 50 V70");
+
+  // 6. Guard invalid indices and M
+  assert.equal(insertSvgPathNodeAtSegment(rect, 0, 0.5), rect);
+  assert.equal(insertSvgPathNodeAtSegment(rect, 99, 0.5), rect);
+  assert.equal(insertSvgPathNodeAtSegment(rect, 1, 0), rect);
+});
+
+test("Issue #87: removeSvgPathNode deletes middle/M nodes, promotes H/V, preserves multi-subpath, and refuses degenerate paths", () => {
+  // 1. Removing H100 from rect promotes following V100 to L100 100
+  assert.equal(removeSvgPathNode("M0 0 H100 V100 H0 Z", 1), "M0 0 L100 100 H0 Z");
+
+  // 2. Removing M promotes next node to M
+  assert.equal(removeSvgPathNode("M0 0 H100 V100 H0 Z", 0), "M100 0 V100 H0 Z");
+  assert.equal(removeSvgPathNode("M10 10 L50 20 L90 90", 0), "M50 20 L90 90");
+
+  // 3. Removing C followed by S materializes S -> C so remaining curve doesn't collapse
+  assert.equal(
+    removeSvgPathNode("M0 50 C10 10 30 10 40 50 S70 90 80 50 L100 50", 1),
+    "M0 50 C50 90 70 90 80 50 L100 50"
+  );
+
+  // 4. Refuse deleting when subpath would drop below 1 drawn segment (< 2 nodes)
+  assert.equal(removeSvgPathNode("M10 10 L90 90", 0), "M10 10 L90 90");
+  assert.equal(removeSvgPathNode("M10 10 L90 90", 1), "M10 10 L90 90");
+  assert.equal(removeSvgPathNode("M10 10 L90 90 Z", 1), "M10 10 L90 90 Z");
+
+  // 5. Multi-subpath isolation
+  const multi = "M0 0 L40 0 L40 40 Z M60 60 L90 60 L90 90 Z";
+  assert.equal(removeSvgPathNode(multi, 1), "M0 0 L40 40 Z M60 60 L90 60 L90 90 Z");
+  assert.equal(removeSvgPathNode(multi, 5), "M0 0 L40 0 L40 40 Z M60 60 L90 90 Z");
+});
+
+test("Issue #87: toggleSvgPathSegmentCurve, toggleSvgPathClosed, segment previews, and BAS round-trip", () => {
+  // 1. L/H/V <-> C
+  const rect = "M0 0 H100 V100 H0 Z";
+  const curvedTop = toggleSvgPathSegmentCurve(rect, 1);
+  assert.equal(curvedTop, "M0 0 C33.333 0 66.667 0 100 0 V100 H0 Z");
+  assert.equal(toggleSvgPathSegmentCurve(curvedTop, 1), "M0 0 L100 0 V100 H0 Z");
+
+  // 2. Z closing edge -> C + Z keeping subpath closed
+  const curvedClose = toggleSvgPathSegmentCurve("M50 5 L95 95 H5 Z", 3);
+  assert.equal(curvedClose, "M50 5 L95 95 H5 C20 65 35 35 50 5 Z");
+  const statesAfterCurveClose = getSvgPathSubpathStates(curvedClose);
+  assert.deepEqual(statesAfterCurveClose, [{ subpathIndex: 0, closed: true, nodeCount: 4 }]);
+
+  // 3. Toggle closed state Z on open and closed subpaths
+  assert.equal(toggleSvgPathClosed(rect, 0), "M0 0 H100 V100 H0");
+  assert.equal(toggleSvgPathClosed("M0 0 H100 V100 H0", 0), "M0 0 H100 V100 H0 Z");
+
+  // 4. Segment previews expose midpoints (including non-zero Z, excluding zero-length Z)
+  const rectPreviews = getSvgPathSegmentPreviews(rect);
+  assert.equal(rectPreviews.length, 4);
+  assert.deepEqual(rectPreviews[0]!.midpoint, { x: 50, y: 0 });
+  assert.deepEqual(rectPreviews[3]!.midpoint, { x: 0, y: 50 });
+  assert.equal(rectPreviews[3]!.isClosing, true);
+  assert.equal(rectPreviews[3]!.canToggleCurve, true);
+
+  const circlePreviews = getSvgPathSegmentPreviews("M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z");
+  assert.equal(circlePreviews.length, 2); // zero-length Z omitted
+
+  // 5. Edited path compiles and parses cleanly with real public/bas.js
+  const sculpted = toggleSvgPathClosed(
+    toggleSvgPathSegmentCurve(insertSvgPathNodeAtSegment(rect, 1, 0.5), 1),
+    0
+  );
+  const compiled = compileClipToBas(
+    { kind: "resource", id: "c_topo", resourceId: "p_topo", trackId: "t1", startTime: 0, duration: 1000, keyframes: [] },
+    { id: "p_topo", type: "path", d: sculpted, viewBox: "0 0 100 100" }
+  );
+  const parsed = parseBas(compiled);
+  assert.equal(parsed.defs.length, 1);
+  assert.equal(parsed.defs[0]!.attrs.viewBox, "0 0 100 100");
 });

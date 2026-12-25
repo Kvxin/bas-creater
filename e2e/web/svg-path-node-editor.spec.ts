@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
 import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
 
@@ -118,6 +119,106 @@ test.describe("Canvas SVG Path Node & Bezier Control Point Editor (#60)", () => 
     await expect(overlay).toHaveCount(0);
     await expect(nodeEditToggle).toHaveAttribute("aria-pressed", "false");
     await expect(page.locator(".transform-selection-bounds")).toBeVisible();
+
+    await holdEndFrame();
+    expect(pageErrors, `Unexpected page errors: ${pageErrors.map(e => e.message).join("; ")}`).toEqual([]);
+    expect(testInfo.status).toBe("passed");
+  });
+
+  test("inserts midpoint nodes, converts segments between line and Bezier curve, toggles closed Z, deletes selected node without deleting clip, and isolates shared instances (#87)", async ({
+    page
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const pageErrors: Error[] = [];
+    page.on("pageerror", err => pageErrors.push(err));
+
+    await createFreshProject(page, `e2e-svg-path-topo-${Date.now()}`, "矢量路径拓扑编辑");
+
+    // 1. 添加路径弹幕到两条轨道（共享同一母版 PathDanmu，矩形预设 M0 0 H100 V100 H0 Z）
+    await page.locator('[data-ui="resources-header"] button[title="添加路径弹幕"]').click();
+    const row0 = page.locator('[data-ui="resources-list"] .resource-item').nth(0);
+    await row0.hover();
+    await row0.locator('button[aria-label="添加到新轨道"]').click();
+    await row0.hover();
+    await row0.locator('button[aria-label="添加到新轨道"]').click();
+
+    const timelineClips = page.locator('[data-ui="timeline-tracks"] [data-clip-id]');
+    await expect(timelineClips).toHaveCount(2);
+    await timelineClips.nth(0).click();
+    await page.locator('[data-path-preset="rect"]').click();
+
+    const pathDInput = page.locator('[data-ui="path-d-input"]');
+    const viewBoxInput = page.locator('[data-ui="path-viewbox-input"]');
+    await expect(pathDInput).toHaveValue("M0 0 H100 V100 H0 Z");
+    await expect(viewBoxInput).toHaveValue("0 0 100 100");
+    await pauseForVideo();
+
+    // 2. 进入节点编辑态，验证显示 4 个节点与 4 个线段中点手柄
+    await page.locator('[data-ui="toggle-path-node-edit"]').click();
+    const overlay = page.locator('[data-ui="path-node-overlay"]');
+    const nodeHandles = page.locator('[data-ui="path-node-handle"]');
+    const midpointHandles = page.locator('[data-ui="path-segment-midpoint"]');
+    const controlHandles = page.locator('[data-ui="path-control-handle"]');
+    const toolbar = page.locator('[data-ui="path-node-toolbar"]');
+    await expect(overlay).toBeVisible();
+    await expect(toolbar).toBeVisible();
+    await expect(nodeHandles).toHaveCount(4);
+    await expect(midpointHandles).toHaveCount(4);
+
+    // 3. 点击顶边（segmentIndex=1）中点插点 -> 变为 5 个节点且新节点处于选中态
+    await midpointHandles.nth(0).click();
+    await expect(pathDInput).toHaveValue("M0 0 L50 0 L100 0 V100 H0 Z");
+    await expect(nodeHandles).toHaveCount(5);
+    await expect(nodeHandles.nth(1)).toHaveAttribute("data-selected", "true");
+    await expect(viewBoxInput).toHaveValue("0 0 100 100");
+    await pauseForVideo();
+
+    // 4. 点击工具栏直/曲切换，将新段转为三次贝塞尔曲线 C 并暴露 2 个控制柄
+    const curveToggle = page.locator('[data-ui="path-toggle-curve"]');
+    await expect(curveToggle).toBeEnabled();
+    await curveToggle.click();
+    await expect(pathDInput).toHaveValue("M0 0 C16.667 0 33.333 0 50 0 L100 0 V100 H0 Z");
+    await expect(curveToggle).toHaveAttribute("aria-pressed", "true");
+    await expect(controlHandles).toHaveCount(2);
+    await pauseForVideo();
+
+    // 5. 点击工具栏闭合切换（Z），再切换回闭合态
+    const closedToggle = page.locator('[data-ui="path-toggle-closed"]');
+    await expect(closedToggle).toHaveAttribute("aria-pressed", "true");
+    await closedToggle.click();
+    await expect(pathDInput).toHaveValue("M0 0 C16.667 0 33.333 0 50 0 L100 0 V100 H0");
+    await expect(closedToggle).toHaveAttribute("aria-pressed", "false");
+    await closedToggle.click();
+    await expect(pathDInput).toHaveValue("M0 0 C16.667 0 33.333 0 50 0 L100 0 V100 H0 Z");
+    await pauseForVideo();
+
+    // 6. 选中刚插入的节点（index=1），按 Delete 仅删除该节点而不误删时间轴片段
+    await nodeHandles.nth(1).click();
+    await expect(nodeHandles.nth(1)).toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("Delete");
+    await expect(timelineClips).toHaveCount(2);
+    await expect(nodeHandles).toHaveCount(4);
+    await expect(pathDInput).toHaveValue("M0 0 L100 0 V100 H0 Z");
+    await pauseForVideo();
+
+    // 7. 退出节点编辑，验证 Ctrl+Z 单步撤销与共享兄弟片段隔离
+    await page.keyboard.press("Escape");
+    await expect(overlay).toHaveCount(0);
+
+    await page.keyboard.press("Control+z");
+    await expect(pathDInput).toHaveValue("M0 0 C16.667 0 33.333 0 50 0 L100 0 V100 H0 Z");
+
+    // 8. 导出 BAS 并通过真实 public/bas.js 解析校验
+    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出" }).click();
+    const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
+    const previewBas = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
+    const parsed = parseBas(previewBas);
+    expect(parsed.defs.length).toBe(2);
+    await exportDialog.getByRole("button", { name: "取消" }).click();
+
+    // 切到兄弟片段 2，确认其路径仍保持原始矩形未受影响
+    await timelineClips.nth(1).click();
+    await expect(pathDInput).toHaveValue("M0 0 H100 V100 H0 Z");
 
     await holdEndFrame();
     expect(pageErrors, `Unexpected page errors: ${pageErrors.map(e => e.message).join("; ")}`).toEqual([]);

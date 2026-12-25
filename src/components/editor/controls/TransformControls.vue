@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { CSSProperties } from 'vue'
 import type { AnyDanmu } from '@/types/danmu'
 import { useI18n } from 'vue-i18n'
-import { RotateCw } from "lucide-vue-next";
+import { Pentagon, RotateCw, Spline, Trash2 } from "lucide-vue-next";
 import { basNameForClip, buttonScaleRigNameForClip } from '@/core/compiler'
 import {
   computeCanvasAlignment,
@@ -26,9 +26,15 @@ import {
 } from '@/core/canvasTransform'
 import {
   constrainPathDragPoint,
+  getSvgPathSegmentPreviews,
+  getSvgPathSubpathStates,
+  insertSvgPathNodeAtSegment,
   parseEditableSvgPath,
   parseViewBox,
   projectPathPointToCanvas,
+  removeSvgPathNode,
+  toggleSvgPathClosed,
+  toggleSvgPathSegmentCurve,
   unprojectCanvasPointToPath,
   updateSvgPathPoint,
   type PathCanvasViewport,
@@ -185,6 +191,8 @@ interface TextEditorState {
 interface PathEditorState {
   clipId: string
   draftD: string
+  selectedSegmentIndex: number | null
+  selectedEdgeSegmentIndex: number | null
 }
 
 interface MarqueeState {
@@ -649,19 +657,71 @@ function resolvePathCanvasViewport(clipId: string): PathCanvasViewport | null {
   }
 }
 
+function resolveSelectedPathSelection(
+  d: string,
+  preferredNodeIndex: number | null,
+  preferredEdgeIndex: number | null
+) {
+  const model = parseEditableSvgPath(d)
+  const segmentPreviews = getSvgPathSegmentPreviews(d)
+  const selectedNode =
+    preferredNodeIndex !== null
+      ? model.nodes.find((node) => node.segmentIndex === preferredNodeIndex) ?? null
+      : null
+  const selectedEdgeSegmentIndex =
+    preferredEdgeIndex !== null && segmentPreviews.some((seg) => seg.segmentIndex === preferredEdgeIndex)
+      ? preferredEdgeIndex
+      : null
+  return {
+    model,
+    segmentPreviews,
+    selectedSegmentIndex: selectedNode?.segmentIndex ?? null,
+    selectedEdgeSegmentIndex,
+  }
+}
+
 const pathNodeView = computed(() => {
   const editor = pathEditor.value
   if (!editor || textEditor.value) return null
   if (!canEditPathNodes(editor.clipId)) return null
   const viewport = resolvePathCanvasViewport(editor.clipId)
   if (!viewport) return null
-  const model = parseEditableSvgPath(editor.draftD)
+  const { model, segmentPreviews, selectedSegmentIndex, selectedEdgeSegmentIndex } = resolveSelectedPathSelection(
+    editor.draftD,
+    editor.selectedSegmentIndex,
+    editor.selectedEdgeSegmentIndex
+  )
   if (!model.nodes.length) return null
+
+  const subpathStates = getSvgPathSubpathStates(editor.draftD)
+  const selectedNode =
+    selectedSegmentIndex !== null
+      ? model.nodes.find((node) => node.segmentIndex === selectedSegmentIndex) ?? null
+      : null
+  const activeCurveSegmentIndex =
+    selectedEdgeSegmentIndex ?? (selectedNode && selectedNode.command !== 'M' ? selectedNode.segmentIndex : null)
+  const activeCurveSegment =
+    activeCurveSegmentIndex !== null
+      ? segmentPreviews.find((seg) => seg.segmentIndex === activeCurveSegmentIndex) ?? null
+      : null
+  const activeSubpathIndex = selectedNode?.subpathIndex ?? activeCurveSegment?.subpathIndex ?? 0
+  const activeSubpathState =
+    subpathStates.find((state) => state.subpathIndex === activeSubpathIndex) ?? subpathStates[0] ?? null
 
   return {
     clipId: editor.clipId,
     d: editor.draftD,
     viewport,
+    selectedSegmentIndex,
+    selectedEdgeSegmentIndex,
+    activeCurveSegment,
+    activeSubpathIndex,
+    activeSubpathClosed: Boolean(activeSubpathState?.closed),
+    canDeleteSelectedNode: Boolean(selectedNode && activeSubpathState && activeSubpathState.nodeCount > 2),
+    segments: segmentPreviews.map((seg) => ({
+      ...seg,
+      midpointCanvas: projectPathPointToCanvas(seg.midpoint, viewport),
+    })),
     nodes: model.nodes.map((node) => ({
       ...node,
       canvas: projectPathPointToCanvas({ x: node.x, y: node.y }, viewport),
@@ -675,6 +735,28 @@ const pathNodeView = computed(() => {
           ? projectPathPointToCanvas({ x: handle.secondaryAnchorX, y: handle.secondaryAnchorY }, viewport)
           : undefined,
     })),
+  }
+})
+
+const pathToolbarStyle = computed<CSSProperties | null>(() => {
+  const view = pathNodeView.value
+  if (!view) return null
+  const inv = getInverseCanvasScale()
+  const margin = 12 * inv
+  const centerX = view.viewport.left + view.viewport.width / 2
+  const minX = 60 * inv
+  const maxX = Math.max(minX, props.containerWidth - 60 * inv)
+  const left = clamp(centerX, minX, maxX)
+  const placeBelow = view.viewport.top < 44 * inv
+  const rawTop = placeBelow ? view.viewport.top + view.viewport.height + margin : view.viewport.top - margin
+  const minTop = placeBelow ? 8 * inv : 36 * inv
+  const maxTop = Math.max(minTop, props.containerHeight - (placeBelow ? 36 * inv : 8 * inv))
+  const top = clamp(rawTop, minTop, maxTop)
+  return {
+    left: `${left}px`,
+    top: `${top}px`,
+    transform: placeBelow ? `translate(-50%, 0) scale(${inv})` : `translate(-50%, -100%) scale(${inv})`,
+    transformOrigin: placeBelow ? 'center top' : 'center bottom',
   }
 })
 
@@ -1315,6 +1397,8 @@ function startPathNodeEdit(clipId: string) {
   pathEditor.value = {
     clipId,
     draftD: item.danmu.d ?? '',
+    selectedSegmentIndex: null,
+    selectedEdgeSegmentIndex: null,
   }
   if (timelineStore.pathNodeEditClipId !== clipId) {
     timelineStore.setPathNodeEditClip(clipId)
@@ -1332,6 +1416,97 @@ function exitPathNodeEdit() {
   if (timelineStore.pathNodeEditClipId) {
     timelineStore.setPathNodeEditClip(null)
   }
+}
+
+function selectPathEdge(segmentIndex: number) {
+  const editor = pathEditor.value
+  if (!editor || !canEditPathNodes(editor.clipId)) return
+  pathEditor.value = {
+    ...editor,
+    selectedSegmentIndex: null,
+    selectedEdgeSegmentIndex: segmentIndex,
+  }
+}
+
+function commitPathTopologyChange(
+  nextD: string,
+  selection: { selectedSegmentIndex?: number | null; selectedEdgeSegmentIndex?: number | null } = {}
+) {
+  const editor = pathEditor.value
+  if (!editor) return
+  const clipId = editor.clipId
+  if (!canEditPathNodes(clipId) || isClipLocked(clipId)) {
+    exitPathNodeEdit()
+    return
+  }
+
+  const preferredNodeIndex =
+    selection.selectedSegmentIndex !== undefined ? selection.selectedSegmentIndex : editor.selectedSegmentIndex
+  const preferredEdgeIndex =
+    selection.selectedEdgeSegmentIndex !== undefined ? selection.selectedEdgeSegmentIndex : editor.selectedEdgeSegmentIndex
+  const resolved = resolveSelectedPathSelection(nextD, preferredNodeIndex, preferredEdgeIndex)
+
+  pathEditor.value = {
+    clipId,
+    draftD: nextD,
+    selectedSegmentIndex: resolved.selectedSegmentIndex,
+    selectedEdgeSegmentIndex: resolved.selectedEdgeSegmentIndex,
+  }
+
+  if (nextD === editor.draftD) return
+  applyLivePathDomD(clipId, nextD)
+  emit('commit', [{ clipId, changes: { d: nextD } as Partial<AnyDanmu> }])
+}
+
+function insertPathNodeAtSegment(segmentIndex: number) {
+  const editor = pathEditor.value
+  if (!editor) return
+  const nextD = insertSvgPathNodeAtSegment(editor.draftD, segmentIndex, 0.5)
+  if (nextD === editor.draftD) return
+  commitPathTopologyChange(nextD, {
+    selectedSegmentIndex: segmentIndex,
+    selectedEdgeSegmentIndex: null,
+  })
+}
+
+function deleteSelectedPathNode() {
+  const editor = pathEditor.value
+  if (!editor) return
+  const resolved = resolveSelectedPathSelection(
+    editor.draftD,
+    editor.selectedSegmentIndex,
+    editor.selectedEdgeSegmentIndex
+  )
+  if (resolved.selectedSegmentIndex === null) return
+  const nextD = removeSvgPathNode(editor.draftD, resolved.selectedSegmentIndex)
+  if (nextD === editor.draftD) return
+  commitPathTopologyChange(nextD, {
+    selectedSegmentIndex: null,
+    selectedEdgeSegmentIndex: null,
+  })
+}
+
+function togglePathSegmentCurve(segmentIndex?: number) {
+  const editor = pathEditor.value
+  const view = pathNodeView.value
+  if (!editor || !view) return
+  const targetIndex = segmentIndex ?? view.activeCurveSegment?.segmentIndex ?? null
+  if (targetIndex === null) return
+  const nextD = toggleSvgPathSegmentCurve(editor.draftD, targetIndex)
+  if (nextD === editor.draftD) return
+  commitPathTopologyChange(nextD, {
+    selectedSegmentIndex: null,
+    selectedEdgeSegmentIndex: targetIndex,
+  })
+}
+
+function togglePathClosedState() {
+  const editor = pathEditor.value
+  const view = pathNodeView.value
+  if (!editor || !view) return
+  const nextD = toggleSvgPathClosed(editor.draftD, view.activeSubpathIndex)
+  if (nextD === editor.draftD) return
+  commitPathTopologyChange(nextD)
 }
 
 function onPathPointPointerDown(
@@ -1352,6 +1527,12 @@ function onPathPointPointerDown(
 
   event.preventDefault()
   event.stopPropagation()
+
+  pathEditor.value = {
+    ...pathEditor.value,
+    selectedSegmentIndex: role === 'anchor' ? segmentIndex : null,
+    selectedEdgeSegmentIndex: role === 'anchor' ? null : segmentIndex,
+  }
 
   activeGesture.value = {
     type: 'path-node',
@@ -1387,6 +1568,7 @@ function updatePathNodeGesture(gesture: PathNodeGesture, point: Point, event: Po
     nextPoint
   )
   pathEditor.value = {
+    ...pathEditor.value,
     clipId: gesture.clipId,
     draftD: nextD,
   }
@@ -1623,7 +1805,11 @@ function finishGesture(event?: PointerEvent) {
     const currentEditor = pathEditor.value
     if (event?.type === 'pointercancel' || isClipLocked(gesture.clipId)) {
       if (currentEditor?.clipId === gesture.clipId) {
-        pathEditor.value = { clipId: gesture.clipId, draftD: gesture.startD }
+        pathEditor.value = {
+          ...currentEditor,
+          clipId: gesture.clipId,
+          draftD: gesture.startD,
+        }
       }
       applyLivePathDomD(gesture.clipId, gesture.startD)
       if (isClipLocked(gesture.clipId)) {
@@ -1800,6 +1986,8 @@ function onStagePointerDown(event: PointerEvent) {
   if (
     target?.closest('.transform-handle') ||
     target?.closest('.transform-path-handle') ||
+    target?.closest('.transform-path-hit') ||
+    target?.closest('.transform-path-toolbar') ||
     target?.closest('.transform-target') ||
     target?.closest('.transform-text-editor')
   ) {
@@ -1971,14 +2159,18 @@ function onTextEditorKeydown(event: KeyboardEvent) {
 }
 
 function onWindowKeyDown(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
-  if (activeGesture.value?.type === 'path-node') {
+  if (activeGesture.value?.type === 'path-node' && event.key === 'Escape') {
     const gesture = activeGesture.value
     event.preventDefault()
     event.stopPropagation()
+    event.stopImmediatePropagation()
     releasePointer(gesture.pointerId)
     if (pathEditor.value?.clipId === gesture.clipId) {
-      pathEditor.value = { clipId: gesture.clipId, draftD: gesture.startD }
+      pathEditor.value = {
+        ...pathEditor.value,
+        clipId: gesture.clipId,
+        draftD: gesture.startD,
+      }
     }
     applyLivePathDomD(gesture.clipId, gesture.startD)
     activeGesture.value = null
@@ -1989,9 +2181,28 @@ function onWindowKeyDown(event: KeyboardEvent) {
   if (isEditableEventTarget(event.target) && (!targetNode || !overlayRootRef.value?.contains(targetNode))) {
     return
   }
-  event.preventDefault()
-  event.stopPropagation()
-  exitPathNodeEdit()
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    event.stopImmediatePropagation()
+    exitPathNodeEdit()
+    return
+  }
+  if (
+    (event.key === 'Delete' || event.key === 'Backspace') &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey
+  ) {
+    if (isEditableEventTarget(event.target) || isEditableEventTarget(document.activeElement)) return
+    const view = pathNodeView.value
+    if (!view || view.selectedSegmentIndex === null) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.stopImmediatePropagation()
+    deleteSelectedPathNode()
+  }
 }
 
 const handleStageAnimationEnd = (event: AnimationEvent) => {
@@ -2039,7 +2250,7 @@ onMounted(() => {
   window.addEventListener('pointermove', onWindowPointerMove)
   window.addEventListener('pointerup', onWindowPointerUp)
   window.addEventListener('pointercancel', onWindowPointerUp)
-  window.addEventListener('keydown', onWindowKeyDown)
+  window.addEventListener('keydown', onWindowKeyDown, true)
 })
 
 onBeforeUnmount(() => {
@@ -2074,7 +2285,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onWindowPointerUp)
   window.removeEventListener('pointercancel', onWindowPointerUp)
-  window.removeEventListener('keydown', onWindowKeyDown)
+  window.removeEventListener('keydown', onWindowKeyDown, true)
 })
 
 watch(
@@ -2136,7 +2347,18 @@ watch(
       } else if (activeGesture.value?.type !== 'path-node') {
         const item = itemByClipId.value.get(clipId)
         if (item?.danmu.type === 'path') {
-          pathEditor.value = { clipId, draftD: item.danmu.d ?? '' }
+          const nextD = item.danmu.d ?? ''
+          const resolved = resolveSelectedPathSelection(
+            nextD,
+            pathEditor.value.selectedSegmentIndex,
+            pathEditor.value.selectedEdgeSegmentIndex
+          )
+          pathEditor.value = {
+            clipId,
+            draftD: nextD,
+            selectedSegmentIndex: resolved.selectedSegmentIndex,
+            selectedEdgeSegmentIndex: resolved.selectedEdgeSegmentIndex,
+          }
         }
       }
     }
@@ -2221,6 +2443,28 @@ watch(
           fill="none"
           vector-effect="non-scaling-stroke"
         />
+        <path
+          v-for="seg in pathNodeView.segments"
+          :key="`wire-selected-${seg.segmentIndex}`"
+          v-show="pathNodeView.selectedEdgeSegmentIndex === seg.segmentIndex"
+          :d="seg.segmentD"
+          class="transform-path-overlay__wire-selected"
+          fill="none"
+          vector-effect="non-scaling-stroke"
+        />
+        <path
+          v-for="seg in pathNodeView.segments"
+          :key="`wire-hit-${seg.segmentIndex}`"
+          data-ui="path-segment-wire"
+          :data-segment-index="seg.segmentIndex"
+          :data-segment-kind="seg.kind"
+          :d="seg.segmentD"
+          class="transform-path-overlay__hit transform-path-hit"
+          fill="none"
+          vector-effect="non-scaling-stroke"
+          @pointerdown.stop="selectPathEdge(seg.segmentIndex)"
+          @dblclick.stop="togglePathSegmentCurve(seg.segmentIndex)"
+        />
       </svg>
       <g
         v-else
@@ -2231,6 +2475,28 @@ watch(
           class="transform-path-overlay__wire"
           fill="none"
           vector-effect="non-scaling-stroke"
+        />
+        <path
+          v-for="seg in pathNodeView.segments"
+          :key="`wire-selected-${seg.segmentIndex}`"
+          v-show="pathNodeView.selectedEdgeSegmentIndex === seg.segmentIndex"
+          :d="seg.segmentD"
+          class="transform-path-overlay__wire-selected"
+          fill="none"
+          vector-effect="non-scaling-stroke"
+        />
+        <path
+          v-for="seg in pathNodeView.segments"
+          :key="`wire-hit-${seg.segmentIndex}`"
+          data-ui="path-segment-wire"
+          :data-segment-index="seg.segmentIndex"
+          :data-segment-kind="seg.kind"
+          :d="seg.segmentD"
+          class="transform-path-overlay__hit transform-path-hit"
+          fill="none"
+          vector-effect="non-scaling-stroke"
+          @pointerdown.stop="selectPathEdge(seg.segmentIndex)"
+          @dblclick.stop="togglePathSegmentCurve(seg.segmentIndex)"
         />
       </g>
       <template v-for="handle in pathNodeView.handles" :key="`stem-${handle.id}`">
@@ -2253,6 +2519,68 @@ watch(
     </svg>
 
     <template v-if="pathNodeView">
+      <div
+        v-if="pathToolbarStyle"
+        data-ui="path-node-toolbar"
+        class="transform-path-toolbar absolute inline-flex items-center gap-0.5 rounded-md border border-border bg-popover/95 p-0.5 text-foreground shadow-sm"
+        :style="pathToolbarStyle"
+        @pointerdown.stop
+      >
+        <button
+          type="button"
+          data-ui="path-toggle-curve"
+          class="transform-path-toolbar__btn size-6 rounded-sm inline-flex items-center justify-center transition-colors disabled:opacity-40 disabled:pointer-events-none"
+          :class="pathNodeView.activeCurveSegment?.isCurve ? 'bg-secondary text-secondary-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground'"
+          :disabled="!pathNodeView.activeCurveSegment?.canToggleCurve"
+          :aria-pressed="Boolean(pathNodeView.activeCurveSegment?.isCurve)"
+          :title="t('preview.transform.pathToggleCurve')"
+          :aria-label="t('preview.transform.pathToggleCurve')"
+          @click.stop="togglePathSegmentCurve()"
+        >
+          <Spline class="size-3.5" />
+        </button>
+        <button
+          type="button"
+          data-ui="path-toggle-closed"
+          class="transform-path-toolbar__btn size-6 rounded-sm inline-flex items-center justify-center transition-colors"
+          :class="pathNodeView.activeSubpathClosed ? 'bg-secondary text-secondary-foreground' : 'text-muted-foreground hover:bg-accent hover:text-foreground'"
+          :aria-pressed="pathNodeView.activeSubpathClosed"
+          :title="t('preview.transform.pathToggleClosed')"
+          :aria-label="t('preview.transform.pathToggleClosed')"
+          @click.stop="togglePathClosedState"
+        >
+          <Pentagon class="size-3.5" />
+        </button>
+        <button
+          type="button"
+          data-ui="path-delete-node"
+          class="transform-path-toolbar__btn size-6 rounded-sm inline-flex items-center justify-center text-destructive hover:bg-destructive/15 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+          :disabled="!pathNodeView.canDeleteSelectedNode"
+          :title="t('preview.transform.pathDeleteNode')"
+          :aria-label="t('preview.transform.pathDeleteNode')"
+          @click.stop="deleteSelectedPathNode"
+        >
+          <Trash2 class="size-3.5" />
+        </button>
+      </div>
+
+      <button
+        v-for="seg in pathNodeView.segments"
+        :key="`midpoint-${seg.segmentIndex}`"
+        type="button"
+        data-ui="path-segment-midpoint"
+        :data-segment-index="seg.segmentIndex"
+        :data-segment-kind="seg.kind"
+        class="transform-handle transform-path-handle transform-path-handle--midpoint absolute"
+        :style="getHandlePositionStyle(seg.midpointCanvas, 12)"
+        :title="t('preview.transform.pathSegmentMidpoint')"
+        :aria-label="t('preview.transform.pathSegmentMidpoint')"
+        @pointerdown.stop
+        @click.stop="insertPathNodeAtSegment(seg.segmentIndex)"
+      >
+        <span class="transform-handle__cap" />
+      </button>
+
       <button
         v-for="handle in pathNodeView.handles"
         :key="handle.id"
@@ -2281,9 +2609,11 @@ watch(
         data-ui="path-node-handle"
         :data-segment-index="node.segmentIndex"
         :data-command="node.command"
+        :data-selected="pathNodeView.selectedSegmentIndex === node.segmentIndex ? 'true' : undefined"
         class="transform-handle transform-path-handle transform-path-handle--node absolute"
         :class="{
           'transform-path-handle--start': node.command === 'M',
+          'transform-path-handle--selected': pathNodeView.selectedSegmentIndex === node.segmentIndex,
           'transform-handle--engaged':
             activeGesture?.type === 'path-node' &&
             activeGesture.segmentIndex === node.segmentIndex &&
@@ -2292,6 +2622,7 @@ watch(
         :style="getHandlePositionStyle(node.canvas, 18)"
         :aria-label="t('preview.transform.pathNodeHandle', { index: nodeIdx + 1 })"
         @pointerdown="(event) => onPathPointPointerDown(event, node.segmentIndex, 'anchor', { x: node.x, y: node.y })"
+        @dblclick.stop="node.command !== 'M' && togglePathSegmentCurve(node.segmentIndex)"
       >
         <span class="transform-handle__cap" />
       </button>
@@ -2461,14 +2792,50 @@ watch(
   stroke-dasharray: calc(4 * var(--transform-screen-pixel)) calc(3 * var(--transform-screen-pixel));
 }
 
+.transform-path-overlay__wire-selected {
+  stroke: var(--primary);
+  stroke-width: calc(2.25 * var(--transform-screen-pixel));
+}
+
+.transform-path-overlay__hit {
+  pointer-events: stroke;
+  stroke: transparent;
+  stroke-width: 10px;
+  cursor: pointer;
+}
+
 .transform-path-overlay__stem {
   stroke: var(--primary);
   stroke-width: var(--transform-screen-pixel);
   opacity: 0.85;
 }
 
+.transform-path-toolbar {
+  z-index: 30;
+  pointer-events: auto;
+}
+
 .transform-path-handle {
   cursor: move;
+}
+
+.transform-path-handle--midpoint {
+  z-index: 27;
+  cursor: copy;
+}
+
+.transform-path-handle--midpoint .transform-handle__cap {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid var(--primary);
+  background: var(--transform-ink);
+  opacity: 0.72;
+}
+
+.transform-path-handle--midpoint:hover .transform-handle__cap {
+  opacity: 1;
+  background: var(--primary);
 }
 
 .transform-path-handle--node {
@@ -2482,6 +2849,12 @@ watch(
   border: 1.5px solid var(--transform-ink);
   background: var(--transform-selection);
   box-shadow: 0 0 0 1px var(--transform-selection);
+}
+
+.transform-path-handle--selected .transform-handle__cap {
+  background: var(--primary);
+  border-color: var(--primary-foreground);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 55%, transparent);
 }
 
 .transform-path-handle--start .transform-handle__cap {
