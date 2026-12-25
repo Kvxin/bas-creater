@@ -122,6 +122,17 @@ export const normalizeColor = (value: unknown): number | null => {
   return Number.isFinite(numeric) ? numeric : null;
 };
 
+/** 在两个 24-bit RGB 整型颜色之间执行线性通道插值。 */
+export const interpolateRgbColor = (from: number, to: number, progress: number): number => {
+  const clamped = Math.min(1, Math.max(0, Number.isFinite(progress) ? progress : 0));
+  const channel = (shift: number) => {
+    const start = (from >> shift) & 0xff;
+    const end = (to >> shift) & 0xff;
+    return Math.min(255, Math.max(0, Math.round(start + (end - start) * clamped))) & 0xff;
+  };
+  return (channel(16) << 16) + (channel(8) << 8) + channel(0);
+};
+
 interface NumericValue {
   unit: "number" | "percent";
   value: number;

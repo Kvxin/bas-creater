@@ -674,27 +674,68 @@ function composeOpacityChains(
   return { initial, otherUnits, alphaUnits };
 }
 
-// BAS 支持在 set 中通过 CSS @keyframes 动态切换 text 的 color；只覆盖部分区间的颜色特效用独立 set 链在边界切换。
+// BAS 支持在 set 中通过 CSS @keyframes 动态切换或平滑渐变 text/button 的 color；只覆盖部分区间的颜色特效用独立 set 链在边界切换。
 function effectColorChain(clip: TimelineResourceClip, resource: AnyDanmu) {
-  const [first, ...changes] = effectColorSegments(clip.effects ?? [], clip.duration);
-  const baseColor = (resolveDanmuDefaults(resource) as { color?: number }).color;
+  const segments = effectColorSegments(clip.effects ?? [], clip.duration);
+  const hasColorEffect = segments.some(seg => seg.fromColor !== undefined || seg.toColor !== undefined);
+  if (!hasColorEffect) {
+    return { initialColor: undefined, units: [] as BasUnit[], hasAnimatedColor: false };
+  }
+
+  const isText = resource.type === "text";
+  const defaults = resolveDanmuDefaults(resource) as unknown as Record<string, unknown>;
+  const baseColor = normalizeColor(isText ? defaults.color : defaults.textColor) ?? (isText ? 0xffffff : 0x000000);
+  const initialColor = isText ? segments[0]?.fromColor : undefined;
+
   const units: BasUnit[] = [];
   let hasAnimatedColor = false;
-  let previousColor = first?.color;
-  let time = 0;
-  for (const { at, color } of changes) {
-    const nextValue = color ?? baseColor;
-    const prevValue = previousColor ?? baseColor;
-    previousColor = color;
-    if (prevValue === nextValue || nextValue === undefined) continue;
-    const absolute = clip.startTime + at;
-    units.push({ command: units.length ? "then set" : "set", properties: {}, duration: absolute - time });
-    units.push({ command: "then set", properties: { color: nextValue }, duration: 0 });
+  let currentColor = isText ? (initialColor ?? baseColor) : baseColor;
+  let hasColorInChain = isText;
+  let timeMs = 0;
+
+  const advanceHoldTo = (targetAbsoluteMs: number) => {
+    const gap = roundKeyframeTime(targetAbsoluteMs - timeMs);
+    if (gap > 0) {
+      units.push({ command: units.length ? "then set" : "set", properties: {}, duration: gap });
+      timeMs = roundKeyframeTime(timeMs + gap);
+    }
+  };
+
+  for (const seg of segments) {
+    const segStartAbs = clip.startTime + seg.startMs;
+    const segDuration = roundKeyframeTime(seg.endMs - seg.startMs);
+    const fromColor = seg.fromColor ?? baseColor;
+    const toColor = seg.toColor ?? baseColor;
+
+    if (segDuration <= 0 || fromColor === toColor) {
+      if (!hasColorInChain ? fromColor !== baseColor : currentColor !== fromColor) {
+        advanceHoldTo(segStartAbs);
+        units.push({ command: units.length ? "then set" : "set", properties: { color: fromColor }, duration: 0 });
+        currentColor = fromColor;
+        hasColorInChain = true;
+        hasAnimatedColor = true;
+      }
+      continue;
+    }
+
+    advanceHoldTo(segStartAbs);
+    if (!hasColorInChain || currentColor !== fromColor) {
+      units.push({ command: units.length ? "then set" : "set", properties: { color: fromColor }, duration: 0 });
+      currentColor = fromColor;
+      hasColorInChain = true;
+    }
+    units.push({
+      command: units.length ? "then set" : "set",
+      properties: { color: toColor },
+      duration: segDuration
+    });
+    currentColor = toColor;
+    timeMs = roundKeyframeTime(timeMs + segDuration);
     hasAnimatedColor = true;
-    time = absolute;
   }
+
   return {
-    initialColor: first?.color,
+    initialColor,
     units,
     hasAnimatedColor
   };
@@ -779,10 +820,11 @@ export const findEffectTimingConflict = (
   resource: AnyDanmu,
   reference?: KeyframeReferenceSize
 ) => {
-  const colorChain = effectColorChain(clip, resource);
-  const typewriterChain = effectTypewriterChain(clip, resource);
+  const styledResource = { ...resource, ...resolveEffectDefStyle(clip.effects) } as AnyDanmu;
+  const colorChain = effectColorChain(clip, styledResource);
+  const typewriterChain = effectTypewriterChain(clip, styledResource);
   if (!colorChain.hasAnimatedColor && !typewriterChain.hasTypewriter) return null;
-  const compiled = resolveCompiledAnimation(clip, resource, reference);
+  const compiled = resolveCompiledAnimation(clip, styledResource, reference);
   const initialResource =
     colorChain.initialColor !== undefined && compiled.resource.type === "text"
       ? { ...compiled.resource, color: colorChain.initialColor }
@@ -1416,14 +1458,14 @@ const compileResolvedClip = (
   }
 
   // 1. BAS 仅在 def 中读取的静态样式（如 strokeWidth / strokeColor / fillColor / borderColor / textColor）直接并入定义。
+  // 须先合入 defStyle 再计算 colorChain，确保 button 存在 textColor 静态特效时渐变结束后还原到生效后的 textColor。
   const defStyle = resolveEffectDefStyle(clip.effects);
+  resource = { ...resource, ...defStyle } as AnyDanmu;
   const colorChain = effectColorChain(clip, resource);
   const typewriterChain = effectTypewriterChain(clip, resource);
-  resource = {
-    ...resource,
-    ...defStyle,
-    ...(colorChain.initialColor !== undefined && resource.type === "text" ? { color: colorChain.initialColor } : {})
-  } as AnyDanmu;
+  if (colorChain.initialColor !== undefined && resource.type === "text") {
+    resource = { ...resource, color: colorChain.initialColor } as AnyDanmu;
+  }
   const hasCameraVisibility = cameraVisibilityPoints.some(point => point.value < 1);
   const usesOpacity = Boolean(clip.effects?.some(effect => effect.patch.opacityLimit) || hasCameraVisibility);
   const rawHost = hostSets(usesOpacity ? { ...clip, startTime: 0 } : clip, resource);

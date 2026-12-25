@@ -364,6 +364,11 @@ export const useTimelineStore = defineStore("timeline", () => {
   const resolveClipEffectResource = (target: EffectTarget) =>
     ({ ...target.resource, ...target.clip.overrides, id: target.resource.id, type: target.resource.type }) as AnyDanmu;
 
+  function assertNoEffectTimingConflict(target: EffectTarget, effects: TimelineResourceClip["effects"]) {
+    const conflict = findEffectTimingConflict({ ...target.clip, effects }, resolveClipEffectResource(target));
+    if (conflict) throw new Error(formatEffectConflictError(conflict));
+  }
+
   function attachEffect(clipId: string | null, plugin: EffectPlugin) {
     const target = getEffectTarget(clipId);
     if (!target || !plugin.targets.includes(target.resource.type)) throw new Error(i18n.global.t("effects.chooseClip"));
@@ -377,11 +382,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       target.clip.duration
     );
     const nextEffects = [...effects, effect];
-    const conflict = findEffectTimingConflict(
-      { ...target.clip, effects: nextEffects },
-      resolveClipEffectResource(target)
-    );
-    if (conflict) throw new Error(formatEffectConflictError(conflict));
+    assertNoEffectTimingConflict(target, nextEffects);
     target.clip.effects = nextEffects;
     setSelectedClip(target.clip.id);
     return effect.id;
@@ -435,13 +436,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (!target || !effect || !matchesEffect(plugin, effect) || !plugin.targets.includes(target.resource.type))
       throw new Error(i18n.global.t("effects.cannotEdit"));
     const updated = buildInstance(plugin, target.resource.type, params, effect, target.clip.duration);
-    const effects = target.clip.effects!.map((item) => (item.id === effectId ? updated : item));
-    const conflict = findEffectTimingConflict(
-      { ...target.clip, effects },
-      resolveClipEffectResource(target)
-    );
-    if (conflict) throw new Error(formatEffectConflictError(conflict));
-    target.clip.effects = effects;
+    const nextEffects = target.clip.effects!.map((item) => (item.id === effectId ? updated : item));
+    assertNoEffectTimingConflict(target, nextEffects);
+    target.clip.effects = nextEffects;
   }
 
   function removeEffect(clipId: string, effectId: string) {
@@ -472,11 +469,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     const effects = target.clip.effects!.map((item) =>
       item.id === effectId ? { ...item, span: [start, end] as [number, number] } : item
     );
-    const conflict = findEffectTimingConflict(
-      { ...target.clip, effects },
-      resolveClipEffectResource(target)
-    );
-    if (conflict) throw new Error(formatEffectConflictError(conflict));
+    assertNoEffectTimingConflict(target, effects);
     target.clip.effects = effects;
   }
 

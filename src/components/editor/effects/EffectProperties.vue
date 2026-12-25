@@ -141,7 +141,7 @@ function apply() {
             v-if="field.type === 'select'"
             :model-value="String(params[key] ?? field.default)"
             :disabled="locked"
-            @update:model-value="value => (params[key] = String(value))"
+            @update:model-value="value => value != null && (params[key] = String(value))"
           >
             <SelectTrigger :id="effect.id + '-' + key" size="sm" class="h-7 w-full text-xs" :data-effect-param="key">
               <SelectValue />
