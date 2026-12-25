@@ -709,3 +709,71 @@ export const computeSameTrackRippleDeletePlan = (
 
   return plans;
 };
+
+export type ActiveTrackEffectSelection = {
+  clipId: string;
+  effectId: string;
+};
+
+export type ResolveActiveTrackEffectOptions = {
+  savedTrackEffect?: ActiveTrackEffectSelection | null;
+  savedClipEffectById?: Readonly<Record<string, string>> | null;
+  selectedClipId?: string | null;
+};
+
+/** 返回轨道内带有至少一个附加特效的资源片段列表。 */
+export const getTrackEffectClips = (track: TimelineTrack): TimelineResourceClip[] =>
+  track.clips.filter((clip): clip is TimelineResourceClip => clip.kind === "resource" && Boolean(clip.effects?.length));
+
+/**
+ * 解析轨道当前单选展示的特效（胶片条叠层与「特效 (E)」子轨道共用）：
+ * 1. 若显式保存的轨道级 `{ clipId, effectId }` 在当前轨道仍有效，优先保留；
+ * 2. 若当前选中片段位于该轨道且含特效，优先展示该片段已记录的特效，否则回退到该片段最后添加的特效；
+ * 3. 否则回退到轨道内最后一个含特效片段的最后添加特效（`effects[effects.length - 1]`），确保同一子轨道绝不重叠渲染多个特效。
+ */
+export const resolveActiveTrackEffect = (
+  track: TimelineTrack,
+  options: ResolveActiveTrackEffectOptions = {}
+): ActiveTrackEffectSelection | null => {
+  const effectClips = getTrackEffectClips(track);
+  if (!effectClips.length) return null;
+
+  const { savedTrackEffect, savedClipEffectById, selectedClipId } = options;
+  if (savedTrackEffect) {
+    const matchedClip = effectClips.find((clip) => clip.id === savedTrackEffect.clipId);
+    if (matchedClip?.effects?.some((effect) => effect.id === savedTrackEffect.effectId)) {
+      return { clipId: matchedClip.id, effectId: savedTrackEffect.effectId };
+    }
+  }
+
+  const pickClipEffect = (clip: TimelineResourceClip): ActiveTrackEffectSelection | null => {
+    const effects = clip.effects;
+    if (!effects?.length) return null;
+    const savedEffectId = savedClipEffectById?.[clip.id];
+    if (savedEffectId && effects.some((effect) => effect.id === savedEffectId)) {
+      return { clipId: clip.id, effectId: savedEffectId };
+    }
+    return { clipId: clip.id, effectId: effects[effects.length - 1]!.id };
+  };
+
+  if (selectedClipId) {
+    const selectedClip = effectClips.find((clip) => clip.id === selectedClipId);
+    const resolved = selectedClip ? pickClipEffect(selectedClip) : null;
+    if (resolved) return resolved;
+  }
+
+  return pickClipEffect(effectClips[effectClips.length - 1]!);
+};
+
+/** 返回片段在时间轴单轨特效视图（胶片条叠层 / 特效 E 子轨道）中应展示的单个特效（0 或 1 项）。 */
+export const resolveVisibleClipEffects = (
+  track: TimelineTrack,
+  clip: TimelineClip,
+  options: ResolveActiveTrackEffectOptions = {}
+) => {
+  if (clip.kind !== "resource" || !clip.effects?.length) return [];
+  const active = resolveActiveTrackEffect(track, options);
+  if (!active || active.clipId !== clip.id) return [];
+  const matched = clip.effects.find((effect) => effect.id === active.effectId);
+  return matched ? [matched] : [];
+};

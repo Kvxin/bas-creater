@@ -48,7 +48,12 @@ import {
   SHORTCUT_CODE_TO_CHANNEL
 } from "@/core/keyframeChannels";
 import { getChannelDiamondClass, getTrackChannelLabel } from "@/utils/keyframeChannelUi";
-import { buildParentClipLabelMap, getVisibleTrackLanes, isAudioTrackAudible } from "@/core/timelineTracks";
+import {
+  buildParentClipLabelMap,
+  getTrackEffectClips,
+  getVisibleTrackLanes,
+  isAudioTrackAudible
+} from "@/core/timelineTracks";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
@@ -556,8 +561,6 @@ const currentTimeDisplay = computed(() => formatActiveTime(timelineStore.current
 const effectHoverId = ref<string | null>(null);
 const effectDropError = ref("");
 const effectTrackMenu = ref<{ trackId: string; x: number; y: number } | null>(null);
-/** 每条轨道在预览区域单选显示的特效（trackId → { clipId, effectId }）。 */
-const activeTrackEffects = reactive(new Map<string, { clipId: string; effectId: string }>());
 const effectDragMode = ref<"move" | "left" | "right" | null>(null);
 const effectDragClipId = ref<string | null>(null);
 const effectDragId = ref<string | null>(null);
@@ -599,9 +602,7 @@ const isEditingEffect = (clip: TimelineClip, effect: EffectInstance) =>
   timelineStore.editingEffect?.clip.id === clip.id && timelineStore.editingEffect.effect.id === effect.id;
 
 const selectEffect = (clip: TimelineClip, effect: EffectInstance, trackId = clip.trackId) => {
-  activeTrackEffects.set(trackId, { clipId: clip.id, effectId: effect.id });
-  timelineStore.setSelectedClip(clip.id);
-  timelineStore.setEditingEffect(clip.id, isDynamicEffect(effect) ? effect.id : null);
+  timelineStore.selectClipEffect(clip.id, effect.id);
   timelineStore.setSelectedKeyframeChannel("effects");
   if (!isClipFilmstripExpanded(getTrackHeight(trackId))) {
     const current = timelineStore.getTrackExpandedChannels(trackId);
@@ -620,51 +621,14 @@ const handleEffectMouseDown = (e: MouseEvent, track: TimelineTrack, clip: Timeli
   selectEffect(clip, effect, track.id);
 };
 
-/** 轨道内带有特效的资源片段，用于轨道头的 FX 列表。 */
-const getTrackEffectClips = (track: TimelineTrack) =>
-  track.clips.filter(clip => clip.kind === "resource" && clip.effects?.length);
-
 const getTrackEffectCount = (track: TimelineTrack) =>
   getTrackEffectClips(track).reduce((count, clip) => count + (clip.effects?.length ?? 0), 0);
 
-/** 解析轨道当前单选显示的特效：优先保留用户通过 FX 选中的有效项，否则回退到轨道内首个特效。 */
-const getActiveTrackEffect = (track: TimelineTrack): { clipId: string; effectId: string } | null => {
-  const effectClips = getTrackEffectClips(track);
-  if (!effectClips.length) return null;
-  const saved = activeTrackEffects.get(track.id);
-  if (saved) {
-    const matchedClip = effectClips.find(clip => clip.id === saved.clipId);
-    if (matchedClip?.effects?.some(effect => effect.id === saved.effectId)) return saved;
-  }
-  const firstClip = effectClips[0]!;
-  const firstEffect = firstClip.effects?.[0];
-  return firstEffect ? { clipId: firstClip.id, effectId: firstEffect.id } : null;
-};
+const isActiveTrackEffect = (track: TimelineTrack, clip: TimelineClip, effect: EffectInstance) =>
+  timelineStore.isActiveTrackEffect(track, clip, effect);
 
-const isActiveTrackEffect = (track: TimelineTrack, clip: TimelineClip, effect: EffectInstance) => {
-  const active = getActiveTrackEffect(track);
-  return active?.clipId === clip.id && active.effectId === effect.id;
-};
-
-const getVisibleClipEffects = (track: TimelineTrack, clip: TimelineClip): EffectInstance[] => {
-  if (clip.kind !== "resource" || !clip.effects?.length) return [];
-  const active = getActiveTrackEffect(track);
-  if (!active || active.clipId !== clip.id) return [];
-  const matched = clip.effects.find(effect => effect.id === active.effectId);
-  return matched ? [matched] : [];
-};
-
-watch(
-  () => timelineStore.editingEffect,
-  editing => {
-    if (!editing) return;
-    activeTrackEffects.set(editing.clip.trackId, {
-      clipId: editing.clip.id,
-      effectId: editing.effect.id
-    });
-  },
-  { immediate: true }
-);
+const getVisibleClipEffects = (track: TimelineTrack, clip: TimelineClip): EffectInstance[] =>
+  timelineStore.getVisibleClipEffects(track, clip);
 
 const hasAnyTrackEffects = computed(() =>
   timelineStore.trackLanes.some(track => getTrackEffectCount(track) > 0)
@@ -2201,7 +2165,7 @@ function handleVolumeSelect(clipId: string) {
                     :title="t('timeline.channels.noEffects')"
                   ></div>
                   <div
-                    v-for="effect in clip.effects ?? []"
+                    v-for="effect in getVisibleClipEffects(track, clip)"
                     :key="`lane-fx-${effect.id}`"
                     class="group/fx-span pointer-events-auto absolute top-1 bottom-1 flex items-center gap-1 overflow-hidden rounded-[2px] border px-2 transition-colors select-none"
                     :class="

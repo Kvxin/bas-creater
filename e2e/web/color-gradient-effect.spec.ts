@@ -42,28 +42,48 @@ test.describe("DanmakuCut Color Gradient Effect Plugin E2E (#93)", () => {
     const textClip = clips.nth(0);
     const buttonClip = clips.nth(1);
 
-    // 3. 切换到特效库：拖拽「色彩渐变」到文本片段，并点击应用到按钮片段
+    // 3. 切换到特效库：先为文本片段添加「呼吸闪烁」，再拖拽「色彩渐变」（验证多特效绝不重叠且优先展示最后添加项）
     await page.locator('[data-ui="resources-tabs"] button[aria-label="特效"]').click();
+    const pulseCard = page.locator('[data-effect-plugin="core.pulse-blink"]');
     const gradientCard = page.locator('[data-effect-plugin="core.color-gradient"]');
+    await expect(pulseCard).toBeVisible();
     await expect(gradientCard).toBeVisible();
 
+    await pulseCard.dragTo(textClip);
     await gradientCard.dragTo(textClip);
     const fxList = page.locator("#properties-tab-effects [data-effect-instance]");
-    await expect(fxList).toHaveCount(1);
+    await expect(fxList).toHaveCount(2);
+    await expect(fxList.nth(1)).toHaveAttribute("data-effect-active", "true");
     await pauseForVideo();
 
-    // 4. 在右侧特效属性切换为「往返呼吸 (pingpong)」模式并应用参数
-    const fxItem = fxList.first();
+    // 4. 在右侧「片段特效」切换「色彩渐变」为「往返呼吸 (pingpong)」模式并应用参数
+    const fxItem = fxList.nth(1);
     await fxItem.locator('button[role="combobox"]').click();
     await page.getByRole("option", { name: "往返呼吸" }).click();
     await fxItem.getByRole("button", { name: "应用参数" }).click();
 
-    // 5. 按 E 打开特效通道并拖拽右边缘手柄缩短渐变区间
+    // 5. 按 E 打开特效子轨道：必须只单选渲染最后添加的「色彩渐变」（1 条），绝不同时重叠显示「呼吸闪烁」
     await textClip.click();
     await page.keyboard.press("KeyE");
-    const effectsLane = page.locator('[data-timeline-channel="effects"]');
+    const effectsLane = page.locator('[data-timeline-channel="effects"]').first();
     await expect(effectsLane).toBeVisible();
-    const effectBar = effectsLane.locator("[data-effect-channel-span]").first();
+    const effectBars = effectsLane.locator("[data-effect-channel-span]");
+    await expect(effectBars).toHaveCount(1);
+    await expect(effectBars.first()).toContainText("色彩渐变");
+
+    // 通过特效子轨道头「FX 2」打开「片段特效」菜单切换为「呼吸闪烁」，再从右侧「片段特效」点回「色彩渐变」，全程仅单条无重叠
+    await page.locator('[data-channel-header="effects"] button[data-effect-menu]').first().click();
+    const fxMenu = page.locator('[role="menu"][data-effect-menu]');
+    await expect(fxMenu).toBeVisible();
+    await fxMenu.getByRole("menuitemradio", { name: /呼吸闪烁/ }).click();
+    await expect(effectBars).toHaveCount(1);
+    await expect(effectBars.first()).toContainText("呼吸闪烁");
+
+    await fxList.nth(1).click();
+    await expect(effectBars).toHaveCount(1);
+    await expect(effectBars.first()).toContainText("色彩渐变");
+
+    const effectBar = effectBars.first();
     const beforeBox = await effectBar.boundingBox();
     expect(beforeBox).toBeTruthy();
 

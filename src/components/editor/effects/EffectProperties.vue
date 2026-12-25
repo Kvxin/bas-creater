@@ -15,6 +15,7 @@ const timeline = useTimelineStore();
 const plugin = computed(() => effectCatalog.value?.plugins.find(item => matchesEffect(item, props.effect)));
 const title = computed(() => (plugin.value ? effectText(plugin.value.title, locale.value) : props.effect.pluginId));
 const supportsSpan = computed(() => isDynamicEffect(props.effect));
+const isActive = computed(() => timeline.isClipEffectActive(props.clipId, props.effect.id));
 const params = ref<EffectParams>({});
 const errorMessage = ref("");
 const spanStart = ref(props.effect.span[0]);
@@ -62,11 +63,19 @@ function apply() {
 
 <template>
   <li
-    class="space-y-2 py-2"
+    class="space-y-2 rounded-sm px-2 -mx-2 py-2 transition-colors"
+    :class="isActive ? 'bg-primary/[0.06]' : 'cursor-pointer hover:bg-accent/30'"
     :data-effect-instance="effect.id"
-    @click="supportsSpan && timeline.setEditingEffect(clipId, effect.id)"
+    :data-effect-active="isActive ? 'true' : 'false'"
+    @click="timeline.selectClipEffect(clipId, effect.id)"
+    @focusin="timeline.selectClipEffect(clipId, effect.id)"
   >
-    <div class="flex items-center gap-1">
+    <div class="flex items-center gap-1.5">
+      <span
+        class="size-1.5 shrink-0 rounded-full transition-colors"
+        :class="isActive ? 'bg-primary' : 'bg-muted-foreground/35'"
+        aria-hidden="true"
+      ></span>
       <span class="min-w-0 flex-1 truncate font-medium" :title="title">{{ title }}</span>
       <button
         type="button"
@@ -74,7 +83,7 @@ function apply() {
         :disabled="locked || first"
         :title="t('effects.up')"
         :aria-label="t('effects.up')"
-        @click="timeline.moveEffect(clipId, effect.id, -1)"
+        @click.stop="timeline.moveEffect(clipId, effect.id, -1)"
       >
         <ChevronUp />
       </button>
@@ -84,7 +93,7 @@ function apply() {
         :disabled="locked || last"
         :title="t('effects.down')"
         :aria-label="t('effects.down')"
-        @click="timeline.moveEffect(clipId, effect.id, 1)"
+        @click.stop="timeline.moveEffect(clipId, effect.id, 1)"
       >
         <ChevronDown />
       </button>
@@ -94,7 +103,7 @@ function apply() {
         :disabled="locked"
         :title="t('effects.remove')"
         :aria-label="t('effects.removeNamed', { name: title })"
-        @click="timeline.removeEffect(clipId, effect.id)"
+        @click.stop="timeline.removeEffect(clipId, effect.id)"
       >
         <Trash2 />
       </button>

@@ -2028,3 +2028,99 @@ test("cross-PR integration: core.typewriter + core.color-gradient + core.slide-i
   const graph3d = await render(bas3d);
   assert.ok(graph3d.def2set.obj_combo_3d && graph3d.def2set.obj_combo_3d.length > 0);
 });
+
+test("timeline effect subtrack never overlaps multiple effects, prioritizes last added effect, and follows explicit selection", () => {
+  const { timeline } = setup([track([instance("a"), instance("b", { startTime: 3000 })])]);
+
+  // 1. 添加首个特效「呼吸闪烁」，再添加「色彩渐变」：优先展示最后添加的「色彩渐变」
+  const pulseId = timeline.attachEffect("a", pulseBlink);
+  assert.equal(timeline.editingEffect?.effect.id, pulseId);
+  timeline.setEditingEffect("a", pulseId);
+
+  const gradId = timeline.attachEffect("a", colorGradient);
+  assert.equal(timeline.editingEffect?.effect.id, gradId);
+
+  const store = timeline as unknown as {
+    getVisibleClipEffects?: (t: TimelineTrack, c: TimelineClip) => EffectInstance[];
+    selectClipEffect?: (clipId: string, effectId: string) => void;
+    isClipEffectActive?: (clipId: string, effectId: string) => boolean;
+  };
+  assert.equal(typeof store.getVisibleClipEffects, "function");
+  assert.equal(typeof store.selectClipEffect, "function");
+  assert.equal(typeof store.isClipEffectActive, "function");
+
+  const t0 = timeline.tracks[0]!;
+  const clipA = () => timeline.tracks[0]!.clips[0]!;
+  const clipB = () => timeline.tracks[0]!.clips[1]!;
+
+  // 同一片段存在 2 个特效时，可见列表严格只返回最后添加的 1 个（绝不重叠）
+  assert.deepEqual(
+    store.getVisibleClipEffects!(t0, clipA()).map(fx => fx.id),
+    [gradId]
+  );
+  assert.equal(store.isClipEffectActive!("a", gradId), true);
+  assert.equal(store.isClipEffectActive!("a", pulseId), false);
+
+  // 2. 在「片段特效」中显式选择旧特效或静态特效（如粗描边样式）时，立即单选切换
+  store.selectClipEffect!("a", pulseId);
+  assert.deepEqual(
+    store.getVisibleClipEffects!(t0, clipA()).map(fx => fx.id),
+    [pulseId]
+  );
+
+  const outlineId = timeline.attachEffect("a", textOutline);
+  assert.equal(timeline.editingEffect, null);
+  assert.deepEqual(
+    store.getVisibleClipEffects!(t0, clipA()).map(fx => fx.id),
+    [outlineId]
+  );
+
+  store.selectClipEffect!("a", gradId);
+  assert.deepEqual(
+    store.getVisibleClipEffects!(t0, clipA()).map(fx => fx.id),
+    [gradId]
+  );
+
+  // 3. 删除当前选中的特效后，回退到剩余列表中最后添加的特效
+  timeline.removeEffect("a", outlineId);
+  timeline.removeEffect("a", gradId);
+  assert.deepEqual(
+    store.getVisibleClipEffects!(t0, clipA()).map(fx => fx.id),
+    [pulseId]
+  );
+
+  // 4. 打开含多特效的已保存工程（无运行时选中记忆）时，默认展示最后添加的特效而非首个
+  const secondId = timeline.attachEffect("a", colorGradient);
+  const rawTracks = JSON.parse(JSON.stringify(timeline.rootTracks)) as TimelineTrack[];
+  timeline.loadTimeline(rawTracks);
+  assert.deepEqual(
+    store.getVisibleClipEffects!(timeline.tracks[0]!, clipA()).map(fx => fx.id),
+    [secondId]
+  );
+
+  // 5. 同轨另一片段添加/切换选中时，轨道内依然只展示单个激活片段的单个特效
+  const clipBFxId = timeline.attachEffect("b", fade);
+  assert.deepEqual(store.getVisibleClipEffects!(timeline.tracks[0]!, clipA()), []);
+  assert.deepEqual(
+    store.getVisibleClipEffects!(timeline.tracks[0]!, clipB()).map(fx => fx.id),
+    [clipBFxId]
+  );
+  timeline.setSelectedClip("a");
+  assert.deepEqual(
+    store.getVisibleClipEffects!(timeline.tracks[0]!, clipA()).map(fx => fx.id),
+    [secondId]
+  );
+  assert.deepEqual(store.getVisibleClipEffects!(timeline.tracks[0]!, clipB()), []);
+
+  // 6. 模板守卫：「特效 (E)」子轨道与胶片条叠层必须同源走 getVisibleClipEffects，禁止裸遍历 clip.effects 导致重叠
+  const timelinePanelSource = readFileSync(
+    new URL("../src/components/editor/TimelinePanel.vue", import.meta.url),
+    "utf8"
+  );
+  const effectsChannelStart = timelinePanelSource.indexOf("<!-- Effects Timeline Channel Lane (E)");
+  const effectsChannelEnd = timelinePanelSource.indexOf("<!-- 底部占位 -->");
+  assert.ok(effectsChannelStart > 0 && effectsChannelEnd > effectsChannelStart);
+  const effectsChannelBlock = timelinePanelSource.slice(effectsChannelStart, effectsChannelEnd);
+  assert.ok(effectsChannelBlock.includes('v-for="effect in getVisibleClipEffects(track, clip)"'));
+  assert.ok(!effectsChannelBlock.includes('v-for="effect in clip.effects'));
+});

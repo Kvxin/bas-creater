@@ -31,6 +31,7 @@ import {
   matchesEffect,
   MAX_CLIP_EFFECTS,
   sliceEffects,
+  type EffectInstance,
   type EffectParams,
   type EffectPlugin
 } from "@/core/effects";
@@ -106,6 +107,10 @@ import {
   isAudioTrackAudible,
   isTrackEmpty,
   moveTrackInList,
+  resolveActiveTrackEffect,
+  resolveVisibleClipEffects,
+  type ActiveTrackEffectSelection,
+  type TimelineClipLocation,
   type TrimClipEdge
 } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "@/stores/timeline/context";
@@ -220,15 +225,38 @@ export const useTimelineStore = defineStore("timeline", () => {
   const selectedTrackId = ref<string | null>(null);
   // 时间轴上正在调整区间的特效，只在它所属片段单选时有效。
   const editingEffectId = ref<string | null>(null);
+  // 每条轨道单选展示的特效（胶片条叠层与「特效 E」子轨道共用，不写入 .basproj Schema）。
+  const activeTrackEffects = ref<Record<string, ActiveTrackEffectSelection>>({});
+  const activeClipEffects = ref<Record<string, string>>({});
+
+  const recordActiveClipEffect = (trackId: string, clipId: string, effectId: string) => {
+    activeClipEffects.value = { ...activeClipEffects.value, [clipId]: effectId };
+    activeTrackEffects.value = { ...activeTrackEffects.value, [trackId]: { clipId, effectId } };
+  };
+
+  const syncActiveTrackEffectOnSelectClip = (location: TimelineClipLocation | null) => {
+    if (!location || location.clip.kind !== "resource" || !location.clip.effects?.length) return;
+    const effects = location.clip.effects;
+    const savedId = activeClipEffects.value[location.clip.id];
+    const resolvedId =
+      savedId && effects.some((effect) => effect.id === savedId) ? savedId : effects[effects.length - 1]!.id;
+    activeTrackEffects.value = {
+      ...activeTrackEffects.value,
+      [location.track.id]: { clipId: location.clip.id, effectId: resolvedId }
+    };
+  };
+
   const primarySelectedClipId = ref<string | null>(null);
   const selectedClipId = computed({
     get: () => primarySelectedClipId.value,
     set: (id: string | null) => {
       if (primarySelectedClipId.value !== id) editingEffectId.value = null;
       primarySelectedClipId.value = id;
-      selectedTrackId.value = id ? (findClipLocation(id)?.track.id ?? null) : null;
+      const location = id ? findClipLocation(id) : null;
+      selectedTrackId.value = location?.track.id ?? null;
       if (!id) selectedClipIds.value = [];
       else if (!selectedClipIds.value.includes(id)) selectedClipIds.value = [id];
+      if (selectedClipIds.value.length === 1) syncActiveTrackEffectOnSelectClip(location);
     }
   });
   const selectedKeyframeId = ref<string | null>(null);
@@ -330,7 +358,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     return false;
   });
 
-  type EffectTarget = { clip: TimelineResourceClip; resource: AnyDanmu };
+  type EffectTarget = { track: TimelineTrack; clip: TimelineResourceClip; resource: AnyDanmu };
 
   function getEffectTarget(clipId: string | null): EffectTarget | null {
     const location = clipId ? findClipLocation(clipId) : null;
@@ -344,7 +372,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       return null;
     const clip = location.clip;
     const resource = useDanmuStore().danmus.find((item) => item.id === clip.resourceId);
-    return resource ? { clip, resource } : null;
+    return resource ? { track: location.track, clip, resource } : null;
   }
 
   function getEffectTargets(clipIds: readonly string[]): EffectTarget[] {
@@ -385,6 +413,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     assertNoEffectTimingConflict(target, nextEffects);
     target.clip.effects = nextEffects;
     setSelectedClip(target.clip.id);
+    recordActiveClipEffect(target.track.id, target.clip.id, effect.id);
+    editingEffectId.value = isDynamicEffect(effect) ? effect.id : null;
     return effect.id;
   }
 
@@ -423,6 +453,14 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
     for (const { target, effect } of nonConflicting) {
       target.clip.effects = [...(target.clip.effects ?? []), effect];
+      recordActiveClipEffect(target.track.id, target.clip.id, effect.id);
+    }
+    const primaryHit = nonConflicting.find(({ target }) => target.clip.id === primarySelectedClipId.value);
+    if (primaryHit) {
+      recordActiveClipEffect(primaryHit.target.track.id, primaryHit.target.clip.id, primaryHit.effect.id);
+      if (selectedClipIds.value.length === 1) {
+        editingEffectId.value = isDynamicEffect(primaryHit.effect) ? primaryHit.effect.id : null;
+      }
     }
     return {
       attached: nonConflicting.map(({ target, effect }) => ({ clipId: target.clip.id, effectId: effect.id })),
@@ -439,6 +477,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     const nextEffects = target.clip.effects!.map((item) => (item.id === effectId ? updated : item));
     assertNoEffectTimingConflict(target, nextEffects);
     target.clip.effects = nextEffects;
+    recordActiveClipEffect(target.track.id, clipId, updated.id);
+    if (selectedClipIds.value.length === 1 && selectedClipIds.value[0] === clipId) {
+      editingEffectId.value = isDynamicEffect(updated) ? updated.id : null;
+    }
   }
 
   function removeEffect(clipId: string, effectId: string) {
@@ -448,6 +490,17 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (remaining.length) target.clip.effects = remaining;
     else delete target.clip.effects;
     if (editingEffectId.value === effectId) editingEffectId.value = null;
+    if (activeClipEffects.value[clipId] === effectId) {
+      const nextClipMap = { ...activeClipEffects.value };
+      delete nextClipMap[clipId];
+      activeClipEffects.value = nextClipMap;
+    }
+    const savedTrack = activeTrackEffects.value[target.track.id];
+    if (savedTrack?.clipId === clipId && savedTrack.effectId === effectId) {
+      const nextTrackMap = { ...activeTrackEffects.value };
+      delete nextTrackMap[target.track.id];
+      activeTrackEffects.value = nextTrackMap;
+    }
   }
 
   function updateEffectSpan(clipId: string, effectId: string, span: [number, number]) {
@@ -471,6 +524,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     );
     assertNoEffectTimingConflict(target, effects);
     target.clip.effects = effects;
+    recordActiveClipEffect(target.track.id, clipId, effectId);
+    if (selectedClipIds.value.length === 1 && selectedClipIds.value[0] === clipId) {
+      editingEffectId.value = effectId;
+    }
   }
 
   const editingEffect = computed(() => {
@@ -490,7 +547,52 @@ export const useTimelineStore = defineStore("timeline", () => {
     const effect = target?.clip.effects?.find((item) => item.id === effectId);
     if (!target || !effect || !isDynamicEffect(effect)) return;
     if (selectedClipIds.value.join() !== clipId) setSelectedClip(clipId);
+    recordActiveClipEffect(target.track.id, clipId, effectId);
     editingEffectId.value = effectId;
+  }
+
+  /** 在「片段特效」面板或轨道 FX 菜单中单选切换时间轴展示的特效（支持动态与静态特效及只读锁定轨查看）。 */
+  function selectClipEffect(clipId: string, effectId: string) {
+    const location = findClipLocation(clipId);
+    if (!location || location.clip.kind !== "resource") return;
+    const effect = location.clip.effects?.find((item) => item.id === effectId);
+    if (!effect) return;
+    if (selectedClipIds.value.join() !== clipId) setSelectedClip(clipId);
+    recordActiveClipEffect(location.track.id, clipId, effectId);
+    const canEdit =
+      !isTrackLocked(location.track.id) &&
+      location.track.type !== "audio" &&
+      !effectScopeLocked.value &&
+      isDynamicEffect(effect);
+    editingEffectId.value = canEdit ? effectId : null;
+  }
+
+  function getActiveTrackEffect(track: TimelineTrack): ActiveTrackEffectSelection | null {
+    return resolveActiveTrackEffect(track, {
+      savedTrackEffect: activeTrackEffects.value[track.id],
+      savedClipEffectById: activeClipEffects.value,
+      selectedClipId: selectedClipId.value
+    });
+  }
+
+  function isActiveTrackEffect(track: TimelineTrack, clip: TimelineClip, effect: EffectInstance): boolean {
+    const active = getActiveTrackEffect(track);
+    return active?.clipId === clip.id && active.effectId === effect.id;
+  }
+
+  function isClipEffectActive(clipId: string, effectId: string): boolean {
+    const location = findClipLocation(clipId);
+    if (!location) return false;
+    const active = getActiveTrackEffect(location.track);
+    return active?.clipId === clipId && active.effectId === effectId;
+  }
+
+  function getVisibleClipEffects(track: TimelineTrack, clip: TimelineClip): EffectInstance[] {
+    return resolveVisibleClipEffects(track, clip, {
+      savedTrackEffect: activeTrackEffects.value[track.id],
+      savedClipEffectById: activeClipEffects.value,
+      selectedClipId: selectedClipId.value
+    });
   }
 
   function moveEffect(clipId: string, effectId: string, offset: -1 | 1) {
@@ -502,6 +604,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (index < 0 || next < 0 || next >= effects.length) return;
     [effects[index], effects[next]] = [effects[next]!, effects[index]!];
     target.clip.effects = effects;
+    recordActiveClipEffect(target.track.id, clipId, effectId);
   }
 
   // 添加新轨道
@@ -1668,8 +1771,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     const selectionCountChanged = validIds.length !== selectedClipIds.value.length;
     selectedClipIds.value = validIds;
     primarySelectedClipId.value = primary;
-    const clip = primary ? findClipLocation(primary)?.clip : null;
-    selectedTrackId.value = clip?.trackId ?? null;
+    const primaryLocation = primary ? findClipLocation(primary) : null;
+    const clip = primaryLocation?.clip ?? null;
+    selectedTrackId.value = primaryLocation?.track.id ?? null;
     if (changed || selectionCountChanged || validIds.length > 1) {
       selectedKeyframeId.value = null;
       selectedKeyframeChannel.value = null;
@@ -1677,6 +1781,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       editingEffectId.value = null;
       useDanmuStore().select(validIds.length === 1 && clip?.kind === "resource" ? clip.resourceId : null);
     }
+    if (validIds.length === 1) syncActiveTrackEffectOnSelectClip(primaryLocation);
     if (pathNodeEditClipId.value && (validIds.length !== 1 || validIds[0] !== pathNodeEditClipId.value)) {
       pathNodeEditClipId.value = null;
     }
@@ -1901,6 +2006,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     clearEditingState();
     loopEnabled.value = false;
     expandedTrackChannels.value = {};
+    activeTrackEffects.value = {};
+    activeClipEffects.value = {};
     selectedKeyframeChannel.value = null;
     activeGroupPath.value = [];
     rootTracks.value = nextTracks;
@@ -2292,6 +2399,12 @@ export const useTimelineStore = defineStore("timeline", () => {
     updateEffectSpan,
     editingEffect,
     setEditingEffect,
+    activeTrackEffects,
+    selectClipEffect,
+    getActiveTrackEffect,
+    isActiveTrackEffect,
+    isClipEffectActive,
+    getVisibleClipEffects,
     setSelectedClips,
     toggleClipSelection,
     removeSelectedClips,

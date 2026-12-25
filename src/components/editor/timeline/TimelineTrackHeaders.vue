@@ -530,12 +530,25 @@ onBeforeUnmount(() => {
               <ChevronRight class="size-3" />
             </button>
           </div>
-          <span
+          <button
             v-else
-            class="rounded-sm border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-primary shrink-0"
+            type="button"
+            data-effect-menu
+            class="rounded-sm border px-1.5 py-0.5 text-[10px] font-mono tabular-nums shrink-0 transition-colors"
+            :class="
+              props.getTrackEffectCount(track) > 0
+                ? 'border-primary/40 bg-primary/10 text-primary hover:border-primary/70 hover:bg-primary/20'
+                : 'border-border/40 bg-transparent text-muted-foreground/40'
+            "
+            :disabled="props.getTrackEffectCount(track) === 0"
+            :title="t('effects.trackMenu', { n: props.getTrackEffectCount(track) })"
+            :aria-label="t('effects.trackMenu', { n: props.getTrackEffectCount(track) })"
+            :aria-expanded="props.effectMenuTrackId === track.id"
+            @mousedown.stop
+            @click.stop="emit('toggle-track-effect-menu', $event, track)"
           >
             FX {{ props.getTrackEffectCount(track) }}
-          </span>
+          </button>
         </div>
 
       <CollapsibleContent v-if="track.subTracks?.length" class="contents">
