@@ -27,24 +27,29 @@ import {
   applyBatchClipChannelKeyframes,
   applyBatchKeyframesEasing,
   batchRemoveClipChannelKeyframes,
+  canRepeatClipKeyframes,
   canReverseClipKeyframes,
   computeClipKeyframeBatchMovePlan,
   computeClipKeyframeStretchPlan,
   findAdjacentChannelKeyframe,
   getClipChannelKeyframes,
   getClipKeyframeAdapter,
+  inspectRepeatClipKeyframes,
   isClipKeyframeable,
   isPropertyKeyframeChannel,
   keyframeHasChannel,
   moveClipChannelKeyframe,
   PROPERTY_KEYFRAME_CHANNEL_IDS,
   removeClipChannelKeyframe,
+  repeatClipKeyframes,
   reverseClipKeyframes,
   snapshotChannelPropertiesAtTime,
   type BatchUpdateKeyframesEasingResult,
   type KeyframeChannelSelectionEntry,
   type KeyframeChannelTargetItem,
-  type KeyframeEasingPatch
+  type KeyframeEasingPatch,
+  type KeyframeRepeatInspection,
+  type KeyframeRepeatMode
 } from "@/core/keyframeChannels";
 import { getKeyframeToleranceMs } from "@/core/timeline";
 import { useDanmuStore } from "@/stores/danmu";
@@ -764,6 +769,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       channel?: PropertyKeyframeChannelId | null;
     } = {}
   ) => {
+    if (isScopeLocked?.()) return null;
     const targetClipId = clipId ?? selectedClipId.value ?? selectedKeyframeKeys.value[0]?.clipId;
     if (!targetClipId) return null;
     const location = findClipLocation(targetClipId);
@@ -868,6 +874,112 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       scopeLocked: isScopeLocked?.() ?? false
     });
 
+  /** 探测指定片段在当前选中/通道上下文下的关键帧周期重复信息。 */
+  const inspectRepeatKeyframes = (
+    clipId?: string | null,
+    options: {
+      entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+      channel?: PropertyKeyframeChannelId | null;
+    } = {}
+  ): KeyframeRepeatInspection | null => {
+    const resolved = resolveReverseContext(clipId, options);
+    if (!resolved) return null;
+    return inspectRepeatClipKeyframes(resolved.location.clip, {
+      entries: resolved.entries,
+      channel: resolved.channel
+    });
+  };
+
+  /** 判断当前选中（或指定）片段是否可执行关键帧周期重复展开（且所属轨道未锁定）。 */
+  const canRepeatKeyframes = (
+    clipId?: string | null,
+    options: {
+      entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+      channel?: PropertyKeyframeChannelId | null;
+      fillToEnd?: boolean;
+    } = {}
+  ): boolean => {
+    const resolved = resolveReverseContext(clipId, options);
+    if (!resolved) return false;
+    return canRepeatClipKeyframes(resolved.location.clip, {
+      entries: resolved.entries,
+      channel: resolved.channel,
+      fillToEnd: options.fillToEnd
+    });
+  };
+
+  /** 执行关键帧周期重复展开并返回详细状态（单次同步写回 -> 单步撤销）。 */
+  const repeatKeyframesWithDetail = (
+    options: {
+      clipId?: string;
+      mode?: KeyframeRepeatMode;
+      count?: number;
+      fillToEnd?: boolean;
+      entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+      channel?: PropertyKeyframeChannelId | null;
+    } = {}
+  ): {
+    repeated: boolean;
+    conflict: boolean;
+    reason?: "insufficient-keyframes" | "insufficient-remaining-duration" | "easing-conflict";
+    appliedCount?: number;
+  } => {
+    const resolved = resolveReverseContext(options.clipId, options);
+    if (!resolved) return { repeated: false, conflict: false };
+
+    const clip = resolved.location.clip;
+    const resource =
+      clip.kind === "resource"
+        ? useDanmuStore().danmus.find((item) => item.id === clip.resourceId)
+        : undefined;
+    if (clip.kind === "resource" && !resource) {
+      return { repeated: false, conflict: false };
+    }
+
+    const result = repeatClipKeyframes(clip, {
+      mode: options.mode,
+      count: options.count,
+      fillToEnd: options.fillToEnd,
+      entries: resolved.entries,
+      channel: resolved.channel,
+      toleranceMs: getKeyframeToleranceMs(fps.value),
+      resource,
+      reference: canvasReferenceSize.value ?? undefined
+    });
+    if (!result.ok) {
+      return {
+        repeated: false,
+        conflict: result.reason === "easing-conflict",
+        reason: result.reason
+      };
+    }
+
+    (clip as { keyframes?: unknown[] }).keyframes = result.keyframes;
+    const nextKeys: KeyframeSelectionKey[] = result.selectedEntries.map((entry) => ({
+      clipId: resolved.clipId,
+      keyframeId: entry.keyframeId,
+      channel: entry.channel
+    }));
+    syncSelectedKeyframes(nextKeys, nextKeys[nextKeys.length - 1] ?? null);
+    return {
+      repeated: true,
+      conflict: false,
+      appliedCount: result.appliedCount
+    };
+  };
+
+  /** 对当前片段关键帧执行周期重复展开（单步撤销）。 */
+  const repeatSelectedKeyframes = (
+    options: {
+      clipId?: string;
+      mode?: KeyframeRepeatMode;
+      count?: number;
+      fillToEnd?: boolean;
+      entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+      channel?: PropertyKeyframeChannelId | null;
+    } = {}
+  ): boolean => repeatKeyframesWithDetail(options).repeated;
+
   return {
     selectChannelKeyframe,
     toggleKeyframeSelection,
@@ -886,6 +998,10 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     reverseKeyframesWithDetail,
     reverseSelectedKeyframes,
     batchUpdateKeyframesEasing,
+    inspectRepeatKeyframes,
+    canRepeatKeyframes,
+    repeatKeyframesWithDetail,
+    repeatSelectedKeyframes,
     toggleChannelKeyframeAtTime,
     seekAdjacentChannelKeyframe
   };

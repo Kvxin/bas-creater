@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
 import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
 
@@ -321,6 +322,162 @@ test.describe("DanmakuCut Multi-Select Keyframes, Batch Move & Alt Time-Stretch 
       kf1: { interpolation: "linear", easing: undefined },
       kf2: { interpolation: "linear", easing: "ease-in" }
     });
+
+    await holdEndFrame();
+    expect(pageErrors, "Page must not throw uncaught runtime errors").toEqual([]);
+    expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();
+  });
+
+  test("supports Loop and Ping-Pong keyframe repeat generator, preview playback, BAS export, and single-step undo (#103)", async ({
+    page
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const workspaceName = `e2e-kf-repeat-${Date.now()}`;
+    await installWebDirectoryPickerBridge(page, workspaceName);
+
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err));
+
+    await page.goto("./");
+    await expect(page.locator('[data-ui="projects-shell"]')).toBeVisible();
+
+    await page.getByRole("button", { name: "新建项目" }).first().click();
+    await page.locator("#project-name").fill("关键帧循环与往返重复");
+    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await expect(page.getByText(workspaceName)).toBeVisible();
+    await page.getByRole("button", { name: "创建项目" }).click();
+    await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
+
+    await page.locator('[data-ui="resources-header"] button[title="添加文本弹幕"]').click();
+    const row = page.locator('[data-ui="resources-list"] .resource-item').first();
+    await row.hover();
+    await row.locator('button[aria-label="添加到新轨道"]').click();
+
+    const timelineClip = page.locator('[data-ui="timeline-tracks"] [data-clip-id]').first();
+    await expect(timelineClip).toBeVisible();
+
+    // 1. 配置单个位置关键帧（base@0ms x=0% -> kf_1@500ms x=70%, ease-in）于 4s 片段
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      const clip = timeline.tracks.flatMap((t: any) => t.clips)[0];
+      timeline.updateClip(clip.id, {
+        startTime: 0,
+        duration: 4000,
+        keyframes: [
+          { id: "kf_pos_1", timeMs: 500, interpolation: "linear", easing: "ease-in", properties: { x: "70%" } }
+        ]
+      });
+      timeline.setSelectedClip(clip.id);
+    });
+
+    await timelineClip.click();
+    await page.keyboard.press("KeyU");
+    const posLane = page.locator('[data-timeline-channel="position"]');
+    await expect(posLane.locator('[data-keyframe-base="false"]')).toHaveCount(1);
+
+    // 切到属性面板「动画」页签，打开重复关键帧浮层执行 Ping-Pong count=2
+    await page.locator('[data-ui="properties-panel"] button[aria-controls="properties-tab-animation"]').click();
+    const repeatTrigger = page.locator('[data-ui="animation-repeat-keyframes"]');
+    await expect(repeatTrigger).toBeEnabled();
+    await repeatTrigger.click();
+
+    const repeatPopover = page.locator('[data-ui="keyframe-repeat-popover"]');
+    await expect(repeatPopover).toBeVisible();
+    await repeatPopover.locator('[data-ui="repeat-mode-ping-pong"]').click();
+    await repeatPopover.locator('[data-ui="repeat-count-input"]').fill("2");
+    await repeatPopover.locator('[data-ui="repeat-apply"]').click();
+
+    await expect(posLane.locator('[data-keyframe-base="false"]')).toHaveCount(3);
+    const afterPingPong = await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      const clip = timeline.tracks.flatMap((t: any) => t.clips)[0];
+      return clip.keyframes.map((kf: any) => ({
+        timeMs: kf.timeMs,
+        easing: kf.easing,
+        x: kf.properties.x
+      }));
+    });
+    expect(afterPingPong).toEqual([
+      { timeMs: 500, easing: "ease-in", x: "70%" },
+      { timeMs: 1000, easing: "ease-out", x: "0%" },
+      { timeMs: 1500, easing: "ease-in", x: "70%" }
+    ]);
+    await pauseForVideo();
+
+    // 触发预览播放并暂停
+    const playToggle = page.locator(".preview-play-button");
+    await playToggle.click();
+    await page.waitForTimeout(350);
+    await playToggle.click();
+
+    // 单步 Ctrl/Cmd+Z 撤销整个往返重复
+    await page.keyboard.press("ControlOrMeta+KeyZ");
+    await expect(posLane.locator('[data-keyframe-base="false"]')).toHaveCount(1);
+
+    // 2. 测试 Loop 模式「填满片段」与 0.1ms step 复位帧（0° -> 360°，duration = 3200ms -> 填满 2 轮）
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      const clip = timeline.tracks.flatMap((t: any) => t.clips)[0];
+      timeline.updateClip(clip.id, {
+        startTime: 0,
+        duration: 3200,
+        keyframes: [{ id: "kf_rot_1", timeMs: 1000, interpolation: "linear", properties: { rotateZ: 360 } }]
+      });
+      timeline.setSelectedClip(clip.id);
+    });
+
+    await page.locator('[data-channel-pill="rotation"]').click();
+    await expect(repeatTrigger).toBeEnabled();
+    await repeatTrigger.click();
+    await expect(repeatPopover).toBeVisible();
+    await repeatPopover.locator('[data-ui="repeat-mode-loop"]').click();
+    await repeatPopover.locator('[data-ui="repeat-fill-clip"]').click();
+
+    const afterLoopFill = await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      const clip = timeline.tracks.flatMap((t: any) => t.clips)[0];
+      return clip.keyframes.map((kf: any) => ({
+        timeMs: kf.timeMs,
+        interpolation: kf.interpolation,
+        rotateZ: kf.properties.rotateZ
+      }));
+    });
+    expect(afterLoopFill).toEqual([
+      { timeMs: 1000, interpolation: "linear", rotateZ: 360 },
+      { timeMs: 1000.1, interpolation: "step", rotateZ: 0 },
+      { timeMs: 2000, interpolation: "linear", rotateZ: 360 },
+      { timeMs: 2000.1, interpolation: "step", rotateZ: 0 },
+      { timeMs: 3000, interpolation: "linear", rotateZ: 360 }
+    ]);
+
+    // 导出 BAS 预览并经真实 public/bas.js parseBas 校验
+    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出" }).click();
+    const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
+    await expect(exportDialog).toBeVisible();
+    const exportedBas = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
+    expect(() => parseBas(exportedBas)).not.toThrow();
+    await page.keyboard.press("Escape");
+    await expect(exportDialog).toBeHidden();
 
     await holdEndFrame();
     expect(pageErrors, "Page must not throw uncaught runtime errors").toEqual([]);
