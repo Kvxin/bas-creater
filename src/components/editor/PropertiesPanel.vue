@@ -496,26 +496,36 @@ const togglePathNodeEdit = () => {
   timelineStore.setPathNodeEditClip(isPathNodeEditing.value ? null : selectedClip.value.id);
 };
 
-const updateResourceField = (key: string, value: unknown) => {
+const updateResourceFields = (fields: Record<string, unknown>) => {
   const clip = boundSelectedClip.value;
   if (clip) {
     if (timelineStore.isTrackLocked(clip.trackId)) return;
     const nextOverrides = { ...clip.overrides } as Record<string, unknown>;
-    if (value === undefined) {
-      delete nextOverrides[key];
+    const resourceClearPatch: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined) {
+        delete nextOverrides[key];
+        resourceClearPatch[key] = undefined;
+      } else {
+        nextOverrides[key] = value;
+      }
+    }
+    if (Object.keys(resourceClearPatch).length > 0) {
       const resourceRefCount = countResourceReferences(timelineStore.rootTracks, clip.resourceId);
       if (resourceRefCount <= 1) {
-        danmuStore.updateDanmu(clip.resourceId, { [key]: undefined } as Partial<AnyDanmu>);
+        danmuStore.updateDanmu(clip.resourceId, resourceClearPatch as Partial<AnyDanmu>);
       }
-    } else {
-      nextOverrides[key] = value;
     }
     timelineStore.updateClip(clip.id, {
       overrides: Object.keys(nextOverrides).length > 0 ? (nextOverrides as Partial<AnyDanmu>) : undefined
     });
   } else {
-    danmuStore.updateSelected({ [key]: value } as Partial<AnyDanmu>);
+    danmuStore.updateSelected(fields as Partial<AnyDanmu>);
   }
+};
+
+const updateResourceField = (key: string, value: unknown) => {
+  updateResourceFields({ [key]: value });
 };
 
 const tryAutoKeyframeProperty = (key: string, value: unknown) => {
@@ -880,9 +890,11 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :current-time-ms="timelineStore.currentTime"
           :path-node-editing="isPathNodeEditing"
           :can-edit-path-nodes="canEditPathNodes"
+          :locked="isSelectedTrackLocked"
           :inert="effectiveSelection.error"
           @update-field="updateField"
           @update-resource-field="updateResourceField"
+          @update-resource-fields="updateResourceFields"
           @update-parent-clip="updateParentClip"
           @locate-parent="locateParentClip"
           @toggle-path-node-edit="togglePathNodeEdit"

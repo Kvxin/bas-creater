@@ -464,4 +464,92 @@ test.describe("DanmakuCut SVG Path (#24), Native Easing (#25), and Button Target
     expect(pageErrors).toEqual([]);
     expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();
   });
+
+  test("Issue #92: def path flip/rotate bakes d & viewBox, syncs path node overlay, exports valid BAS, and undoes in one step", async ({
+    page
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const pageErrors: Error[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err));
+
+    await createFreshProject(page, `e2e-svg-flip-rotate-${Date.now()}`, "路径翻转与旋转");
+
+    await page.locator('[data-ui="resources-header"] button[title="添加路径弹幕"]').click();
+    const pathRow = page.locator('[data-ui="resources-list"] .resource-item').first();
+    await expect(pathRow).toBeVisible();
+    await pathRow.hover();
+    await pathRow.locator('button[aria-label="添加到新轨道"]').click();
+
+    const pathDInput = page.locator('[data-ui="path-d-input"]');
+    const viewBoxInput = page.locator('[data-ui="path-viewbox-input"]');
+    await pathDInput.fill("M20 30 H120 V90 H20 Z");
+    await viewBoxInput.fill("10 20 200 100");
+    await viewBoxInput.blur();
+
+    // Enter canvas path node editing mode before clicking flip/rotate
+    await page.locator('[data-ui="toggle-path-node-edit"]').click();
+    const overlay = page.locator('[data-ui="path-node-overlay"]');
+    await expect(overlay).toBeVisible();
+    await expect(page.locator('[data-ui="path-node-handle"]')).toHaveCount(4);
+
+    // 1. Horizontal flip: preserves viewBox and syncs stage SVG & node overlay draft
+    await page.locator('[data-ui="path-flip-horizontal"]').click();
+    await expect(viewBoxInput).toHaveValue("10 20 200 100");
+    await expect(pathDInput).toHaveValue("M200 30 H100 V90 H200 Z");
+    await expect(page.locator("#danmaku .bas-danmaku-item-path svg path").first()).toHaveAttribute(
+      "d",
+      "M200 30 H100 V90 H200 Z"
+    );
+    await expect(overlay.locator("path").first()).toHaveAttribute("d", "M200 30 H100 V90 H200 Z");
+    await pauseForVideo();
+
+    // 2. Rotate 90° CW: swaps non-square viewBox width/height around center & updates overlay
+    await page.locator('[data-ui="path-rotate-cw"]').click();
+    await expect(viewBoxInput).toHaveValue("60 -30 100 200");
+    await expect(pathDInput).toHaveValue("M150 160 L150 60 L90 60 L90 160 Z");
+    await expect(page.locator("#danmaku .bas-danmaku-item-path svg").first()).toHaveAttribute(
+      "viewBox",
+      "60 -30 100 200"
+    );
+    await expect(overlay.locator("svg").first()).toHaveAttribute("viewBox", "60 -30 100 200");
+    const rotatedStageSvgBox = (await page.locator("#danmaku .bas-danmaku-item-path svg").first().boundingBox())!;
+    expect(rotatedStageSvgBox.height).toBeGreaterThan(rotatedStageSvgBox.width);
+    await pauseForVideo();
+
+    // 3. Rotate 90° CCW restores previous state, then vertical flip mirrors around viewBox center
+    await page.locator('[data-ui="path-rotate-ccw"]').click();
+    await expect(viewBoxInput).toHaveValue("10 20 200 100");
+    await expect(pathDInput).toHaveValue("M200 30 L100 30 L100 90 L200 90 Z");
+
+    await page.locator('[data-ui="path-flip-vertical"]').click();
+    await expect(viewBoxInput).toHaveValue("10 20 200 100");
+    await expect(pathDInput).toHaveValue("M200 110 L100 110 L100 50 L200 50 Z");
+
+    // Rotate 90° CW once more so BAS export verifies non-square rotated viewBox
+    await page.locator('[data-ui="path-rotate-cw"]').click();
+    await expect(viewBoxInput).toHaveValue("60 -30 100 200");
+    const expectedRotatedD = await pathDInput.inputValue();
+
+    // 4. Single-step Ctrl+Z restores both d and viewBox atomically
+    await page.locator('[data-ui="timeline-tracks"]').click({ position: { x: 10, y: 10 } });
+    await page.keyboard.press("Control+z");
+    await expect(viewBoxInput).toHaveValue("10 20 200 100");
+    await expect(pathDInput).toHaveValue("M200 110 L100 110 L100 50 L200 50 Z");
+
+    // Redo back to rotated state and export BAS
+    await page.keyboard.press("Control+y");
+    await expect(viewBoxInput).toHaveValue("60 -30 100 200");
+    await expect(pathDInput).toHaveValue(expectedRotatedD);
+
+    const exportedBas = await exportBasFromEditor(page, "svg-flip-rotate-check");
+    expect(exportedBas).not.toMatch(/rotate[XYZ]|scale\s*=\s*-/);
+    const parsed = parseBas(exportedBas);
+    expect(parsed.defs.length).toBe(1);
+    expect(parsed.defs[0]!.type).toBe("DefPath");
+    expect(parsed.defs[0]!.attrs.viewBox).toBe("60 -30 100 200");
+    await holdEndFrame();
+
+    expect(pageErrors).toEqual([]);
+    expect(page.video(), `Expected video recording for ${testInfo.title}`).toBeTruthy();
+  });
 });
