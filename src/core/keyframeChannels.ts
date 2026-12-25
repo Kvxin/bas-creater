@@ -2583,7 +2583,7 @@ const resolveRepeatCycle = (
     const fallbackResolved = resolveSelectionEntries(adapter, clip, fallbackEntries);
     if (fallbackResolved.length === 0) return null;
     const distinctTimes = new Set(fallbackResolved.map((item) => item.sourceTimeMs));
-    if (distinctTimes.size === 1 && !distinctTimes.has(baseTimeMs)) {
+    if (!distinctTimes.has(baseTimeMs)) {
       includeBase = true;
     } else if (distinctTimes.size < 2) {
       return null;
@@ -2805,6 +2805,12 @@ export function repeatClipKeyframes(
     });
   };
 
+  const anchorExistingKf = tEnd !== cycle.baseTimeMs ? keyframesByTime.get(tEnd) : undefined;
+  if (anchorExistingKf) {
+    const endSnapshot = sourceSnapshots[count - 1]!;
+    pushEntry(tEnd, endSnapshot.properties, endSnapshot.interpolation, endSnapshot.easing);
+  }
+
   if (mode === "ping-pong") {
     for (let rep = 1; rep <= repeatCount; rep += 1) {
       const cycleStart = roundKeyframeTime(tEnd + (rep - 1) * cycleDuration);
@@ -2850,12 +2856,37 @@ export function repeatClipKeyframes(
     }
   }
 
-  if (repeatedEntries.length === 0) {
+  const generatedEntryCount = anchorExistingKf ? repeatedEntries.length - 1 : repeatedEntries.length;
+  if (generatedEntryCount <= 0) {
     return { ok: false, reason: "insufficient-keyframes" };
   }
 
+  // Strip selected/repeated channels from existing keyframes strictly inside (tEnd, repeatEndTimeMs]
+  // so stale values on the repeated channels are cleanly overwritten while unselected channels & later frames stay intact.
+  const repeatEndTimeMs = roundKeyframeTime(tEnd + repeatCount * cycleDuration);
+  const repeatedChannels = new Set<PropertyKeyframeChannelId>(cycle.resolved.map((item) => item.channel));
+  const overwriteEntries: KeyframeChannelSelectionEntry[] = [];
+  for (const kf of cycle.adapter.getKeyframes(clip)) {
+    if (kf.timeMs <= tEnd || kf.timeMs > repeatEndTimeMs) continue;
+    for (const ch of repeatedChannels) {
+      if (keyframeHasChannel(kf.properties, clip, ch)) {
+        overwriteEntries.push({ keyframeId: kf.id, channel: ch });
+      }
+    }
+  }
+  let pasteTargetClip = clip;
+  if (overwriteEntries.length > 0) {
+    const stripped = batchRemoveChannelKeyframesWithAdapter(cycle.adapter, clip, overwriteEntries);
+    if (stripped) {
+      pasteTargetClip = {
+        ...clip,
+        keyframes: stripped.keyframes
+      } as TimelineClip;
+    }
+  }
+
   // Use exact timestamp matching (toleranceMs: 0) so 0.1ms step-reset frames never overwrite/shift the cycle-end keyframe.
-  const pasted = pasteClipKeyframeClipboardEntries(clip, repeatedEntries, tEnd, {
+  const pasted = pasteClipKeyframeClipboardEntries(pasteTargetClip, repeatedEntries, tEnd, {
     toleranceMs: 0,
     resource: options.resource,
     reference: options.reference,
@@ -2868,11 +2899,14 @@ export function repeatClipKeyframes(
     };
   }
 
+  const anchorId = anchorExistingKf?.id;
   return {
     ok: true,
     keyframes: pasted.keyframes,
-    addedKeyframes: pasted.pastedKeyframes,
-    selectedEntries: pasted.selectedEntries,
+    addedKeyframes: anchorId ? pasted.pastedKeyframes.filter((kf) => kf.id !== anchorId) : pasted.pastedKeyframes,
+    selectedEntries: anchorId
+      ? pasted.selectedEntries.filter((entry) => entry.keyframeId !== anchorId)
+      : pasted.selectedEntries,
     appliedCount: repeatCount,
     mode
   };
