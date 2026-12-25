@@ -356,6 +356,14 @@ export const useTimelineStore = defineStore("timeline", () => {
     return targets;
   }
 
+  const formatEffectConflictError = (conflict: string) =>
+    conflict === "content" || conflict === "text"
+      ? i18n.global.t("effects.typewriterConflict", { key: conflict })
+      : i18n.global.t("effects.timingConflict", { key: conflict });
+
+  const resolveClipEffectResource = (target: EffectTarget) =>
+    ({ ...target.resource, ...target.clip.overrides, id: target.resource.id, type: target.resource.type }) as AnyDanmu;
+
   function attachEffect(clipId: string | null, plugin: EffectPlugin) {
     const target = getEffectTarget(clipId);
     if (!target || !plugin.targets.includes(target.resource.type)) throw new Error(i18n.global.t("effects.chooseClip"));
@@ -368,7 +376,13 @@ export const useTimelineStore = defineStore("timeline", () => {
       { span: [0, target.clip.duration] },
       target.clip.duration
     );
-    target.clip.effects = [...effects, effect];
+    const nextEffects = [...effects, effect];
+    const conflict = findEffectTimingConflict(
+      { ...target.clip, effects: nextEffects },
+      resolveClipEffectResource(target)
+    );
+    if (conflict) throw new Error(formatEffectConflictError(conflict));
+    target.clip.effects = nextEffects;
     setSelectedClip(target.clip.id);
     return effect.id;
   }
@@ -391,12 +405,27 @@ export const useTimelineStore = defineStore("timeline", () => {
         target.clip.duration
       )
     }));
-    for (const { target, effect } of built) {
+    let firstConflict: string | null = null;
+    const nonConflicting = built.filter(({ target, effect }) => {
+      const conflict = findEffectTimingConflict(
+        { ...target.clip, effects: [...(target.clip.effects ?? []), effect] },
+        resolveClipEffectResource(target)
+      );
+      if (conflict) {
+        firstConflict ??= conflict;
+        return false;
+      }
+      return true;
+    });
+    if (!nonConflicting.length && firstConflict) {
+      throw new Error(formatEffectConflictError(firstConflict));
+    }
+    for (const { target, effect } of nonConflicting) {
       target.clip.effects = [...(target.clip.effects ?? []), effect];
     }
     return {
-      attached: built.map(({ target, effect }) => ({ clipId: target.clip.id, effectId: effect.id })),
-      skippedCount: uniqueIds.length - built.length
+      attached: nonConflicting.map(({ target, effect }) => ({ clipId: target.clip.id, effectId: effect.id })),
+      skippedCount: uniqueIds.length - nonConflicting.length
     };
   }
 
@@ -406,7 +435,13 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (!target || !effect || !matchesEffect(plugin, effect) || !plugin.targets.includes(target.resource.type))
       throw new Error(i18n.global.t("effects.cannotEdit"));
     const updated = buildInstance(plugin, target.resource.type, params, effect, target.clip.duration);
-    target.clip.effects = target.clip.effects!.map((item) => (item.id === effectId ? updated : item));
+    const effects = target.clip.effects!.map((item) => (item.id === effectId ? updated : item));
+    const conflict = findEffectTimingConflict(
+      { ...target.clip, effects },
+      resolveClipEffectResource(target)
+    );
+    if (conflict) throw new Error(formatEffectConflictError(conflict));
+    target.clip.effects = effects;
   }
 
   function removeEffect(clipId: string, effectId: string) {
@@ -439,9 +474,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     );
     const conflict = findEffectTimingConflict(
       { ...target.clip, effects },
-      { ...target.resource, ...target.clip.overrides, id: target.resource.id, type: target.resource.type } as AnyDanmu
+      resolveClipEffectResource(target)
     );
-    if (conflict) throw new Error(i18n.global.t("effects.timingConflict", { key: conflict }));
+    if (conflict) throw new Error(formatEffectConflictError(conflict));
     target.clip.effects = effects;
   }
 

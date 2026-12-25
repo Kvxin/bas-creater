@@ -3,6 +3,7 @@ import type {
   EffectCategory,
   EffectInstance,
   EffectParam,
+  EffectSelectOption,
   EffectParams,
   EffectPatch,
   EffectPlugin,
@@ -10,7 +11,9 @@ import type {
   EffectPreviewConfig,
   EffectPreviewSample,
   EffectSchema,
-  EffectText
+  EffectText,
+  EffectTypewriterPatch,
+  TypewriterMode
 } from "@/types/effects";
 import { createTimelineId } from "@/core/timelineGroups";
 
@@ -18,6 +21,7 @@ export type {
   EffectCategory,
   EffectInstance,
   EffectParam,
+  EffectSelectOption,
   EffectParams,
   EffectPatch,
   EffectPlugin,
@@ -25,13 +29,17 @@ export type {
   EffectPreviewConfig,
   EffectPreviewSample,
   EffectSchema,
-  EffectText
+  EffectText,
+  EffectTypewriterPatch,
+  TypewriterMode
 };
 
 export type EffectDefStyle = NonNullable<EffectPatch["defStyle"]>;
 
 export const MAX_CLIP_EFFECTS = 64;
 const MAX_CURVE_POINTS = 64;
+const MAX_TYPEWRITER_CURSOR_LENGTH = 16;
+const TYPEWRITER_CURSOR_CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/;
 
 export const EFFECT_CATEGORIES: readonly EffectCategory[] = ["animation", "style"];
 
@@ -48,9 +56,11 @@ export const effectText = (text: EffectText, locale: string) =>
 export const defaultEffectParams = (plugin: EffectPlugin): EffectParams =>
   Object.fromEntries(Object.entries(plugin.params).map(([key, field]) => [key, field.default]));
 
-/** 判断该特效是否包含 BAS `set` 支持按时间区间作用的动态属性（`opacityLimit` 或 `color`）。 */
+/** 判断该特效是否包含 BAS `set` 支持按时间区间作用的动态属性（`opacityLimit`、`color` 或 `typewriter`）。 */
 export const isDynamicEffect = (effect: Pick<EffectInstance, "patch">): boolean =>
-  effect.patch.opacityLimit !== undefined || effect.patch.color !== undefined;
+  effect.patch.opacityLimit !== undefined ||
+  effect.patch.color !== undefined ||
+  effect.patch.typewriter !== undefined;
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -78,7 +88,23 @@ const isLabel = (value: unknown): value is EffectText =>
 function isParam(field: unknown): field is EffectParam {
   if (!isRecord(field) || !isLabel(field.label)) return false;
   if (field.type === "color") return isColor(field.default);
-  if (field.type === "string") return typeof field.default === "string";
+  if (field.type === "string") {
+    return typeof field.default === "string" && (field.placeholder === undefined || isLabel(field.placeholder));
+  }
+  if (field.type === "select") {
+    if (!Array.isArray(field.options) || field.options.length === 0 || typeof field.default !== "string") {
+      return false;
+    }
+    const seen = new Set<string>();
+    for (const option of field.options) {
+      if (!isRecord(option) || typeof option.value !== "string" || !option.value || !isLabel(option.label)) {
+        return false;
+      }
+      if (seen.has(option.value)) return false;
+      seen.add(option.value);
+    }
+    return seen.has(field.default);
+  }
   return (
     field.type === "number" &&
     isFiniteNumber(field.min) &&
@@ -95,6 +121,8 @@ export function validateEffectParams(plugin: EffectPlugin, values: EffectParams)
     const value = values[key];
     if (field.type === "color" && isColor(value)) continue;
     if (field.type === "string" && typeof value === "string") continue;
+    if (field.type === "select" && typeof value === "string" && field.options.some(option => option.value === value))
+      continue;
     if (field.type === "number" && isFiniteNumber(value) && value >= field.min && value <= field.max) {
       const steps = (value - field.min) / field.step;
       if (Math.abs(steps - Math.round(steps)) < 1e-7) continue;
@@ -178,7 +206,9 @@ export function normalizeEffectPatch(rawPatch: unknown): unknown {
 export function validatePatch(patch: unknown, type: DanmuType): asserts patch is EffectPatch {
   if (
     !isRecord(patch) ||
-    Object.keys(patch).some(key => key !== "defStyle" && key !== "color" && key !== "opacityLimit")
+    Object.keys(patch).some(
+      key => key !== "defStyle" && key !== "color" && key !== "opacityLimit" && key !== "typewriter"
+    )
   )
     throw new Error("Invalid host effect patch");
   if (patch.defStyle !== undefined) {
@@ -209,8 +239,29 @@ export function validatePatch(patch: unknown, type: DanmuType): asserts patch is
       last = point.at;
     }
   }
+  if (patch.typewriter !== undefined) {
+    if (type !== "text" && type !== "button") {
+      throw new Error(`Invalid ${type} effect patch: typewriter`);
+    }
+    const tw = patch.typewriter;
+    if (
+      !isRecord(tw) ||
+      Object.keys(tw).some(key => key !== "mode" && key !== "start" && key !== "end" && key !== "cursor") ||
+      (tw.mode !== "reveal" && tw.mode !== "erase") ||
+      !isUnit(tw.start) ||
+      !isUnit(tw.end) ||
+      tw.start >= tw.end ||
+      (tw.cursor !== undefined &&
+        (typeof tw.cursor !== "string" ||
+          tw.cursor.length > MAX_TYPEWRITER_CURSOR_LENGTH ||
+          TYPEWRITER_CURSOR_CONTROL_RE.test(tw.cursor)))
+    ) {
+      throw new Error("Invalid typewriter effect patch");
+    }
+  }
   const hasDefStyle = Object.keys(patch.defStyle ?? {}).length > 0;
-  if (!points && !hasDefStyle && patch.color === undefined) throw new Error("Empty host effect patch");
+  if (!points && !hasDefStyle && patch.color === undefined && patch.typewriter === undefined)
+    throw new Error("Empty host effect patch");
 }
 
 export function validateInstance(
@@ -436,6 +487,179 @@ export function resolveEffectColorAtTime(
   return result;
 }
 
+const roundEffectTime = (value: number) => Math.round(value * 10) / 10;
+
+/** 字素级安全切分文本：优先使用 `Intl.Segmenter`，不支持环境回退 `Array.from`，避免劈裂 Emoji/复合字符。 */
+export const splitGraphemes = (text: string): string[] => {
+  if (!text) return [];
+  const SegmenterCtor = (
+    Intl as typeof Intl & {
+      Segmenter?: new (
+        locales?: string | string[],
+        options?: { granularity?: "grapheme" | "word" | "sentence" }
+      ) => { segment(input: string): Iterable<{ segment: string }> };
+    }
+  ).Segmenter;
+  if (typeof SegmenterCtor === "function") {
+    const segmenter = new SegmenterCtor(undefined, { granularity: "grapheme" });
+    return Array.from(segmenter.segment(text), part => part.segment);
+  }
+  return Array.from(text);
+};
+
+/** 构造永不含空串 `""` 的打字机离散文本步骤，规避 `public/bas.js` `transience` 忽略空串的怪癖。 */
+export const buildTypewriterSteps = (text: string, mode: TypewriterMode, cursor = ""): string[] => {
+  const graphemes = splitGraphemes(text);
+  const count = graphemes.length;
+  if (count === 0) return [];
+  const hasCursor = cursor.length > 0;
+
+  if (mode === "erase") {
+    const steps: string[] = [text];
+    for (let i = count - 1; i >= 1; i -= 1) {
+      steps.push(graphemes.slice(0, i).join("") + (hasCursor ? cursor : ""));
+    }
+    if (hasCursor) {
+      steps.push(cursor);
+    }
+    return steps;
+  }
+
+  const steps: string[] = [];
+  if (hasCursor) {
+    steps.push(cursor);
+    for (let i = 1; i < count; i += 1) {
+      steps.push(graphemes.slice(0, i).join("") + cursor);
+    }
+    steps.push(text);
+    return steps;
+  }
+
+  for (let i = 1; i < count; i += 1) {
+    steps.push(graphemes.slice(0, i).join(""));
+  }
+  steps.push(text);
+  return steps;
+};
+
+/** 按归一化进度（`0..1`）求值单个打字机补丁的输出文案。 */
+export const evaluateTypewriterAtProgress = (
+  baseText: string,
+  patch: EffectTypewriterPatch,
+  progress: number
+): string => {
+  const steps = buildTypewriterSteps(baseText, patch.mode, patch.cursor ?? "");
+  if (!steps.length) return baseText;
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  if (clamped <= patch.start) return steps[0]!;
+  if (clamped >= patch.end) return steps[steps.length - 1]!;
+  const span = patch.end - patch.start;
+  if (span <= 0) return steps[steps.length - 1]!;
+  const local = (clamped - patch.start) / span;
+  const index = Math.min(steps.length - 1, Math.floor(local * steps.length));
+  return steps[index]!;
+};
+
+/**
+ * 按打字机特效的区间、切片 `range` 与字符切换时刻把片段切成时间段，供预览求值与 BAS 编译器同源消费。
+ * 同一时刻按 `effects[]` 顺序后者生效；区间外恢复宿主原文本（`text: undefined`）。
+ */
+export function effectTypewriterSegments(
+  effects: readonly EffectInstance[],
+  baseText: string,
+  duration: number
+): Array<{ at: number; text?: string }> {
+  if (!baseText) return [];
+  const typed = effects.filter(effect => effect.patch.typewriter !== undefined);
+  if (!typed.length) return [];
+
+  if (duration <= 0) {
+    const winner = typed[typed.length - 1]!;
+    return [
+      {
+        at: 0,
+        text: evaluateTypewriterAtProgress(baseText, winner.patch.typewriter!, winner.range[0])
+      }
+    ];
+  }
+
+  const activeEffects = typed.filter(({ span: [start, end] }) => end > start);
+  if (!activeEffects.length) return [];
+
+  const timeSet = new Set<number>([0]);
+  for (const effect of activeEffects) {
+    const [spanStart, spanEnd] = effect.span;
+    const [from, to] = effect.range;
+    const patch = effect.patch.typewriter!;
+    timeSet.add(roundEffectTime(Math.max(0, Math.min(duration, spanStart))));
+    timeSet.add(roundEffectTime(Math.max(0, Math.min(duration, spanEnd))));
+    const steps = buildTypewriterSteps(baseText, patch.mode, patch.cursor ?? "");
+    const rangeLen = to - from;
+    if (rangeLen > 0 && steps.length > 1) {
+      const patchSpan = patch.end - patch.start;
+      for (let i = 1; i < steps.length; i += 1) {
+        const threshold = patch.start + (i / steps.length) * patchSpan;
+        if (threshold > from && threshold < to) {
+          const atMs = spanStart + (spanEnd - spanStart) * ((threshold - from) / rangeLen);
+          timeSet.add(roundEffectTime(Math.max(0, Math.min(duration, atMs))));
+        }
+      }
+    }
+  }
+
+  const times = [...timeSet].filter(time => time < duration).sort((a, b) => a - b);
+  if (!times.length) times.push(0);
+
+  const segments: Array<{ at: number; text?: string }> = [];
+  for (let index = 0; index < times.length; index += 1) {
+    const at = times[index]!;
+    const end = times[index + 1] ?? duration;
+    const mid = (at + end) / 2;
+    let winner: EffectInstance | undefined;
+    for (const effect of activeEffects) {
+      const start = roundEffectTime(effect.span[0]);
+      const stop = roundEffectTime(effect.span[1]);
+      if (mid >= start && mid <= stop) {
+        winner = effect;
+      }
+    }
+    let text: string | undefined;
+    if (winner) {
+      const [spanStart, spanEnd] = winner.span;
+      const [from, to] = winner.range;
+      const length = spanEnd - spanStart;
+      const progress = length > 0 ? from + (to - from) * ((mid - spanStart) / length) : from;
+      text = evaluateTypewriterAtProgress(baseText, winner.patch.typewriter!, progress);
+    }
+    const previous = segments[segments.length - 1];
+    const prevEffective = previous ? (previous.text ?? baseText) : undefined;
+    const nextEffective = text ?? baseText;
+    if (!previous || prevEffective !== nextEffective) {
+      segments.push({ at, ...(text !== undefined ? { text } : {}) });
+    }
+  }
+  return segments;
+}
+
+/** 计算给定局部时刻（`0..clipDuration`）在打字机特效叠加后的文本覆盖；未生效或恢复原文时返回 `undefined`。 */
+export function resolveEffectTypewriterAtTime(
+  effects: readonly EffectInstance[] | undefined,
+  baseText: string,
+  localTimeMs: number,
+  clipDuration: number
+): string | undefined {
+  if (!effects?.length || !baseText) return undefined;
+  const segments = effectTypewriterSegments(effects, baseText, clipDuration);
+  if (!segments.length) return undefined;
+  const targetTime = roundEffectTime(Math.max(0, Math.min(Math.max(0, clipDuration), localTimeMs)));
+  let current: { at: number; text?: string } | undefined;
+  for (const segment of segments) {
+    if (segment.at <= targetTime) current = segment;
+    else break;
+  }
+  return current?.text;
+}
+
 const hexIntToCss = (value: number) => `#${(value & 0xffffff).toString(16).padStart(6, "0")}`;
 
 /** 使用插件真实 `build()` 生成预览中间表示，保证特效卡片与实际渲染同源。 */
@@ -456,18 +680,21 @@ export function resolveEffectPreviewPatch(plugin: EffectPlugin): {
   return {
     targetType,
     patch: rawPatch,
-    animated: Boolean(rawPatch.opacityLimit),
+    animated: Boolean(rawPatch.opacityLimit || rawPatch.typewriter),
     sampleAt: plugin.preview?.sampleAt ?? 0.4
   };
 }
 
 /** 在给定归一化进度（0..1）下采样特效预览的视觉属性。 */
-export function sampleEffectPreview(patch: EffectPatch, progress: number): EffectPreviewSample {
+export function sampleEffectPreview(patch: EffectPatch, progress: number, baseText?: string): EffectPreviewSample {
   const clamped = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
   const defStyle = patch.defStyle;
   return {
     opacity: patch.opacityLimit ? opacityAt(patch.opacityLimit, clamped) : 1,
     ...(patch.color !== undefined ? { color: hexIntToCss(patch.color) } : {}),
+    ...(patch.typewriter && baseText !== undefined
+      ? { text: evaluateTypewriterAtProgress(baseText, patch.typewriter, clamped) }
+      : {}),
     ...(defStyle?.strokeWidth !== undefined ? { strokeWidth: defStyle.strokeWidth } : {}),
     ...(defStyle?.strokeColor !== undefined ? { strokeColor: hexIntToCss(defStyle.strokeColor) } : {}),
     ...(defStyle?.fillColor !== undefined ? { fillColor: hexIntToCss(defStyle.fillColor) } : {}),

@@ -509,6 +509,18 @@ test("all built-in effect plugins on disk pass discovery, 3-locale labels, compi
     assertCompleteEffectText(plugin.preview?.sampleText, `${plugin.id}.preview.sampleText`, locales);
     for (const [paramKey, paramDef] of Object.entries(plugin.params)) {
       assertCompleteEffectText(paramDef.label, `${plugin.id}.params.${paramKey}.label`, locales);
+      if (paramDef.type === "string") {
+        assertCompleteEffectText(paramDef.placeholder, `${plugin.id}.params.${paramKey}.placeholder`, locales);
+      }
+      if (paramDef.type === "select") {
+        for (const option of paramDef.options) {
+          assertCompleteEffectText(
+            option.label,
+            `${plugin.id}.params.${paramKey}.options.${option.value}`,
+            locales
+          );
+        }
+      }
     }
 
     for (const targetType of plugin.targets) {
@@ -541,9 +553,9 @@ test("all built-in effect plugins on disk pass discovery, 3-locale labels, compi
         assert.ok(!animFields.has(styleKey), `${plugin.id}.defStyle.${styleKey} must stay static (non-animatable)`);
       }
 
-      const previewPatch = resolveEffectPreviewPatch(plugin, targetType);
+      const preview = resolveEffectPreviewPatch(plugin);
       for (const progress of [0, plugin.preview?.sampleAt ?? 0.5, 1]) {
-        const sample = sampleEffectPreview(previewPatch, progress);
+        const sample = sampleEffectPreview(preview.patch, progress, "Sample");
         assert.ok(Number.isFinite(sample.opacity) && sample.opacity >= 0 && sample.opacity <= 1);
       }
     }

@@ -105,6 +105,8 @@ interface TransformOverlayItem {
   activeAtPlayhead?: boolean
   /** 片段所在轨道是否锁定。 */
   trackLocked?: boolean
+  /** 附加打字机特效时用于画布双击内联编辑的完整源文本（避免误用局部截断帧覆盖原文）。 */
+  editableText?: string
 }
 
 interface ElementRect {
@@ -2480,7 +2482,7 @@ function startTextEdit(clipId: string) {
   textEditor.value = {
     clipId,
     field: item.danmu.type === 'text' ? 'content' : 'text',
-    value: item.danmu.type === 'text' ? item.danmu.content ?? '' : item.danmu.text ?? '',
+    value: item.editableText ?? (item.danmu.type === 'text' ? item.danmu.content ?? '' : item.danmu.text ?? ''),
   }
 
   nextTick(() => {
