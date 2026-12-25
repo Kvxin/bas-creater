@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 
 import { APP_ERROR_CODES, AppError } from "../src/core/errors";
 import {
@@ -691,18 +693,33 @@ test("agent control-plane docs, subsystem index, links, and code references stay
 
     // 2. Backticked explicit repo file paths (skip globs/placeholders/brace expansions)
     for (const match of content.matchAll(
-      /`((?:src|src-tauri|tests|e2e|docs|scripts|public|rule|\.github)\/[A-Za-z0-9._/-]+\.[a-z0-9]+)`/g
+      /`((?:src|src-tauri|tests|e2e|docs|scripts|public|rule|\.github|\.githooks)\/[A-Za-z0-9._/-]+(?:\.[a-z0-9]+)?|(?:\.githooks)\/(?:pre-commit|commit-msg))`/g
     )) {
       const candidate = match[1]!;
       if (/[*<>\{\}]/.test(candidate)) continue;
+      if (candidate.endsWith("/")) continue;
       if (!fs.existsSync(path.join(rootDir, candidate))) {
         brokenCodePaths.push(`${relDoc} -> ${candidate}`);
       }
     }
   }
 
+  // 3. Control-plane and subsystem docs must cite named symbols, never brittle line numbers
+  const lineNumberRefs: string[] = [];
+  for (const relDoc of controlDocs) {
+    const content = readText(relDoc);
+    for (const match of content.matchAll(/(?:#L\d+(?:-L?\d+)?|\b[A-Za-z0-9._/-]+\.(?:ts|vue|rs|mjs|js|css|json):L?\d+\b)/g)) {
+      lineNumberRefs.push(`${relDoc} -> ${match[0]}`);
+    }
+  }
+
   assert.deepEqual(brokenLinks, [], "Broken relative markdown links in control-plane docs");
   assert.deepEqual(brokenCodePaths, [], "Non-existent backticked file paths in control-plane docs");
+  assert.deepEqual(
+    lineNumberRefs,
+    [],
+    "Control-plane and subsystem docs must reference file paths and symbol names, never line numbers"
+  );
 });
 
 test("E2E system config stays aligned with Vite dev server and removes obsolete draft", () => {
@@ -883,4 +900,428 @@ test("UI Vue components use semantic CSS tokens instead of hardcoded Tailwind pa
     "Hardcoded Tailwind palette colors are forbidden in Vue components; use semantic tokens from src/assets/main.css",
     "Remove cleaned entries from KNOWN_LEGACY_PALETTE_COLORS"
   );
+});
+
+// ============================================================================
+// 7. Hardened red-line guards: BAS immutability, repo hygiene, Vue/TS/i18n/hooks
+// ============================================================================
+
+const PUBLIC_BAS_JS_SHA256 = "782c422f7db1fafdfbfccf42d2425204587814c4abb706da03e85f82a7dbde7b";
+
+test("public/bas.js remains byte-for-byte immutable (SHA-256 guard)", () => {
+  const actualHash = crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(path.join(rootDir, "public", "bas.js")))
+    .digest("hex");
+  assert.equal(actualHash, PUBLIC_BAS_JS_SHA256, "public/bas.js is strictly read-only and must never be modified");
+});
+
+test("repository tracks no .changeset directory, build outputs, user media, or .env secret files", () => {
+  assert.equal(
+    fs.existsSync(path.join(rootDir, ".changeset")),
+    false,
+    "This repository does not use Changesets; .changeset/ must not exist"
+  );
+
+  const tracked = execFileSync("git", ["-c", "core.quotepath=false", "ls-files", "-z"], {
+    cwd: rootDir,
+    encoding: "utf8"
+  })
+    .split("\0")
+    .filter(Boolean);
+
+  const forbiddenTracked = tracked.filter(
+    (rel) =>
+      /^(?:dist|src-tauri\/target|node_modules|\.changeset)\//.test(rel) ||
+      /(?:^|\/)\.env(?:\.(?!example$).+)?$/.test(rel) ||
+      (!rel.startsWith("tests/fixtures/") &&
+        /\.(?:mp3|wav|flac|ogg|aac|m4a|opus|mp4|mkv|mov|webm|avi)$/i.test(rel))
+  );
+  assert.deepEqual(forbiddenTracked, [], "Forbidden generated artifacts, user media, or .env files tracked in git");
+});
+
+test("Vue SFCs use <script setup lang=\"ts\">, avoid Options API / defineComponent / PropType, and ratchet explicit any", () => {
+  // Legacy files containing explicit `: any` / `as any` / `<any>`; shrink only, never expand.
+  const KNOWN_LEGACY_EXPLICIT_ANY_FILES = new Set<string>([
+    "src/components/dialogs/ClipDetailsDialog.vue",
+    "src/components/editor/TimelinePanel.vue",
+    "src/components/editor/controls/TransformControls.vue",
+    "src/components/editor/properties/PropertiesIdentityTab.vue",
+    "src/components/editor/properties/PropertiesStyleTab.vue",
+    "src/components/editor/resources/ResourcesList.vue",
+    "src/config/menus.ts",
+    "src/core/basImport.ts",
+    "src/core/keyframeChannels.ts",
+    "src/stores/contextMenu.ts",
+    "src/utils/bas.ts"
+  ]);
+
+  const badVueScripts: string[] = [];
+  const optionsOrDefineCompVue: string[] = [];
+  for (const file of walkFiles(srcDir, (name) => name.endsWith(".vue"))) {
+    const rel = toPosix(path.relative(rootDir, file));
+    const clean = stripHtmlComments(fs.readFileSync(file, "utf8"));
+    const scripts = [...clean.matchAll(/<script\b([^>]*)>/gi)].map((m) => m[1]!);
+    if (scripts.length > 0) {
+      const hasSetupTs = scripts.some((attrs) => /\bsetup\b/.test(attrs) && /\blang\s*=\s*["']ts["']/.test(attrs));
+      const allLangTs = scripts.every((attrs) => /\blang\s*=\s*["']ts["']/.test(attrs));
+      if (!hasSetupTs || !allLangTs) {
+        badVueScripts.push(rel);
+      }
+    }
+    if (/\bdefineComponent\s*\(|\bPropType\b/.test(clean)) {
+      optionsOrDefineCompVue.push(rel);
+    }
+  }
+  assert.deepEqual(badVueScripts, [], "All Vue SFC <script> blocks must use <script setup lang=\"ts\"> (and lang=\"ts\" on companion blocks)");
+  assert.deepEqual(optionsOrDefineCompVue, [], "Vue SFCs must not use defineComponent() or PropType");
+
+  const hasExplicitAnyInSource = (file: string, rawContent: string): boolean => {
+    const scriptBlocks = file.endsWith(".vue")
+      ? [...rawContent.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1] ?? "")
+      : [rawContent];
+
+    for (const block of scriptBlocks) {
+      const sf = ts.createSourceFile(
+        file.endsWith(".vue") ? `${file}.ts` : file,
+        block,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TS
+      );
+      let found = false;
+      const visit = (node: ts.Node) => {
+        if (found) return;
+        if (node.kind === ts.SyntaxKind.AnyKeyword) {
+          found = true;
+          return;
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+      if (found) return true;
+    }
+
+    if (file.endsWith(".vue")) {
+      const templateOnly = stripHtmlComments(rawContent.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " "));
+      if (/\bas\s+any\b/.test(templateOnly)) return true;
+    }
+    return false;
+  };
+
+  assert.equal(hasExplicitAnyInSource("msg.ts", `// Note: any negative value is clamped\nexport const s = "Tip: any clip";\n`), false);
+  assert.equal(hasExplicitAnyInSource("bad.ts", `export const fn = (x: any) => x;\n`), true);
+  assert.equal(hasExplicitAnyInSource("Bad.vue", `<template><div>{{ (item as any).id }}</div></template>`), true);
+
+  const explicitAnyFound = new Set<string>();
+  for (const file of walkFiles(srcDir, (name) => /\.(ts|vue)$/.test(name))) {
+    const rel = toPosix(path.relative(rootDir, file));
+    if (hasExplicitAnyInSource(file, fs.readFileSync(file, "utf8"))) {
+      explicitAnyFound.add(rel);
+    }
+  }
+  assertRatchetSet(
+    explicitAnyFound,
+    KNOWN_LEGACY_EXPLICIT_ANY_FILES,
+    "Do not introduce new explicit `any` types in src/; use precise types or unknown + boundary narrowing",
+    "Remove cleaned entries from KNOWN_LEGACY_EXPLICIT_ANY_FILES"
+  );
+});
+
+test("i18n usage imports useI18n from vue-i18n and ratchets inline locale branches in Vue components", () => {
+  // Known legacy inline locale branches recorded in LESSONS.md; shrink only, never expand.
+  const KNOWN_LEGACY_LOCALE_BRANCH_FILES = new Set<string>([
+    "src/components/editor/AssetBundleDialog.vue",
+    "src/components/editor/EditorLayout.vue"
+  ]);
+
+  const badUseI18nImports: string[] = [];
+  for (const file of walkFiles(srcDir, (name) => /\.(ts|vue)$/.test(name))) {
+    const rel = toPosix(path.relative(rootDir, file));
+    const content = fs.readFileSync(file, "utf8");
+    if (/import\s*\{[^}]*\buseI18n\b[^}]*\}\s*from\s*["']@\/i18n["']/.test(content)) {
+      badUseI18nImports.push(rel);
+    }
+  }
+  assert.deepEqual(badUseI18nImports, [], "Import useI18n from \"vue-i18n\" in components (or i18n.global.t outside components)");
+
+  const inlineLocaleBranches = new Set<string>();
+  for (const { rel, content } of listUiVueFiles()) {
+    if (/\blocale(?:\.value)?\s*[!=]==\s*["'](?:zh-CN|en|ja)["']/.test(stripHtmlComments(content))) {
+      inlineLocaleBranches.add(rel);
+    }
+  }
+  assertRatchetSet(
+    inlineLocaleBranches,
+    KNOWN_LEGACY_LOCALE_BRANCH_FILES,
+    "Do not write inline locale === \"en\"/\"ja\"/\"zh-CN\" branches in Vue components; put messages in src/i18n/messages/",
+    "Remove migrated entries from KNOWN_LEGACY_LOCALE_BRANCH_FILES"
+  );
+});
+
+test("frontend avoids hardcoded root-slash asset URLs and raw <a download> / window.open outside desktop.ts", () => {
+  const rootAssetViolations: string[] = [];
+  const rawDownloadOrOpenViolations: string[] = [];
+
+  for (const file of walkFiles(srcDir, (name) => /\.(ts|vue)$/.test(name))) {
+    const rel = toPosix(path.relative(rootDir, file));
+    const clean = stripHtmlComments(fs.readFileSync(file, "utf8"));
+
+    if (/(?:src|href)\s*=\s*["']\/(?!\/)/.test(clean) || /\bfetch\(\s*["']\/(?!\/)/.test(clean)) {
+      rootAssetViolations.push(rel);
+    }
+    if (rel !== "src/utils/desktop.ts") {
+      if (/<a\b[^>]*\bdownload\b/i.test(clean) || /\.download\s*=/.test(clean) || /\bwindow\.open\s*\(/.test(clean)) {
+        rawDownloadOrOpenViolations.push(rel);
+      }
+    }
+  }
+
+  assert.deepEqual(
+    rootAssetViolations,
+    [],
+    "Hardcoded root-slash asset paths break GitHub Pages (/bas-creater/); resolve via import.meta.env.BASE_URL"
+  );
+  assert.deepEqual(
+    rawDownloadOrOpenViolations,
+    [],
+    "Use saveTextFile / openExternalUrl from src/utils/desktop.ts instead of raw <a download> or window.open()"
+  );
+});
+
+test("timeline IDs avoid crypto.randomUUID() and KeyboardEvent handlers avoid bare HTMLElement target casts", () => {
+  const timelineUuidViolations: string[] = [];
+  const unsafeKeyTargetViolations: string[] = [];
+
+  for (const file of walkFiles(srcDir, (name) => /\.(ts|vue)$/.test(name))) {
+    const rel = toPosix(path.relative(rootDir, file));
+    const content = fs.readFileSync(file, "utf8");
+
+    const isTimelineIdModule =
+      /^src\/(?:core\/timeline|stores\/timeline|core\/basImport\.ts|core\/subtitleImport\.ts|utils\/svgImport\.ts)/.test(
+        rel
+      );
+    if (
+      (isTimelineIdModule && /\brandomUUID\s*\(/.test(content)) ||
+      /["'`](?:clip|track|subtrack)_["'`]?\s*\+?\s*(?:\$\{)?\s*crypto\.randomUUID/.test(content) ||
+      /`(?:clip|track|subtrack)_\$\{[^}]*randomUUID/.test(content)
+    ) {
+      timelineUuidViolations.push(rel);
+    }
+
+    // Window-dispatched KeyboardEvent has target === window (no .matches/.closest); guard via isEditableEventTarget or instanceof.
+    for (const fnMatch of content.matchAll(/\(\s*(\w+)\s*:\s*KeyboardEvent\b[\s\S]{0,400}/g)) {
+      const eventVar = fnMatch[1]!;
+      const snippet = fnMatch[0];
+      const bareCastRe = new RegExp(`\\(\\s*${eventVar}\\.target\\s+as\\s+HTMLElement\\s*\\)\\s*\\.\\s*(?:matches|closest)\\b`);
+      if (bareCastRe.test(snippet)) {
+        unsafeKeyTargetViolations.push(rel);
+      }
+    }
+  }
+
+  assert.deepEqual(
+    timelineUuidViolations,
+    [],
+    "Timeline clip/track IDs must use createTimelineId() (compact [a-z0-9]+), never crypto.randomUUID()"
+  );
+  assert.deepEqual(
+    unsafeKeyTargetViolations,
+    [],
+    "KeyboardEvent handlers must use isEditableEventTarget() instead of bare (event.target as HTMLElement).matches/.closest"
+  );
+});
+
+test("BAS stage CSS exempts #danmaku from prefers-reduced-motion and Tauri window-state excludes DECORATIONS | VISIBLE", () => {
+  const mainCss = readText("src/assets/main.css");
+  const reducedMotionBlock = mainCss.match(/@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(reducedMotionBlock, "expected @media (prefers-reduced-motion: reduce) block in src/assets/main.css");
+  assert.match(reducedMotionBlock[0], /:not\([^)]*#danmaku[^)]*\.bas-danmaku[^)]*\)/);
+
+  const libRs = readText("src-tauri/src/lib.rs");
+  assert.match(libRs, /StateFlags::DECORATIONS/, "src-tauri/src/lib.rs must exclude StateFlags::DECORATIONS");
+  assert.match(libRs, /StateFlags::VISIBLE/, "src-tauri/src/lib.rs must exclude StateFlags::VISIBLE");
+});
+
+test("Git hooks and ratchet ceilings enforce commit-msg, pre-commit, and KNOWN_* anti-expansion rules", async () => {
+  const gitHooksScriptPath = path.join(rootDir, "scripts", "git-hooks.mjs");
+  const installGitHooksPath = path.join(rootDir, "scripts", "install-git-hooks.mjs");
+  const preCommitPath = path.join(rootDir, ".githooks", "pre-commit");
+  const commitMsgPath = path.join(rootDir, ".githooks", "commit-msg");
+
+  assert.equal(fs.existsSync(path.join(rootDir, ".claude")), false, "Editor-specific .claude/ directory must not exist");
+  assert.equal(fs.existsSync(gitHooksScriptPath), true, "scripts/git-hooks.mjs must exist");
+  assert.equal(fs.existsSync(installGitHooksPath), true, "scripts/install-git-hooks.mjs must exist");
+  assert.equal(fs.existsSync(preCommitPath), true, ".githooks/pre-commit must exist");
+  assert.equal(fs.existsSync(commitMsgPath), true, ".githooks/commit-msg must exist");
+
+  const { extractRatchetSets, findRatchetExpansion, validateCommitMessage, validateStagedChanges } = (await import(
+    pathToFileURL(gitHooksScriptPath).href
+  )) as {
+    extractRatchetSets: (text: string) => Map<string, Set<string>>;
+    findRatchetExpansion: (beforeText: string, afterText: string) => { setName: string; addedItems: string[] } | null;
+    validateCommitMessage: (msg: string) => { ok: boolean; reason: string };
+    validateStagedChanges: (input: {
+      stagedFiles: string[];
+      deletedFiles?: string[];
+      stagedPackageJson?: string | null;
+      headPackageJson?: string | null;
+      stagedGuardsContent?: string | null;
+      headGuardsContent?: string | null;
+      whitespaceCheckOk?: boolean;
+    }) => { ok: boolean; errors: string[]; warnings: string[] };
+  };
+
+  // Verify every KNOWN_* ratchet set in this file is sanctioned and within its frozen ceiling
+  const sanctionedCeilings: Record<string, number> = {
+    KNOWN_UNMAPPED_RUST_ERROR_CODES: 2,
+    KNOWN_MISSING_I18N_CALLS: 0,
+    KNOWN_LEGACY_NATIVE_SELECT_FILES: 0,
+    KNOWN_LEGACY_NATIVE_INPUT_FILES: 0,
+    KNOWN_LEGACY_NATIVE_OVERLAY_FILES: 0,
+    KNOWN_LEGACY_WINDOW_DIALOG_FILES: 0,
+    KNOWN_LEGACY_PALETTE_COLORS: 0,
+    KNOWN_LEGACY_EXPLICIT_ANY_FILES: 11,
+    KNOWN_LEGACY_LOCALE_BRANCH_FILES: 2
+  };
+  const thisFileText = readText("tests/agent-guards.test.ts");
+  const parsedRatchets = extractRatchetSets(thisFileText);
+  assert.deepEqual([...parsedRatchets.keys()].sort(), Object.keys(sanctionedCeilings).sort());
+  for (const [name, items] of parsedRatchets) {
+    assert.ok(
+      items.size <= sanctionedCeilings[name]!,
+      `${name} size (${items.size}) exceeded frozen ceiling (${sanctionedCeilings[name]})`
+    );
+  }
+  assert.deepEqual(
+    findRatchetExpansion(`const KNOWN_FOO = new Set(["a"]);`, `const KNOWN_FOO = new Set(["a", "b"]);`),
+    { setName: "KNOWN_FOO", addedItems: ["b"] }
+  );
+  assert.equal(
+    findRatchetExpansion(`const KNOWN_FOO = new Set(["a", "b"]);`, `const KNOWN_FOO = new Set(["a"]);`),
+    null
+  );
+
+  // Unit-test Git commit-msg validator
+  assert.equal(validateCommitMessage("chore(agents): enforce hard rules via git hooks and guards\n").ok, true);
+  assert.equal(validateCommitMessage("feat(timeline,properties): support batch edit\n").ok, true);
+  assert.equal(validateCommitMessage("feat(timeline, properties): support spaced multi-scope (#110)\n").ok, true);
+  assert.equal(validateCommitMessage("feat(schema)!: bump project schema version\n").ok, true);
+  assert.equal(validateCommitMessage("Merge branch 'main' into chore/harden-agent-rules\n").ok, true);
+  assert.equal(validateCommitMessage('Revert "feat(core): demo"\n').ok, true);
+  assert.equal(validateCommitMessage('Reapply "feat(core): demo"\n').ok, true);
+  assert.equal(validateCommitMessage("feat(,,,): malformed empty scope\n").ok, false);
+  assert.equal(
+    validateCommitMessage(
+      "\n# Please enter message\n# ------------------------ >8 ------------------------\ndiff --git a/a.ts b/a.ts\n"
+    ).reason,
+    "Commit message subject cannot be empty."
+  );
+  assert.equal(validateCommitMessage("update stuff\n").ok, false);
+  assert.equal(validateCommitMessage("wip: hack\n").ok, false);
+
+  // Unit-test Git pre-commit validator (including deleted pnpm-lock.yaml & deleted artifact untracking)
+  assert.equal(validateStagedChanges({ stagedFiles: ["public/bas.js"] }).ok, false);
+  assert.equal(validateStagedChanges({ stagedFiles: ["public/bas.js"], deletedFiles: ["public/bas.js"] }).ok, false);
+  assert.equal(validateStagedChanges({ stagedFiles: ["pnpm-lock.yaml"], deletedFiles: ["pnpm-lock.yaml"] }).ok, false);
+  assert.equal(
+    validateStagedChanges({
+      stagedFiles: ["package.json", "pnpm-lock.yaml"],
+      deletedFiles: ["pnpm-lock.yaml"],
+      headPackageJson: '{"dependencies":{"vue":"3.5.25"}}',
+      stagedPackageJson: '{"dependencies":{"vue":"3.5.26"}}'
+    }).ok,
+    false
+  );
+  assert.equal(validateStagedChanges({ stagedFiles: ["dist/index.js"] }).ok, false);
+  assert.equal(validateStagedChanges({ stagedFiles: ["dist/index.js"], deletedFiles: ["dist/index.js"] }).ok, true);
+  assert.equal(validateStagedChanges({ stagedFiles: [".changeset/foo.md"] }).ok, false);
+  assert.equal(validateStagedChanges({ stagedFiles: [".env.production"] }).ok, false);
+  assert.equal(validateStagedChanges({ stagedFiles: ["demo.mp3"] }).ok, false);
+  assert.equal(validateStagedChanges({ stagedFiles: ["tests/fixtures/sample.mp3"] }).ok, true);
+  assert.equal(
+    validateStagedChanges({
+      stagedFiles: ["package.json"],
+      headPackageJson: '{"dependencies":{"vue":"3.5.25"}}',
+      stagedPackageJson: '{"dependencies":{"vue":"3.5.26"}}'
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateStagedChanges({
+      stagedFiles: ["package.json"],
+      headPackageJson: null,
+      stagedPackageJson: '{"name":"demo","dependencies":{"vue":"3.5.26"}}'
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateStagedChanges({
+      stagedFiles: ["package.json"],
+      headPackageJson: null,
+      stagedPackageJson: '{"name":"demo","scripts":{"test":"echo ok"}}'
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateStagedChanges({
+      stagedFiles: ["package.json"],
+      headPackageJson: '{"scripts":{"a":"1"},"dependencies":{"vue":"3.5.25"}}',
+      stagedPackageJson: '{"scripts":{"a":"2"},"dependencies":{"vue":"3.5.25"}}'
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateStagedChanges({
+      stagedFiles: ["tests/agent-guards.test.ts"],
+      headGuardsContent: 'const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set<string>([]);',
+      stagedGuardsContent: 'const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set<string>(["src/views/Bad.vue"]);'
+    }).ok,
+    false
+  );
+  const hintCheck = validateStagedChanges({ stagedFiles: ["src/core/compiler.ts"] });
+  assert.equal(hintCheck.ok, true);
+  assert.ok(hintCheck.warnings.length > 0, "expected non-blocking subsystem docs reminder warning");
+
+  // Real git repository + git worktree integration test (including unborn HEAD script-only package.json)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "danmakucut-git-hooks-"));
+  try {
+    const mainRepo = path.join(tmpDir, "main");
+    const wtRepo = path.join(tmpDir, "wt");
+    fs.mkdirSync(path.join(mainRepo, ".githooks"), { recursive: true });
+    fs.mkdirSync(path.join(mainRepo, "scripts"), { recursive: true });
+    fs.mkdirSync(path.join(mainRepo, "src"), { recursive: true });
+    fs.copyFileSync(preCommitPath, path.join(mainRepo, ".githooks", "pre-commit"));
+    fs.copyFileSync(commitMsgPath, path.join(mainRepo, ".githooks", "commit-msg"));
+    fs.copyFileSync(gitHooksScriptPath, path.join(mainRepo, "scripts", "git-hooks.mjs"));
+    fs.copyFileSync(installGitHooksPath, path.join(mainRepo, "scripts", "install-git-hooks.mjs"));
+    fs.writeFileSync(path.join(mainRepo, "package.json"), '{"name":"demo","scripts":{"test":"echo ok"}}\n', "utf8");
+    fs.writeFileSync(path.join(mainRepo, "src", "index.ts"), "export const ok = 1;\n", "utf8");
+
+    execFileSync("git", ["init", "-b", "main"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync(process.execPath, ["scripts/install-git-hooks.mjs"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["add", "."], { cwd: mainRepo, stdio: "ignore" });
+    // Unborn HEAD commit of script-only package.json must succeed without false lockfile failure
+    execFileSync("git", ["commit", "-m", "chore(init): bootstrap temp repo"], {
+      cwd: path.join(mainRepo, "src"),
+      stdio: "ignore"
+    });
+
+    // Git worktree checkout (.git is a file pointing to gitdir) must enforce both pre-commit and commit-msg
+    execFileSync("git", ["worktree", "add", "-b", "feat/wt", wtRepo], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync(process.execPath, ["scripts/install-git-hooks.mjs"], { cwd: wtRepo, stdio: "ignore" });
+    fs.writeFileSync(path.join(wtRepo, "src", "index.ts"), "export const ok = 2;\n", "utf8");
+    execFileSync("git", ["add", "src/index.ts"], { cwd: wtRepo, stdio: "ignore" });
+    assert.throws(() =>
+      execFileSync("git", ["commit", "-m", "non-conventional title"], { cwd: wtRepo, stdio: "pipe" })
+    );
+    execFileSync("git", ["commit", "-m", "feat(core): commit cleanly inside git worktree"], {
+      cwd: path.join(wtRepo, "src"),
+      stdio: "ignore"
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -9,6 +9,9 @@ const coreDir = path.join(srcDir, "core");
 const typesDir = path.join(srcDir, "types");
 const effectsDir = path.join(srcDir, "effects");
 const effectsRegistryFile = path.join(effectsDir, "registry.ts");
+const storesDir = path.join(srcDir, "stores");
+const componentsDir = path.join(srcDir, "components");
+const viewsDir = path.join(srcDir, "views");
 
 const listFiles = (dir: string): string[] =>
   fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -123,11 +126,115 @@ test("src/core and pure src/effects do not touch browser globals", () => {
   assert.deepEqual(violations.map(relative), []);
 });
 
-test("src/types stays type-only", () => {
-  const violations = listFiles(typesDir).flatMap((file) =>
+const findRuntimeDeclarationsInTypeModule = (sourceText: string, fileName = "types.ts"): string[] => {
+  const sourceFile = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const violations: string[] = [];
+  for (const stmt of sourceFile.statements) {
+    if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) continue;
+    if (ts.isImportDeclaration(stmt)) {
+      const clause = stmt.importClause;
+      if (!clause) {
+        violations.push("side-effect import");
+        continue;
+      }
+      if (clause.isTypeOnly) continue;
+      const bindings = clause.namedBindings;
+      const allNamedTypeOnly =
+        !clause.name &&
+        bindings &&
+        ts.isNamedImports(bindings) &&
+        bindings.elements.length > 0 &&
+        bindings.elements.every((el) => el.isTypeOnly);
+      if (!allNamedTypeOnly) {
+        violations.push("non-type import");
+      }
+      continue;
+    }
+    if (ts.isExportDeclaration(stmt)) {
+      if (stmt.isTypeOnly) continue;
+      const clause = stmt.exportClause;
+      const allNamedTypeOnly =
+        clause &&
+        ts.isNamedExports(clause) &&
+        clause.elements.length > 0 &&
+        clause.elements.every((el) => el.isTypeOnly);
+      if (!allNamedTypeOnly) {
+        violations.push("non-type export");
+      }
+      continue;
+    }
+    violations.push(
+      ts.isVariableStatement(stmt)
+        ? "VariableStatement"
+        : ts.isFunctionDeclaration(stmt)
+          ? "FunctionDeclaration"
+          : ts.isClassDeclaration(stmt)
+            ? "ClassDeclaration"
+            : ts.isEnumDeclaration(stmt)
+              ? "EnumDeclaration"
+              : ts.SyntaxKind[stmt.kind]
+    );
+  }
+  return violations;
+};
+
+const findEnumDeclarations = (sourceText: string, fileName = "module.ts"): string[] => {
+  const found: string[] = [];
+  for (const block of scriptBlocksOf(fileName, sourceText)) {
+    const sourceFile = ts.createSourceFile(
+      fileName.endsWith(".vue") ? `${fileName}.ts` : fileName,
+      block,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS
+    );
+    const visit = (node: ts.Node) => {
+      if (ts.isEnumDeclaration(node)) {
+        found.push(node.name.text);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+  }
+  return found;
+};
+
+const findNonSetupDefineStoreCalls = (sourceText: string, fileName = "store.ts"): string[] => {
+  const sourceFile = ts.createSourceFile(fileName, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const violations: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "defineStore"
+    ) {
+      const setupArg = node.arguments[1];
+      const isSetupFn =
+        Boolean(setupArg) && (ts.isArrowFunction(setupArg!) || ts.isFunctionExpression(setupArg!));
+      if (!isSetupFn) {
+        const idArg = node.arguments[0];
+        const storeName = idArg && ts.isStringLiteralLike(idArg) ? idArg.text : "<anonymous>";
+        violations.push(storeName);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return violations;
+};
+
+test("src/types stays type-only without runtime declarations or value imports", () => {
+  const importViolations = listFiles(typesDir).flatMap((file) =>
     scanSourceViolations(file, fs.readFileSync(file, "utf8"), [typesDir])
   );
-  assert.deepEqual(violations, []);
+  assert.deepEqual(importViolations, []);
+
+  const runtimeViolations = listFiles(typesDir).flatMap((file) =>
+    findRuntimeDeclarationsInTypeModule(fs.readFileSync(file, "utf8"), file).map(
+      (kind) => `${relative(file)} -> ${kind}`
+    )
+  );
+  assert.deepEqual(runtimeViolations, []);
 });
 
 test("src/effects/registry.ts only depends on vue, src/core, src/types, and pure src/effects", () => {
@@ -176,7 +283,45 @@ test("only explicit desktop boundary files import @tauri-apps/*", () => {
   );
 });
 
-test("scanner catches side-effect imports, dynamic imports, and relative imports escaping boundaries", () => {
+test("src/ avoids TypeScript enum declarations in favor of union literals or as const", () => {
+  const violations = listFiles(srcDir).flatMap((file) =>
+    findEnumDeclarations(fs.readFileSync(file, "utf8"), file).map(
+      (enumName) => `${relative(file)} -> enum ${enumName}`
+    )
+  );
+  assert.deepEqual(violations, []);
+});
+
+test("Pinia stores under src/stores/ use setup-store syntax instead of Options Store objects", () => {
+  const violations = listFiles(storesDir).flatMap((file) =>
+    findNonSetupDefineStoreCalls(fs.readFileSync(file, "utf8"), file).map(
+      (storeId) => `${relative(file)} -> defineStore("${storeId}", { ... })`
+    )
+  );
+  assert.deepEqual(violations, []);
+});
+
+const stripSourceComments = (text: string): string =>
+  text
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:\\])\/\/[^\n]*/gm, "$1 ");
+
+test("UI components and views do not directly access browser persistence or file-picker storage APIs", () => {
+  const directStoragePattern =
+    /\b(?:localStorage|indexedDB)\s*\.|(?:window\.)?\b(?:showSaveFilePicker|showDirectoryPicker|showOpenFilePicker)\s*\(/;
+  const uiFiles = [...listFiles(componentsDir), ...listFiles(viewsDir)];
+  const violations = uiFiles
+    .filter((file) => directStoragePattern.test(stripSourceComments(fs.readFileSync(file, "utf8"))))
+    .map(relative);
+  assert.deepEqual(
+    violations,
+    [],
+    "UI components/views must route project persistence through src/services/storage/ (and locale via src/i18n/)"
+  );
+});
+
+test("scanner catches side-effect imports, dynamic imports, relative escapes, enums, runtime types, and options stores", () => {
   const sampleCoreFile = path.join(coreDir, "compiler.ts");
   const sampleTypesFile = path.join(typesDir, "danmu.ts");
 
@@ -208,4 +353,20 @@ test("scanner catches side-effect imports, dynamic imports, and relative imports
   assert.deepEqual(scanSourceViolations(sampleTypesFile, typesSource, [typesDir]), [
     "types/danmu.ts -> ../core/compiler"
   ]);
+
+  assert.deepEqual(
+    findRuntimeDeclarationsInTypeModule(
+      `import { foo } from "./danmu";\nexport const X = 1;\nexport enum Kind { A }\nexport type Ok = string;\n`
+    ),
+    ["non-type import", "VariableStatement", "EnumDeclaration"]
+  );
+  assert.deepEqual(findEnumDeclarations(`<script setup lang="ts">\nenum Mode { Fast }\n</script>`, "Demo.vue"), [
+    "Mode"
+  ]);
+  assert.deepEqual(
+    findNonSetupDefineStoreCalls(
+      `export const useBad = defineStore("bad", { state: () => ({}) });\nexport const useGood = defineStore("good", () => ({}));`
+    ),
+    ["bad"]
+  );
 });
