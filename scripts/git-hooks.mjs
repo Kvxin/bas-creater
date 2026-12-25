@@ -15,7 +15,9 @@ const SANCTIONED_RATCHET_NAMES = new Set([
   "KNOWN_LEGACY_LOCALE_BRANCH_FILES"
 ]);
 
-const COMMIT_SUBJECT_PATTERN = /^(?:feat|fix|docs|chore|refactor|test)\([a-z0-9,._/-]+\):\s+\S/;
+const COMMIT_SUBJECT_PATTERN =
+  /^(?:feat|fix|docs|chore|refactor|test)\([a-z0-9][a-z0-9._/-]*(?:,\s*[a-z0-9][a-z0-9._/-]*)*\)!?:\s+\S/;
+const GIT_SCISSORS_LINE_PATTERN = /^# -+ >8 -+\r?$/m;
 const DEPENDENCY_FIELDS = [
   "dependencies",
   "devDependencies",
@@ -66,7 +68,10 @@ export const findRatchetExpansion = (beforeText, afterText) => {
 };
 
 export const validateCommitMessage = (rawMessage) => {
-  const lines = String(rawMessage ?? "")
+  const raw = String(rawMessage ?? "");
+  const scissorsMatch = GIT_SCISSORS_LINE_PATTERN.exec(raw);
+  const messageAboveScissors = scissorsMatch ? raw.slice(0, scissorsMatch.index) : raw;
+  const lines = messageAboveScissors
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line.length > 0 && !line.startsWith("#"));
@@ -75,7 +80,7 @@ export const validateCommitMessage = (rawMessage) => {
   if (!subject) {
     return { ok: false, reason: "Commit message subject cannot be empty." };
   }
-  if (/^(?:Merge\b|Revert\s+")/.test(subject)) {
+  if (/^(?:Merge\b|Revert\s+"|Reapply\s+")/.test(subject)) {
     return { ok: true, reason: "" };
   }
   if (!COMMIT_SUBJECT_PATTERN.test(subject)) {
@@ -102,6 +107,7 @@ const hasDependencyFieldDiff = (beforeJsonText, afterJsonText) => {
 
 export const validateStagedChanges = ({
   stagedFiles,
+  deletedFiles = [],
   stagedPackageJson = null,
   headPackageJson = null,
   stagedGuardsContent = null,
@@ -112,29 +118,36 @@ export const validateStagedChanges = ({
   const errors = [];
   const warnings = [];
   const normalized = (stagedFiles ?? []).map((file) => String(file).replace(/\\/g, "/"));
+  const deletedSet = new Set((deletedFiles ?? []).map((file) => String(file).replace(/\\/g, "/")));
 
   if (normalized.includes("public/bas.js")) {
     errors.push("`public/bas.js` is strictly read-only and must never be modified or staged.");
   }
 
+  if (deletedSet.has("pnpm-lock.yaml")) {
+    errors.push("`pnpm-lock.yaml` must never be deleted.");
+  }
+
   const forbiddenArtifacts = normalized.filter(
     (rel) =>
-      /^(?:dist|src-tauri\/target|node_modules|\.changeset)\//.test(rel) ||
-      rel === ".changeset" ||
-      /(?:^|\/)\.env(?:\.(?!example$).+)?$/.test(rel) ||
-      (!rel.startsWith("tests/fixtures/") &&
-        /\.(?:mp3|wav|flac|ogg|aac|m4a|opus|mp4|mkv|mov|webm|avi)$/i.test(rel))
+      !deletedSet.has(rel) &&
+      (/^(?:dist|src-tauri\/target|node_modules|\.changeset)\//.test(rel) ||
+        rel === ".changeset" ||
+        /(?:^|\/)\.env(?:\.(?!example$).+)?$/.test(rel) ||
+        (!rel.startsWith("tests/fixtures/") &&
+          /\.(?:mp3|wav|flac|ogg|aac|m4a|opus|mp4|mkv|mov|webm|avi)$/i.test(rel)))
   );
   if (forbiddenArtifacts.length > 0) {
     errors.push(`Forbidden generated artifacts, user media, or secret files staged: ${forbiddenArtifacts.join(", ")}`);
   }
 
+  const hasUpdatedLockfile = normalized.includes("pnpm-lock.yaml") && !deletedSet.has("pnpm-lock.yaml");
   if (
     normalized.includes("package.json") &&
-    !normalized.includes("pnpm-lock.yaml") &&
-    typeof headPackageJson === "string" &&
+    !deletedSet.has("package.json") &&
+    !hasUpdatedLockfile &&
     typeof stagedPackageJson === "string" &&
-    hasDependencyFieldDiff(headPackageJson, stagedPackageJson)
+    hasDependencyFieldDiff(typeof headPackageJson === "string" ? headPackageJson : "{}", stagedPackageJson)
   ) {
     errors.push("`package.json` dependency fields changed without staging an updated `pnpm-lock.yaml`.");
   }
@@ -186,30 +199,43 @@ const runGitText = (args, cwd) => {
   }
 };
 
+const readGitObject = (spec, cwd) => {
+  const res = runGitText(["show", spec], cwd);
+  return res.ok ? res.stdout : null;
+};
+
+const resolveHookRepoRoot = () => {
+  const top = runGitText(["rev-parse", "--show-toplevel"], process.cwd());
+  return top.ok && top.stdout.trim() ? top.stdout.trim() : path.resolve(import.meta.dirname, "..");
+};
+
 const runPreCommitCli = (cwd) => {
   const staged = runGitText(["-c", "core.quotepath=false", "diff", "--cached", "--name-only", "-z"], cwd);
   if (!staged.ok) return 0;
   const stagedFiles = staged.stdout.split("\0").filter(Boolean);
   if (stagedFiles.length === 0) return 0;
 
-  const stagedPackageJson = stagedFiles.includes("package.json")
-    ? (runGitText(["show", ":package.json"], cwd).stdout || null)
-    : null;
-  const headPackageJson = stagedFiles.includes("package.json")
-    ? (runGitText(["show", "HEAD:package.json"], cwd).stdout || null)
-    : null;
+  const deletedRes = runGitText(
+    ["-c", "core.quotepath=false", "diff", "--cached", "--name-only", "--diff-filter=D", "-z"],
+    cwd
+  );
+  const deletedFiles = deletedRes.ok ? deletedRes.stdout.split("\0").filter(Boolean) : [];
+
+  const stagedPackageJson = stagedFiles.includes("package.json") ? readGitObject(":package.json", cwd) : null;
+  const headPackageJson = stagedFiles.includes("package.json") ? readGitObject("HEAD:package.json", cwd) : null;
 
   const stagedGuardsContent = stagedFiles.includes("tests/agent-guards.test.ts")
-    ? (runGitText(["show", ":tests/agent-guards.test.ts"], cwd).stdout || null)
+    ? readGitObject(":tests/agent-guards.test.ts", cwd)
     : null;
   const headGuardsContent = stagedFiles.includes("tests/agent-guards.test.ts")
-    ? (runGitText(["show", "HEAD:tests/agent-guards.test.ts"], cwd).stdout || null)
+    ? readGitObject("HEAD:tests/agent-guards.test.ts", cwd)
     : null;
 
   const whitespace = runGitText(["diff", "--cached", "--check"], cwd);
 
   const result = validateStagedChanges({
     stagedFiles,
+    deletedFiles,
     stagedPackageJson,
     headPackageJson,
     stagedGuardsContent,
@@ -243,9 +269,8 @@ const runCommitMsgCli = (msgFilePath) => {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const hookName = process.argv[2];
-  const rootDir = path.resolve(import.meta.dirname, "..");
   if (hookName === "pre-commit") {
-    process.exit(runPreCommitCli(rootDir));
+    process.exit(runPreCommitCli(resolveHookRepoRoot()));
   } else if (hookName === "commit-msg") {
     process.exit(runCommitMsgCli(process.argv[3]));
   }

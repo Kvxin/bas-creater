@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 
 import { APP_ERROR_CODES, AppError } from "../src/core/errors";
 import {
@@ -975,11 +976,47 @@ test("Vue SFCs use <script setup lang=\"ts\">, avoid Options API / defineCompone
   assert.deepEqual(badVueScripts, [], "All Vue SFC <script> blocks must use <script setup lang=\"ts\"> (and lang=\"ts\" on companion blocks)");
   assert.deepEqual(optionsOrDefineCompVue, [], "Vue SFCs must not use defineComponent() or PropType");
 
+  const hasExplicitAnyInSource = (file: string, rawContent: string): boolean => {
+    const scriptBlocks = file.endsWith(".vue")
+      ? [...rawContent.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1] ?? "")
+      : [rawContent];
+
+    for (const block of scriptBlocks) {
+      const sf = ts.createSourceFile(
+        file.endsWith(".vue") ? `${file}.ts` : file,
+        block,
+        ts.ScriptTarget.Latest,
+        true,
+        ts.ScriptKind.TS
+      );
+      let found = false;
+      const visit = (node: ts.Node) => {
+        if (found) return;
+        if (node.kind === ts.SyntaxKind.AnyKeyword) {
+          found = true;
+          return;
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+      if (found) return true;
+    }
+
+    if (file.endsWith(".vue")) {
+      const templateOnly = stripHtmlComments(rawContent.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " "));
+      if (/\bas\s+any\b/.test(templateOnly)) return true;
+    }
+    return false;
+  };
+
+  assert.equal(hasExplicitAnyInSource("msg.ts", `// Note: any negative value is clamped\nexport const s = "Tip: any clip";\n`), false);
+  assert.equal(hasExplicitAnyInSource("bad.ts", `export const fn = (x: any) => x;\n`), true);
+  assert.equal(hasExplicitAnyInSource("Bad.vue", `<template><div>{{ (item as any).id }}</div></template>`), true);
+
   const explicitAnyFound = new Set<string>();
   for (const file of walkFiles(srcDir, (name) => /\.(ts|vue)$/.test(name))) {
     const rel = toPosix(path.relative(rootDir, file));
-    const content = fs.readFileSync(file, "utf8");
-    if (/:\s*any\b|\bas\s+any\b|<any>/.test(content)) {
+    if (hasExplicitAnyInSource(file, fs.readFileSync(file, "utf8"))) {
       explicitAnyFound.add(rel);
     }
   }
@@ -1126,6 +1163,7 @@ test("Git hooks and ratchet ceilings enforce commit-msg, pre-commit, and KNOWN_*
     validateCommitMessage: (msg: string) => { ok: boolean; reason: string };
     validateStagedChanges: (input: {
       stagedFiles: string[];
+      deletedFiles?: string[];
       stagedPackageJson?: string | null;
       headPackageJson?: string | null;
       stagedGuardsContent?: string | null;
@@ -1167,13 +1205,36 @@ test("Git hooks and ratchet ceilings enforce commit-msg, pre-commit, and KNOWN_*
   // Unit-test Git commit-msg validator
   assert.equal(validateCommitMessage("chore(agents): enforce hard rules via git hooks and guards\n").ok, true);
   assert.equal(validateCommitMessage("feat(timeline,properties): support batch edit\n").ok, true);
+  assert.equal(validateCommitMessage("feat(timeline, properties): support spaced multi-scope (#110)\n").ok, true);
+  assert.equal(validateCommitMessage("feat(schema)!: bump project schema version\n").ok, true);
   assert.equal(validateCommitMessage("Merge branch 'main' into chore/harden-agent-rules\n").ok, true);
+  assert.equal(validateCommitMessage('Revert "feat(core): demo"\n').ok, true);
+  assert.equal(validateCommitMessage('Reapply "feat(core): demo"\n').ok, true);
+  assert.equal(validateCommitMessage("feat(,,,): malformed empty scope\n").ok, false);
+  assert.equal(
+    validateCommitMessage(
+      "\n# Please enter message\n# ------------------------ >8 ------------------------\ndiff --git a/a.ts b/a.ts\n"
+    ).reason,
+    "Commit message subject cannot be empty."
+  );
   assert.equal(validateCommitMessage("update stuff\n").ok, false);
   assert.equal(validateCommitMessage("wip: hack\n").ok, false);
 
-  // Unit-test Git pre-commit validator
+  // Unit-test Git pre-commit validator (including deleted pnpm-lock.yaml & deleted artifact untracking)
   assert.equal(validateStagedChanges({ stagedFiles: ["public/bas.js"] }).ok, false);
+  assert.equal(validateStagedChanges({ stagedFiles: ["public/bas.js"], deletedFiles: ["public/bas.js"] }).ok, false);
+  assert.equal(validateStagedChanges({ stagedFiles: ["pnpm-lock.yaml"], deletedFiles: ["pnpm-lock.yaml"] }).ok, false);
+  assert.equal(
+    validateStagedChanges({
+      stagedFiles: ["package.json", "pnpm-lock.yaml"],
+      deletedFiles: ["pnpm-lock.yaml"],
+      headPackageJson: '{"dependencies":{"vue":"3.5.25"}}',
+      stagedPackageJson: '{"dependencies":{"vue":"3.5.26"}}'
+    }).ok,
+    false
+  );
   assert.equal(validateStagedChanges({ stagedFiles: ["dist/index.js"] }).ok, false);
+  assert.equal(validateStagedChanges({ stagedFiles: ["dist/index.js"], deletedFiles: ["dist/index.js"] }).ok, true);
   assert.equal(validateStagedChanges({ stagedFiles: [".changeset/foo.md"] }).ok, false);
   assert.equal(validateStagedChanges({ stagedFiles: [".env.production"] }).ok, false);
   assert.equal(validateStagedChanges({ stagedFiles: ["demo.mp3"] }).ok, false);
@@ -1185,6 +1246,22 @@ test("Git hooks and ratchet ceilings enforce commit-msg, pre-commit, and KNOWN_*
       stagedPackageJson: '{"dependencies":{"vue":"3.5.26"}}'
     }).ok,
     false
+  );
+  assert.equal(
+    validateStagedChanges({
+      stagedFiles: ["package.json"],
+      headPackageJson: null,
+      stagedPackageJson: '{"name":"demo","dependencies":{"vue":"3.5.26"}}'
+    }).ok,
+    false
+  );
+  assert.equal(
+    validateStagedChanges({
+      stagedFiles: ["package.json"],
+      headPackageJson: null,
+      stagedPackageJson: '{"name":"demo","scripts":{"test":"echo ok"}}'
+    }).ok,
+    true
   );
   assert.equal(
     validateStagedChanges({
@@ -1205,4 +1282,46 @@ test("Git hooks and ratchet ceilings enforce commit-msg, pre-commit, and KNOWN_*
   const hintCheck = validateStagedChanges({ stagedFiles: ["src/core/compiler.ts"] });
   assert.equal(hintCheck.ok, true);
   assert.ok(hintCheck.warnings.length > 0, "expected non-blocking subsystem docs reminder warning");
+
+  // Real git repository + git worktree integration test (including unborn HEAD script-only package.json)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "danmakucut-git-hooks-"));
+  try {
+    const mainRepo = path.join(tmpDir, "main");
+    const wtRepo = path.join(tmpDir, "wt");
+    fs.mkdirSync(path.join(mainRepo, ".githooks"), { recursive: true });
+    fs.mkdirSync(path.join(mainRepo, "scripts"), { recursive: true });
+    fs.mkdirSync(path.join(mainRepo, "src"), { recursive: true });
+    fs.copyFileSync(preCommitPath, path.join(mainRepo, ".githooks", "pre-commit"));
+    fs.copyFileSync(commitMsgPath, path.join(mainRepo, ".githooks", "commit-msg"));
+    fs.copyFileSync(gitHooksScriptPath, path.join(mainRepo, "scripts", "git-hooks.mjs"));
+    fs.copyFileSync(installGitHooksPath, path.join(mainRepo, "scripts", "install-git-hooks.mjs"));
+    fs.writeFileSync(path.join(mainRepo, "package.json"), '{"name":"demo","scripts":{"test":"echo ok"}}\n', "utf8");
+    fs.writeFileSync(path.join(mainRepo, "src", "index.ts"), "export const ok = 1;\n", "utf8");
+
+    execFileSync("git", ["init", "-b", "main"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync(process.execPath, ["scripts/install-git-hooks.mjs"], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync("git", ["add", "."], { cwd: mainRepo, stdio: "ignore" });
+    // Unborn HEAD commit of script-only package.json must succeed without false lockfile failure
+    execFileSync("git", ["commit", "-m", "chore(init): bootstrap temp repo"], {
+      cwd: path.join(mainRepo, "src"),
+      stdio: "ignore"
+    });
+
+    // Git worktree checkout (.git is a file pointing to gitdir) must enforce both pre-commit and commit-msg
+    execFileSync("git", ["worktree", "add", "-b", "feat/wt", wtRepo], { cwd: mainRepo, stdio: "ignore" });
+    execFileSync(process.execPath, ["scripts/install-git-hooks.mjs"], { cwd: wtRepo, stdio: "ignore" });
+    fs.writeFileSync(path.join(wtRepo, "src", "index.ts"), "export const ok = 2;\n", "utf8");
+    execFileSync("git", ["add", "src/index.ts"], { cwd: wtRepo, stdio: "ignore" });
+    assert.throws(() =>
+      execFileSync("git", ["commit", "-m", "non-conventional title"], { cwd: wtRepo, stdio: "pipe" })
+    );
+    execFileSync("git", ["commit", "-m", "feat(core): commit cleanly inside git worktree"], {
+      cwd: path.join(wtRepo, "src"),
+      stdio: "ignore"
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

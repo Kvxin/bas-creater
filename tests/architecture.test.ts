@@ -301,12 +301,18 @@ test("Pinia stores under src/stores/ use setup-store syntax instead of Options S
   assert.deepEqual(violations, []);
 });
 
+const stripSourceComments = (text: string): string =>
+  text
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(^|[^:\\])\/\/[^\n]*/gm, "$1 ");
+
 test("UI components and views do not directly access browser persistence or file-picker storage APIs", () => {
   const directStoragePattern =
     /\b(?:localStorage|indexedDB)\s*\.|(?:window\.)?\b(?:showSaveFilePicker|showDirectoryPicker|showOpenFilePicker)\s*\(/;
   const uiFiles = [...listFiles(componentsDir), ...listFiles(viewsDir)];
   const violations = uiFiles
-    .filter((file) => directStoragePattern.test(fs.readFileSync(file, "utf8")))
+    .filter((file) => directStoragePattern.test(stripSourceComments(fs.readFileSync(file, "utf8"))))
     .map(relative);
   assert.deepEqual(
     violations,
