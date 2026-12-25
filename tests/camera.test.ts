@@ -2055,3 +2055,194 @@ test("Issue #98: projectSchema validates camera keyframe interpolation and easin
     );
   }
 });
+
+test("Issue #98: splitting camera clip before a later baseKeyframeTimeMs preserves base pose and curve/steps continuity", () => {
+  // 1. Shifted baseKeyframeTimeMs = 2000 with pre-base cubic-bezier overshoot keyframe + post-base keyframe
+  const shiftedBezierCam = makeCameraClip("cam_shift_bz", "t_cam", {
+    duration: 3000,
+    baseKeyframeTimeMs: 2000,
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 60, camZ: 20 },
+    keyframes: [
+      {
+        id: "ck_pre1",
+        timeMs: 200,
+        properties: { camX: 0, camZ: -20 },
+        interpolation: "linear"
+      },
+      {
+        id: "ck_pre2",
+        timeMs: 1200,
+        properties: { camX: 30, camZ: 10 },
+        interpolation: "linear",
+        easing: "cubic-bezier(0.2, 1.4, 0.4, 1)"
+      },
+      {
+        id: "ck_post",
+        timeMs: 2800,
+        properties: { camX: 90, camZ: 40 },
+        interpolation: "linear",
+        easing: "ease-in-out"
+      }
+    ]
+  });
+
+  for (const splitAt of [700, 1200, 1600]) {
+    const splitRes = splitCameraClipAnimation(shiftedBezierCam, splitAt);
+    const leftCam: TimelineCameraClip = {
+      ...shiftedBezierCam,
+      duration: splitAt,
+      keyframes: splitRes.leftKeyframes
+    };
+    const rightCam: TimelineCameraClip = {
+      ...shiftedBezierCam,
+      id: `cam_shift_bz_r_${splitAt}`,
+      startTime: splitAt,
+      duration: 3000 - splitAt,
+      camera: splitRes.rightCamera,
+      keyframes: splitRes.rightKeyframes,
+      ...(splitRes.rightBaseKeyframeTimeMs ? { baseKeyframeTimeMs: splitRes.rightBaseKeyframeTimeMs } : {})
+    };
+    for (const t of [0, 200, 450, 700, 950, 1200, 1600, 2000, 2400, 2800, 3000]) {
+      const orig = getEffectiveCameraTransformAtTime(shiftedBezierCam, t);
+      const sub =
+        t <= splitAt
+          ? getEffectiveCameraTransformAtTime(leftCam, t)
+          : getEffectiveCameraTransformAtTime(rightCam, t - splitAt);
+      assert.ok(
+        Math.abs(orig.camX - sub.camX) < 0.02,
+        `[split@${splitAt}] camX mismatch at ${t}ms: orig=${orig.camX}, sub=${sub.camX}`
+      );
+      assert.ok(
+        Math.abs(orig.camZ - sub.camZ) < 0.02,
+        `[split@${splitAt}] camZ mismatch at ${t}ms: orig=${orig.camZ}, sub=${sub.camZ}`
+      );
+    }
+  }
+
+  // 2. Shifted baseKeyframeTimeMs = 2000 with pre-base steps(4, jump-both) split mid-steps at 700ms
+  const shiftedStepsCam = makeCameraClip("cam_shift_steps", "t_cam", {
+    duration: 2400,
+    baseKeyframeTimeMs: 2000,
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 80 },
+    keyframes: [
+      {
+        id: "ck_s0",
+        timeMs: 200,
+        properties: { camX: 0 },
+        interpolation: "linear"
+      },
+      {
+        id: "ck_s1",
+        timeMs: 1200,
+        properties: { camX: 40 },
+        interpolation: "linear",
+        easing: "steps(4, jump-both)"
+      }
+    ]
+  });
+  const splitSt = splitCameraClipAnimation(shiftedStepsCam, 700);
+  const leftSt: TimelineCameraClip = { ...shiftedStepsCam, duration: 700, keyframes: splitSt.leftKeyframes };
+  const rightSt: TimelineCameraClip = {
+    ...shiftedStepsCam,
+    id: "cam_shift_steps_r",
+    startTime: 700,
+    duration: 1700,
+    camera: splitSt.rightCamera,
+    keyframes: splitSt.rightKeyframes,
+    ...(splitSt.rightBaseKeyframeTimeMs ? { baseKeyframeTimeMs: splitSt.rightBaseKeyframeTimeMs } : {})
+  };
+  for (const t of [0, 200, 200.1, 449.9, 450, 699.9, 700, 949.9, 950, 1199.9, 1200, 1600, 2000, 2300]) {
+    const orig = getEffectiveCameraTransformAtTime(shiftedStepsCam, t);
+    const sub =
+      t <= 700
+        ? getEffectiveCameraTransformAtTime(leftSt, t)
+        : getEffectiveCameraTransformAtTime(rightSt, t - 700);
+    assert.ok(
+      Math.abs(orig.camX - sub.camX) < 1e-4,
+      `[shifted steps] camX mismatch at ${t}ms: orig=${orig.camX}, sub=${sub.camX}`
+    );
+  }
+});
+
+test("Issue #98: bakeClipWithCamera handles 3-root S-wave cubic-bezier, steps jump-both/jump-none, and camZ overshoot behind camera", () => {
+  const staticText = makeText("t_cam_wave", { content: "WAVE", x: "50%", y: "50%" });
+
+  // 1. Symmetric S-wave cubic-bezier(0.2, 2, 0.8, -1) crosses y = 0.5 at x ≈ 0.08167, 0.5, 0.91833.
+  // A clip spanning [163.3ms, 1836.7ms] has identical camera pose at start, midpoint, and end, yet swings widely inside!
+  const waveCam = makeCameraClip("cam_wave", "t_cam", {
+    startTime: 0,
+    duration: 2000,
+    scope: "track",
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 0 },
+    keyframes: [
+      {
+        id: "ck_wave",
+        timeMs: 2000,
+        properties: { camX: 40 },
+        interpolation: "linear",
+        easing: "cubic-bezier(0.2, 2, 0.8, -1)"
+      }
+    ]
+  });
+  const subSpanClip = makeResourceClip("c_sub_wave", "t_host", staticText.id, {
+    startTime: 163.3,
+    duration: 1673.4,
+    threeD: true,
+    z: 0
+  });
+  const waveBas = compileTimelineToBas(
+    [{ ...makeTrack("t_host", [subSpanClip]), subTracks: [{ ...makeTrack("t_cam", []), kind: "camera", clips: [waveCam] }] }],
+    [staticText],
+    { reference: REF }
+  );
+  assert.doesNotThrow(() => parseBas(waveBas));
+  // At timeline t = 500ms (0.5s), camX > 26 -> projected x < 24% (not flat 30%!)
+  const xAt500 = basValueAt(waveBas, "obj_c_sub_wave", "x", 0.5);
+  assert.ok(xAt500 < 25, `Expected S-wave camera swing x(0.5s) < 25%, got ${xAt500}%`);
+
+  // 2. steps(4, jump-both) and steps(4, jump-none) + camZ overshoot past near-clip plane pass real parseBas
+  for (const easing of ["steps(4, jump-both)", "steps(4, jump-none)"]) {
+    const cam = makeCameraClip("cam_jump_modes", "t_cam", {
+      duration: 2000,
+      scope: "track",
+      camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 0 },
+      keyframes: [{ id: "ck_jm", timeMs: 2000, properties: { camX: 40 }, interpolation: "linear", easing }]
+    });
+    const clip = makeResourceClip("c_jm", "t_host", staticText.id, { startTime: 0, duration: 2000, threeD: true, z: 0 });
+    const bas = compileTimelineToBas(
+      [{ ...makeTrack("t_host", [clip]), subTracks: [{ ...makeTrack("t_cam", []), kind: "camera", clips: [cam] }] }],
+      [staticText],
+      { reference: REF }
+    );
+    assert.doesNotThrow(() => parseBas(bas));
+  }
+
+  // 3. camZ overshoot past z = 0 layer (behind camera near-clip -> visibility drops to 0 and returns)
+  const dollyOvershootCam = makeCameraClip("cam_dolly_over", "t_cam", {
+    duration: 2000,
+    scope: "track",
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camZ: 0 },
+    keyframes: [
+      {
+        id: "ck_dolly",
+        timeMs: 2000,
+        properties: { camZ: 85 },
+        interpolation: "linear",
+        easing: "cubic-bezier(0.2, 1.6, 0.4, 1)"
+      }
+    ]
+  });
+  const nearClip = makeResourceClip("c_near_over", "t_host", staticText.id, {
+    startTime: 0,
+    duration: 2000,
+    threeD: true,
+    z: 0
+  });
+  const nearBas = compileTimelineToBas(
+    [{ ...makeTrack("t_host", [nearClip]), subTracks: [{ ...makeTrack("t_cam", []), kind: "camera", clips: [dollyOvershootCam] }] }],
+    [staticText],
+    { reference: REF }
+  );
+  assert.doesNotThrow(() => parseBas(nearBas));
+  assert.match(nearBas, /\balpha = 0\b/);
+});

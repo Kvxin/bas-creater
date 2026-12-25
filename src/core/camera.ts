@@ -264,7 +264,10 @@ export const splitCameraClipAnimation = (clip: TimelineCameraClip, offsetMs: num
     }
   }
 
-  const rightCamera = getEffectiveCameraTransformAtTime(clip, offsetMs);
+  const poseAtSplit = getEffectiveCameraTransformAtTime(clip, offsetMs);
+  // 基准关键帧仍落在右段时 rightCamera 保留原基准姿态，切点姿态改由右段 0ms 关键帧承载。
+  const rightCamera =
+    rightBaseKeyframeTimeMs === undefined ? poseAtSplit : resolveCameraTransformDefaults(clip.camera);
 
   if (!keyframes.length) {
     return {
@@ -283,7 +286,6 @@ export const splitCameraClipAnimation = (clip: TimelineCameraClip, offsetMs: num
     else break;
   }
   const nextPoint = points.find((point) => point.timeMs > offsetMs);
-  const nextKeyframe = keyframes.find((kf) => kf.timeMs > offsetMs);
 
   const isMidSegmentSplit =
     Boolean(nextPoint) &&
@@ -310,7 +312,7 @@ export const splitCameraClipAnimation = (clip: TimelineCameraClip, offsetMs: num
       leftKeyframes.push({
         id: createCameraKeyframeId(),
         timeMs: offsetMs,
-        properties: pickCameraTransformProperties(rightCamera),
+        properties: pickCameraTransformProperties(poseAtSplit),
         interpolation: "step"
       });
     }
@@ -337,11 +339,15 @@ export const splitCameraClipAnimation = (clip: TimelineCameraClip, offsetMs: num
         ...(!isSplitTarget && kf.easing ? { easing: kf.easing } : {})
       });
     }
-    if (rightBaseKeyframeTimeMs !== undefined && !rightKeyframes.some((kf) => kf.timeMs === 0)) {
+    if (
+      rightBaseKeyframeTimeMs !== undefined &&
+      points[0]!.timeMs <= offsetMs &&
+      !rightKeyframes.some((kf) => kf.timeMs === 0)
+    ) {
       rightKeyframes.unshift({
         id: createCameraKeyframeId(),
         timeMs: 0,
-        properties: pickCameraTransformProperties(rightCamera),
+        properties: pickCameraTransformProperties(poseAtSplit),
         interpolation: "step"
       });
     }
@@ -364,33 +370,47 @@ export const splitCameraClipAnimation = (clip: TimelineCameraClip, offsetMs: num
     splitRightEasing = divided.right.easing;
   }
 
-  if (nextKeyframe && !leftKeyframes.some((kf) => kf.timeMs === offsetMs)) {
-    const splitInterpolation = nextPoint?.interpolation ?? nextKeyframe.interpolation;
+  if (nextPoint && !leftKeyframes.some((kf) => kf.timeMs === offsetMs)) {
     leftKeyframes.push({
       id: createCameraKeyframeId(),
       timeMs: offsetMs,
-      properties: pickCameraTransformProperties(rightCamera),
-      interpolation: splitInterpolation,
+      properties: pickCameraTransformProperties(poseAtSplit),
+      interpolation: nextPoint.interpolation,
       ...(splitLeftEasing ? { easing: splitLeftEasing } : {})
+    });
+  }
+
+  const rightKeyframes: TimelineCameraKeyframe[] = keyframes
+    .filter((kf) => kf.timeMs > offsetMs)
+    .map((kf, index) => {
+      const isSplitTarget = index === 0 && isMidSegmentSplit && kf.id === nextPoint?.id;
+      const nextEasing = isSplitTarget ? splitRightEasing : kf.easing;
+      const { easing: _oldEasing, ...rest } = kf;
+      return {
+        ...rest,
+        id: createCameraKeyframeId(),
+        timeMs: roundTenths(kf.timeMs - offsetMs),
+        properties: pickCameraTransformProperties(resolveCameraKeyframeProperties(clip, kf.id)),
+        ...(nextEasing ? { easing: nextEasing } : {})
+      };
+    });
+
+  if (
+    rightBaseKeyframeTimeMs !== undefined &&
+    points[0]!.timeMs <= offsetMs &&
+    !rightKeyframes.some((kf) => kf.timeMs === 0)
+  ) {
+    rightKeyframes.unshift({
+      id: createCameraKeyframeId(),
+      timeMs: 0,
+      properties: pickCameraTransformProperties(poseAtSplit),
+      interpolation: "linear"
     });
   }
 
   return {
     leftKeyframes,
-    rightKeyframes: keyframes
-      .filter((kf) => kf.timeMs > offsetMs)
-      .map((kf, index) => {
-        const isSplitTarget = index === 0 && isMidSegmentSplit && kf.id === nextPoint?.id;
-        const nextEasing = isSplitTarget ? splitRightEasing : kf.easing;
-        const { easing: _oldEasing, ...rest } = kf;
-        return {
-          ...rest,
-          id: createCameraKeyframeId(),
-          timeMs: roundTenths(kf.timeMs - offsetMs),
-          properties: pickCameraTransformProperties(resolveCameraKeyframeProperties(clip, kf.id)),
-          ...(nextEasing ? { easing: nextEasing } : {})
-        };
-      }),
+    rightKeyframes,
     rightCamera,
     rightBaseKeyframeTimeMs
   };
@@ -1502,15 +1522,19 @@ export const bakeClipWithCamera = (params: {
     // 求值器按 0.1ms 取整，更小的偏移会被取整回切点而读到新状态。
     const eps = Math.min(0.1, span);
     const evalEnd = isHardBreak ? tA - eps : tA;
+    const quarterTime = tPrev + span * 0.25;
     const midTime = tPrev + span / 2;
     const camStart = resolveActiveCameraForClipAtTime(scene, clip.id, clip.startTime + tPrev + eps);
+    const camQuarter = resolveActiveCameraForClipAtTime(scene, clip.id, clip.startTime + quarterTime);
     const camMid = resolveActiveCameraForClipAtTime(scene, clip.id, clip.startTime + midTime);
     const camEnd = resolveActiveCameraForClipAtTime(scene, clip.id, clip.startTime + evalEnd);
     const camChanged =
       camStart.cameraClipId !== camEnd.cameraClipId ||
       camStart.cameraClipId !== camMid.cameraClipId ||
+      camStart.cameraClipId !== camQuarter.cameraClipId ||
       !hasSameTransform(camStart.transform, camEnd.transform) ||
-      !hasSameTransform(camStart.transform, camMid.transform);
+      !hasSameTransform(camStart.transform, camMid.transform) ||
+      !hasSameTransform(camStart.transform, camQuarter.transform);
     const danmuStart = getEffectivePropsAtTime(tPrev);
     const danmuMid = getEffectivePropsAtTime(midTime);
     const danmuEnd = getEffectivePropsAtTime(evalEnd);
