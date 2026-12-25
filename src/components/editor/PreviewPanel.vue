@@ -275,21 +275,25 @@ const handleSelectMotionPathWaypoint = (payload: {
   absoluteTimeMs: number;
 }) => {
   timelineStore.selectChannelKeyframe(payload.clipId, payload.waypointId, "position");
-  timelineStore.setCurrentTime(payload.absoluteTimeMs);
+  timelineStore.setCurrentTime(Math.max(0, payload.absoluteTimeMs));
 };
 
 const handleCommitMotionPathWaypoint = (payload: {
   clipId: string;
   waypointId: string;
   isBase: boolean;
-  worldX: string;
-  worldY: string;
+  worldX?: string;
+  worldY?: string;
 }) => {
   const track = timelineStore.trackLanes.find(item => item.clips.some(clip => clip.id === payload.clipId));
   const clip = track?.clips.find(item => item.id === payload.clipId);
   if (!track || !clip || clip.kind !== "resource" || clip.parentClipId) return;
   if (timelineStore.isTrackLocked(track.id)) return;
-  const changes = pickKeyframeProperties({ x: payload.worldX, y: payload.worldY });
+  const changes = pickKeyframeProperties({
+    ...(payload.worldX !== undefined ? { x: payload.worldX } : {}),
+    ...(payload.worldY !== undefined ? { y: payload.worldY } : {})
+  });
+  if (Object.keys(changes).length === 0) return;
   if (payload.isBase) {
     timelineStore.updateClip(clip.id, {
       overrides: {

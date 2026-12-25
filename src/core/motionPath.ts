@@ -42,8 +42,8 @@ export interface MotionPathStepJump {
 
 export interface MotionPathWaypointOverride {
   waypointId: string;
-  x: number | string;
-  y: number | string;
+  x?: number | string;
+  y?: number | string;
 }
 
 export interface ClipMotionPath {
@@ -94,14 +94,17 @@ const applyWaypointOverrideToClip = (
   clip: TimelineResourceClip,
   override: MotionPathWaypointOverride | null | undefined
 ): TimelineResourceClip => {
-  if (!override) return clip;
+  if (!override || (override.x === undefined && override.y === undefined)) return clip;
+  const patch = {
+    ...(override.x !== undefined ? { x: override.x } : {}),
+    ...(override.y !== undefined ? { y: override.y } : {})
+  };
   if (override.waypointId === BASE_KEYFRAME_ID) {
     return {
       ...clip,
       overrides: {
         ...clip.overrides,
-        x: override.x,
-        y: override.y
+        ...patch
       }
     };
   }
@@ -114,8 +117,7 @@ const applyWaypointOverrideToClip = (
       ...kf,
       properties: {
         ...kf.properties,
-        x: override.x,
-        y: override.y
+        ...patch
       }
     };
   });
@@ -265,7 +267,7 @@ export const buildClipMotionPath = (params: {
     return {
       id: pt.id,
       timeMs: pt.timeMs,
-      absoluteTimeMs: Math.max(0, roundKeyframeTime(effectiveClip.startTime + pt.timeMs)),
+      absoluteTimeMs: roundKeyframeTime(effectiveClip.startTime + pt.timeMs),
       isBase: pt.isBase,
       isOutOfBounds: pt.timeMs < 0 || pt.timeMs > effectiveClip.duration,
       interpolation: pt.interpolation,

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { AnyDanmu } from "../src/types/danmu";
 import type { TimelineClip, TimelineTrack } from "../src/types/timeline";
-import { buildCameraSceneContext } from "../src/core/camera";
+import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "../src/core/camera";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
 import {
   buildClipMotionPath,
@@ -283,4 +283,100 @@ test("constrainMotionPathDragPoint enforces orthogonal horizontal/vertical axis 
     constrainMotionPathDragPoint({ x: 100, y: 200 }, { x: 160, y: 215 }, false),
     { x: 160, y: 215 }
   );
+});
+
+test("buildClipMotionPath preserves signed negative absoluteTimeMs for left-trimmed 3D camera parity and supports single-axis overrides", () => {
+  const resource = createTextResource({ x: "20%", y: "40%" });
+  const reference = { width: 800, height: 450 };
+  const clip = createResourceClip({
+    id: "clip-neg-3d",
+    startTime: 0,
+    duration: 2000,
+    threeD: true,
+    z: 120,
+    keyframes: [
+      { id: "kf-neg", timeMs: -250, interpolation: "linear", properties: { x: "10%" } },
+      { id: "kf-end", timeMs: 1500, interpolation: "linear", properties: { x: "80%" } }
+    ]
+  });
+  const tracks: TimelineTrack[] = [
+    {
+      id: "track-1",
+      name: "Track 1",
+      type: "danmu",
+      visible: true,
+      locked: false,
+      clips: [clip],
+      subTracks: [
+        {
+          id: "sub-cam",
+          kind: "camera",
+          name: "Camera",
+          visible: true,
+          locked: false,
+          cameraModel: "one-node",
+          clips: [
+            {
+              id: "cam-from-zero",
+              kind: "camera",
+              startTime: 0,
+              duration: 2000,
+              scope: "track",
+              camera: { camX: 15, camY: -12, camZ: -40 }
+            }
+          ]
+        }
+      ]
+    }
+  ];
+
+  const scene = buildCameraSceneContext(tracks);
+  const path = buildClipMotionPath({ clip, resource, reference, cameraScene: scene });
+  assert.ok(path);
+  const negWp = path.waypoints[0]!;
+  const baseWp = path.waypoints[1]!;
+
+  // Signed negative timeline timestamp avoids colliding with base at t=0 and matches 3D camera lookup at -250ms
+  assert.equal(negWp.id, "kf-neg");
+  assert.equal(negWp.absoluteTimeMs, -250);
+  assert.equal(baseWp.id, BASE_KEYFRAME_ID);
+  assert.equal(baseWp.absoluteTimeMs, 0);
+
+  // Unprojecting negWp's projected screen coordinate at negWp.absoluteTimeMs must round-trip to world (10%, 40%),
+  // whereas clamping timelineTimeMs to 0 would wrongly apply cam-from-zero and jump by > 10 percentage points.
+  const screenXPct = `${Number(((negWp.x / reference.width) * 100).toFixed(4))}%`;
+  const screenYPct = `${Number(((negWp.y / reference.height) * 100).toFixed(4))}%`;
+  const unprojected = unprojectScreenDanmuChanges({
+    changes: { x: screenXPct, y: screenYPct },
+    currentScreenDanmu: { x: screenXPct, y: screenYPct } as AnyDanmu,
+    zWorld: negWp.worldZ,
+    clipId: clip.id,
+    timelineTimeMs: negWp.absoluteTimeMs,
+    scene,
+    reference
+  });
+  assert.ok(Math.abs(Number.parseFloat(String(unprojected.x)) - 10) < 0.01, `expected ~10%, got ${unprojected.x}`);
+  assert.ok(Math.abs(Number.parseFloat(String(unprojected.y)) - 40) < 0.01, `expected ~40%, got ${unprojected.y}`);
+
+  const wronglyClampedToZero = unprojectScreenDanmuChanges({
+    changes: { x: screenXPct, y: screenYPct },
+    currentScreenDanmu: { x: screenXPct, y: screenYPct } as AnyDanmu,
+    zWorld: negWp.worldZ,
+    clipId: clip.id,
+    timelineTimeMs: 0,
+    scene,
+    reference
+  });
+  assert.ok(Math.abs(Number.parseFloat(String(wronglyClampedToZero.x)) - 10) > 5);
+
+  // Single-axis override updates X without overwriting inherited Y
+  const singleAxisOverridden = buildClipMotionPath({
+    clip,
+    resource,
+    reference,
+    waypointOverride: { waypointId: BASE_KEYFRAME_ID, x: "55%" }
+  });
+  assert.ok(singleAxisOverridden);
+  assert.equal(singleAxisOverridden.waypoints[1]?.x, 440);
+  assert.equal(singleAxisOverridden.waypoints[1]?.y, 180);
 });
