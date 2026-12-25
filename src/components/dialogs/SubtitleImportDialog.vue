@@ -90,6 +90,8 @@ const warningText = (warning: SubtitleImportWarning): string => {
       return t("dialogs.subtitleImport.warnings.encodingFallback");
     case "htmlStripped":
       return t("dialogs.subtitleImport.warnings.htmlStripped", params);
+    case "assTagsStripped":
+      return t("dialogs.subtitleImport.warnings.assTagsStripped", params);
     case "skippedCues":
       return t("dialogs.subtitleImport.warnings.skippedCues", params);
     case "overlaps":
@@ -105,7 +107,7 @@ const handleImport = () => {
   if (!canImport.value || !parsed.value) return;
   importError.value = "";
   try {
-    const baseName = store.fileName.replace(/\.(srt|lrc)$/i, "").trim() || "Subtitles";
+    const baseName = store.fileName.replace(/\.(srt|lrc|ass|ssa)$/i, "").trim() || "Subtitles";
     timelineStore.importSubtitleCues(parsed.value.cues, {
       name: baseName,
       binId: store.binId,

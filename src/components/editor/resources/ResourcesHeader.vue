@@ -146,7 +146,7 @@ const handleSubtitleUpload = (event: Event) => {
         <input
           type="file"
           ref="subtitleInputRef"
-          accept=".srt,.lrc"
+          accept=".srt,.lrc,.ass,.ssa"
           data-ui="import-subtitle-input"
           class="hidden"
           @change="handleSubtitleUpload"

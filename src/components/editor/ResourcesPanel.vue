@@ -347,7 +347,7 @@ const isAudioFile = (file: File) => file.type.startsWith("audio/");
 const isSvgFile = (file: File) =>
   file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg");
 
-const isSubtitleFile = (file: File) => /\.(srt|lrc)$/i.test(file.name);
+const isSubtitleFile = (file: File) => /\.(srt|lrc|ass|ssa)$/i.test(file.name);
 
 const subtitleImportStore = useSubtitleImportStore();
 
@@ -447,7 +447,7 @@ const handleDrop = (event: DragEvent) => {
     return;
   }
 
-  // 字幕/歌词文件识别必须置于桌面音频拦截之前，确保桌面工程模式同样支持拖放导入 .srt / .lrc。
+  // 字幕/歌词文件识别必须置于桌面音频拦截之前，确保桌面工程模式同样支持拖放导入 .srt / .lrc / .ass / .ssa。
   const subtitleFile = files.find(isSubtitleFile);
   if (subtitleFile) {
     void handleSubtitleImport(subtitleFile);

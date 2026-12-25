@@ -124,6 +124,7 @@ const zhCN = {
     warnings: {
       encodingFallback: '检测到非 UTF-8 字节，已回退解码；如预览乱码请手动切换编码。',
       htmlStripped: '已自动剥离 {count} 条字幕中的 HTML 行内标签。',
+      assTagsStripped: '已从 {count} 条 ASS 字幕中剥离暂不支持的特效标签。',
       skippedCues: '已跳过 {count} 条空文本或时间轴无效的条目。',
       overlaps: '存在 {count} 处时间重叠条目（已保留原始时间戳）。',
       largeCueCount: '共 {count} 条弹幕，实时预览可能有轻微性能开销。',
@@ -241,6 +242,7 @@ const en: typeof zhCN = {
     warnings: {
       encodingFallback: 'Non-UTF-8 bytes detected; switch encoding above if text looks garbled.',
       htmlStripped: 'Stripped inline HTML tags from {count} cues.',
+      assTagsStripped: 'Stripped unsupported ASS override tags from {count} cues.',
       skippedCues: 'Skipped {count} empty or invalid cues.',
       overlaps: '{count} overlapping cues detected (original timestamps preserved).',
       largeCueCount: '{count} cues will be created; live preview may have slight overhead.',
@@ -358,6 +360,7 @@ const ja: typeof zhCN = {
     warnings: {
       encodingFallback: '非 UTF-8 バイトを検出しました。文字化けする場合はエンコーディングを切り替えてください。',
       htmlStripped: '{count} 件の字幕から HTML タグを除去しました。',
+      assTagsStripped: '{count} 件の ASS 字幕から未対応のタグを除去しました。',
       skippedCues: '空または無効な {count} 件の項目をスキップしました。',
       overlaps: '{count} 件の時間重複があります（元のタイムスタンプを保持）。',
       largeCueCount: '{count} 件の弾幕を生成します（リアルタイムプレビューに負荷がかかる場合があります）。',

@@ -9,6 +9,7 @@ import { countResourceReferences, flattenTimelineClips } from "../src/core/timel
 import { findClipLocation } from "../src/core/timelineTracks";
 import {
   decodeSubtitleBytes,
+  detectSubtitleFormat,
   MAX_SUBTITLE_IMPORT_CUES,
   parseLrc,
   parseSrt,
@@ -253,4 +254,205 @@ test("Issue #71: counts hidden shared-template instances via visitTimelineClips 
   assert.equal(masterFontSizes.get("字幕 A"), 40);
   assert.equal(masterFontSizes.get("字幕 B"), 40);
   assert.equal(masterFontSizes.get("字幕 C"), 40);
+});
+
+test("Issue #109: parseSubtitleFile detects .ass/.ssa and parses Script Info, V4+ Styles, commas, &HAABBGGRR colors, \\pos, \\an, \\frz, \\fad & warnings", () => {
+  const ass = [
+    "[Script Info]",
+    "; Comment line",
+    "Title: Test ASS",
+    "PlayResX: 1920",
+    "PlayResY: 1080",
+    "",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+    "Style: Default,Noto Sans SC,60,&H00FF0000,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2.4,0,2,20,20,54,1",
+    "Style: TopNote,SimHei,48,&H8000FF00,&H000000FF,&H000000FF,&H00000000,0,0,0,0,100,100,0,15,1,0,1,8,0,0,36,1",
+    "",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Comment: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Ignored comment line",
+    "Dialogue: 0,0:00:01.25,0:00:04.50,Default,,0,0,0,,Hello, world\\NLine\\htwo",
+    "Dialogue: 0,0:00:02.00,0:00:05.00,TopNote,,0,0,0,,{\\pos(960,270)\\c&H0000D7FF&\\frz30\\fad(400,600)\\k20\\blur2}Karaoke, title",
+    "Dialogue: 0,0:00:06.00,0:00:06.00,Default,,0,0,0,,Zero duration skipped"
+  ].join("\r\n");
+
+  assert.equal(detectSubtitleFormat("lyric.ass", ""), "ass");
+  assert.equal(detectSubtitleFormat("legacy.SSA", ""), "ass");
+  assert.equal(detectSubtitleFormat("unknown.txt", ass), "ass");
+
+  const parsed = parseSubtitleFile(new TextEncoder().encode(ass), "lyric.ass");
+  assert.equal(parsed.format, "ass");
+  assert.equal(parsed.cues.length, 2);
+  assert.equal(parsed.overlapCount, 1);
+
+  const first = parsed.cues[0]!;
+  assert.equal(first.startTimeMs, 1250);
+  assert.equal(first.durationMs, 3250);
+  assert.equal(first.text, "Hello, world\nLine\u00a0two");
+  assert.equal(first.style?.fontFamily, "Noto Sans SC");
+  assert.equal(first.style?.fontSize, 25); // 60 * (450 / 1080)
+  assert.equal(first.style?.color, 0x0000ff); // &H00FF0000 -> pure blue
+  assert.equal(first.style?.opacity, 1);
+  assert.equal(first.style?.strokeColor, 0x000000);
+  assert.equal(first.style?.strokeWidth, 1); // 2.4 * (450 / 1080)
+  assert.equal(first.style?.bold, 1);
+  assert.equal(first.style?.textShadow, 0);
+  assert.equal(first.style?.anchorX, 0.5);
+  assert.equal(first.style?.anchorY, 1);
+  assert.equal(first.style?.x, "50%");
+  assert.equal(first.style?.y, "95%"); // (1080 - 54) / 1080 = 95%
+  assert.equal(first.style?.rotateZ, 0);
+  assert.equal(first.fade, undefined);
+
+  const second = parsed.cues[1]!;
+  assert.equal(second.startTimeMs, 2000);
+  assert.equal(second.durationMs, 3000);
+  assert.equal(second.text, "Karaoke, title");
+  assert.equal(second.style?.x, "50%"); // 960 / 1920
+  assert.equal(second.style?.y, "25%"); // 270 / 1080
+  assert.equal(second.style?.anchorX, 0.5);
+  assert.equal(second.style?.anchorY, 0); // TopNote Alignment=8
+  assert.equal(second.style?.color, 0xffd700); // \c&H0000D7FF& -> RGB #FFD700
+  assert.ok(Math.abs((second.style?.opacity ?? 0) - 0.498) < 0.01); // &H80... -> ~0.498
+  assert.equal(second.style?.fontSize, 20); // 48 * (450 / 1080)
+  assert.equal(second.style?.bold, 0);
+  assert.equal(second.style?.textShadow, 1);
+  assert.equal(second.style?.rotateZ, -30); // ASS CCW +30 -> CSS CW -30
+  assert.deepEqual(second.fade, { inMs: 400, outMs: 600 });
+
+  assert.ok(parsed.warnings.some(w => w.code === "assTagsStripped" && w.params?.count === 1));
+  assert.ok(parsed.warnings.some(w => w.code === "skippedCues" && w.params?.count === 1));
+  assert.ok(parsed.warnings.some(w => w.code === "overlaps" && w.params?.count === 1));
+});
+
+test("Issue #109: parseSubtitleFile supports SSA [V4 Styles], custom Format order, \\a alignment, and GBK .ass bytes", () => {
+  const ssa = [
+    "[Script Info]",
+    "PlayResX: 800",
+    "PlayResY: 450",
+    "",
+    "[V4 Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, AlphaLevel, Encoding",
+    "Style: Main,SimHei,32,255,65535,0,0,0,0,1,2,0,6,10,10,20,0,1",
+    "",
+    "[Events]",
+    "Format: Text, End, Start, Style, Marked",
+    "Dialogue: {\\an3\\frz-45}Bottom Right,0:00:03.50,0:00:01.00,Main,Marked=0",
+    "Dialogue: {\\a10}Mid Center,0:00:06.00,0:00:04.00,Main,Marked=0"
+  ].join("\n");
+
+  const parsed = parseSubtitleFile(new TextEncoder().encode(ssa), "legacy.ssa");
+  assert.equal(parsed.format, "ass");
+  assert.equal(parsed.cues.length, 2);
+  assert.ok(!parsed.warnings.some(w => w.code === "assTagsStripped"));
+
+  const first = parsed.cues[0]!;
+  assert.equal(first.text, "Bottom Right");
+  assert.equal(first.startTimeMs, 1000);
+  assert.equal(first.durationMs, 2500);
+  assert.equal(first.style?.color, 0xff0000); // decimal 255 in BGR -> red
+  assert.equal(first.style?.fontSize, 32);
+  assert.equal(first.style?.anchorX, 1);
+  assert.equal(first.style?.anchorY, 1);
+  assert.equal(first.style?.rotateZ, 45);
+
+  const second = parsed.cues[1]!;
+  assert.equal(second.style?.anchorX, 0.5);
+  assert.equal(second.style?.anchorY, 0.5); // SSA \a10 -> numpad 5
+
+  // GBK-encoded .ass bytes with fallback warning and explicit GBK decode
+  const gbkPrefix = new TextEncoder().encode(
+    "[Script Info]\nPlayResX: 1280\nPlayResY: 720\n[Events]\nFormat: Start, End, Text\nDialogue: 0:00:00.00,0:00:02.00,"
+  );
+  const gbkBytes = new Uint8Array([...gbkPrefix, 0xc4, 0xe3, 0xba, 0xc3]);
+  const fallbackParsed = parseSubtitleFile(gbkBytes, "gbk.ass", { encoding: "auto" });
+  assert.ok(fallbackParsed.warnings.some(w => w.code === "encodingFallback"));
+  const gbkParsed = parseSubtitleFile(gbkBytes, "gbk.ass", { encoding: "gbk" });
+  assert.equal(gbkParsed.cues[0]?.text, "你好");
+});
+
+test("Issue #109: timeline.importSubtitleCues maps ASS styles, per-clip overrides, clamped \\fad opacity keyframes & passes public/bas.js", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const danmu = useDanmuStore();
+  const timeline = useTimelineStore();
+
+  const ass = [
+    "[Script Info]",
+    "PlayResX: 1920",
+    "PlayResY: 1080",
+    "",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, Bold, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
+    "Style: Default,Noto Sans SC,60,&H00FFFFFF,&H00000000,-1,2.4,0,2,0,0,54",
+    "",
+    "[Events]",
+    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    "Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\fad(500,500)}Line 1",
+    "Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,{\\pos(480,270)\\c&H00FF0000&\\fad(2000,2000)\\frz15}Line 2",
+    "Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{plain comment}{\\t(0,500,\\alpha&HFF&)\\fad(400,400)}Line 0"
+  ].join("\n");
+
+  const parsed = parseSubtitleFile(new TextEncoder().encode(ass), "styled.ass");
+  assert.ok(parsed.warnings.some(w => w.code === "assTagsStripped" && w.params?.count === 1));
+  const imported = timeline.importSubtitleCues(parsed.cues, {
+    name: "StyledASS",
+    startTimeMs: 0
+  });
+
+  assert.equal(assets.assets.length, 1);
+  const template = danmu.danmus[0]!;
+  assert.equal(template.type, "text");
+  assert.equal(template.fontFamily, "Noto Sans SC");
+  assert.equal(template.fontSize, 25);
+  assert.equal(template.x, "50%");
+  assert.equal(template.y, "95%");
+  assert.equal(template.anchorX, 0.5);
+  assert.equal(template.anchorY, 1);
+  assert.equal(template.opacity, 1);
+
+  const track = timeline.rootTracks.find(t => t.id === imported.trackId)!;
+  assert.equal(track.clips.length, 3);
+  const [c0, c1, c2] = track.clips as TimelineResourceClip[];
+
+  // Line 0 (sorted first at startTime 0): nested \t(...,\alpha&HFF&) must not corrupt static opacity, \fad(400,400) works at t=0
+  assert.equal(c0!.overrides?.content, "Line 0");
+  assert.equal(c0!.overrides?.opacity, 0);
+  assert.equal(getEffectiveDanmuAtTime(template, c0!, 0).opacity, 0);
+  assert.equal(getEffectiveDanmuAtTime(template, c0!, 400).opacity, 1);
+  assert.equal(getEffectiveDanmuAtTime(template, c0!, 2000).opacity, 0);
+
+  // Line 1: \fad(500, 500) on 3000ms clip -> base opacity=0, keyframes at 500 (1), 2500 (1), 3000 (0)
+  assert.equal(c1!.overrides?.opacity, 0);
+  assert.equal(getEffectiveDanmuAtTime(template, c1!, 1000).opacity, 0);
+  assert.ok(Math.abs((getEffectiveDanmuAtTime(template, c1!, 1250).opacity ?? 0) - 0.5) < 0.01);
+  assert.equal(getEffectiveDanmuAtTime(template, c1!, 1500).opacity, 1);
+  assert.equal(getEffectiveDanmuAtTime(template, c1!, 3500).opacity, 1);
+  assert.equal(getEffectiveDanmuAtTime(template, c1!, 4000).opacity, 0);
+
+  // Line 2: \pos(480, 270) -> (25%, 25%), \c blue, \frz15 -> -15, \fad(2000,2000) on 2000ms -> clamped to 1000 in / 1000 out
+  assert.equal(c2!.overrides?.x, "25%");
+  assert.equal(c2!.overrides?.y, "25%");
+  assert.equal(c2!.overrides?.color, 0x0000ff);
+  assert.equal(c2!.overrides?.rotateZ, -15);
+  assert.equal(c2!.overrides?.opacity, 0);
+  assert.equal(getEffectiveDanmuAtTime(template, c2!, 5000).opacity, 0);
+  assert.equal(getEffectiveDanmuAtTime(template, c2!, 6000).opacity, 1);
+  assert.equal(getEffectiveDanmuAtTime(template, c2!, 7000).opacity, 0);
+
+  // Round-trip schema & real public/bas.js parseBas check (including pure black strokeWidth > 0)
+  const serialized = serializeProjectData({
+    version: PROJECT_VERSION,
+    id: "proj_ass_import",
+    name: "ASS Import",
+    assets: assets.assets,
+    bins: assets.bins,
+    tracks: timeline.rootTracks
+  });
+  const reopened = normalizeProjectData(JSON.parse(JSON.stringify(serialized)));
+  const reopenedDanmus = reopened.assets.flatMap(a => (a.type === "audio-file" ? [] : [a.danmu]));
+  const bas = compileTimelineToBas(reopened.tracks, reopenedDanmus);
+  const basParsed = parseBas(bas);
+  assert.equal(basParsed.defs.length, 3);
 });
