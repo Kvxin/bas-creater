@@ -15,6 +15,12 @@ import {
   isValidEasing,
   parseCubicBezier,
   reverseEasing,
+  resolveCubicBezierPoints,
+  resolveEasingBadge,
+  resolveEasingMode,
+  resolveEasingModeUpdate,
+  resolveQuickBezierId,
+  resolveStepsEasingValue,
   sliceEasingRange,
   splitEasingAtTime
 } from "../src/core/easing";
@@ -799,4 +805,43 @@ test("Issue #83: composeOpacityChains and transience serial merge preserve discr
   assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 1500 - offset).x, "70%");
   assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 1490 - offset).opacity, 0.6);
   assert.equal(getEffectiveKeyframePropertiesAtTime(reObj.resource as TextDanmu, reClip, 1500 - offset).opacity, 0.8);
+});
+
+test("Issue #98: shared easing UI mode, badge, and patch helpers handle presets, bezier, step, and steps", () => {
+  assert.equal(resolveEasingMode("step", "ease-in"), "step");
+  assert.equal(resolveEasingMode("linear", undefined), "linear");
+  assert.equal(resolveEasingMode("linear", "ease-out"), "ease-out");
+  assert.equal(resolveEasingMode("linear", "steps(4, end)"), "steps");
+  assert.equal(resolveEasingMode("linear", "cubic-bezier(0.2, 1.4, 0.4, 1)"), "custom");
+
+  assert.deepEqual(resolveEasingBadge("step", undefined), { kind: "step" });
+  assert.deepEqual(resolveEasingBadge("linear", undefined), { kind: "none" });
+  assert.deepEqual(resolveEasingBadge("linear", "ease-in-out"), { kind: "preset", label: "ease-in-out" });
+  assert.deepEqual(resolveEasingBadge("linear", "steps(3, start)"), { kind: "steps" });
+  assert.deepEqual(resolveEasingBadge("linear", "cubic-bezier(0.34, 1.56, 0.64, 1)"), { kind: "custom" });
+
+  assert.equal(resolveQuickBezierId("linear", "cubic-bezier(0.34, 1.56, 0.64, 1)"), "back-out");
+  assert.equal(resolveQuickBezierId("linear", "steps(4, end)"), null);
+
+  assert.deepEqual(resolveEasingModeUpdate("step", "linear", "ease-out"), {
+    interpolation: "step",
+    easing: undefined
+  });
+  assert.deepEqual(resolveEasingModeUpdate("linear", "step", undefined), {
+    interpolation: "linear",
+    easing: undefined
+  });
+  assert.deepEqual(resolveEasingModeUpdate("steps", "linear", undefined), {
+    interpolation: "linear",
+    easing: "steps(4, end)"
+  });
+  assert.deepEqual(resolveEasingModeUpdate("custom", "linear", "ease-out"), {
+    interpolation: "linear",
+    easing: "cubic-bezier(0, 0, 0.58, 1)"
+  });
+  assert.deepEqual(resolveCubicBezierPoints("step", "ease-out"), [0.25, 0.1, 0.25, 1]);
+  assert.deepEqual(resolveStepsEasingValue("linear", "steps(6, jump-both)"), {
+    count: 6,
+    position: "jump-both"
+  });
 });

@@ -462,7 +462,15 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
           if (clip.keyframes !== undefined) {
             if (!Array.isArray(clip.keyframes)) throw new Error("Invalid camera keyframes");
             for (const keyframe of clip.keyframes) {
-              if (!isRecord(keyframe) || !isSignedTime(keyframe.timeMs) || !isRecord(keyframe.properties)) {
+              if (
+                !isRecord(keyframe) ||
+                !isSignedTime(keyframe.timeMs) ||
+                !isRecord(keyframe.properties) ||
+                (keyframe.interpolation !== undefined &&
+                  keyframe.interpolation !== "linear" &&
+                  keyframe.interpolation !== "step") ||
+                (keyframe.easing !== undefined && !isValidEasing(keyframe.easing))
+              ) {
                 throw new Error("Invalid camera keyframe");
               }
               validateCameraProps(keyframe.properties);

@@ -37,6 +37,7 @@ const MINI_LAYOUT: CubicBezierCanvasLayout = {
 const props = defineProps<{
   points: CubicBezierPoints;
   activePresetId?: string | null;
+  disabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -191,7 +192,7 @@ const updateDraftFromEvent = (handle: HandleId, event: PointerEvent) => {
 };
 
 const beginDrag = (handle: HandleId, event: PointerEvent, moveImmediately = false) => {
-  if (event.button !== 0) return;
+  if (props.disabled || event.button !== 0) return;
   event.preventDefault();
   event.stopPropagation();
   stopPreview();
@@ -210,6 +211,7 @@ const beginDrag = (handle: HandleId, event: PointerEvent, moveImmediately = fals
 };
 
 const handleCanvasPointerDown = (event: PointerEvent) => {
+  if (props.disabled) return;
   const svgPt = clientToSvgPoint(event.clientX, event.clientY);
   if (!svgPt) return;
   const d1 = Math.hypot(svgPt.x - p1Canvas.value.x, svgPt.y - p1Canvas.value.y);
@@ -246,6 +248,7 @@ const finishDrag = (event: PointerEvent, commit: boolean) => {
 };
 
 const handleKeydown = (handle: HandleId, event: KeyboardEvent) => {
+  if (props.disabled) return;
   const step = event.shiftKey ? 0.1 : 0.02;
   let dx = 0;
   let dy = 0;
@@ -294,6 +297,7 @@ const quickCurveItems = computed(() =>
 );
 
 const selectQuickCurve = (curve: BezierQuickCurve) => {
+  if (props.disabled) return;
   emit("select-preset", curve.easing);
   triggerPreview();
 };
@@ -353,7 +357,8 @@ const selectQuickCurve = (curve: BezierQuickCurve) => {
       ref="svgRef"
       data-ui="bezier-canvas"
       :viewBox="`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`"
-      class="block w-full aspect-[220/176] touch-none cursor-crosshair"
+      class="block w-full aspect-[220/176] touch-none"
+      :class="props.disabled ? 'pointer-events-none opacity-60 cursor-default' : 'cursor-crosshair'"
       @pointerdown="handleCanvasPointerDown"
       @pointermove="handleSvgPointerMove"
       @pointerup="finishDrag($event, true)"
@@ -456,7 +461,7 @@ const selectQuickCurve = (curve: BezierQuickCurve) => {
       <g
         data-bezier-handle="p1"
         role="slider"
-        tabindex="0"
+        :tabindex="props.disabled ? -1 : 0"
         :aria-label="t('properties.animation.bezierHandleP1')"
         :aria-valuetext="`${displayPoints[0]}, ${displayPoints[1]}`"
         class="cursor-grab active:cursor-grabbing outline-none"
@@ -488,7 +493,7 @@ const selectQuickCurve = (curve: BezierQuickCurve) => {
       <g
         data-bezier-handle="p2"
         role="slider"
-        tabindex="0"
+        :tabindex="props.disabled ? -1 : 0"
         :aria-label="t('properties.animation.bezierHandleP2')"
         :aria-valuetext="`${displayPoints[2]}, ${displayPoints[3]}`"
         class="cursor-grab active:cursor-grabbing outline-none"
@@ -523,11 +528,12 @@ const selectQuickCurve = (curve: BezierQuickCurve) => {
         v-for="curve in quickCurveItems"
         :key="curve.id"
         type="button"
+        :disabled="props.disabled"
         :data-bezier-quick="curve.id"
         :title="curve.title"
         :aria-label="curve.title"
         :aria-pressed="props.activePresetId === curve.id"
-        class="inline-flex h-6 items-center justify-center rounded-sm border transition-colors"
+        class="inline-flex h-6 items-center justify-center rounded-sm border transition-colors disabled:opacity-40 disabled:pointer-events-none"
         :class="
           props.activePresetId === curve.id
             ? 'border-secondary-border bg-secondary text-secondary-foreground'

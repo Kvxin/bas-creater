@@ -1,10 +1,17 @@
+import { resolveEasingBadge } from "@/core/easing";
 import {
   getChannelLabelKeyForClip,
   getChannelLabelKeyForTrack,
   getKeyframeChannelSpec,
   type KeyframeChannelAccent
 } from "@/core/keyframeChannels";
-import type { KeyframeChannelId, PropertyKeyframeChannelId, TimelineClip, TimelineTrack } from "@/types/timeline";
+import type {
+  KeyframeChannelId,
+  KeyframeInterpolation,
+  PropertyKeyframeChannelId,
+  TimelineClip,
+  TimelineTrack
+} from "@/types/timeline";
 
 const ACCENT_DOT_CLASSES: Record<KeyframeChannelAccent, string> = {
   sky: "bg-sky-400",
@@ -66,3 +73,23 @@ export const getClipChannelLabel = (
   channel: KeyframeChannelId,
   t: (key: string) => string
 ): string => translateChannelLabelKey(getChannelLabelKeyForClip(clip, channel), t);
+
+export const formatEasingBadge = (
+  interpolation: KeyframeInterpolation | undefined,
+  easing: string | undefined,
+  t: (key: string) => string
+): string => {
+  const badge = resolveEasingBadge(interpolation, easing);
+  switch (badge.kind) {
+    case "none":
+      return "";
+    case "preset":
+      return badge.label;
+    case "step":
+      return t("properties.animation.easingBadgeStep");
+    case "steps":
+      return t("properties.animation.easingBadgeSteps");
+    case "custom":
+      return t("properties.animation.easingBadgeCustom");
+  }
+};

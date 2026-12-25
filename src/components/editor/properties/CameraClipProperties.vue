@@ -9,11 +9,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import {
   CAMERA_BASE_KEYFRAME_ID,
+  CAMERA_TRANSFORM_KEYS,
   createCameraKeyframeId,
   DEFAULT_CAMERA_FOV,
   DEFAULT_CAMERA_TRANSFORM,
   getCameraBaseKeyframeTimeMs,
-  getCameraKeyframeTimelinePoints,
+  getEffectiveCameraTransformAtTime,
   MAX_CAMERA_FOV,
   MIN_CAMERA_FOV,
   normalizeCameraKeyframes,
@@ -28,8 +29,9 @@ import {
   keyframeHasChannel,
   snapshotChannelPropertiesAtTime
 } from "@/core/keyframeChannels";
-import { getClipChannelLabel } from "@/utils/keyframeChannelUi";
+import { formatEasingBadge, getClipChannelLabel } from "@/utils/keyframeChannelUi";
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
+import KeyframeEasingControls from "./KeyframeEasingControls.vue";
 import { clampKeyframeTime } from "@/core/keyframes";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
@@ -116,34 +118,25 @@ const currentClipLocalTime = computed(() =>
 );
 
 const effectiveCamera = computed(() => {
-  const points = getCameraKeyframeTimelinePoints(props.clip);
-  if (!points.length) return resolveCameraTransformDefaults(props.clip.camera);
   // 镜头参数面板默认在当前播放头采样，除非处于动画页并选中了特定关键帧
-  const target = resolveCameraKeyframeProperties(props.clip, activeKeyframeId.value);
-  if (activeTab.value === "animation") return target;
-  const localTime = currentClipLocalTime.value;
-  let index = 0;
-  while (index + 1 < points.length && points[index + 1]!.timeMs <= localTime) index += 1;
-  const prev = points[index]!;
-  const next = points[index + 1];
-  if (!next || localTime <= prev.timeMs) return prev.properties;
-  const span = next.timeMs - prev.timeMs;
-  if (span <= 0) return next.properties;
-  const progress = next.interpolation === "step" ? (localTime >= next.timeMs ? 1 : 0) : (localTime - prev.timeMs) / span;
-  const merged = { ...prev.properties };
-  for (const key of Object.keys(merged) as CameraTransformKey[]) {
-    merged[key] = Number((prev.properties[key] + (next.properties[key] - prev.properties[key]) * progress).toFixed(4));
+  if (activeTab.value === "animation") {
+    return resolveCameraKeyframeProperties(props.clip, activeKeyframeId.value);
   }
-  return merged;
+  const sampled = getEffectiveCameraTransformAtTime(props.clip, currentClipLocalTime.value);
+  const rounded = { ...sampled };
+  for (const key of CAMERA_TRANSFORM_KEYS) {
+    rounded[key] = Number(sampled[key].toFixed(4));
+  }
+  return rounded;
 });
 
 const activeKeyframeProperties = computed(() =>
   resolveCameraKeyframeProperties(props.clip, activeKeyframeId.value)
 );
 
-const activeKeyframeInterpolation = computed<KeyframeInterpolation>(() => {
-  if (activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return "linear";
-  return normalizedKeyframes.value.find(kf => kf.id === activeKeyframeId.value)?.interpolation ?? "linear";
+const activeKeyframeRecord = computed(() => {
+  if (activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return null;
+  return normalizedKeyframes.value.find(kf => kf.id === activeKeyframeId.value) ?? null;
 });
 
 const keyframeTimeStep = computed(() =>
@@ -173,6 +166,7 @@ const keyframeRows = computed(() => {
       isBase: true,
       isOutOfBounds: baseTimeMs < 0 || baseTimeMs > props.clip.duration,
       properties: baseProps,
+      easingBadge: "",
       summary: channel ? formatChannelKeyframeSummary(baseProps, props.clip, channel) : ""
     },
     ...visibleKeyframes.value.map((kf, index) => ({
@@ -182,6 +176,7 @@ const keyframeRows = computed(() => {
       isBase: false,
       isOutOfBounds: kf.timeMs < 0 || kf.timeMs > props.clip.duration,
       properties: kf.properties,
+      easingBadge: formatEasingBadge(kf.interpolation, kf.easing, t),
       summary: channel
         ? formatChannelKeyframeSummary(kf.properties, props.clip, channel)
         : Object.keys(kf.properties).join(", ")
@@ -311,9 +306,12 @@ const updateKeyframeTime = (value: string | number) => {
   timelineStore.updateClipKeyframe(props.clip.id, activeKeyframeId.value, { timeMs: parsed });
 };
 
-const updateKeyframeInterpolation = (interpolation: KeyframeInterpolation) => {
+const updateKeyframeEasing = (patch: { interpolation: KeyframeInterpolation; easing?: string }) => {
   if (props.locked || activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return;
-  timelineStore.updateClipKeyframe(props.clip.id, activeKeyframeId.value, { interpolation });
+  timelineStore.updateClipKeyframe(props.clip.id, activeKeyframeId.value, {
+    interpolation: patch.interpolation,
+    easing: patch.easing
+  });
 };
 
 const displayValues = computed<Required<CameraTransformProperties>>(() =>
@@ -654,9 +652,18 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
                 ></span>
                 <span class="truncate text-xs font-medium text-foreground">{{ row.label }}</span>
               </div>
-              <span class="shrink-0 text-xs font-mono tabular-nums text-muted-foreground">
-                {{ formatLocalTimeDisplay(row.timeMs) }}
-              </span>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <span
+                  v-if="row.easingBadge"
+                  data-ui="keyframe-easing-badge"
+                  class="rounded-sm border border-border bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-muted-foreground"
+                >
+                  {{ row.easingBadge }}
+                </span>
+                <span class="text-xs font-mono tabular-nums text-muted-foreground">
+                  {{ formatLocalTimeDisplay(row.timeMs) }}
+                </span>
+              </div>
             </div>
             <div class="mt-1 truncate text-xs text-muted-foreground">
               {{ row.summary || t("properties.animation.baseState") }}
@@ -690,39 +697,30 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             </button>
           </div>
 
-          <div class="grid grid-cols-2 gap-2">
-            <div class="space-y-1">
-              <Label class="text-xs text-muted-foreground">{{ t("properties.animation.timeMs") }}</Label>
-              <Input
-                type="number"
-                :step="keyframeTimeStep"
-                :disabled="props.locked || activeKeyframeId === CAMERA_BASE_KEYFRAME_ID"
-                :model-value="
-                  activeKeyframeId === CAMERA_BASE_KEYFRAME_ID
-                    ? getCameraBaseKeyframeTimeMs(props.clip)
-                    : keyframeRows.find(item => item.id === activeKeyframeId)?.timeMs
-                "
-                class="h-7 text-xs font-mono"
-                @update:model-value="updateKeyframeTime"
-              />
-            </div>
-            <div class="space-y-1">
-              <Label class="text-xs text-muted-foreground">Interpolation</Label>
-              <Select
-                :disabled="props.locked || activeKeyframeId === CAMERA_BASE_KEYFRAME_ID"
-                :model-value="activeKeyframeInterpolation"
-                @update:model-value="v => { if (v === 'linear' || v === 'step') updateKeyframeInterpolation(v); }"
-              >
-                <SelectTrigger size="sm">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="linear">linear</SelectItem>
-                  <SelectItem value="step">step</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+          <div class="space-y-1">
+            <Label class="text-xs text-muted-foreground">{{ t("properties.animation.timeMs") }}</Label>
+            <Input
+              type="number"
+              :step="keyframeTimeStep"
+              :disabled="props.locked || activeKeyframeId === CAMERA_BASE_KEYFRAME_ID"
+              :model-value="
+                activeKeyframeId === CAMERA_BASE_KEYFRAME_ID
+                  ? getCameraBaseKeyframeTimeMs(props.clip)
+                  : keyframeRows.find(item => item.id === activeKeyframeId)?.timeMs
+              "
+              class="h-7 text-xs font-mono"
+              @update:model-value="updateKeyframeTime"
+            />
           </div>
+
+          <KeyframeEasingControls
+            v-if="activeKeyframeId !== CAMERA_BASE_KEYFRAME_ID"
+            :interpolation="activeKeyframeRecord?.interpolation"
+            :easing="activeKeyframeRecord?.easing"
+            :disabled="props.locked"
+            select-id="camera-keyframe-easing-select"
+            @update="updateKeyframeEasing"
+          />
 
           <div v-if="isChannelVisible('position')" class="grid grid-cols-3 gap-2">
             <div class="space-y-1">
