@@ -2,8 +2,34 @@ import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
 import { useClipDetailsStore } from "@/stores/clipDetails";
 import { useBasImportStore } from "@/stores/basImport";
+import type { KeyframeEasingPatch } from "@/core/keyframeChannels";
 import { findTrackLocation } from "@/core/timelineTracks";
+import type { KeyframeSelectionKey } from "@/types/timeline";
 import { runSplitAction } from "@/utils/splitAction";
+
+const resolveMenuKeyframeKeys = (store: ReturnType<typeof useTimelineStore>, data: any): KeyframeSelectionKey[] => {
+  if (store.selectedKeyframeKeys.length > 0) {
+    return store.selectedKeyframeKeys;
+  }
+  if (typeof data?.clipId === "string" && typeof data?.keyframeId === "string" && !data?.isBase) {
+    return [
+      {
+        clipId: data.clipId,
+        keyframeId: data.keyframeId,
+        channel: typeof data?.channel === "string" ? data.channel : "position"
+      }
+    ];
+  }
+  return [];
+};
+
+const applyMenuKeyframeEasing = (data: any, patch: KeyframeEasingPatch) => {
+  const store = useTimelineStore();
+  const keys = resolveMenuKeyframeKeys(store, data);
+  if (keys.length > 0) {
+    store.batchUpdateKeyframesEasing(keys, patch);
+  }
+};
 
 /**
  * =============================================================================
@@ -478,6 +504,35 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
             data?.channel ? { channel: data.channel } : {}
           )
       },
+      { id: "sepEasing", separator: true, labelKey: "" },
+      {
+        id: "easingLinear",
+        labelKey: "menus.setEasingLinear",
+        action: "keyframe.easing.linear",
+        hidden: (data) => Boolean(data?.isBase),
+        disabled: (data) => useTimelineStore().isTrackLocked(data?.trackId)
+      },
+      {
+        id: "easingEaseOut",
+        labelKey: "menus.setEasingEaseOut",
+        action: "keyframe.easing.easeOut",
+        hidden: (data) => Boolean(data?.isBase),
+        disabled: (data) => useTimelineStore().isTrackLocked(data?.trackId)
+      },
+      {
+        id: "easingEaseInOut",
+        labelKey: "menus.setEasingEaseInOut",
+        action: "keyframe.easing.easeInOut",
+        hidden: (data) => Boolean(data?.isBase),
+        disabled: (data) => useTimelineStore().isTrackLocked(data?.trackId)
+      },
+      {
+        id: "easingStep",
+        labelKey: "menus.setEasingStep",
+        action: "keyframe.easing.step",
+        hidden: (data) => Boolean(data?.isBase),
+        disabled: (data) => useTimelineStore().isTrackLocked(data?.trackId)
+      },
       { id: "sepDelete", separator: true, labelKey: "" },
       {
         id: "del",
@@ -615,6 +670,12 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
       ...(typeof data?.channel === "string" ? { channel: data.channel } : {})
     });
   },
+  "keyframe.easing.linear": (data) => applyMenuKeyframeEasing(data, { interpolation: "linear" }),
+  "keyframe.easing.easeOut": (data) =>
+    applyMenuKeyframeEasing(data, { interpolation: "linear", easing: "ease-out" }),
+  "keyframe.easing.easeInOut": (data) =>
+    applyMenuKeyframeEasing(data, { interpolation: "linear", easing: "ease-in-out" }),
+  "keyframe.easing.step": (data) => applyMenuKeyframeEasing(data, { interpolation: "step" }),
   "keyframe.delete": (data) => {
     const store = useTimelineStore();
     if (store.selectedKeyframeKeys.length > 0) {

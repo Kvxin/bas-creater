@@ -27,7 +27,9 @@ import {
   getSupportedPropertyChannelsForClip,
   isPropertyKeyframeChannel,
   keyframeHasChannel,
-  snapshotChannelPropertiesAtTime
+  resolveBatchEasingTargets,
+  snapshotChannelPropertiesAtTime,
+  summarizeBatchKeyframeEasing
 } from "@/core/keyframeChannels";
 import { formatEasingBadge, getClipChannelLabel } from "@/utils/keyframeChannelUi";
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
@@ -40,6 +42,7 @@ import type {
   CameraScopeMode,
   CameraTransformProperties,
   KeyframeInterpolation,
+  KeyframeSelectionKey,
   PropertyKeyframeChannelId,
   TimelineCameraClip
 } from "@/types/timeline";
@@ -53,6 +56,7 @@ import {
 const props = defineProps<{
   clip: TimelineCameraClip;
   selectedKeyframeId: string | null;
+  selectedKeyframeKeys?: ReadonlyArray<KeyframeSelectionKey>;
   currentTimeMs: number;
   autoKeyframe: boolean;
   locked?: boolean;
@@ -138,6 +142,39 @@ const activeKeyframeRecord = computed(() => {
   if (activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return null;
   return normalizedKeyframes.value.find(kf => kf.id === activeKeyframeId.value) ?? null;
 });
+
+const batchResolution = computed(() =>
+  resolveBatchEasingTargets(timelineStore.tracks, props.selectedKeyframeKeys ?? [], {
+    scopeLocked: timelineStore.effectScopeLocked
+  })
+);
+const batchSummary = computed(() => summarizeBatchKeyframeEasing(batchResolution.value.editable));
+const isBatchInterpolationMode = computed(() => batchSummary.value.editableCount > 1);
+
+watch(isBatchInterpolationMode, (isBatch, wasBatch = false) => {
+  if (isBatch && !wasBatch) {
+    activeTab.value = "animation";
+  }
+});
+
+const selectedClipKeyframeIdSet = computed(() => {
+  const keys = props.selectedKeyframeKeys ?? [];
+  if (!keys.length) return null;
+  const ids = new Set<string>();
+  for (const item of keys) {
+    if (item.clipId === props.clip.id && item.keyframeId !== CAMERA_BASE_KEYFRAME_ID) {
+      ids.add(item.keyframeId);
+    }
+  }
+  return ids.size > 0 ? ids : null;
+});
+
+const isKeyframeRowSelected = (keyframeId: string) => {
+  if (selectedClipKeyframeIdSet.value) {
+    return selectedClipKeyframeIdSet.value.has(keyframeId);
+  }
+  return activeKeyframeId.value === keyframeId;
+};
 
 const keyframeTimeStep = computed(() =>
   timelineStore.timeDisplayMode === "frames" ? roundTimelineMs(getFrameDurationMs(timelineStore.fps)) : 10
@@ -232,8 +269,22 @@ const toggleTargetClip = (targetId: string) => {
   timelineStore.updateClip(props.clip.id, { targetClipIds: [...current] });
 };
 
-const selectKeyframe = (keyframeId: string) => {
+const selectKeyframe = (keyframeId: string, event?: MouseEvent) => {
   const row = keyframeRows.value.find(item => item.id === keyframeId);
+  if (
+    event &&
+    (event.ctrlKey || event.metaKey || event.shiftKey) &&
+    keyframeId !== CAMERA_BASE_KEYFRAME_ID &&
+    row
+  ) {
+    if (activeChannel.value) {
+      if (!keyframeHasChannel(row.properties, props.clip, activeChannel.value)) return;
+      timelineStore.toggleKeyframeSelection(props.clip.id, keyframeId, activeChannel.value);
+    } else {
+      timelineStore.toggleKeyframeSelection(props.clip.id, keyframeId, null);
+    }
+    return;
+  }
   timelineStore.setSelectedClip(props.clip.id);
   if (row) timelineStore.setCurrentTime(Math.max(0, props.clip.startTime + row.timeMs));
   timelineStore.setSelectedKeyframe(keyframeId);
@@ -265,7 +316,12 @@ const addKeyframe = () => {
 };
 
 const removeSelectedKeyframe = () => {
-  if (props.locked || activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return;
+  if (props.locked) return;
+  if (isBatchInterpolationMode.value) {
+    timelineStore.removeSelectedKeyframes();
+    return;
+  }
+  if (activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return;
   if (activeChannel.value) {
     timelineStore.removeChannelKeyframe(props.clip.id, activeKeyframeId.value, activeChannel.value);
     return;
@@ -307,7 +363,12 @@ const updateKeyframeTime = (value: string | number) => {
 };
 
 const updateKeyframeEasing = (patch: { interpolation: KeyframeInterpolation; easing?: string }) => {
-  if (props.locked || activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return;
+  if (props.locked) return;
+  if (isBatchInterpolationMode.value) {
+    timelineStore.batchUpdateKeyframesEasing(props.selectedKeyframeKeys ?? [], patch);
+    return;
+  }
+  if (activeKeyframeId.value === CAMERA_BASE_KEYFRAME_ID) return;
   timelineStore.updateClipKeyframe(props.clip.id, activeKeyframeId.value, {
     interpolation: patch.interpolation,
     easing: patch.easing
@@ -636,13 +697,13 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             type="button"
             class="w-full rounded-sm border px-2.5 py-2 text-left transition-colors"
             :class="[
-              activeKeyframeId === row.id
+              isKeyframeRowSelected(row.id)
                 ? 'border-primary/50 bg-primary/10 text-foreground'
                 : 'border-border bg-accent/40 hover:border-border/80 hover:bg-accent text-muted-foreground',
               row.isOutOfBounds ? 'opacity-60' : ''
             ]"
             :data-keyframe-row="row.id"
-            @click="selectKeyframe(row.id)"
+            @click="selectKeyframe(row.id, $event)"
           >
             <div class="flex min-w-0 items-center justify-between gap-2">
               <div class="flex min-w-0 items-center gap-2">
@@ -660,7 +721,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
                 >
                   {{ row.easingBadge }}
                 </span>
-                <span class="text-xs font-mono tabular-nums text-muted-foreground">
+                <span class="shrink-0 text-xs font-mono tabular-nums text-muted-foreground">
                   {{ formatLocalTimeDisplay(row.timeMs) }}
                 </span>
               </div>
@@ -673,23 +734,37 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
 
         <div class="space-y-3 border-t border-border/70 pt-3">
           <div class="flex items-center justify-between">
-            <Label class="text-xs font-semibold text-primary">
+            <Label
+              class="text-xs font-semibold text-primary"
+              :data-ui="isBatchInterpolationMode ? 'batch-keyframe-count' : undefined"
+            >
               {{
-                activeKeyframeId === CAMERA_BASE_KEYFRAME_ID
-                  ? t("properties.animation.baseProperties")
-                  : t("properties.animation.keyframeProperties")
+                isBatchInterpolationMode
+                  ? t("properties.animation.batchSelectedCount", { count: batchSummary.editableCount })
+                  : activeKeyframeId === CAMERA_BASE_KEYFRAME_ID
+                    ? t("properties.animation.baseProperties")
+                    : t("properties.animation.keyframeProperties")
               }}
             </Label>
             <button
-              v-if="activeKeyframeId !== CAMERA_BASE_KEYFRAME_ID"
+              v-if="isBatchInterpolationMode || activeKeyframeId !== CAMERA_BASE_KEYFRAME_ID"
               type="button"
               :disabled="props.locked"
               class="text-destructive hover:bg-destructive/10 size-7 rounded-sm inline-flex items-center justify-center transition-colors"
               data-ui="camera-remove-keyframe"
               :title="
-                activeChannel
-                  ? t('properties.animation.removeChannelKeyframe', { channel: getChannelLabel(activeChannel) })
-                  : t('properties.animation.removeKeyframe')
+                isBatchInterpolationMode
+                  ? t('properties.animation.removeSelectedKeyframes')
+                  : activeChannel
+                    ? t('properties.animation.removeChannelKeyframe', { channel: getChannelLabel(activeChannel) })
+                    : t('properties.animation.removeKeyframe')
+              "
+              :aria-label="
+                isBatchInterpolationMode
+                  ? t('properties.animation.removeSelectedKeyframes')
+                  : activeChannel
+                    ? t('properties.animation.removeChannelKeyframe', { channel: getChannelLabel(activeChannel) })
+                    : t('properties.animation.removeKeyframe')
               "
               @click="removeSelectedKeyframe"
             >
@@ -697,7 +772,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             </button>
           </div>
 
-          <div class="space-y-1">
+          <div v-if="!isBatchInterpolationMode" class="space-y-1">
             <Label class="text-xs text-muted-foreground">{{ t("properties.animation.timeMs") }}</Label>
             <Input
               type="number"
@@ -714,13 +789,34 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
           </div>
 
           <KeyframeEasingControls
-            v-if="activeKeyframeId !== CAMERA_BASE_KEYFRAME_ID"
-            :interpolation="activeKeyframeRecord?.interpolation"
-            :easing="activeKeyframeRecord?.easing"
+            v-if="isBatchInterpolationMode || activeKeyframeId !== CAMERA_BASE_KEYFRAME_ID"
+            :interpolation="
+              isBatchInterpolationMode
+                ? batchSummary.isMixed
+                  ? undefined
+                  : batchSummary.mode === 'step'
+                    ? 'step'
+                    : 'linear'
+                : activeKeyframeRecord?.interpolation
+            "
+            :easing="
+              isBatchInterpolationMode
+                ? batchSummary.isMixed || batchSummary.mode === 'step' || batchSummary.mode === 'linear'
+                  ? undefined
+                  : (batchSummary.canonicalEasing ?? undefined)
+                : activeKeyframeRecord?.easing
+            "
+            :is-mixed="isBatchInterpolationMode && batchSummary.isMixed"
+            :mixed-placeholder="t('properties.batch.mixed')"
+            :cubic-bezier="isBatchInterpolationMode ? batchSummary.cubicBezier : undefined"
+            :steps="isBatchInterpolationMode ? batchSummary.steps : undefined"
+            :quick-curve-id="isBatchInterpolationMode ? batchSummary.quickCurveId : undefined"
             :disabled="props.locked"
             select-id="camera-keyframe-easing-select"
             @update="updateKeyframeEasing"
           />
+
+          <template v-if="!isBatchInterpolationMode">
 
           <div v-if="isChannelVisible('position')" class="grid grid-cols-3 gap-2">
             <div class="space-y-1">
@@ -878,6 +974,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
             />
             <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-caution" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
           </div>
+          </template>
         </div>
       </div>
     </div>

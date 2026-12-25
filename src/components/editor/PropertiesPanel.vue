@@ -48,6 +48,7 @@ import {
   getEffectiveDanmuAtTime,
   pickKeyframePropertiesForResource
 } from "@/core/keyframes";
+import { resolveBatchEasingTargets, type KeyframeEasingPatch } from "@/core/keyframeChannels";
 import AudioClipProperties from "./properties/AudioClipProperties.vue";
 import BatchClipProperties from "./properties/BatchClipProperties.vue";
 import CameraClipProperties from "./properties/CameraClipProperties.vue";
@@ -419,6 +420,19 @@ watch(
   { immediate: true }
 );
 
+const batchEditableKeyframeCount = computed(
+  () =>
+    resolveBatchEasingTargets(timelineStore.tracks, timelineStore.selectedKeyframeKeys, {
+      scopeLocked: timelineStore.effectScopeLocked
+    }).editable.length
+);
+
+watch(batchEditableKeyframeCount, (count, previous = 0) => {
+  if (count > 1 && previous <= 1 && boundSelectedClip.value) {
+    activeTab.value = "animation";
+  }
+});
+
 const handleSelectChannel = (channel: PropertyKeyframeChannelId | null) => {
   timelineStore.setSelectedKeyframeChannel(channel);
 };
@@ -460,6 +474,10 @@ const handleUpdateKeyframe = (
   }
 ) => {
   timelineStore.updateClipKeyframe(clipId, keyframeId, patch);
+};
+
+const handleBatchUpdateEasing = (patch: KeyframeEasingPatch) => {
+  timelineStore.batchUpdateKeyframesEasing(timelineStore.selectedKeyframeKeys, patch);
 };
 
 const canEditPathNodes = computed(() => {
@@ -827,6 +845,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
       v-else-if="selectedCameraClip"
       :clip="selectedCameraClip"
       :selected-keyframe-id="timelineStore.selectedKeyframeId"
+      :selected-keyframe-keys="timelineStore.selectedKeyframeKeys"
       :current-time-ms="timelineStore.currentTime"
       :auto-keyframe="timelineStore.autoKeyframe"
       :locked="isSelectedTrackLocked"
@@ -960,6 +979,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :selected-clip="boundSelectedClip"
           :selected-keyframe-id="timelineStore.selectedKeyframeId"
           :selected-channel="timelineStore.selectedKeyframeChannel"
+          :selected-keyframe-keys="timelineStore.selectedKeyframeKeys"
           :current-time-ms="timelineStore.currentTime"
           :auto-keyframe="timelineStore.autoKeyframe"
           :canvas-reference-size="timelineStore.canvasReferenceSize"
@@ -970,6 +990,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           @remove-keyframe="handleRemoveKeyframe"
           @remove-channel-keyframe="handleRemoveChannelKeyframe"
           @update-keyframe="handleUpdateKeyframe"
+          @batch-update-easing="handleBatchUpdateEasing"
           @update-resource-field="updateResourceField"
         />
       </div>

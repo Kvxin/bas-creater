@@ -30,6 +30,7 @@ export interface TimelineStoreContext {
   selectedKeyframeKeys: Ref<KeyframeSelectionKey[]>;
   findClipLocation: (clipId: string) => TimelineClipLocation | null;
   isTrackLocked: (trackId: string | null | undefined) => boolean;
+  isScopeLocked?: () => boolean;
   recalculateDuration: () => void;
   setCurrentTime: (time: number) => void;
   setSelectedClip: (id: string | null) => void;

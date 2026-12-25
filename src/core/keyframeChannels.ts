@@ -3,6 +3,7 @@ import type {
   CameraTransformProperties,
   KeyframeChannelId,
   KeyframeInterpolation,
+  KeyframeSelectionKey,
   PropertyKeyframeChannelId,
   TimelineCameraClip,
   TimelineCameraKeyframe,
@@ -13,6 +14,7 @@ import type {
   TimelineTrack
 } from "@/types/timeline";
 import {
+  CAMERA_BASE_KEYFRAME_ID,
   CAMERA_PROPERTY_CHANNEL_MAP,
   CAMERA_TRANSFORM_KEYS,
   createCameraKeyframeId,
@@ -29,7 +31,21 @@ import {
   NUMERIC_INTERPOLATION_KEYS,
   type AnimatableKey
 } from "@/core/danmuProperties";
-import { canonicalizeEasing, reverseEasing } from "@/core/easing";
+import {
+  BEZIER_QUICK_CURVES,
+  EASING_PRESETS,
+  canonicalizeEasing,
+  easingToCubicBezier,
+  isDefaultLinearEasing,
+  isValidEasing,
+  parseCubicBezier,
+  parseStepsEasing,
+  reverseEasing,
+  type CubicBezierPoints,
+  type EasingPreset,
+  type StepsEasing
+} from "@/core/easing";
+import { findClipLocation } from "@/core/timelineTracks";
 import {
   BASE_KEYFRAME_ID,
   clampKeyframeTime,
@@ -2155,3 +2171,312 @@ export function reverseClipKeyframes(
     selectedEntries: pasted.selectedEntries
   };
 }
+
+export type KeyframeEasingMode = (typeof EASING_PRESETS)[number] | "step" | "steps" | "custom";
+
+export interface KeyframeEasingPatch {
+  interpolation?: KeyframeInterpolation;
+  easing?: string;
+}
+
+export interface BatchEasingTarget {
+  clip: TimelineResourceClip | TimelineCameraClip;
+  track: TimelineTrack;
+  parentTrack?: TimelineTrack;
+  keyframe: TimelineKeyframe | TimelineCameraKeyframe;
+}
+
+export interface BatchEasingTargetsResolution {
+  editable: BatchEasingTarget[];
+  lockedCount: number;
+  skippedBaseCount: number;
+  missingCount: number;
+  resourceCount: number;
+  cameraCount: number;
+  hasCamera: boolean;
+  supportsFullEasing: boolean;
+}
+
+export interface BatchKeyframeEasingSummary {
+  editableCount: number;
+  resourceCount: number;
+  cameraCount: number;
+  hasCamera: boolean;
+  supportsFullEasing: boolean;
+  isMixed: boolean;
+  mode: KeyframeEasingMode | "mixed";
+  canonicalEasing: string | null;
+  cubicBezier: CubicBezierPoints;
+  steps: StepsEasing;
+  quickCurveId: string | null;
+}
+
+export interface BatchUpdateKeyframesEasingResult {
+  updatedCount: number;
+  resourceUpdatedCount: number;
+  cameraUpdatedCount: number;
+  skippedLockedCount: number;
+  skippedBaseCount: number;
+  skippedCameraUnsupportedCount: number;
+}
+
+const EASING_PRESET_SET: ReadonlySet<string> = new Set(EASING_PRESETS);
+const DEFAULT_BATCH_CUBIC_BEZIER: CubicBezierPoints = [0.25, 0.1, 0.25, 1];
+const DEFAULT_BATCH_STEPS_EASING: StepsEasing = { count: 4, position: "end" };
+
+/**
+ * 从 `KeyframeSelectionKey[]` 解析去重后的可编辑关键帧目标：
+ * - 同一关键帧的多通道选区按 `(clipId, keyframeId)` 去重；
+ * - 自动过滤只读基准关键帧（`BASE_KEYFRAME_ID` / `CAMERA_BASE_KEYFRAME_ID`）与锁定轨道关键帧。
+ */
+export const resolveBatchEasingTargets = (
+  tracks: TimelineTrack[],
+  keys: ReadonlyArray<KeyframeSelectionKey>,
+  options: { scopeLocked?: boolean } = {}
+): BatchEasingTargetsResolution => {
+  const editable: BatchEasingTarget[] = [];
+  const seenEditable = new Set<string>();
+  const seenSkipped = new Set<string>();
+  let lockedCount = 0;
+  let skippedBaseCount = 0;
+  let missingCount = 0;
+  let resourceCount = 0;
+  let cameraCount = 0;
+
+  for (const key of keys) {
+    if (!key.clipId || !key.keyframeId) continue;
+    const token = `${key.clipId}::${key.keyframeId}`;
+    if (key.keyframeId === BASE_KEYFRAME_ID || key.keyframeId === CAMERA_BASE_KEYFRAME_ID) {
+      if (!seenSkipped.has(token)) {
+        seenSkipped.add(token);
+        skippedBaseCount += 1;
+      }
+      continue;
+    }
+    if (seenEditable.has(token) || seenSkipped.has(token)) continue;
+
+    const location = findClipLocation(tracks, key.clipId);
+    if (!location || (location.clip.kind !== "resource" && location.clip.kind !== "camera")) {
+      seenSkipped.add(token);
+      missingCount += 1;
+      continue;
+    }
+    const keyframe = (location.clip.keyframes ?? []).find((item) => item.id === key.keyframeId);
+    if (!keyframe) {
+      seenSkipped.add(token);
+      missingCount += 1;
+      continue;
+    }
+    if (options.scopeLocked || location.track.locked || location.parentTrack?.locked) {
+      seenSkipped.add(token);
+      lockedCount += 1;
+      continue;
+    }
+
+    seenEditable.add(token);
+    editable.push({
+      clip: location.clip,
+      track: location.track,
+      ...(location.parentTrack ? { parentTrack: location.parentTrack } : {}),
+      keyframe
+    });
+    if (location.clip.kind === "camera") cameraCount += 1;
+    else resourceCount += 1;
+  }
+
+  return {
+    editable,
+    lockedCount,
+    skippedBaseCount,
+    missingCount,
+    resourceCount,
+    cameraCount,
+    hasCamera: cameraCount > 0,
+    supportsFullEasing: editable.length > 0
+  };
+};
+
+const resolveSingleTargetEasing = (
+  target: BatchEasingTarget
+): { mode: KeyframeEasingMode; canonical: string } => {
+  if (target.keyframe.interpolation === "step") {
+    return { mode: "step", canonical: "step" };
+  }
+  const raw = target.keyframe.easing;
+  if (isDefaultLinearEasing(raw)) {
+    return { mode: "linear", canonical: "linear" };
+  }
+  const canonical = canonicalizeEasing(raw);
+  if (!canonical || canonical === "linear") {
+    return { mode: "linear", canonical: "linear" };
+  }
+  if (EASING_PRESET_SET.has(canonical)) {
+    return { mode: canonical as EasingPreset, canonical };
+  }
+  if (parseStepsEasing(canonical)) {
+    return { mode: "steps", canonical };
+  }
+  if (parseCubicBezier(canonical)) {
+    return { mode: "custom", canonical };
+  }
+  return { mode: "linear", canonical: "linear" };
+};
+
+/** 汇总已解析关键帧列表的插值/缓动一致性与混合状态。 */
+export const summarizeBatchKeyframeEasing = (
+  targets: ReadonlyArray<BatchEasingTarget>
+): BatchKeyframeEasingSummary => {
+  let resourceCount = 0;
+  let cameraCount = 0;
+  for (const target of targets) {
+    if (target.clip.kind === "camera") cameraCount += 1;
+    else resourceCount += 1;
+  }
+  const hasCamera = cameraCount > 0;
+  const supportsFullEasing = targets.length > 0;
+
+  if (targets.length === 0) {
+    return {
+      editableCount: 0,
+      resourceCount: 0,
+      cameraCount: 0,
+      hasCamera: false,
+      supportsFullEasing: false,
+      isMixed: false,
+      mode: "linear",
+      canonicalEasing: "linear",
+      cubicBezier: DEFAULT_BATCH_CUBIC_BEZIER,
+      steps: DEFAULT_BATCH_STEPS_EASING,
+      quickCurveId: null
+    };
+  }
+
+  const first = resolveSingleTargetEasing(targets[0]!);
+  const isMixed = targets.slice(1).some((item) => resolveSingleTargetEasing(item).canonical !== first.canonical);
+  if (isMixed) {
+    return {
+      editableCount: targets.length,
+      resourceCount,
+      cameraCount,
+      hasCamera,
+      supportsFullEasing,
+      isMixed: true,
+      mode: "mixed",
+      canonicalEasing: null,
+      cubicBezier: DEFAULT_BATCH_CUBIC_BEZIER,
+      steps: DEFAULT_BATCH_STEPS_EASING,
+      quickCurveId: null
+    };
+  }
+
+  const { mode, canonical } = first;
+  const cubicBezier =
+    mode === "step" || mode === "steps"
+      ? DEFAULT_BATCH_CUBIC_BEZIER
+      : (parseCubicBezier(canonical) ?? easingToCubicBezier(canonical) ?? DEFAULT_BATCH_CUBIC_BEZIER);
+  const steps = mode === "steps" ? (parseStepsEasing(canonical) ?? DEFAULT_BATCH_STEPS_EASING) : DEFAULT_BATCH_STEPS_EASING;
+  const quickCurveId =
+    mode === "step" || mode === "steps" || mode === "linear"
+      ? null
+      : (BEZIER_QUICK_CURVES.find((curve) => curve.easing === canonical)?.id ?? null);
+
+  return {
+    editableCount: targets.length,
+    resourceCount,
+    cameraCount,
+    hasCamera,
+    supportsFullEasing,
+    isMixed: false,
+    mode,
+    canonicalEasing: canonical,
+    cubicBezier,
+    steps,
+    quickCurveId
+  };
+};
+
+/** 批量写入关键帧插值模式与标准化缓动（资源与摄像机片段均支持完整缓动曲线与 `steps(...)`）。 */
+export const applyBatchKeyframesEasing = (
+  tracks: TimelineTrack[],
+  keys: ReadonlyArray<KeyframeSelectionKey>,
+  patch: KeyframeEasingPatch,
+  options: { scopeLocked?: boolean } = {}
+): BatchUpdateKeyframesEasingResult => {
+  const resolution = resolveBatchEasingTargets(tracks, keys, options);
+  const emptyResult = (): BatchUpdateKeyframesEasingResult => ({
+    updatedCount: 0,
+    resourceUpdatedCount: 0,
+    cameraUpdatedCount: 0,
+    skippedLockedCount: resolution.lockedCount,
+    skippedBaseCount: resolution.skippedBaseCount,
+    skippedCameraUnsupportedCount: 0
+  });
+
+  if (patch.interpolation !== undefined && patch.interpolation !== "linear" && patch.interpolation !== "step") {
+    return emptyResult();
+  }
+  const hasEasingProp = "easing" in patch;
+  let canonicalPatchEasing: string | undefined;
+  if (hasEasingProp && patch.easing !== undefined) {
+    if (!isValidEasing(patch.easing)) {
+      return emptyResult();
+    }
+    const canonical = canonicalizeEasing(patch.easing);
+    if (!canonical) {
+      return emptyResult();
+    }
+    canonicalPatchEasing = canonical;
+  }
+  if (patch.interpolation === undefined && !hasEasingProp) {
+    return emptyResult();
+  }
+
+  let nextInterp: KeyframeInterpolation;
+  let nextEasing: string | undefined;
+  if (patch.interpolation === "step") {
+    nextInterp = "step";
+    nextEasing = undefined;
+  } else if (hasEasingProp) {
+    nextInterp = patch.interpolation ?? "linear";
+    nextEasing = !canonicalPatchEasing || canonicalPatchEasing === "linear" ? undefined : canonicalPatchEasing;
+  } else {
+    nextInterp = "linear";
+    nextEasing = undefined;
+  }
+
+  const dirtyClips = new Set<TimelineResourceClip | TimelineCameraClip>();
+  let resourceUpdatedCount = 0;
+  let cameraUpdatedCount = 0;
+
+  for (const target of resolution.editable) {
+    const kf = target.keyframe;
+    if ((kf.interpolation ?? "linear") !== nextInterp || kf.easing !== nextEasing) {
+      kf.interpolation = nextInterp;
+      if (nextEasing === undefined) {
+        delete kf.easing;
+      } else {
+        kf.easing = nextEasing;
+      }
+      dirtyClips.add(target.clip);
+      if (target.clip.kind === "camera") cameraUpdatedCount += 1;
+      else resourceUpdatedCount += 1;
+    }
+  }
+
+  for (const clip of dirtyClips) {
+    if (clip.kind === "camera") {
+      clip.keyframes = normalizeCameraKeyframes(clip.keyframes);
+    } else {
+      clip.keyframes = normalizeKeyframes(clip.keyframes);
+    }
+  }
+
+  return {
+    updatedCount: resourceUpdatedCount + cameraUpdatedCount,
+    resourceUpdatedCount,
+    cameraUpdatedCount,
+    skippedLockedCount: resolution.lockedCount,
+    skippedBaseCount: resolution.skippedBaseCount,
+    skippedCameraUnsupportedCount: 0
+  };
+};
