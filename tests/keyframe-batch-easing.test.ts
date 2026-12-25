@@ -440,6 +440,32 @@ test("useProjectHistory records single undo step for cross-clip batch easing and
       assert.equal(undone2.keyframes![0]!.interpolation, "linear");
       assert.equal(undone2.keyframes![0]!.easing, "ease-in");
       assert.equal(timeline.selectedKeyframeKeys.length, 4);
+
+      // Re-applying ease-out and then calling batchUpdateKeyframesEasing with identical easing is a no-op (no extra undo step)
+      assert.equal(
+        storeAny.batchUpdateKeyframesEasing(keys, { interpolation: "linear", easing: "ease-out" }).updatedCount,
+        3
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.equal(
+        storeAny.batchUpdateKeyframesEasing(keys, { interpolation: "linear", easing: "ease-out" }).updatedCount,
+        0
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      dispatchKeyDown({
+        key: "z",
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        keyCode: 90,
+        target: null,
+        preventDefault: () => {}
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const undoneAfterNoop = timeline.tracks[0]!.clips[0] as TimelineResourceClip;
+      assert.equal(undoneAfterNoop.keyframes![1]!.interpolation, "step");
     } finally {
       app.unmount();
     }
@@ -451,4 +477,39 @@ test("useProjectHistory records single undo step for cross-clip batch easing and
     if (prevHTMLElement === undefined) delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
     else (globalThis as { HTMLElement?: unknown }).HTMLElement = prevHTMLElement;
   }
+});
+
+test("toggleKeyframeSelection with null channel (All-channels inspector row) toggles all channels of multi-channel keyframes and preserves null channel filter", () => {
+  const { timeline } = setupStores();
+  const clip = createResourceClip("clip_row", "track_1", {
+    keyframes: [
+      { id: "kf_1", timeMs: 1000, properties: { x: "30%", scale: 1.5 }, interpolation: "linear" },
+      { id: "kf_2", timeMs: 2000, properties: { opacity: 0.4 }, interpolation: "linear" }
+    ]
+  });
+  timeline.loadTimeline([createTrack("track_1", [clip])]);
+  timeline.setSelectedClip("clip_row");
+
+  // Simulate timeline multi-channel selection on kf_1 (position + scale) + kf_2 (opacity), then switching filter to All (null)
+  timeline.selectChannelKeyframe("clip_row", "kf_1", "position");
+  timeline.toggleKeyframeSelection("clip_row", "kf_1", "scale");
+  timeline.toggleKeyframeSelection("clip_row", "kf_2", "opacity");
+  timeline.setSelectedKeyframeChannel(null);
+
+  // Deselecting kf_1 row in All-channels view must remove BOTH position & scale entries in one click and keep channel filter null
+  timeline.toggleKeyframeSelection("clip_row", "kf_1", null);
+  assert.equal(timeline.selectedKeyframeChannel, null);
+  assert.deepEqual(timeline.selectedKeyframeKeys, [
+    { clipId: "clip_row", keyframeId: "kf_2", channel: "opacity" }
+  ]);
+
+  // Re-selecting kf_1 row in All-channels view selects all channels on kf_1 so batch delete removes the whole keyframe
+  timeline.toggleKeyframeSelection("clip_row", "kf_1", null);
+  assert.equal(timeline.selectedKeyframeChannel, null);
+  assert.equal(
+    keyframeChannels.resolveBatchEasingTargets(timeline.tracks, timeline.selectedKeyframeKeys).editable.length,
+    2
+  );
+  assert.equal(timeline.removeSelectedKeyframes(), true);
+  assert.deepEqual((timeline.tracks[0]!.clips[0] as TimelineResourceClip).keyframes, []);
 });

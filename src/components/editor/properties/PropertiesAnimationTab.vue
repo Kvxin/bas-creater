@@ -24,7 +24,6 @@ import {
   getSupportedPropertyChannelsForResourceType,
   isPropertyKeyframeChannel,
   keyframeHasChannel,
-  PROPERTY_KEYFRAME_CHANNEL_IDS,
   resolveBatchEasingTargets,
   snapshotChannelPropertiesAtTime,
   summarizeBatchKeyframeEasing,
@@ -279,15 +278,6 @@ const keyframeRows = computed(() => {
   ];
 });
 
-const resolveRowChannel = (properties: TimelineKeyframeProperties): PropertyKeyframeChannelId | null => {
-  const clip = props.selectedClip;
-  if (!clip) return null;
-  if (activeChannel.value && keyframeHasChannel(properties, clip, activeChannel.value)) {
-    return activeChannel.value;
-  }
-  return PROPERTY_KEYFRAME_CHANNEL_IDS.find(ch => keyframeHasChannel(properties, clip, ch)) ?? null;
-};
-
 const selectKeyframe = (keyframeId: string, event?: MouseEvent) => {
   const keyframe = keyframeRows.value.find(row => row.id === keyframeId);
   if (
@@ -297,16 +287,12 @@ const selectKeyframe = (keyframeId: string, event?: MouseEvent) => {
     props.selectedClip &&
     keyframe
   ) {
-    const channel = resolveRowChannel(keyframe.properties);
-    if (!channel) return;
-    if ((props.selectedKeyframeKeys?.length ?? 0) === 0 && activeKeyframeId.value !== BASE_KEYFRAME_ID) {
-      const activeRow = keyframeRows.value.find(row => row.id === activeKeyframeId.value);
-      const seedChannel = activeRow ? resolveRowChannel(activeRow.properties) : null;
-      if (seedChannel) {
-        timelineStore.selectChannelKeyframe(props.selectedClip.id, activeKeyframeId.value, seedChannel);
-      }
+    if (activeChannel.value) {
+      if (!keyframeHasChannel(keyframe.properties, props.selectedClip, activeChannel.value)) return;
+      timelineStore.toggleKeyframeSelection(props.selectedClip.id, keyframeId, activeChannel.value);
+    } else {
+      timelineStore.toggleKeyframeSelection(props.selectedClip.id, keyframeId, null);
     }
-    timelineStore.toggleKeyframeSelection(props.selectedClip.id, keyframeId, channel);
     return;
   }
   const absoluteTimeMs =
@@ -601,6 +587,13 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
             class="text-destructive hover:bg-destructive/10 size-7 rounded-sm inline-flex items-center justify-center transition-colors"
             data-ui="animation-remove-keyframe"
             :title="
+              isBatchEasingMode
+                ? t('properties.animation.removeSelectedKeyframes')
+                : activeChannel
+                  ? t('properties.animation.removeChannelKeyframe', { channel: getChannelLabel(activeChannel) })
+                  : t('properties.animation.removeKeyframe')
+            "
+            :aria-label="
               isBatchEasingMode
                 ? t('properties.animation.removeSelectedKeyframes')
                 : activeChannel

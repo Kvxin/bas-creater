@@ -27,7 +27,6 @@ import {
   getSupportedPropertyChannelsForClip,
   isPropertyKeyframeChannel,
   keyframeHasChannel,
-  PROPERTY_KEYFRAME_CHANNEL_IDS,
   resolveBatchEasingTargets,
   snapshotChannelPropertiesAtTime,
   summarizeBatchKeyframeEasing
@@ -152,6 +151,12 @@ const batchResolution = computed(() =>
 const batchSummary = computed(() => summarizeBatchKeyframeEasing(batchResolution.value.editable));
 const isBatchInterpolationMode = computed(() => batchSummary.value.editableCount > 1);
 
+watch(isBatchInterpolationMode, (isBatch, wasBatch = false) => {
+  if (isBatch && !wasBatch) {
+    activeTab.value = "animation";
+  }
+});
+
 const selectedClipKeyframeIdSet = computed(() => {
   const keys = props.selectedKeyframeKeys ?? [];
   if (!keys.length) return null;
@@ -264,13 +269,6 @@ const toggleTargetClip = (targetId: string) => {
   timelineStore.updateClip(props.clip.id, { targetClipIds: [...current] });
 };
 
-const resolveRowChannel = (properties: CameraTransformProperties): PropertyKeyframeChannelId | null => {
-  if (activeChannel.value && keyframeHasChannel(properties, props.clip, activeChannel.value)) {
-    return activeChannel.value;
-  }
-  return PROPERTY_KEYFRAME_CHANNEL_IDS.find(ch => keyframeHasChannel(properties, props.clip, ch)) ?? null;
-};
-
 const selectKeyframe = (keyframeId: string, event?: MouseEvent) => {
   const row = keyframeRows.value.find(item => item.id === keyframeId);
   if (
@@ -279,16 +277,12 @@ const selectKeyframe = (keyframeId: string, event?: MouseEvent) => {
     keyframeId !== CAMERA_BASE_KEYFRAME_ID &&
     row
   ) {
-    const channel = resolveRowChannel(row.properties);
-    if (!channel) return;
-    if ((props.selectedKeyframeKeys?.length ?? 0) === 0 && activeKeyframeId.value !== CAMERA_BASE_KEYFRAME_ID) {
-      const activeRow = keyframeRows.value.find(item => item.id === activeKeyframeId.value);
-      const seedChannel = activeRow ? resolveRowChannel(activeRow.properties) : null;
-      if (seedChannel) {
-        timelineStore.selectChannelKeyframe(props.clip.id, activeKeyframeId.value, seedChannel);
-      }
+    if (activeChannel.value) {
+      if (!keyframeHasChannel(row.properties, props.clip, activeChannel.value)) return;
+      timelineStore.toggleKeyframeSelection(props.clip.id, keyframeId, activeChannel.value);
+    } else {
+      timelineStore.toggleKeyframeSelection(props.clip.id, keyframeId, null);
     }
-    timelineStore.toggleKeyframeSelection(props.clip.id, keyframeId, channel);
     return;
   }
   timelineStore.setSelectedClip(props.clip.id);
@@ -759,6 +753,13 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               class="text-destructive hover:bg-destructive/10 size-7 rounded-sm inline-flex items-center justify-center transition-colors"
               data-ui="camera-remove-keyframe"
               :title="
+                isBatchInterpolationMode
+                  ? t('properties.animation.removeSelectedKeyframes')
+                  : activeChannel
+                    ? t('properties.animation.removeChannelKeyframe', { channel: getChannelLabel(activeChannel) })
+                    : t('properties.animation.removeKeyframe')
+              "
+              :aria-label="
                 isBatchInterpolationMode
                   ? t('properties.animation.removeSelectedKeyframes')
                   : activeChannel
