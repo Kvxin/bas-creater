@@ -1639,3 +1639,90 @@ test("Issue #83: 3D moving-camera baking preserves sharp step jumps (490ms -> 7.
   const bas2d = compileTimelineToBas([{ ...hostTrack, clips: [clip2d] }], [textRes], { reference: REF });
   assert.match(bas2d, /set obj_clip_step_2d \{ x = 90% \} 2s, "steps\(4, end\)"/);
 });
+
+test("Issue #86: 3D button and path camera rigs preserve t=0 opacity/instant keyframes without double-multiplying rig alpha and preserve opacity across splitClip", () => {
+  const buttonRes: AnyDanmu = { id: "btn_3d_op", type: "button", text: "Init", scale: 1.5 };
+  const pathRes: AnyDanmu = {
+    id: "path_3d_op",
+    type: "path",
+    d: "M0 0 H100 V100 H0 Z",
+    viewBox: "0 0 100 100"
+  };
+  const cam = makeCameraClip("cam_3d_op", "t_cam", {
+    startTime: 0,
+    duration: 2000,
+    scope: "track",
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camZ: -30, rotateY: 15 },
+    keyframes: [{ id: "ck_op", timeMs: 2000, properties: { camZ: 20 }, interpolation: "linear" }]
+  });
+  const btnClip = makeResourceClip("cb_3d_op", "t_host", buttonRes.id, {
+    startTime: 0,
+    duration: 2000,
+    threeD: true,
+    keyframes: [
+      { id: "bk0", timeMs: 0, properties: { opacity: 0.1, text: "Ready", fontSize: 30 }, interpolation: "linear" },
+      { id: "bk1", timeMs: 1000, properties: { opacity: 0.8 }, interpolation: "linear" }
+    ]
+  });
+  const pathClip = makeResourceClip("cp_3d_op", "t_host", pathRes.id, {
+    startTime: 0,
+    duration: 2000,
+    threeD: true,
+    keyframes: [
+      { id: "pk0", timeMs: 0, properties: { opacity: 0 }, interpolation: "linear" },
+      { id: "pk1", timeMs: 1000, properties: { opacity: 1 }, interpolation: "linear" }
+    ]
+  });
+  const hostTrack: TimelineTrack = {
+    ...makeTrack("t_host", [btnClip, pathClip]),
+    subTracks: [{ ...makeTrack("t_cam", []), kind: "camera", clips: [cam] }]
+  };
+
+  const bas = compileTimelineToBas([hostTrack], [buttonRes, pathRes], { reference: REF });
+  assert.doesNotThrow(() => parseBas(bas));
+
+  // Hidden _cam rigs keep default alpha = 1 so child opacity is never double-multiplied
+  const btnRigDef = bas.match(/def text obj_cb_3d_op_cam \{[^}]*\}/)?.[0] ?? "";
+  const pathRigDef = bas.match(/def text obj_cp_3d_op_cam \{[^}]*\}/)?.[0] ?? "";
+  assert.doesNotMatch(btnRigDef, /alpha = /);
+  assert.doesNotMatch(pathRigDef, /alpha = /);
+
+  // Child button/path definitions start at t=0 keyframe opacity (0.1 and 0) and t=0 instant text/fontSize
+  const btnChildDef = bas.match(/def button obj_cb_3d_op \{[^}]*\}/)?.[0] ?? "";
+  const pathChildDef = bas.match(/def path obj_cp_3d_op \{[^}]*\}/)?.[0] ?? "";
+  assert.match(btnChildDef, /text = "Ready"/);
+  assert.match(btnChildDef, /fontSize = 30/);
+  assert.match(btnChildDef, /alpha = 0\.1/);
+  assert.match(pathChildDef, /alpha = 0\n/);
+  // No unrounded IEEE-754 float tails in baked alpha set statements
+  assert.doesNotMatch(bas, /alpha = 0\.\d{7,}/);
+
+  const scene = buildCameraSceneContext([hostTrack]);
+  for (const ms of [0, 500, 1000]) {
+    const previewPathOpacity = getEffectiveDanmuAtTime(pathRes, pathClip, ms, null, REF, scene).opacity ?? 1;
+    const compiledPathAlpha = basValueAt(bas, "obj_cp_3d_op", "alpha", ms / 1000);
+    assert.ok(
+      Math.abs(compiledPathAlpha - previewPathOpacity) < 0.015,
+      `path alpha at ${ms}ms: compiled=${compiledPathAlpha}, preview=${previewPathOpacity}`
+    );
+    const previewBtnOpacity = getEffectiveDanmuAtTime(buttonRes, btnClip, ms, null, REF, scene).opacity ?? 1;
+    const compiledBtnAlpha = basValueAt(bas, "obj_cb_3d_op", "alpha", ms / 1000);
+    assert.ok(
+      Math.abs(compiledBtnAlpha - previewBtnOpacity) < 0.015,
+      `button alpha at ${ms}ms: compiled=${compiledBtnAlpha}, preview=${previewBtnOpacity}`
+    );
+  }
+
+  // Splitting button & path clips mid-fade preserves exact opacity trajectory across both halves
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  const timeline = useTimelineStore();
+  assets.upsertAsset({ id: buttonRes.id, type: "button", binId: null, danmu: buttonRes });
+  assets.upsertAsset({ id: pathRes.id, type: "path", binId: null, danmu: pathRes });
+  timeline.loadTimeline([JSON.parse(JSON.stringify(hostTrack))]);
+  const rightPath = timeline.splitClip("cp_3d_op", 400) as TimelineResourceClip;
+  assert.ok(rightPath);
+  assert.ok(Math.abs((rightPath.overrides?.opacity ?? -1) - 0.4) < 1e-6);
+  assert.equal(rightPath.keyframes?.[0]?.timeMs, 600);
+  assert.equal(rightPath.keyframes?.[0]?.properties.opacity, 1);
+});

@@ -1478,6 +1478,9 @@ export const bakeClipWithCamera = (params: {
     x: `${roundCoord(firstPoint.xPct)}%`,
     y: `${roundCoord(firstPoint.yPct)}%`,
     scale: roundScalar(firstPoint.scale),
+    ...(firstPoint.opacity !== undefined ? { opacity: roundAlpha(firstPoint.opacity) } : {}),
+    ...(firstPoint.color !== undefined && resource.type === "text" ? { color: firstPoint.color } : {}),
+    ...(firstPoint.instantProps ?? {}),
     ...(includeRotation
       ? {
           rotateX: roundScalar(firstPoint.rotateX),
@@ -1503,7 +1506,7 @@ export const bakeClipWithCamera = (params: {
     if (pt.instantProps) Object.assign(props, pt.instantProps);
     if (pt.color !== undefined && pt.color !== prevPoint.color) props.color = pt.color;
     if (pt.opacity !== undefined && Math.abs(pt.opacity - (prevPoint.opacity ?? pt.opacity)) > 1e-4) {
-      props.opacity = pt.opacity;
+      props.opacity = roundAlpha(pt.opacity);
     }
 
     // 空关键帧也保留：BAS 用相邻 set 的时间差插值，省略保持点会让后续变化提前开始。
