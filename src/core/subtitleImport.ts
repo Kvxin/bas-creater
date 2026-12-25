@@ -479,14 +479,15 @@ const ASS_DEFAULT_V4_STYLE_FORMAT = [
 ] as const;
 
 interface AssStyleRecord {
-  fontFamily?: string;
-  fontSize?: number;
-  color?: number;
-  opacity?: number;
-  strokeWidth?: number;
-  strokeColor?: number;
-  bold?: number;
-  textShadow?: number;
+  fontFamily: string;
+  fontSize: number;
+  color: number;
+  opacity: number;
+  strokeWidth: number;
+  strokeColor: number;
+  bold: number;
+  textShadow: number;
+  borderStyle: number;
   alignment: number;
   marginL: number;
   marginR: number;
@@ -501,8 +502,15 @@ const roundAssScale = (value: number): number => Number(value.toFixed(2));
 const scaleAssMetric = (value: number, playResY: number): number =>
   roundAssScale((value * DEFAULT_COORDINATE_REFERENCE.height) / playResY);
 
+const parseAssBoldFlag = (num: number): number => {
+  if (!Number.isFinite(num) || num === 0) return 0;
+  if (num < 0) return 1;
+  if (num >= 100) return num >= 600 ? 1 : 0;
+  return 1;
+};
+
 const parseAssTimeMs = (raw: string): number | null => {
-  const match = raw.match(/^\s*(\d{1,2}):(\d{2}):(\d{2})(?:[.:](\d{1,3}))?\s*$/);
+  const match = raw.match(/^\s*(\d{1,2}):(\d{2}):(\d{2})(?:[.:,](\d{1,3}))?\s*$/);
   if (!match) return null;
   const h = Number(match[1]);
   const m = Number(match[2]);
@@ -517,8 +525,8 @@ const parseAssColor = (raw: string): { color: number; opacity?: number } | null 
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (/^(?:&h|#)/i.test(trimmed)) {
-    const hex = trimmed.replace(/^(?:&h|#)/i, "").replace(/&$/, "");
+  if (/^(?:&?h|#)/i.test(trimmed)) {
+    const hex = trimmed.replace(/^(?:&?h|#)/i, "").replace(/&$/, "");
     if (!/^[\da-f]{1,8}$/i.test(hex)) return null;
     const padded = hex.padStart(8, "0");
     const hasAlpha = hex.length > 6;
@@ -553,16 +561,24 @@ const parseAssColor = (raw: string): { color: number; opacity?: number } | null 
 const parseAssAlpha = (raw: string): number | null => {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (/^(?:&h|#)/i.test(trimmed)) {
-    const hex = trimmed.replace(/^(?:&h|#)/i, "").replace(/&$/, "");
-    if (!/^[\da-f]{1,2}$/i.test(hex)) return null;
+  if (/^(?:&?h|#)/i.test(trimmed)) {
+    const hex = trimmed.replace(/^(?:&?h|#)/i, "").replace(/&$/, "");
+    if (!/^[\da-f]{1,8}$/i.test(hex)) return null;
     const aa = Number.parseInt(hex, 16) & 0xff;
     return Number((1 - aa / 255).toFixed(3));
   }
-  const num = Number(trimmed);
-  if (!Number.isFinite(num)) return null;
-  const aa = Math.max(0, Math.min(255, Math.round(num)));
-  return Number((1 - aa / 255).toFixed(3));
+  if (/^[+-]?\d+$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) return null;
+    const aa = Math.max(0, Math.min(255, Math.round(num)));
+    return Number((1 - aa / 255).toFixed(3));
+  }
+  const bareHex = trimmed.replace(/^&/, "").replace(/&$/, "");
+  if (/^[\da-f]{1,2}$/i.test(bareHex)) {
+    const aa = Number.parseInt(bareHex, 16) & 0xff;
+    return Number((1 - aa / 255).toFixed(3));
+  }
+  return null;
 };
 
 const ssaAlignmentToNumpad = (value: number): number | null => {
@@ -729,18 +745,22 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
   }
 
   const playRes = {
-    width:
+    width: Math.max(
+      1,
       rawPlayResX !== null
         ? rawPlayResX
         : rawPlayResY !== null
           ? Math.round((rawPlayResY * 4) / 3)
-          : DEFAULT_ASS_PLAY_RES.width,
-    height:
+          : DEFAULT_ASS_PLAY_RES.width
+    ),
+    height: Math.max(
+      1,
       rawPlayResY !== null
         ? rawPlayResY
         : rawPlayResX !== null
           ? Math.round((rawPlayResX * 3) / 4)
           : DEFAULT_ASS_PLAY_RES.height
+    )
   };
 
   const styles = new Map<string, AssStyleRecord>();
@@ -773,19 +793,22 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
       const styleName = getField("name").replace(/^\*/, "");
       if (!styleName) continue;
 
-      const fontFamily = getField("fontname") || undefined;
+      const fontFamily = getField("fontname") || BAS_TEXT_DEFAULTS.fontFamily;
       const rawFontSize = Number(getField("fontsize"));
       const fontSize =
         Number.isFinite(rawFontSize) && rawFontSize > 0
           ? Math.max(1, scaleAssMetric(rawFontSize, playRes.height))
-          : undefined;
+          : BAS_TEXT_DEFAULTS.fontSize;
 
       const primary = parseAssColor(getField("primarycolour"));
+      const ssaAlphaLevel = bucket.isV4Legacy ? parseAssAlpha(getField("alphalevel")) : null;
+      const opacity = primary?.opacity ?? (ssaAlphaLevel ?? BAS_TEXT_DEFAULTS.opacity);
       const outlineColorRaw = getField("outlinecolour") || getField("tertiarycolour");
       const outlineParsed = parseAssColor(outlineColorRaw);
 
       const borderStyleRaw = getField("borderstyle");
-      const borderStyle = borderStyleRaw ? Number(borderStyleRaw) : 1;
+      const borderStyleNum = borderStyleRaw ? Number(borderStyleRaw) : 1;
+      const borderStyle = Number.isFinite(borderStyleNum) && borderStyleNum > 0 ? Math.round(borderStyleNum) : 1;
       const rawOutline = Number(getField("outline"));
       const strokeWidth =
         borderStyle !== 3 &&
@@ -796,12 +819,12 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
           : 0;
 
       const boldRaw = getField("bold");
-      const boldNum = Number(boldRaw);
-      const bold = boldRaw === "" ? 1 : Number.isFinite(boldNum) && (boldNum === -1 || boldNum === 1 || boldNum >= 400) ? 1 : 0;
+      const bold = boldRaw === "" ? BAS_TEXT_DEFAULTS.bold : parseAssBoldFlag(Number(boldRaw));
 
       const shadowRaw = getField("shadow");
       const shadowNum = Number(shadowRaw);
-      const textShadow = shadowRaw === "" ? 1 : Number.isFinite(shadowNum) && shadowNum > 0 ? 1 : 0;
+      const textShadow =
+        shadowRaw === "" ? BAS_TEXT_DEFAULTS.textShadow : Number.isFinite(shadowNum) && shadowNum > 0 ? 1 : 0;
 
       const alignNum = Number(getField("alignment"));
       const alignment = bucket.isV4Legacy
@@ -817,14 +840,15 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
       const rotateZ = Number.isFinite(rawAngle) ? normalizeNegZero(-rawAngle) : 0;
 
       const record: AssStyleRecord = {
-        ...(fontFamily ? { fontFamily } : {}),
-        ...(fontSize !== undefined ? { fontSize } : {}),
-        ...(primary ? { color: primary.color } : {}),
-        ...(primary?.opacity !== undefined ? { opacity: primary.opacity } : {}),
+        fontFamily,
+        fontSize,
+        color: primary?.color ?? BAS_TEXT_DEFAULTS.color,
+        opacity,
         strokeWidth,
-        ...(outlineParsed ? { strokeColor: outlineParsed.color } : {}),
+        strokeColor: outlineParsed?.color ?? BAS_TEXT_DEFAULTS.strokeColor,
         bold,
         textShadow,
+        borderStyle,
         alignment,
         marginL,
         marginR,
@@ -892,6 +916,7 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
       strokeColor: BAS_TEXT_DEFAULTS.strokeColor,
       bold: BAS_TEXT_DEFAULTS.bold,
       textShadow: BAS_TEXT_DEFAULTS.textShadow,
+      borderStyle: 1,
       alignment: 2,
       marginL: 0,
       marginR: 0,
@@ -905,13 +930,31 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
 
     let currentStyle: AssStyleRecord = { ...baseStyle };
     let posOverride: { x: string; y: string } | undefined;
-    let alignmentLocked = false;
+    let lockedAlignment: number | null = null;
     let fade: SubtitleCueFade | undefined;
     let hadUnsupportedTag = false;
+    let drawingMode = false;
+    let hasVisibleTextBefore = false;
 
     const rawTextField = fields[textColIdx] ?? "";
-    const strippedRawText = rawTextField.replace(/\{([^}]*)\}/g, (_full, body: string) => {
-      const tokens = tokenizeAssOverrideBlock(body);
+    const visibleChunks: string[] = [];
+    const appendPlainChunk = (chunk: string) => {
+      if (!chunk || drawingMode) return;
+      visibleChunks.push(chunk);
+      if (chunk.replace(/\\[Nn]/g, "").trim().length > 0) {
+        hasVisibleTextBefore = true;
+      }
+    };
+
+    let scanCursor = 0;
+    for (const blockMatch of rawTextField.matchAll(/\{([^}]*)\}/g)) {
+      const blockStart = blockMatch.index ?? 0;
+      if (blockStart > scanCursor) {
+        appendPlainChunk(rawTextField.slice(scanCursor, blockStart));
+      }
+      scanCursor = blockStart + blockMatch[0].length;
+
+      const tokens = tokenizeAssOverrideBlock(blockMatch[1] ?? "");
       for (const token of tokens) {
         let match: RegExpMatchArray | null;
         if ((match = token.match(/^pos\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)$/))) {
@@ -922,7 +965,7 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
           }
           continue;
         }
-        if ((match = token.match(/^fad\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)$/))) {
+        if ((match = token.match(/^fade?\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)$/))) {
           if (!fade) {
             const inMs = Math.max(0, Math.round(Number(match[1])));
             const outMs = Math.max(0, Math.round(Number(match[2])));
@@ -933,60 +976,87 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
           continue;
         }
         if ((match = token.match(/^an([1-9])$/))) {
-          if (!alignmentLocked) {
-            currentStyle.alignment = Number(match[1]);
-            alignmentLocked = true;
+          if (lockedAlignment === null) {
+            lockedAlignment = Number(match[1]);
+            currentStyle.alignment = lockedAlignment;
           }
           continue;
         }
         if ((match = token.match(/^a(\d{1,2})$/))) {
           const mapped = ssaAlignmentToNumpad(Number(match[1]));
           if (mapped !== null) {
-            if (!alignmentLocked) {
+            if (lockedAlignment === null) {
+              lockedAlignment = mapped;
               currentStyle.alignment = mapped;
-              alignmentLocked = true;
             }
             continue;
           }
         }
+        if ((match = token.match(/^p([+-]?\d+)?$/))) {
+          const scale = match[1] ? Number(match[1]) : 0;
+          if (Number.isFinite(scale) && scale > 0) {
+            drawingMode = true;
+            hadUnsupportedTag = true;
+          } else {
+            drawingMode = false;
+          }
+          continue;
+        }
         if ((match = token.match(/^fs([+-]?\d+(?:\.\d+)?)?$/))) {
-          if (!match[1]) {
+          if (hasVisibleTextBefore) {
+            hadUnsupportedTag = true;
+          } else if (!match[1]) {
             currentStyle.fontSize = baseStyle.fontSize;
           } else {
-            const val = Number(match[1]);
-            if (Number.isFinite(val) && val > 0) {
-              currentStyle.fontSize = Math.max(1, scaleAssMetric(val, playRes.height));
+            const rawArg = match[1];
+            const val = Number(rawArg);
+            if (Number.isFinite(val)) {
+              if (rawArg.startsWith("+") || rawArg.startsWith("-")) {
+                const factor = 1 + val / 10;
+                if (factor > 0) currentStyle.fontSize = Math.max(1, roundAssScale(currentStyle.fontSize * factor));
+              } else if (val > 0) {
+                currentStyle.fontSize = Math.max(1, scaleAssMetric(val, playRes.height));
+              }
             }
           }
           continue;
         }
         if ((match = token.match(/^fn(.*)$/))) {
-          const fontName = match[1]!.trim();
-          currentStyle.fontFamily = fontName || baseStyle.fontFamily;
+          if (hasVisibleTextBefore) {
+            hadUnsupportedTag = true;
+          } else {
+            const fontName = match[1]!.trim();
+            currentStyle.fontFamily = fontName || baseStyle.fontFamily;
+          }
           continue;
         }
-        if ((match = token.match(/^b(\d*)$/))) {
-          if (!match[1]) {
+        if ((match = token.match(/^b([+-]?\d*)$/))) {
+          if (hasVisibleTextBefore) {
+            hadUnsupportedTag = true;
+          } else if (!match[1]) {
             currentStyle.bold = baseStyle.bold;
           } else {
-            const weight = Number(match[1]);
-            currentStyle.bold = weight === 0 ? 0 : 1;
+            currentStyle.bold = parseAssBoldFlag(Number(match[1]));
           }
           continue;
         }
         if ((match = token.match(/^bord([+-]?\d+(?:\.\d+)?)?$/))) {
-          if (!match[1]) {
+          if (hasVisibleTextBefore) {
+            hadUnsupportedTag = true;
+          } else if (!match[1]) {
             currentStyle.strokeWidth = baseStyle.strokeWidth;
           } else {
             const val = Number(match[1]);
             if (Number.isFinite(val) && val >= 0) {
-              currentStyle.strokeWidth = scaleAssMetric(val, playRes.height);
+              currentStyle.strokeWidth = currentStyle.borderStyle === 3 ? 0 : scaleAssMetric(val, playRes.height);
             }
           }
           continue;
         }
         if ((match = token.match(/^shad([+-]?\d+(?:\.\d+)?)?$/))) {
-          if (!match[1]) {
+          if (hasVisibleTextBefore) {
+            hadUnsupportedTag = true;
+          } else if (!match[1]) {
             currentStyle.textShadow = baseStyle.textShadow;
           } else {
             const val = Number(match[1]);
@@ -994,29 +1064,52 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
           }
           continue;
         }
-        if ((match = token.match(/^(?:1?c)(.+)$/))) {
-          const parsedColor = parseAssColor(match[1]!);
+        if ((match = token.match(/^(?:1?c)\s*(.*)$/))) {
+          const arg = match[1]!.trim();
+          if (!arg) {
+            if (hasVisibleTextBefore) hadUnsupportedTag = true;
+            else currentStyle.color = baseStyle.color;
+            continue;
+          }
+          const parsedColor = parseAssColor(arg);
           if (parsedColor) {
-            currentStyle.color = parsedColor.color;
+            if (hasVisibleTextBefore) hadUnsupportedTag = true;
+            else currentStyle.color = parsedColor.color;
             continue;
           }
         }
-        if ((match = token.match(/^3c(.+)$/))) {
-          const parsedColor = parseAssColor(match[1]!);
+        if ((match = token.match(/^3c\s*(.*)$/))) {
+          const arg = match[1]!.trim();
+          if (!arg) {
+            if (hasVisibleTextBefore) hadUnsupportedTag = true;
+            else currentStyle.strokeColor = baseStyle.strokeColor;
+            continue;
+          }
+          const parsedColor = parseAssColor(arg);
           if (parsedColor) {
-            currentStyle.strokeColor = parsedColor.color;
+            if (hasVisibleTextBefore) hadUnsupportedTag = true;
+            else currentStyle.strokeColor = parsedColor.color;
             continue;
           }
         }
-        if ((match = token.match(/^(?:alpha|1a)(.+)$/))) {
-          const parsedOpacity = parseAssAlpha(match[1]!);
+        if ((match = token.match(/^(?:alpha|1a)\s*(.*)$/))) {
+          const arg = match[1]!.trim();
+          if (!arg) {
+            if (hasVisibleTextBefore) hadUnsupportedTag = true;
+            else currentStyle.opacity = baseStyle.opacity;
+            continue;
+          }
+          const parsedOpacity = parseAssAlpha(arg);
           if (parsedOpacity !== null) {
-            currentStyle.opacity = parsedOpacity;
+            if (hasVisibleTextBefore) hadUnsupportedTag = true;
+            else currentStyle.opacity = parsedOpacity;
             continue;
           }
         }
         if ((match = token.match(/^frz?([+-]?\d+(?:\.\d+)?)?$/))) {
-          if (!match[1]) {
+          if (hasVisibleTextBefore) {
+            hadUnsupportedTag = true;
+          } else if (!match[1]) {
             currentStyle.rotateZ = baseStyle.rotateZ;
           } else {
             const deg = Number(match[1]);
@@ -1025,18 +1118,28 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
           continue;
         }
         if ((match = token.match(/^r(.*)$/))) {
-          const resetTarget = match[1]!.trim();
-          currentStyle = { ...(resetTarget ? lookupStyle(resetTarget) ?? baseStyle : baseStyle) };
+          drawingMode = false;
+          if (hasVisibleTextBefore) {
+            hadUnsupportedTag = true;
+          } else {
+            const resetTarget = match[1]!.trim();
+            currentStyle = { ...(resetTarget ? lookupStyle(resetTarget) ?? baseStyle : baseStyle) };
+            if (lockedAlignment !== null) {
+              currentStyle.alignment = lockedAlignment;
+            }
+          }
           continue;
         }
         hadUnsupportedTag = true;
       }
-      return "";
-    });
+    }
+    if (scanCursor < rawTextField.length) {
+      appendPlainChunk(rawTextField.slice(scanCursor));
+    }
 
     if (hadUnsupportedTag) assTagsStrippedCount += 1;
 
-    const cleanText = sanitizeAssText(strippedRawText);
+    const cleanText = sanitizeAssText(visibleChunks.join(""));
     if (!cleanText.trim()) {
       skippedCount += 1;
       continue;
@@ -1051,14 +1154,14 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
     );
 
     const style: SubtitleCueStyle = {
-      ...(currentStyle.fontFamily ? { fontFamily: currentStyle.fontFamily } : {}),
-      ...(currentStyle.fontSize !== undefined ? { fontSize: currentStyle.fontSize } : {}),
-      ...(currentStyle.color !== undefined ? { color: currentStyle.color } : {}),
-      ...(currentStyle.opacity !== undefined ? { opacity: currentStyle.opacity } : {}),
-      ...(currentStyle.strokeWidth !== undefined ? { strokeWidth: currentStyle.strokeWidth } : {}),
-      ...(currentStyle.strokeColor !== undefined ? { strokeColor: currentStyle.strokeColor } : {}),
-      ...(currentStyle.bold !== undefined ? { bold: currentStyle.bold } : {}),
-      ...(currentStyle.textShadow !== undefined ? { textShadow: currentStyle.textShadow } : {}),
+      fontFamily: currentStyle.fontFamily,
+      fontSize: currentStyle.fontSize,
+      color: currentStyle.color,
+      opacity: currentStyle.opacity,
+      strokeWidth: currentStyle.strokeWidth,
+      strokeColor: currentStyle.strokeColor,
+      bold: currentStyle.bold,
+      textShadow: currentStyle.textShadow,
       x: posOverride?.x ?? pos.x,
       y: posOverride?.y ?? pos.y,
       anchorX: pos.anchorX,

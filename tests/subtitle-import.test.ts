@@ -456,3 +456,84 @@ test("Issue #109: timeline.importSubtitleCues maps ASS styles, per-clip override
   const basParsed = parseBas(bas);
   assert.equal(basParsed.defs.length, 3);
 });
+
+test("Issue #109 edge cases: 6-digit/decimal opaque vs minority alpha template, \\b400/\\b700, BorderStyle=3 + \\bord, \\p1 drawings, mid-text overrides, \\an+\\r & out-of-bounds \\pos", () => {
+  setActivePinia(createPinia());
+  const danmu = useDanmuStore();
+  const timeline = useTimelineStore();
+
+  const ass = [
+    "[Script Info]",
+    "PlayResX: 0",
+    "PlayResY: -10",
+    "",
+    "[V4+ Styles]",
+    "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, Bold, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV",
+    "Style: Main,SimHei,28,&HFFFFFF&,0,-1,1,2,0,2,10,10,20",
+    "Style: BoxStyle,SimHei,28,16777215,0,400,3,6,0,2,10,10,20",
+    "",
+    "[Events]",
+    "Format: Start, End, Style, Text",
+    // 1. Multiple leading blocks + out-of-bounds \pos on fallback 384x288 PlayRes + \an8 preserved across \rBoxStyle + \b700
+    "Dialogue: 0:00:01.00,0:00:03.00,Main,{\\pos(-38.4,316.8)}{\\an8\\rBoxStyle\\bord4\\b700}Out of bounds box",
+    // 2. Plain opaque cue (6-digit &HFFFFFF& must stay opacity=1 even when another cue has \alpha&H80&) + mid-text highlight must not clobber whole cue color/size
+    "Dialogue: 0:00:03.00,0:00:05.00,Main,{\\c&H00D7FF&\\fs36}Primary gold\\N{\\c&H0000FF&\\fs18\\b400}Secondary line",
+    // 3. Plain opaque cue #2
+    "Dialogue: 0:00:05.00,0:00:07.00,Main,Opaque line three",
+    // 4. Minority semi-transparent cue + \fad(0, 0) no-op + empty {\c} reset
+    "Dialogue: 0:00:07.00,0:00:09.00,Main,{\\alpha&H80&\\c&H00FF00&\\c\\fad(0,0)}Semi-transparent line",
+    // 5. Pure \p1 vector drawing line must not leak raw path coordinates as text danmaku
+    "Dialogue: 0:00:09.00,0:00:10.00,Main,{\\p1}m 0 0 l 100 0 100 100 0 100{\\p0}",
+    // 6. Inline \p1 icon prefix + real text after \p0 keeps only real text
+    "Dialogue: 0:00:10.00,0:00:12.00,BoxStyle,{\\p1}m 0 0 l 10 10{\\p0}Clean caption"
+  ].join("\n");
+
+  const parsed = parseSubtitleFile(new TextEncoder().encode(ass), "edges.ass");
+  // Cue 5 (pure \p1 drawing) is dropped; 5 text cues remain
+  assert.equal(parsed.cues.length, 5);
+  assert.ok(parsed.warnings.some(w => w.code === "assTagsStripped"));
+
+  const [cue1, cue2, cue3, cue4, cue5] = parsed.cues;
+  // Fallback PlayRes 384x288: -38.4 / 384 = -10%, 316.8 / 288 = 110%
+  assert.equal(cue1!.style?.x, "-10%");
+  assert.equal(cue1!.style?.y, "110%");
+  // \an8 must survive \rBoxStyle!
+  assert.equal(cue1!.style?.anchorX, 0.5);
+  assert.equal(cue1!.style?.anchorY, 0);
+  // BorderStyle=3 on BoxStyle must keep strokeWidth=0 even after \bord4!
+  assert.equal(cue1!.style?.strokeWidth, 0);
+  // \b700 -> bold=1
+  assert.equal(cue1!.style?.bold, 1);
+
+  // Cue 2 keeps leading gold 0xffd700 & scaled fs36, not overwritten by mid-text red/fs18
+  assert.equal(cue2!.text, "Primary gold\nSecondary line");
+  assert.equal(cue2!.style?.color, 0xffd700);
+  assert.equal(cue2!.style?.opacity, 1);
+
+  // Cue 3 is opaque
+  assert.equal(cue3!.style?.opacity, 1);
+
+  // Cue 4 has minority alpha ~0.498, {\c} reset back to white 0xffffff, and \fad(0,0) ignored
+  assert.ok(Math.abs((cue4!.style?.opacity ?? 0) - 0.498) < 0.01);
+  assert.equal(cue4!.style?.color, 0xffffff);
+  assert.equal(cue4!.fade, undefined);
+
+  // Cue 5 stripped \p1 vector prefix and kept BoxStyle Bold=400 -> bold=0 (regular, not bold!)
+  assert.equal(cue5!.text, "Clean caption");
+  assert.equal(cue5!.style?.bold, 0);
+  assert.equal(cue5!.style?.strokeWidth, 0);
+
+  // Import into timeline: majority opacity is 1 (4 opaque cues vs 1 semi-transparent cue)
+  const imported = timeline.importSubtitleCues(parsed.cues, { name: "EdgeASS" });
+  const template = danmu.danmus[0]!;
+  assert.equal(template.opacity, 1);
+
+  const track = timeline.rootTracks.find(t => t.id === imported.trackId)!;
+  const clips = track.clips as TimelineResourceClip[];
+  assert.equal(getEffectiveDanmuAtTime(template, clips[2]!, 5500).opacity, 1);
+  assert.ok(Math.abs((getEffectiveDanmuAtTime(template, clips[3]!, 7500).opacity ?? 0) - 0.498) < 0.01);
+
+  // Compiled BAS with out-of-bounds percentages passes real public/bas.js
+  const bas = compileTimelineToBas(timeline.rootTracks, danmu.danmus);
+  assert.equal(parseBas(bas).defs.length, 5);
+});

@@ -2,7 +2,7 @@ import type { SubtitleCue, SubtitleCueStyle } from "@/core/subtitleImport";
 import type { TextDanmu } from "@/types/danmu";
 import type { TimelineKeyframe, TimelineResourceClip } from "@/types/timeline";
 import { compileTimelineToBas } from "@/core/compiler";
-import { BAS_COMMON_DEFAULTS, BAS_TEXT_DEFAULTS } from "@/core/danmuDefaults";
+import { BAS_TEXT_DEFAULTS } from "@/core/danmuDefaults";
 import { BASE_KEYFRAME_ID, createKeyframeId, roundKeyframeTime } from "@/core/keyframes";
 import { createTimelineId } from "@/core/timelineGroups";
 import { i18n } from "@/i18n";
@@ -26,23 +26,37 @@ const SUBTITLE_STYLE_KEYS = [
   "rotateZ"
 ] as const satisfies readonly (keyof SubtitleCueStyle)[];
 
+const DEFAULT_SUBTITLE_PLACEMENT = {
+  x: "50%",
+  y: "88%",
+  anchorX: 0.5,
+  anchorY: 1
+} as const;
+
+const FALLBACK_SUBTITLE_CUE_STYLE: Required<SubtitleCueStyle> = {
+  ...DEFAULT_SUBTITLE_PLACEMENT,
+  fontFamily: BAS_TEXT_DEFAULTS.fontFamily,
+  fontSize: BAS_TEXT_DEFAULTS.fontSize,
+  color: BAS_TEXT_DEFAULTS.color,
+  opacity: BAS_TEXT_DEFAULTS.opacity,
+  strokeWidth: BAS_TEXT_DEFAULTS.strokeWidth,
+  strokeColor: BAS_TEXT_DEFAULTS.strokeColor,
+  bold: BAS_TEXT_DEFAULTS.bold,
+  textShadow: BAS_TEXT_DEFAULTS.textShadow,
+  rotateZ: BAS_TEXT_DEFAULTS.rotateZ
+};
+
 const pickDominantStyle = (cues: readonly SubtitleCue[]): SubtitleCueStyle => {
-  const styledCues = cues.map(cue => cue.style).filter((style): style is SubtitleCueStyle => Boolean(style));
-  if (styledCues.length === 0) {
-    return {
-      x: "50%",
-      y: "88%",
-      anchorX: 0.5,
-      anchorY: 1
-    };
+  const hasAnyCueStyle = cues.some(cue => Boolean(cue.style));
+  if (!hasAnyCueStyle) {
+    return { ...DEFAULT_SUBTITLE_PLACEMENT };
   }
 
   const result: SubtitleCueStyle = {};
   for (const key of SUBTITLE_STYLE_KEYS) {
     const counts = new Map<string | number, { value: string | number; count: number }>();
-    for (const style of styledCues) {
-      const value = style[key];
-      if (value === undefined) continue;
+    for (const cue of cues) {
+      const value = cue.style?.[key] ?? FALLBACK_SUBTITLE_CUE_STYLE[key];
       const entry = counts.get(value);
       if (entry) entry.count += 1;
       else counts.set(value, { value, count: 1 });
@@ -56,10 +70,6 @@ const pickDominantStyle = (cues: readonly SubtitleCue[]): SubtitleCueStyle => {
     }
   }
 
-  if (result.x === undefined) result.x = "50%";
-  if (result.y === undefined) result.y = "88%";
-  if (result.anchorX === undefined) result.anchorX = 0.5;
-  if (result.anchorY === undefined) result.anchorY = 1;
   return result;
 };
 
@@ -114,7 +124,7 @@ const buildFadeKeyframes = (
       });
     }
     const endTime = roundKeyframeTime(durationMs);
-    if (endTime > 0) {
+    if (endTime > inMs) {
       keyframes.push({
         id: createKeyframeId(),
         timeMs: endTime,
@@ -153,6 +163,7 @@ export const createTimelineSubtitleImport = (ctx: TimelineStoreContext) => {
     const templateName = i18n.global.t("dialogs.subtitleImport.templateName", { name: baseName });
     const trackName = i18n.global.t("dialogs.subtitleImport.trackName", { name: baseName });
 
+    const hasAnyCueStyle = cues.some(cue => Boolean(cue.style));
     const templateStyle = pickDominantStyle(cues);
 
     let createdResourceId: string | null = null;
@@ -175,29 +186,17 @@ export const createTimelineSubtitleImport = (ctx: TimelineStoreContext) => {
       }
 
       const templateDefaults: Partial<TextDanmu> = {
-        x: BAS_COMMON_DEFAULTS.x,
-        y: BAS_COMMON_DEFAULTS.y,
-        anchorX: BAS_TEXT_DEFAULTS.anchorX,
-        anchorY: BAS_TEXT_DEFAULTS.anchorY,
-        fontFamily: BAS_TEXT_DEFAULTS.fontFamily,
-        fontSize: BAS_TEXT_DEFAULTS.fontSize,
-        color: BAS_TEXT_DEFAULTS.color,
-        opacity: BAS_TEXT_DEFAULTS.opacity,
-        strokeWidth: BAS_TEXT_DEFAULTS.strokeWidth,
-        strokeColor: BAS_TEXT_DEFAULTS.strokeColor,
-        bold: BAS_TEXT_DEFAULTS.bold,
-        textShadow: BAS_TEXT_DEFAULTS.textShadow,
-        rotateZ: BAS_TEXT_DEFAULTS.rotateZ,
+        ...FALLBACK_SUBTITLE_CUE_STYLE,
         ...templateStyle
       };
 
       const trackId = createTimelineId("track");
       const clips: TimelineResourceClip[] = cues.map(cue => {
         const overrides: Partial<TextDanmu> = { content: cue.text };
-        if (cue.style) {
+        if (hasAnyCueStyle) {
           for (const key of SUBTITLE_STYLE_KEYS) {
-            const cueVal = cue.style[key];
-            if (cueVal !== undefined && !Object.is(cueVal, templateDefaults[key])) {
+            const cueVal = cue.style?.[key] ?? FALLBACK_SUBTITLE_CUE_STYLE[key];
+            if (!Object.is(cueVal, templateDefaults[key])) {
               (overrides as Record<string, unknown>)[key] = cueVal;
             }
           }
