@@ -84,6 +84,14 @@ const isAudioTrackHeader = (data: any): boolean => {
 const isTrackSoloed = (data: any): boolean =>
   typeof data?.id === "string" && Boolean(findTrackLocation(useTimelineStore().tracks, data.id)?.track.solo);
 
+const resolveTargetClipIds = (clip: any): string[] => {
+  const store = useTimelineStore();
+  if (clip?.id && store.selectedClipIds.includes(clip.id)) {
+    return store.selectedClipIds;
+  }
+  return typeof clip?.id === "string" ? [clip.id] : [];
+};
+
 export interface MenuConfig {
   labelKey?: string; // 可选的分组标签的 i18n 消息键 (例如 "menus.clipActions")
   items: MenuItem[];
@@ -172,6 +180,18 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         action: "clip.split",
         disabled: (clip) => !useTimelineStore().canSplitClip(clip?.id)
       },
+      {
+        id: "trimStartToPlayhead",
+        labelKey: "menus.trimStartToPlayhead",
+        action: "clip.trimStartToPlayhead",
+        disabled: (clip) => !useTimelineStore().canTrimClipsStartToPlayhead(resolveTargetClipIds(clip))
+      },
+      {
+        id: "trimEndToPlayhead",
+        labelKey: "menus.trimEndToPlayhead",
+        action: "clip.trimEndToPlayhead",
+        disabled: (clip) => !useTimelineStore().canTrimClipsEndToPlayhead(resolveTargetClipIds(clip))
+      },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
       {
@@ -187,6 +207,13 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         action: "clip.delete",
         class: "text-destructive",
       },
+      {
+        id: "rippleDel",
+        labelKey: "menus.rippleDelete",
+        action: "clip.rippleDelete",
+        disabled: (clip) => !useTimelineStore().canRippleRemoveClips(resolveTargetClipIds(clip)),
+        class: "text-destructive",
+      },
     ],
   },
   "timeline-camera-clip": {
@@ -197,6 +224,18 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         labelKey: "menus.splitElement",
         action: "clip.split",
         disabled: (clip) => !useTimelineStore().canSplitClip(clip?.id)
+      },
+      {
+        id: "trimStartToPlayhead",
+        labelKey: "menus.trimStartToPlayhead",
+        action: "clip.trimStartToPlayhead",
+        disabled: (clip) => !useTimelineStore().canTrimClipsStartToPlayhead(resolveTargetClipIds(clip))
+      },
+      {
+        id: "trimEndToPlayhead",
+        labelKey: "menus.trimEndToPlayhead",
+        action: "clip.trimEndToPlayhead",
+        disabled: (clip) => !useTimelineStore().canTrimClipsEndToPlayhead(resolveTargetClipIds(clip))
       },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
@@ -211,6 +250,13 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         id: "del",
         labelKey: "common.delete",
         action: "clip.delete",
+        class: "text-destructive"
+      },
+      {
+        id: "rippleDel",
+        labelKey: "menus.rippleDelete",
+        action: "clip.rippleDelete",
+        disabled: (clip) => !useTimelineStore().canRippleRemoveClips(resolveTargetClipIds(clip)),
         class: "text-destructive"
       }
     ]
@@ -230,12 +276,32 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         action: "clip.cut",
         disabled: (clip) => !useTimelineStore().canCutClip(clip?.id)
       },
-      { id: "del", labelKey: "common.delete", action: "clip.delete", class: "text-destructive" }
+      { id: "del", labelKey: "common.delete", action: "clip.delete", class: "text-destructive" },
+      {
+        id: "rippleDel",
+        labelKey: "menus.rippleDelete",
+        action: "clip.rippleDelete",
+        disabled: (clip) => !useTimelineStore().canRippleRemoveClips(resolveTargetClipIds(clip)),
+        class: "text-destructive"
+      }
     ]
   },
   "timeline-audio-clip": {
     labelKey: "menus.audioClipActions",
     items: [
+      {
+        id: "trimStartToPlayhead",
+        labelKey: "menus.trimStartToPlayhead",
+        action: "clip.trimStartToPlayhead",
+        disabled: (clip) => !useTimelineStore().canTrimClipsStartToPlayhead(resolveTargetClipIds(clip))
+      },
+      {
+        id: "trimEndToPlayhead",
+        labelKey: "menus.trimEndToPlayhead",
+        action: "clip.trimEndToPlayhead",
+        disabled: (clip) => !useTimelineStore().canTrimClipsEndToPlayhead(resolveTargetClipIds(clip))
+      },
+      { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
       {
         id: "cut",
@@ -248,6 +314,13 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         id: "del",
         labelKey: "common.delete",
         action: "clip.delete",
+        class: "text-destructive",
+      },
+      {
+        id: "rippleDel",
+        labelKey: "menus.rippleDelete",
+        action: "clip.rippleDelete",
+        disabled: (clip) => !useTimelineStore().canRippleRemoveClips(resolveTargetClipIds(clip)),
         class: "text-destructive",
       },
     ],
@@ -478,6 +551,15 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
     const store = useTimelineStore();
     if (store.selectedClipIds.includes(clip.id)) store.removeSelectedClips();
     else store.removeClip(clip.id);
+  },
+  "clip.rippleDelete": (clip) => {
+    useTimelineStore().rippleRemoveClips(resolveTargetClipIds(clip));
+  },
+  "clip.trimStartToPlayhead": (clip) => {
+    useTimelineStore().trimClipsStartToPlayhead(resolveTargetClipIds(clip));
+  },
+  "clip.trimEndToPlayhead": (clip) => {
+    useTimelineStore().trimClipsEndToPlayhead(resolveTargetClipIds(clip));
   },
   "clip.split": (clip) => {
     runSplitAction(() => useTimelineStore().splitClip(clip?.id));

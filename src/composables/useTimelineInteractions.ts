@@ -635,15 +635,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const stopResizeClip = () => {
     if (isResizingClip.value && resizingClipId.value) {
       resizeClipCoalescer.flush();
-      const updates = { startTime: tempState.startTime, duration: tempState.duration };
-      if (resizingAudio.value && resizingHandle.value === "left") {
-        timelineStore.updateClip(resizingClipId.value, {
-          ...updates,
-          sourceInMs: roundTimelineMs(initialResizeSourceInMs.value + tempState.startTime - initialResizeStartTime.value)
-        });
-      } else {
-        timelineStore.trimClip(resizingClipId.value, updates.startTime, updates.duration);
-      }
+      timelineStore.trimClip(resizingClipId.value, tempState.startTime, tempState.duration);
     }
 
     cancelResizeClip();
