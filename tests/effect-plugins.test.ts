@@ -9,14 +9,21 @@ import fadeOut from "../src/effects/plugins/fade-out";
 import fadeInOut from "../src/effects/plugins/fade-in-out";
 import pulseBlink from "../src/effects/plugins/pulse-blink";
 import colorHighlight from "../src/effects/plugins/color-highlight";
+import colorGradient from "../src/effects/plugins/color-gradient";
 import textOutline from "../src/effects/plugins/text-outline";
 import { discoverEffects } from "../src/effects/registry";
 import {
   assertPlugin,
+  colorAt,
   defineEffect,
+  effectColorSegments,
+  isDynamicEffect,
   MAX_CLIP_EFFECTS,
+  resolveEffectColorAtTime,
   resolveEffectPreviewPatch,
-  sampleEffectPreview
+  sampleEffectPreview,
+  sliceColorStops,
+  validatePatch
 } from "../src/core/effects";
 import { matchesEffect, type EffectInstance } from "../src/effects/types";
 import { basNameForClip, compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
@@ -1215,4 +1222,265 @@ test("core.text-outline v2.0.0 applies stroke defStyle (pure black clamped to 0x
   const legacyGraph = await render(legacyCtx.compile());
   assert.equal((legacyGraph.defs[0]!.attrs.strokeWidth as { value: number }).value, 3);
   assert.equal(legacyGraph.defs[0]!.attrs.strokeColor, 0x334155);
+});
+
+test("colorStops validation enforces target, bounds, monotonicity, and exclusivity with color", () => {
+  assert.throws(() => validatePatch({ colorStops: [{ at: 0, color: 0xff0000 }, { at: 1, color: 0x00ff00 }] }, "path"));
+  assert.throws(() =>
+    validatePatch({ color: 0xff0000, colorStops: [{ at: 0, color: 0xff0000 }, { at: 1, color: 0x00ff00 }] }, "text")
+  );
+  assert.throws(() => validatePatch({ colorStops: [{ at: 0, color: 0xff0000 }] }, "text"));
+  assert.throws(() => validatePatch({ colorStops: [{ at: 0.1, color: 0xff0000 }, { at: 1, color: 0x00ff00 }] }, "text"));
+  assert.throws(() => validatePatch({ colorStops: [{ at: 0, color: 0xff0000 }, { at: 0.9, color: 0x00ff00 }] }, "text"));
+  assert.throws(() =>
+    validatePatch(
+      {
+        colorStops: [
+          { at: 0, color: 0xff0000 },
+          { at: 0.5, color: 0x00ff00 },
+          { at: 0.5, color: 0x0000ff },
+          { at: 1, color: 0xffffff }
+        ]
+      },
+      "text"
+    )
+  );
+  assert.throws(() =>
+    validatePatch({ colorStops: [{ at: 0, color: -1 }, { at: 1, color: 0x00ff00 }] }, "text")
+  );
+  assert.doesNotThrow(() =>
+    validatePatch({ colorStops: [{ at: 0, color: 0xff0000 }, { at: 1, color: 0x00ff00 }] }, "button")
+  );
+});
+
+test("core.color-gradient transitions color smoothly for text and button, slices cleanly across splits, and previews accurately (Issue #93)", async () => {
+  assert.equal(colorGradient.id, "core.color-gradient");
+  assert.equal(colorGradient.category, "animation");
+  assert.deepEqual(colorGradient.targets, ["text", "button"]);
+
+  const whiteText: TextDanmu = { id: "t_grad", type: "text", content: "渐变", color: 0xffffff };
+  const btnRes: AnyDanmu = { id: "b_grad", type: "button", text: "按钮", textColor: 0x112233 };
+  const { timeline, get, compile, disk } = setup(
+    [
+      track([
+        instance("gt", { resourceId: "t_grad", startTime: 0, duration: 2000 }),
+        instance("gb", { resourceId: "b_grad", startTime: 500, duration: 2000 })
+      ])
+    ],
+    [whiteText, btnRes]
+  );
+
+  // 1. Text one-way gradient across partial span [500, 1500]
+  const textFxId = timeline.attachEffect("gt", colorGradient);
+  assert.equal(isDynamicEffect(get("gt").effects![0]!), true);
+  timeline.updateEffect("gt", textFxId, colorGradient, {
+    startColor: "#ff0000",
+    endColor: "#0000ff",
+    mode: "once"
+  });
+  timeline.updateEffectSpan("gt", textFxId, [500, 1500]);
+
+  assert.equal(getEffectiveDanmuAtTime(whiteText, get("gt"), 200).color, 0xffffff);
+  assert.equal(getEffectiveDanmuAtTime(whiteText, get("gt"), 500).color, 0xff0000);
+  assert.equal(getEffectiveDanmuAtTime(whiteText, get("gt"), 1000).color, 0x800080);
+  assert.equal(getEffectiveDanmuAtTime(whiteText, get("gt"), 1800).color, 0xffffff);
+
+  // 2. Button pingpong gradient across full clip with delayed startTime = 500ms
+  const btnFxId = timeline.attachEffect("gb", colorGradient);
+  timeline.updateEffect("gb", btnFxId, colorGradient, {
+    startColor: "#00ff00",
+    endColor: "#0000ff",
+    mode: "pingpong"
+  });
+  const btnAtMid = getEffectiveDanmuAtTime(btnRes, get("gb"), 1500);
+  assert.equal(btnAtMid.type, "button");
+  if (btnAtMid.type === "button") {
+    assert.equal(btnAtMid.textColor, 0x0000ff);
+  }
+
+  // Compiled BAS passes real public/bas.js parseBas & pretreatDanmaku with timed set { color = ... } segments
+  const code = compile();
+  const graph = await render(code);
+  const textColorSegs = graph.def2set.obj_gt!.filter(s => s.valueEnd.color !== undefined);
+  assert.equal(textColorSegs.length, 3);
+  assert.equal(textColorSegs[0]!.delay, 0.5);
+  assert.equal(textColorSegs[0]!.duration, 0);
+  assert.equal(textColorSegs[0]!.valueEnd.color, 0xff0000);
+  assert.equal(textColorSegs[1]!.delay, 0.5);
+  assert.equal(textColorSegs[1]!.duration, 1);
+  assert.equal(textColorSegs[1]!.valueEnd.color, 0x0000ff);
+  assert.equal(textColorSegs[2]!.delay, 1.5);
+  assert.equal(textColorSegs[2]!.duration, 0);
+  assert.equal(textColorSegs[2]!.valueEnd.color, 0xffffff);
+
+  const btnColorSegs = graph.def2set.obj_gb!.filter(s => s.valueEnd.color !== undefined);
+  assert.equal(btnColorSegs.length, 3);
+  assert.equal(btnColorSegs[0]!.delay, 0.5);
+  assert.equal(btnColorSegs[0]!.duration, 0);
+  assert.equal(btnColorSegs[0]!.valueEnd.color, 0x00ff00);
+  assert.equal(btnColorSegs[1]!.delay, 0.5);
+  assert.equal(btnColorSegs[1]!.duration, 1);
+  assert.equal(btnColorSegs[1]!.valueEnd.color, 0x0000ff);
+  assert.equal(btnColorSegs[2]!.delay, 1.5);
+  assert.equal(btnColorSegs[2]!.duration, 1);
+  assert.equal(btnColorSegs[2]!.valueEnd.color, 0x00ff00);
+
+  // 3. Schema round-trip preserves colorStops without bumping PROJECT_VERSION
+  const reopened = normalizeProjectData(JSON.parse(JSON.stringify(disk())));
+  assert.equal(reopened.version, PROJECT_VERSION);
+  assert.equal(compileTimelineToBas(reopened.tracks, reopened.danmus), code);
+
+  // 4. Splitting mid-gradient preserves endpoint colors and slope on both halves
+  const triStops = [
+    { at: 0, color: 0xff0000 },
+    { at: 0.5, color: 0x00ff00 },
+    { at: 1, color: 0x0000ff }
+  ];
+  const midSliced = sliceColorStops(triStops, 0.25, 0.75);
+  assert.deepEqual(midSliced, [
+    { at: 0, color: 0x808000 },
+    { at: 0.5, color: 0x00ff00 },
+    { at: 1, color: 0x008080 }
+  ]);
+  assert.equal(colorAt(midSliced, 0.25), 0x40c000);
+
+  timeline.updateEffect("gt", textFxId, colorGradient, {
+    startColor: "#000000",
+    endColor: "#ffffff",
+    mode: "once"
+  });
+  timeline.updateEffectSpan("gt", textFxId, [0, 2000]);
+  const right = timeline.splitClip("gt", 500);
+  assert.ok(right?.kind === "resource");
+  assert.deepEqual(get("gt").effects![0]!.range, [0, 0.25]);
+  assert.deepEqual(right.effects![0]!.range, [0.25, 1]);
+  assert.equal(resolveEffectColorAtTime(get("gt").effects, 0, 500), 0x000000);
+  assert.equal(resolveEffectColorAtTime(get("gt").effects, 500, 500), 0x404040);
+  assert.equal(resolveEffectColorAtTime(right.effects, 0, 1500), 0x404040);
+  assert.equal(resolveEffectColorAtTime(right.effects, 750, 1500), 0x9f9f9f);
+  assert.equal(resolveEffectColorAtTime(right.effects, 1500, 1500), 0xffffff);
+
+  const splitGraph = await render(compile());
+  assert.equal(splitGraph.defs.find(d => d.name === "obj_gt")!.attrs.color, 0x000000);
+  const leftSet = splitGraph.def2set.obj_gt!.find(s => s.valueEnd.color !== undefined)!;
+  assert.equal(leftSet.duration, 0.5);
+  assert.equal(leftSet.valueEnd.color, 0x404040);
+  const rightName = basNameForClip(right.id);
+  assert.equal(splitGraph.defs.find(d => d.name === rightName)!.attrs.color, 0x404040);
+  const rightSet = splitGraph.def2set[rightName]!.find(s => s.valueEnd.color !== undefined)!;
+  assert.equal(rightSet.duration, 1.5);
+  assert.equal(rightSet.valueEnd.color, 0xffffff);
+
+  // 5. Stacking order: later color-highlight overrides earlier gradient inside its span
+  timeline.attachEffect(right.id, colorHighlight);
+  const hlId = right.effects![1]!.id;
+  timeline.updateEffect(right.id, hlId, colorHighlight, { color: "#ff00ff" });
+  timeline.updateEffectSpan(right.id, hlId, [500, 1000]);
+  assert.equal(resolveEffectColorAtTime(right.effects, 250, 1500), 0x606060);
+  assert.equal(resolveEffectColorAtTime(right.effects, 750, 1500), 0xff00ff);
+  assert.equal(resolveEffectColorAtTime(right.effects, 1250, 1500), 0xdfdfdf);
+  await render(compile());
+
+  // 6. Preview sampling is marked animated and interpolates at sampleAt
+  const preview = resolveEffectPreviewPatch(colorGradient);
+  assert.equal(preview.animated, true);
+  assert.equal(preview.sampleAt, 0.5);
+  assert.equal(sampleEffectPreview(preview.patch, 0).color, "#ff4d6d");
+  assert.equal(sampleEffectPreview(preview.patch, 1).color, "#38bdf8");
+  assert.notEqual(sampleEffectPreview(preview.patch, 0.5).color, "#ff4d6d");
+  assert.notEqual(sampleEffectPreview(preview.patch, 0.5).color, "#38bdf8");
+});
+
+test("core.color-gradient rejects clips with animated host color keyframes and stays transience-safe with instant text/opacity", async () => {
+  const whiteText: TextDanmu = { id: "t_kf", type: "text", content: "初始", color: 0xffffff };
+  const conflictCtx = setup(
+    [
+      track([
+        instance("kf_clip", {
+          resourceId: "t_kf",
+          keyframes: [{ id: "k1", timeMs: 1000, properties: { color: 0xff0000 } }]
+        })
+      ])
+    ],
+    [whiteText]
+  );
+  assert.throws(() => conflictCtx.timeline.attachEffect("kf_clip", colorGradient), /color/);
+  assert.throws(() => conflictCtx.timeline.attachEffectToClips(["kf_clip"], colorGradient), /color/);
+
+  // Composing color-gradient with fade-in and instant content keyframe stays transience-safe in bas.js
+  const transienceCtx = setup(
+    [
+      track([
+        instance("tr", {
+          resourceId: "t_kf",
+          startTime: 0,
+          duration: 2000,
+          keyframes: [{ id: "k_txt", timeMs: 1000, properties: { content: "切换" }, interpolation: "step" }]
+        })
+      ])
+    ],
+    [whiteText]
+  );
+  transienceCtx.timeline.attachEffect("tr", fade);
+  transienceCtx.timeline.attachEffect("tr", colorGradient);
+  const warnings: string[] = [];
+  const bas = compileTimelineToBas(transienceCtx.timeline.rootTracks, transienceCtx.danmu.danmus, {
+    onDiagnostic: diag => {
+      if (diag.severity === "warning" && diag.code) warnings.push(diag.code);
+    }
+  });
+  assert.deepEqual(warnings, []);
+  await render(bas);
+});
+
+test("core.color-gradient restores button defStyle.textColor after partial span and merges overlapping gradients cleanly", async () => {
+  const btnRes: AnyDanmu = { id: "b_style", type: "button", text: "按钮", textColor: 0x112233 };
+  const btnStylePlugin = defineEffect({
+    id: "test.button-text-color",
+    apiVersion: 2,
+    version: "1.0.0",
+    category: "style",
+    title: { "zh-CN": "按钮字色", en: "Button text color", ja: "ボタン文字色" },
+    targets: ["button"],
+    params: {},
+    build: () => ({ defStyle: { textColor: 0xabcdef } })
+  });
+  const ctx = setup([track([instance("gb", { resourceId: "b_style", startTime: 0, duration: 2000 })])], [btnRes]);
+
+  ctx.timeline.attachEffect("gb", btnStylePlugin);
+  const grad1 = ctx.timeline.attachEffect("gb", colorGradient);
+  ctx.timeline.updateEffect("gb", grad1, colorGradient, {
+    startColor: "#000000",
+    endColor: "#ffffff",
+    mode: "once"
+  });
+  ctx.timeline.updateEffectSpan("gb", grad1, [500, 1500]);
+
+  const previewBefore = getEffectiveDanmuAtTime(btnRes, ctx.get("gb"), 200);
+  const previewAfter = getEffectiveDanmuAtTime(btnRes, ctx.get("gb"), 1800);
+  assert.equal(previewBefore.type === "button" ? previewBefore.textColor : undefined, 0xabcdef);
+  assert.equal(previewAfter.type === "button" ? previewAfter.textColor : undefined, 0xabcdef);
+
+  const graph = await render(ctx.compile());
+  const btnDef = graph.defs.find(d => d.name === "obj_gb")!;
+  assert.equal(btnDef.attrs.textColor, 0xabcdef);
+  const colorSegs = graph.def2set.obj_gb!.filter(s => s.valueEnd.color !== undefined);
+  assert.equal(new Set(colorSegs.map(s => s.group)).size, 1);
+  assert.equal(colorSegs[0]!.valueEnd.color, 0x000000);
+  assert.equal(colorSegs[colorSegs.length - 1]!.delay, 1.5);
+  assert.equal(colorSegs[colorSegs.length - 1]!.duration, 0);
+  assert.equal(colorSegs[colorSegs.length - 1]!.valueEnd.color, 0xabcdef);
+
+  // Overlapping second color-gradient must merge into a single serial color chain without bas.js conflict
+  const grad2 = ctx.timeline.attachEffect("gb", colorGradient);
+  ctx.timeline.updateEffect("gb", grad2, colorGradient, {
+    startColor: "#ff0000",
+    endColor: "#00ff00",
+    mode: "once"
+  });
+  ctx.timeline.updateEffectSpan("gb", grad2, [1000, 1800]);
+  const overlapGraph = await render(ctx.compile());
+  const overlapSegs = overlapGraph.def2set.obj_gb!.filter(s => s.valueEnd.color !== undefined);
+  assert.equal(new Set(overlapSegs.map(s => s.group)).size, 1);
+  assert.equal(overlapSegs[overlapSegs.length - 1]!.valueEnd.color, 0xabcdef);
 });

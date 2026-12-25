@@ -1,9 +1,9 @@
 import type { DanmuType } from "@/types/danmu";
 import type {
   EffectCategory,
+  EffectColorStop,
   EffectInstance,
   EffectParam,
-  EffectSelectOption,
   EffectParams,
   EffectPatch,
   EffectPlugin,
@@ -11,17 +11,19 @@ import type {
   EffectPreviewConfig,
   EffectPreviewSample,
   EffectSchema,
+  EffectSelectOption,
   EffectText,
   EffectTypewriterPatch,
   TypewriterMode
 } from "@/types/effects";
+import { interpolateRgbColor } from "@/core/danmuDefaults";
 import { createTimelineId } from "@/core/timelineGroups";
 
 export type {
   EffectCategory,
+  EffectColorStop,
   EffectInstance,
   EffectParam,
-  EffectSelectOption,
   EffectParams,
   EffectPatch,
   EffectPlugin,
@@ -29,6 +31,7 @@ export type {
   EffectPreviewConfig,
   EffectPreviewSample,
   EffectSchema,
+  EffectSelectOption,
   EffectText,
   EffectTypewriterPatch,
   TypewriterMode
@@ -56,10 +59,11 @@ export const effectText = (text: EffectText, locale: string) =>
 export const defaultEffectParams = (plugin: EffectPlugin): EffectParams =>
   Object.fromEntries(Object.entries(plugin.params).map(([key, field]) => [key, field.default]));
 
-/** 判断该特效是否包含 BAS `set` 支持按时间区间作用的动态属性（`opacityLimit`、`color` 或 `typewriter`）。 */
+/** 判断该特效是否包含 BAS `set` 支持按时间区间作用的动态属性（`opacityLimit`、`color`、`colorStops` 或 `typewriter`）。 */
 export const isDynamicEffect = (effect: Pick<EffectInstance, "patch">): boolean =>
   effect.patch.opacityLimit !== undefined ||
   effect.patch.color !== undefined ||
+  effect.patch.colorStops !== undefined ||
   effect.patch.typewriter !== undefined;
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -121,8 +125,9 @@ export function validateEffectParams(plugin: EffectPlugin, values: EffectParams)
     const value = values[key];
     if (field.type === "color" && isColor(value)) continue;
     if (field.type === "string" && typeof value === "string") continue;
-    if (field.type === "select" && typeof value === "string" && field.options.some(option => option.value === value))
+    if (field.type === "select" && typeof value === "string" && field.options.some(option => option.value === value)) {
       continue;
+    }
     if (field.type === "number" && isFiniteNumber(value) && value >= field.min && value <= field.max) {
       const steps = (value - field.min) / field.step;
       if (Math.abs(steps - Math.round(steps)) < 1e-7) continue;
@@ -207,7 +212,7 @@ export function validatePatch(patch: unknown, type: DanmuType): asserts patch is
   if (
     !isRecord(patch) ||
     Object.keys(patch).some(
-      key => key !== "defStyle" && key !== "color" && key !== "opacityLimit" && key !== "typewriter"
+      key => key !== "defStyle" && key !== "color" && key !== "colorStops" && key !== "opacityLimit" && key !== "typewriter"
     )
   )
     throw new Error("Invalid host effect patch");
@@ -221,6 +226,37 @@ export function validatePatch(patch: unknown, type: DanmuType): asserts patch is
   }
   if (patch.color !== undefined) {
     if (type !== "text" || !isHexInt(patch.color)) throw new Error(`Invalid ${type} effect style: color`);
+  }
+  const colorStops = patch.colorStops;
+  if (colorStops !== undefined) {
+    if (type !== "text" && type !== "button") {
+      throw new Error(`Invalid ${type} effect style: colorStops`);
+    }
+    if (patch.color !== undefined) {
+      throw new Error("Effect patch cannot specify both color and colorStops");
+    }
+    if (
+      !Array.isArray(colorStops) ||
+      colorStops.length < 2 ||
+      colorStops.length > MAX_CURVE_POINTS ||
+      colorStops[0]?.at !== 0 ||
+      colorStops[colorStops.length - 1]?.at !== 1
+    ) {
+      throw new Error("Invalid color stops");
+    }
+    let last = -1;
+    for (const stop of colorStops) {
+      if (
+        !isRecord(stop) ||
+        Object.keys(stop).some(key => key !== "at" && key !== "color") ||
+        !isUnit(stop.at) ||
+        stop.at <= last ||
+        !isHexInt(stop.color)
+      ) {
+        throw new Error("Invalid color stop");
+      }
+      last = stop.at;
+    }
   }
   const points = patch.opacityLimit;
   if (points !== undefined) {
@@ -260,7 +296,7 @@ export function validatePatch(patch: unknown, type: DanmuType): asserts patch is
     }
   }
   const hasDefStyle = Object.keys(patch.defStyle ?? {}).length > 0;
-  if (!points && !hasDefStyle && patch.color === undefined && patch.typewriter === undefined)
+  if (!points && !colorStops && !hasDefStyle && patch.color === undefined && patch.typewriter === undefined)
     throw new Error("Empty host effect patch");
 }
 
@@ -446,27 +482,173 @@ export function resolveEffectDefStyle(effects: EffectInstance[] | undefined): Ef
   return Object.assign({}, ...effects.map(effect => effect.patch.defStyle));
 }
 
+export interface EffectColorSegment {
+  startMs: number;
+  endMs: number;
+  fromColor?: number;
+  toColor?: number;
+}
+
+/** 在归一化时刻 `at`（`0..1`）对多色标渐变序列执行 RGB 线性插值采样。 */
+export function colorAt(stops: EffectColorStop[], at: number): number {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(at) ? at : 0));
+  if (stops.length === 0) return 0xffffff;
+  if (clamped <= stops[0]!.at) return stops[0]!.color;
+  const last = stops[stops.length - 1]!;
+  if (clamped >= last.at) return last.color;
+  let low = 0;
+  let high = stops.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (stops[mid]!.at <= clamped) low = mid + 1;
+    else high = mid;
+  }
+  const right = stops[low];
+  const left = stops[low - 1];
+  if (!left) return stops[0]!.color;
+  if (!right) return left.color;
+  const span = right.at - left.at;
+  if (span <= 0) return left.color;
+  return interpolateRgbColor(left.color, right.color, (clamped - left.at) / span);
+}
+
+/** 按归一化区间 `[from, to]` 对 `colorStops` 进行分段裁剪与 RGB 线性插值重采样。 */
+export function sliceColorStops(stops: EffectColorStop[], from: number, to: number): EffectColorStop[] {
+  const startAt = Math.max(0, Math.min(1, from));
+  const endAt = Math.max(startAt, Math.min(1, to));
+  const span = endAt - startAt;
+  if (span <= 1e-9) {
+    const color = colorAt(stops, startAt);
+    return [
+      { at: 0, color },
+      { at: 1, color }
+    ];
+  }
+  const result: EffectColorStop[] = [{ at: 0, color: colorAt(stops, startAt) }];
+  for (const stop of stops) {
+    if (stop.at > startAt && stop.at < endAt) {
+      const normalizedAt = Number(((stop.at - startAt) / span).toFixed(6));
+      if (normalizedAt > result[result.length - 1]!.at && normalizedAt < 1) {
+        result.push({ at: normalizedAt, color: stop.color });
+      }
+    }
+  }
+  result.push({ at: 1, color: colorAt(stops, endAt) });
+  return result;
+}
+
+const isEffectActiveOnInterval = (
+  effect: Pick<EffectInstance, "span">,
+  startMs: number,
+  endMs: number,
+  clipDuration: number
+) => {
+  if (clipDuration === 0) return true;
+  const [spanStart, spanEnd] = effect.span;
+  return spanEnd > spanStart && spanStart <= startMs + 1e-6 && spanEnd >= endMs - 1e-6;
+};
+
 /**
- * 按动态颜色特效区间的边界把片段切成若干段，返回每段起点及覆盖该段的颜色。
- * 仅对 BAS 支持 `set { color = ... }` 动画的 `patch.color` 分段；同一时刻按 `effects[]` 顺序后者生效。
+ * 按动态颜色特效（`patch.color` 与 `patch.colorStops`）的区间及内部色标边界切分片段，
+ * 返回每段起止时间与起止颜色；同一时刻按 `effects[]` 顺序后者覆盖前者。
  */
-export function effectColorSegments(effects: EffectInstance[], duration: number) {
-  const colored = effects.filter(effect => effect.patch.color !== undefined);
-  const times = [...new Set([0, ...colored.flatMap(effect => effect.span)])]
-    .filter(time => time < duration)
-    .sort((a, b) => a - b);
-  if (!times.length) times.push(0);
-  const segments: { at: number; color?: number }[] = [];
-  times.forEach((at, index) => {
-    const end = times[index + 1] ?? duration;
-    const active = colored.filter(
-      ({ span: [start, stop] }) => duration === 0 || (start <= at && end <= stop && stop > start)
-    );
-    const color = active.length ? active[active.length - 1]!.patch.color : undefined;
-    const previous = segments[segments.length - 1];
-    if (!previous || previous.color !== color) segments.push({ at, ...(color !== undefined ? { color } : {}) });
-  });
-  return segments;
+export function effectColorSegments(effects: EffectInstance[], duration: number): EffectColorSegment[] {
+  const colored = effects.filter(effect => effect.patch.color !== undefined || effect.patch.colorStops !== undefined);
+  if (!colored.length) return [];
+
+  if (duration === 0) {
+    const last = colored[colored.length - 1]!;
+    const color = last.patch.colorStops
+      ? colorAt(last.patch.colorStops, last.range[0])
+      : last.patch.color;
+    return [{ startMs: 0, endMs: 0, ...(color !== undefined ? { fromColor: color, toColor: color } : {}) }];
+  }
+
+  const rawTimes = new Set<number>([0, duration]);
+  for (const effect of colored) {
+    const [spanStart, spanEnd] = effect.span;
+    if (spanEnd <= spanStart) continue;
+    const clampedStart = Math.max(0, Math.min(duration, spanStart));
+    const clampedEnd = Math.max(0, Math.min(duration, spanEnd));
+    rawTimes.add(clampedStart);
+    rawTimes.add(clampedEnd);
+    if (effect.patch.colorStops) {
+      const [rangeStart, rangeEnd] = effect.range;
+      const rangeSpan = rangeEnd - rangeStart;
+      if (rangeSpan > 1e-9) {
+        for (const stop of effect.patch.colorStops) {
+          if (stop.at > rangeStart && stop.at < rangeEnd) {
+            const t = Number((spanStart + ((stop.at - rangeStart) / rangeSpan) * (spanEnd - spanStart)).toFixed(4));
+            if (t > 0 && t < duration) rawTimes.add(t);
+          }
+        }
+      }
+    }
+  }
+
+  const sorted = [...rawTimes].sort((a, b) => a - b);
+  const times: number[] = [];
+  for (const time of sorted) {
+    const prev = times[times.length - 1];
+    if (prev === undefined || time - prev > 1e-4) {
+      times.push(time);
+    } else if (time === duration) {
+      times[times.length - 1] = duration;
+    }
+  }
+
+  const rawSegments: EffectColorSegment[] = [];
+  for (let i = 0; i + 1 < times.length; i += 1) {
+    const startMs = times[i]!;
+    const endMs = times[i + 1]!;
+    let winner: EffectInstance | undefined;
+    for (let j = colored.length - 1; j >= 0; j -= 1) {
+      if (isEffectActiveOnInterval(colored[j]!, startMs, endMs, duration)) {
+        winner = colored[j]!;
+        break;
+      }
+    }
+    if (!winner) {
+      rawSegments.push({ startMs, endMs });
+      continue;
+    }
+    if (winner.patch.color !== undefined) {
+      rawSegments.push({
+        startMs,
+        endMs,
+        fromColor: winner.patch.color,
+        toColor: winner.patch.color
+      });
+      continue;
+    }
+    const [spanStart, spanEnd] = winner.span;
+    const [rangeStart, rangeEnd] = winner.range;
+    const spanLen = spanEnd - spanStart;
+    const u0 = rangeStart + (rangeEnd - rangeStart) * ((startMs - spanStart) / spanLen);
+    const u1 = rangeStart + (rangeEnd - rangeStart) * ((endMs - spanStart) / spanLen);
+    rawSegments.push({
+      startMs,
+      endMs,
+      fromColor: colorAt(winner.patch.colorStops!, u0),
+      toColor: colorAt(winner.patch.colorStops!, u1)
+    });
+  }
+
+  const coalesced: EffectColorSegment[] = [];
+  for (const segment of rawSegments) {
+    const previous = coalesced[coalesced.length - 1];
+    if (
+      previous &&
+      previous.fromColor === previous.toColor &&
+      segment.fromColor === segment.toColor &&
+      previous.toColor === segment.fromColor
+    ) {
+      previous.endMs = segment.endMs;
+    } else {
+      coalesced.push(segment);
+    }
+  }
+  return coalesced;
 }
 
 /** 计算给定局部时刻（相对于片段起点 `0..clipDuration`）在特效叠加后的颜色覆盖。 */
@@ -478,10 +660,20 @@ export function resolveEffectColorAtTime(
   if (!effects?.length) return undefined;
   let result: number | undefined;
   for (const effect of effects) {
-    if (effect.patch.color === undefined) continue;
+    if (effect.patch.color === undefined && !effect.patch.colorStops) continue;
     const [start, end] = effect.span;
-    if (clipDuration === 0 || (localTimeMs >= start && localTimeMs <= end && end > start)) {
+    const inSpan =
+      clipDuration === 0
+        ? localTimeMs === 0
+        : end > start && localTimeMs >= start && (end === clipDuration ? localTimeMs <= end : localTimeMs < end);
+    if (!inSpan) continue;
+    if (effect.patch.color !== undefined) {
       result = effect.patch.color;
+    } else if (effect.patch.colorStops) {
+      const [rangeStart, rangeEnd] = effect.range;
+      const progress = clipDuration === 0 || end <= start ? 0 : Math.max(0, Math.min(1, (localTimeMs - start) / (end - start)));
+      const at = rangeStart + (rangeEnd - rangeStart) * progress;
+      result = colorAt(effect.patch.colorStops, at);
     }
   }
   return result;
@@ -680,7 +872,7 @@ export function resolveEffectPreviewPatch(plugin: EffectPlugin): {
   return {
     targetType,
     patch: rawPatch,
-    animated: Boolean(rawPatch.opacityLimit || rawPatch.typewriter),
+    animated: Boolean(rawPatch.opacityLimit || rawPatch.colorStops || rawPatch.typewriter),
     sampleAt: plugin.preview?.sampleAt ?? 0.4
   };
 }
@@ -689,9 +881,10 @@ export function resolveEffectPreviewPatch(plugin: EffectPlugin): {
 export function sampleEffectPreview(patch: EffectPatch, progress: number, baseText?: string): EffectPreviewSample {
   const clamped = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
   const defStyle = patch.defStyle;
+  const dynamicColor = patch.colorStops ? colorAt(patch.colorStops, clamped) : patch.color;
   return {
     opacity: patch.opacityLimit ? opacityAt(patch.opacityLimit, clamped) : 1,
-    ...(patch.color !== undefined ? { color: hexIntToCss(patch.color) } : {}),
+    ...(dynamicColor !== undefined ? { color: hexIntToCss(dynamicColor) } : {}),
     ...(patch.typewriter && baseText !== undefined
       ? { text: evaluateTypewriterAtProgress(baseText, patch.typewriter, clamped) }
       : {}),

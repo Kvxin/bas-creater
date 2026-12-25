@@ -3,7 +3,7 @@ import { DEFAULT_COORDINATE_REFERENCE, isCoordinateField, toPercentCoordinate } 
 import type { CoordinateReferenceSize } from "@/core/coordinates";
 import type { AnyDanmu, ButtonDanmu } from "@/types/danmu";
 import type { TimelineKeyframe, TimelineKeyframeProperties } from "@/types/timeline";
-import { BAS_COMMON_DEFAULTS, BAS_TEXT_DEFAULTS } from "@/core/danmuDefaults";
+import { BAS_COMMON_DEFAULTS, BAS_TEXT_DEFAULTS, interpolateRgbColor } from "@/core/danmuDefaults";
 import {
   ANIMATABLE_KEYS_BY_TYPE,
   COLOR_PROPERTY_KEYS,
@@ -381,16 +381,6 @@ const toPercentValue = (value: unknown) => {
   return numeric ? `${roundNumber(numeric.value)}%` : value;
 };
 
-const interpolateColor = (from: number, to: number, progress: number) => {
-  const clamped = clamp01(progress);
-  const channel = (shift: number) => {
-    const start = (from >> shift) & 0xff;
-    const end = (to >> shift) & 0xff;
-    return Math.min(255, Math.max(0, Math.round(start + (end - start) * clamped))) & 0xff;
-  };
-  return (channel(16) << 16) + (channel(8) << 8) + channel(0);
-};
-
 const interpolatePropertyValue = (
   key: string,
   from: unknown,
@@ -405,7 +395,7 @@ const interpolatePropertyValue = (
   const end = readBasNumericValue(to);
   if (!start || !end) return from;
 
-  if (key === "color") return interpolateColor(start.value, end.value, progress);
+  if (key === "color") return interpolateRgbColor(start.value, end.value, progress);
 
   const rawValue = start.value + (end.value - start.value) * progress;
   const value = key === "opacity" ? clamp01(rawValue) : rawValue;

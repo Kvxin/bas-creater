@@ -110,7 +110,7 @@ const buttonPreviewStyle = computed(() => {
   return {
     opacity: s.opacity,
     backgroundColor: s.fillColor ?? "#2563eb",
-    color: s.textColor ?? "#ffffff"
+    color: s.textColor ?? s.color ?? "#ffffff"
   };
 });
 

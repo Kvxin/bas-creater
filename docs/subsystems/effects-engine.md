@@ -6,26 +6,27 @@
 
 | 分层 | 文件与符号 | 边界约束 |
 | --- | --- | --- |
-| **类型契约** | `src/types/effects.ts`（`EffectPlugin`、`EffectSchema`、`EffectParam`、`EffectSelectOption`、`EffectPatch`、`EffectTypewriterPatch`、`TypewriterMode`、`EffectInstance`、`EffectCategory`、`EffectText`、`EffectPreviewConfig`） | 纯类型，只依赖 `src/types/` |
-| **纯领域核心** | `src/core/effects.ts`（`defineEffect`、`assertPlugin`、`validateEffectParams`、`validateInstance`、`buildInstance`、`normalizeEffectPatch`、`isDynamicEffect`、`resolveEffectDefStyle`、`resolveEffectColorAtTime`、`effectColorSegments`、`splitGraphemes`、`buildTypewriterSteps`、`evaluateTypewriterAtProgress`、`effectTypewriterSegments`、`resolveEffectTypewriterAtTime`、`applyOpacityLimits`、`sliceEffects`、`findEffectTimingConflict`、`resolveEffectPreviewPatch`、`sampleEffectPreview`、`EFFECT_CATEGORIES`、`MAX_CLIP_EFFECTS`、`MAX_CURVE_POINTS`） | 严禁依赖 Vue、浏览器全局或 `src/effects/registry.ts` |
+| **类型契约** | `src/types/effects.ts`（`EffectPlugin`、`EffectSchema`、`EffectParam`、`EffectSelectOption`、`EffectPatch`、`EffectColorStop`、`EffectTypewriterPatch`、`TypewriterMode`、`EffectInstance`、`EffectCategory`、`EffectText`、`EffectPreviewConfig`） | 纯类型，只依赖 `src/types/` |
+| **纯领域核心** | `src/core/effects.ts`（`defineEffect`、`assertPlugin`、`validateEffectParams`、`validateInstance`、`buildInstance`、`normalizeEffectPatch`、`isDynamicEffect`、`resolveEffectDefStyle`、`resolveEffectColorAtTime`、`effectColorSegments`、`colorAt`、`sliceColorStops`、`EffectColorSegment`、`splitGraphemes`、`buildTypewriterSteps`、`evaluateTypewriterAtProgress`、`effectTypewriterSegments`、`resolveEffectTypewriterAtTime`、`applyOpacityLimits`、`sliceEffects`、`resolveEffectPreviewPatch`、`sampleEffectPreview`、`EFFECT_CATEGORIES`、`MAX_CLIP_EFFECTS`、`MAX_CURVE_POINTS`） | 严禁依赖 Vue、浏览器全局或 `src/effects/registry.ts` |
 | **纯转发门面** | `src/effects/types.ts`、`src/effects/validation.ts`、`src/effects/instances.ts`、`src/effects/opacity.ts`、`src/effects/style.ts` | 仅转导出 `src/core/effects.ts`，受 `tests/architecture.test.ts` 纯度守卫 |
 | **发现与 UI 响应式注册表** | `src/effects/registry.ts`（`discoverEffects`、`loadEffects`、`effectCatalog`、`draggedEffect`、`EFFECT_DRAG_TYPE`） | **唯一允许依赖 `vue` (`shallowRef`) 与 Vite `import.meta.glob` 的特效文件**；禁止反向耦合 `src/stores/`、`src/components/`、`src/i18n/`（由 `tests/architecture.test.ts` 守卫） |
-| **内置插件目录** | `src/effects/plugins/*/index.ts`（`fade-in`、`fade-out`、`fade-in-out`、`pulse-blink`、`color-highlight`、`text-outline`、`typewriter`） | 自动发现，无需手工维护注册表（`core.text-outline` 采用 `2.0.0` 以保证旧 `1.0.0` 快照按 `patch` 无损回放） |
-| **UI 面板与预览卡片** | `src/components/editor/effects/EffectsLibrary.vue`、`EffectPreviewCard.vue`、`EffectProperties.vue`、`src/components/editor/TimelinePanel.vue` | 同源调用插件 `build()` 渲染卡片预览（含动态透明度与逐字打字机预览）；动态特效区间既可在右侧 `EffectProperties.vue` 数值调节，也可在时间轴胶片条叠层或按 `E` 展开的特效通道（`[data-timeline-channel="effects"]`）中直接拖拽起止手柄 |
+| **内置插件目录** | `src/effects/plugins/*/index.ts`（`fade-in`、`fade-out`、`fade-in-out`、`pulse-blink`、`color-highlight`、`color-gradient`、`text-outline`、`typewriter`） | 自动发现，无需手工维护注册表（`core.text-outline` 采用 `2.0.0` 以保证旧 `1.0.0` 快照按 `patch` 无损回放） |
+| **UI 面板与预览卡片** | `src/components/editor/effects/EffectsLibrary.vue`、`EffectPreviewCard.vue`、`EffectProperties.vue`、`src/components/editor/TimelinePanel.vue` | 同源调用插件 `build()` 渲染卡片预览（含动态透明度、多色标渐变与逐字打字机预览）；动态特效区间既可在右侧 `EffectProperties.vue` 数值调节，也可在时间轴胶片条叠层或按 `E` 展开的特效通道（`[data-timeline-channel="effects"]`）中直接拖拽起止手柄 |
 
 ---
 
 ## 插件契约与状态模型
 
 - **声明接口（`defineEffect`）**：`apiVersion: 2`、合法 `id`（符合 `isEffectKey` 且排除原型键）、非空 `version`、目标类型数组 `targets: DanmuType[]`、`category?: "animation" | "style"`、三语文案 `EffectText`（建议填齐 `zh-CN`/`en`/`ja`）、参数定义 `params`（`string` 含可选 `placeholder`、`color` `#rrggbb`、`number`、`select` 枚举选项）及纯函数 `build({ targetType, params }) → EffectPatch`。
-- **与 BAS 对齐的四通道 `EffectPatch`**：
+- **与 BAS 对齐的五通道 `EffectPatch`**：
   1. `defStyle`：仅限 BAS `def` 静态读取的属性（`text: strokeWidth/strokeColor`、`button: textColor/fillColor`、`path: borderColor/fillColor`，与 `ANIMATABLE_KEYS_BY_TYPE` 严格互斥）；
   2. `color`：仅 `text` 支持，编译为独立 `color` `set` 链；
-  3. `opacityLimit`：`2..MAX_CURVE_POINTS`（`64`）个点组成的归一化上限曲线（`at` 严格递增且起止为 `0`/`1`，`value ∈ [0, 1]`）；
-  4. `typewriter`：仅 `text` / `button` 支持，由 `mode`（`"reveal" | "erase"`）、归一化区间 `[start, end]`（`0 <= start < end <= 1`）与可选单行 `cursor`（`<= 16` 字符、禁用控制字符）构成，按字素（`splitGraphemes`）生成永不含空串 `""` 的离散 `0s` `content` / `text` 切换序列（规避 `public/bas.js` `transience` 忽略空串怪癖）。
+  3. `colorStops`：支持 `text` 与 `button`（与 `color` 互斥），由 `2..MAX_CURVE_POINTS`（`64`）个 `at` 严格递增（`0..1`）的 `EffectColorStop` 组成，编译为带精确时长的 `set { color = 0x... } <duration>` 渐变过渡链（`button` 在区间起止自动显式注入初始色并还原 `textColor`）；
+  4. `opacityLimit`：`2..MAX_CURVE_POINTS`（`64`）个点组成的归一化上限曲线（`at` 严格递增且起止为 `0`/`1`，`value ∈ [0, 1]`）；
+  5. `typewriter`：仅 `text` / `button` 支持，由 `mode`（`"reveal" | "erase"`）、归一化区间 `[start, end]`（`0 <= start < end <= 1`）与可选单行 `cursor`（`<= 16` 字符、禁用控制字符）构成，按字素（`splitGraphemes`）生成永不含空串 `""` 的离散 `0s` `content` / `text` 切换序列（规避 `public/bas.js` `transience` 忽略空串怪癖）。
 - **离线回放与静态/动态不变量**：
   - `buildInstance` 将校验后的 `patch` 深拷贝快照存入 `EffectInstance`。工程重开时即使插件未加载或版本变化（`matchesEffect` 校验 `id`+`version`+`apiVersion`），仍可正常渲染、导出和删除，仅禁用参数编辑。
-  - 纯 `defStyle` 静态特效强制 `span === [0, clipDuration]`（在 `buildInstance`、`validateInstance`、`sliceEffects`、`updateEffectSpan` 四处锁死），不可缩为局部区间；动态特效（含 `opacityLimit`、`color` 或 `typewriter`）允许局部 `span` 与归一化子区间 `range`。单片段最多 `MAX_CLIP_EFFECTS = 64` 个特效。
+  - 纯 `defStyle` 静态特效强制 `span === [0, clipDuration]`（在 `buildInstance`、`validateInstance`、`sliceEffects`、`updateEffectSpan` 四处锁死），不可缩为局部区间；动态特效（含 `opacityLimit`、`color`、`colorStops` 或 `typewriter`）允许局部 `span` 与归一化子区间 `range`。单片段最多 `MAX_CLIP_EFFECTS = 64` 个特效。
   - **多选批量挂载**：`useTimelineStore` 的 `getEffectTargets` 与 `attachEffectToClips` 支持 `EffectsLibrary.vue` 点击与 `TimelinePanel.vue` 拖放批量应用；共用同一组参数但为每个兼容且未锁定的片段独立调用 `buildInstance` 生成唯一 `id` 与自身 `[0, clip.duration]` `span`（跳过锁定轨、音频/`group`/`camera`、不兼容类型、存在宿主通道冲突及达 `MAX_CLIP_EFFECTS` 上限片段），全部校验通过后同步提交为单步撤销并保留多选状态。
 - **故障隔离（`discoverEffects`）**：按路径排序并发加载，任一插件抛出异常、校验失败或出现重复 `plugin.id`（重复项全部拒绝）均记入 `catalog.errors`，不影响其余合法插件加载。
 
@@ -34,10 +35,10 @@
 ## 合成与编译路径
 
 - **样式叠放**：`resolveEffectDefStyle` 按 `clip.effects` 顺序后覆盖前，并入 `def` 与预览基态。
-- **动态颜色与冲突拦截**：预览调用 `resolveEffectColorAtTime`；编译调用 `effectColorSegments` 输出独立 `color` 链。若宿主关键帧同时动画修改了 `color`，`findEffectTimingConflict` 与 `compileResolvedClip` 直接报错拦截，防止触发 `bas.js` 通道冲突丢动画。
+- **动态颜色与冲突拦截**：预览与胶片条调用 `resolveEffectColorAtTime`（在 `getEffectiveDanmuAtTime` 中按类型写入 `text.color` 或 `button.textColor`）；编译调用 `effectColorSegments` 切分色标与区间边界并输出独立 `color` 链。若宿主关键帧同时动画修改了 `color`，`useTimelineStore` 的挂载/调参/调区间（经 `findEffectTimingConflict`）与 `compileResolvedClip` 直接报错拦截，防止触发 `bas.js` 通道冲突丢动画。
 - **逐字打字机与瞬时保序合流**：预览（含胶片条）调用 `resolveEffectTypewriterAtTime` 按 `effectTypewriterSegments` 与编译器同源求值，同时 `PropertiesIdentityTab.vue` 与画布 `TransformControls.vue` 保持编辑完整源文案并写入片段覆盖而非冲突关键帧；编译调用 `effectTypewriterChain` 输出独立 `0s` `content` / `text` 链并经 `resolveTransienceSafeChains` 与 `other`/`alpha`/`color` 链保序合流。若宿主关键帧已动画修改 `content` / `text`，在 `attachEffect`、`updateEffect`、`updateEffectSpan`、`findEffectTimingConflict` 与 `compileResolvedClip` 统一拦截。
 - **透明度合流**：`applyOpacityLimits` 将多条 `opacityLimit` 映射到对应 `span` 并在折线交点精确插值取 `min`；编译期经 `composeOpacity` 与宿主 `opacity` 及摄像机近裁剪可见度合并为唯一 `alpha` 链。
-- **裁剪与拆分**：`sliceEffects` 对静态特效重置为全片段区间，对动态特效按交集同步收窄 `range` 与 `span`（无交集丢弃）。
+- **裁剪与拆分**：`sliceEffects` 对静态特效重置为全片段区间，对动态特效按交集同步收窄 `range` 与 `span`（无交集丢弃），`colorStops` 结合 `sliceColorStops` 与 `colorAt` 按 RGB 通道线性插值重采样以在分割后保持两端颜色与斜率连续。
 
 ---
 

@@ -4,7 +4,7 @@ import type {
   TimelineKeyframe,
   TimelineKeyframeProperties
 } from "@/types/timeline";
-import { resolveDanmuDefaults } from "@/core/danmuDefaults";
+import { interpolateRgbColor, resolveDanmuDefaults } from "@/core/danmuDefaults";
 import {
   applyOpacityLimits,
   opacityAt,
@@ -172,18 +172,7 @@ const interpolateColor = (from: unknown, to: unknown, progress: number) => {
   const start = parseColor(from);
   const end = parseColor(to);
   if (start === null || end === null) return clampedProgress >= 1 ? to : from;
-
-  const sr = (start >> 16) & 0xff;
-  const sg = (start >> 8) & 0xff;
-  const sb = start & 0xff;
-  const er = (end >> 16) & 0xff;
-  const eg = (end >> 8) & 0xff;
-  const eb = end & 0xff;
-
-  const r = clamp(Math.round(sr + (er - sr) * clampedProgress), 0, 255);
-  const g = clamp(Math.round(sg + (eg - sg) * clampedProgress), 0, 255);
-  const b = clamp(Math.round(sb + (eb - sb) * clampedProgress), 0, 255);
-  return (r << 16) + (g << 8) + b;
+  return interpolateRgbColor(start, end, clampedProgress);
 };
 
 export const interpolateValue = (
@@ -487,8 +476,12 @@ export const getEffectiveDanmuAtTime = (
   let resolved = applyKeyframeProperties(baseResource, properties);
   if (clip.kind === "resource" && clip.effects?.length) {
     const effectColor = resolveEffectColorAtTime(clip.effects, localTimeMs, clip.duration);
-    if (effectColor !== undefined && resolved.type === "text") {
-      resolved.color = effectColor;
+    if (effectColor !== undefined) {
+      if (resolved.type === "text") {
+        resolved.color = effectColor;
+      } else if (resolved.type === "button") {
+        resolved.textColor = effectColor;
+      }
     }
     if (clip.effects.some(effect => effect.patch.opacityLimit)) {
       const baseOpacity = typeof resolved.opacity === "number" ? resolved.opacity : (baseResource.opacity ?? 1);

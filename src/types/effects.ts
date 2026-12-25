@@ -6,7 +6,6 @@ export interface EffectSelectOption {
   value: string;
   label: EffectText;
 }
-
 export type EffectParam =
   | { type: "string"; label: EffectText; default: string; placeholder?: EffectText }
   | { type: "color"; label: EffectText; default: string }
@@ -18,6 +17,11 @@ export type EffectParams = Record<string, string | number>;
 export interface EffectPoint {
   at: number;
   value: number;
+}
+
+export interface EffectColorStop {
+  at: number;
+  color: number;
 }
 
 export type TypewriterMode = "reveal" | "erase";
@@ -38,13 +42,15 @@ export interface EffectTypewriterPatch {
 /**
  * 特效产出的中间表示（与 BAS 引擎能力严格对齐）：
  * - `defStyle`: BAS 仅在 `def` 初始化 DOM 时读取一次、不支持 `set` 动态变化的静态样式属性（全片段生效）；
- * - `color`: BAS 支持在 `set` 中通过 CSS `@keyframes` 动态切换/渐变的文字颜色；
+ * - `color`: BAS 支持在 `set` 中通过 CSS `@keyframes` 动态切换的常量文字颜色；
+ * - `colorStops`: 归一化 `[0, 1]` 多色标渐变序列，编译为带时长的 `set { color = ... }` 过渡链；
  * - `opacityLimit`: 时间与透明度均归一化的上限曲线，分割后两个片段可以各自采样原曲线的一段；
  * - `typewriter`: 仅 `text` / `button` 支持的逐字显现/擦除文本切换，编译为按时间递增的 `0s` `content` / `text` `set` 序列。
  */
 export interface EffectPatch {
   defStyle?: Partial<Record<"strokeWidth" | "strokeColor" | "fillColor" | "textColor" | "borderColor", number>>;
   color?: number;
+  colorStops?: EffectColorStop[];
   opacityLimit?: EffectPoint[];
   typewriter?: EffectTypewriterPatch;
 }
