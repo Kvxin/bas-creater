@@ -1330,6 +1330,12 @@ export const bakeClipWithCamera = (params: {
   evaluateZAtTime: (localTimeMs: number) => number;
   localKeyframeTimes: number[];
   stepKeyframeTimes: ReadonlySet<number>;
+  /** 额外采样断点（例如 `transformDelta` 曲线顶点），确保静态相机下也能精确命中特效折点。 */
+  extraBoundaries?: readonly number[];
+  /** 额外硬切点（例如局部 `transformDelta` 区间边界跃变）。 */
+  extraHardBreaks?: readonly number[];
+  /** 是否存在影响位置/缩放/旋转的相对变换特效。 */
+  forceDenseSampling?: boolean;
   /** 为 button/path 的 text 支架烘焙时置为 true：即使资源本身不支持旋转动画也输出 rotateX/Y/Z。 */
   includeRotation?: boolean;
 }): BakedCameraAnimationResult => {
@@ -1358,6 +1364,13 @@ export const bakeClipWithCamera = (params: {
   for (const t of localKeyframeTimes) {
     if (t > 0 && t < clip.duration) boundarySet.add(roundTenths(t));
   }
+  for (const t of params.extraBoundaries ?? []) {
+    const rounded = roundTenths(t);
+    if (rounded > 0 && rounded < clipEndMs) boundarySet.add(rounded);
+  }
+  const extraHardBreakSet = new Set<number>(
+    (params.extraHardBreaks ?? []).map(t => roundTenths(t)).filter(t => t > 0 && t <= clipEndMs)
+  );
   const cameraStepBreaks = new Set<number>();
   for (const cam of relevantCameras) {
     const localCamStart = roundTenths(cam.absStartMs - clip.startTime);
@@ -1421,6 +1434,7 @@ export const bakeClipWithCamera = (params: {
           const hasNonZeroZ =
             Math.abs(evaluateZAtTime(segStart)) > 1e-6 || Math.abs(evaluateZAtTime(segEnd)) > 1e-6;
           const isPureStaticIdentity =
+            !params.forceDenseSampling &&
             !hasNonZeroZ &&
             !hasOverlappingCamera &&
             isIdentityCamera(camAtStart.model, camAtStart.transform) &&
@@ -1514,7 +1528,11 @@ export const bakeClipWithCamera = (params: {
 
     const tPrev = boundaries[i - 1]!;
     const span = tA - tPrev;
-    const isHardBreak = stepKeyframeTimes.has(tA) || cameraStepBreaks.has(tA) || stepsEasingBreaks.has(tA);
+    const isHardBreak =
+      stepKeyframeTimes.has(tA) ||
+      cameraStepBreaks.has(tA) ||
+      stepsEasingBreaks.has(tA) ||
+      extraHardBreakSet.has(tA);
 
     if (span <= 0) continue;
 
@@ -1552,16 +1570,22 @@ export const bakeClipWithCamera = (params: {
         ? endKf.easing
         : undefined;
 
+    const enclosingHostKf = (clip.keyframes ?? []).find(
+      kf => roundTenths(kf.timeMs) >= tA && kf.interpolation !== "step"
+    );
+    const hasEnclosingHostEasing = Boolean(enclosingHostKf && !isDefaultLinearEasing(enclosingHostKf.easing));
     const needsDenseSampling =
-      !isCameraStatic &&
-      (camChanged ||
-        zChanged ||
-        danmuRotChanged ||
-        Boolean(segmentEasing) ||
-        danmuStart.x !== danmuEnd.x ||
-        danmuStart.y !== danmuEnd.y ||
-        danmuStart.scale !== danmuEnd.scale ||
-        danmuMid.x !== danmuStart.x);
+      (!isCameraStatic &&
+        (Boolean(params.forceDenseSampling) ||
+          camChanged ||
+          zChanged ||
+          danmuRotChanged ||
+          Boolean(segmentEasing) ||
+          danmuStart.x !== danmuEnd.x ||
+          danmuStart.y !== danmuEnd.y ||
+          danmuStart.scale !== danmuEnd.scale ||
+          danmuMid.x !== danmuStart.x)) ||
+      (Boolean(params.forceDenseSampling) && (hasEnclosingHostEasing || danmuStart.scale !== danmuEnd.scale));
 
     if (needsDenseSampling && span > CAMERA_SAMPLE_STEP_MS) {
       const segmentSamples: BakedSamplePoint[] = [simplifiedPoints[simplifiedPoints.length - 1]!];
@@ -1612,7 +1636,7 @@ export const bakeClipWithCamera = (params: {
         const endSample = sampleAt(tA, isHardBreak ? undefined : rollingEuler);
         rollingEuler = { rotateX: endSample.rotateX, rotateY: endSample.rotateY, rotateZ: endSample.rotateZ };
         if (isHardBreak) endSample.forceBreak = true;
-        else if (isCameraStatic && segmentEasing) endSample.easing = segmentEasing;
+        else if (isCameraStatic && segmentEasing && !params.forceDenseSampling) endSample.easing = segmentEasing;
         simplifiedPoints.push(endSample);
       }
     }

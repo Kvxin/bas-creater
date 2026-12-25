@@ -1,12 +1,16 @@
-import type { AnyDanmu } from "@/types/danmu";
+import type { AnyDanmu, DanmuType } from "@/types/danmu";
+import type { EffectInstance } from "@/types/effects";
 import type {
   TimelineClip,
   TimelineKeyframe,
   TimelineKeyframeProperties
 } from "@/types/timeline";
+import { DEFAULT_COORDINATE_REFERENCE } from "@/core/coordinates";
 import { interpolateRgbColor, resolveDanmuDefaults } from "@/core/danmuDefaults";
 import {
   applyOpacityLimits,
+  evaluateTransformDeltaAtTime,
+  hasTransformDelta,
   opacityAt,
   resolveEffectColorAtTime,
   resolveEffectDefStyle,
@@ -18,7 +22,7 @@ import {
   NUMERIC_INTERPOLATION_KEYS
 } from "@/core/danmuProperties";
 import type { AnimatableKey } from "@/core/danmuProperties";
-import { projectDanmuWithCamera, type CameraSceneContext } from "@/core/camera";
+import { parsePercentOrPixels, projectDanmuWithCamera, type CameraSceneContext } from "@/core/camera";
 import { evaluateEasing } from "@/core/easing";
 
 export { ANIMATABLE_KEYS, ANIMATABLE_KEYS_BY_TYPE };
@@ -448,6 +452,43 @@ export const evaluateClipZAtTime = (clip: TimelineClip, localTimeMs: number): nu
   return previous.z + (next.z - previous.z) * progress;
 };
 
+export const applyTransformDeltaToProperties = (
+  properties: TimelineKeyframeProperties,
+  danmuType: DanmuType,
+  effects: readonly EffectInstance[] | undefined,
+  localTimeMs: number,
+  clipDuration: number,
+  reference?: KeyframeReferenceSize
+): TimelineKeyframeProperties => {
+  if (!hasTransformDelta(effects)) return properties;
+  const delta = evaluateTransformDeltaAtTime(effects, localTimeMs, clipDuration);
+  if (delta.dx === 0 && delta.dy === 0 && delta.scaleFactor === 1 && delta.rotateZ === 0) {
+    return properties;
+  }
+  const ref =
+    reference && reference.width > 0 && reference.height > 0 ? reference : DEFAULT_COORDINATE_REFERENCE;
+  const next: TimelineKeyframeProperties = { ...properties };
+  if (delta.dx !== 0) {
+    const baseX = parsePercentOrPixels(next.x ?? "0%", "x", ref);
+    next.x = `${Number((baseX + delta.dx).toFixed(4))}%`;
+  }
+  if (delta.dy !== 0) {
+    const baseY = parsePercentOrPixels(next.y ?? "0%", "y", ref);
+    next.y = `${Number((baseY + delta.dy).toFixed(4))}%`;
+  }
+  if (danmuType === "text") {
+    if (delta.scaleFactor !== 1) {
+      const baseScale = typeof next.scale === "number" && Number.isFinite(next.scale) ? next.scale : 1;
+      next.scale = Number(Math.max(0, baseScale * delta.scaleFactor).toFixed(4));
+    }
+    if (delta.rotateZ !== 0) {
+      const baseRotateZ = typeof next.rotateZ === "number" && Number.isFinite(next.rotateZ) ? next.rotateZ : 0;
+      next.rotateZ = Number((baseRotateZ + delta.rotateZ).toFixed(4));
+    }
+  }
+  return next;
+};
+
 export const applyKeyframeProperties = (
   resource: AnyDanmu,
   properties: TimelineKeyframeProperties
@@ -505,6 +546,22 @@ export const getEffectiveDanmuAtTime = (
           resolved.text = typedText;
         }
       }
+    }
+    if (hasTransformDelta(clip.effects)) {
+      const deltaApplied = applyTransformDeltaToProperties(
+        {
+          x: resolved.x,
+          y: resolved.y,
+          scale: resolved.scale,
+          ...(resolved.type === "text" ? { rotateZ: resolved.rotateZ } : {})
+        },
+        resolved.type,
+        clip.effects,
+        localTimeMs,
+        clip.duration,
+        reference
+      );
+      resolved = applyKeyframeProperties(resolved, deltaApplied);
     }
   }
   if (

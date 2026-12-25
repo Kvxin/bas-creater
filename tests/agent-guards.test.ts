@@ -516,7 +516,7 @@ test("all built-in effect plugins on disk pass discovery, 3-locale labels, compi
         for (const option of paramDef.options) {
           assertCompleteEffectText(
             option.label,
-            `${plugin.id}.params.${paramKey}.options.${option.value}`,
+            `${plugin.id}.params.${paramKey}.options.${option.value}.label`,
             locales
           );
         }

@@ -4,7 +4,13 @@ import { useI18n } from "vue-i18n";
 import { Plus } from "lucide-vue-next";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { effectText, resolveEffectPreviewPatch, sampleEffectPreview, type EffectPlugin } from "@/core/effects";
+import {
+  effectText,
+  resolveEffectPreviewPatch,
+  sampleEffectPreview,
+  type EffectPlugin,
+  type EffectPreviewSample
+} from "@/core/effects";
 
 const props = defineProps<{
   plugin: EffectPlugin;
@@ -91,11 +97,28 @@ const descriptionText = computed(() =>
   props.plugin.description ? effectText(props.plugin.description, locale.value) : ""
 );
 
+const previewTransformStyle = (s: EffectPreviewSample): Record<string, string> => {
+  const parts: string[] = [];
+  if (s.dx || s.dy) {
+    const tx = Math.max(-36, Math.min(36, (s.dx ?? 0) * 1.1));
+    const ty = Math.max(-22, Math.min(22, (s.dy ?? 0) * 0.7));
+    parts.push(`translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px)`);
+  }
+  if (s.rotateZ) {
+    parts.push(`rotate(${s.rotateZ.toFixed(2)}deg)`);
+  }
+  if (s.scaleFactor !== undefined && s.scaleFactor !== 1) {
+    parts.push(`scale(${Math.max(0, Math.min(2, s.scaleFactor)).toFixed(3)})`);
+  }
+  return parts.length ? { transform: parts.join(" ") } : {};
+};
+
 const textPreviewStyle = computed(() => {
   const s = sampled.value;
   return {
     opacity: s.opacity,
     color: s.color ?? "#f8fafc",
+    ...previewTransformStyle(s),
     ...(s.strokeWidth
       ? {
           WebkitTextStroke: `${s.strokeWidth}px ${s.strokeColor ?? "#334155"}`,
@@ -110,7 +133,8 @@ const buttonPreviewStyle = computed(() => {
   return {
     opacity: s.opacity,
     backgroundColor: s.fillColor ?? "#2563eb",
-    color: s.textColor ?? s.color ?? "#ffffff"
+    color: s.textColor ?? s.color ?? "#ffffff",
+    ...previewTransformStyle(s)
   };
 });
 
@@ -122,6 +146,8 @@ const pathPreviewStyle = computed(() => {
     stroke: s.borderColor ?? "#f8fafc"
   };
 });
+
+const pathContainerStyle = computed(() => previewTransformStyle(sampled.value));
 </script>
 
 <template>
@@ -143,7 +169,7 @@ const pathPreviewStyle = computed(() => {
       <!-- 示例弹幕渲染 -->
       <span
         v-if="!previewMeta || previewMeta.targetType === 'text'"
-        class="pointer-events-none max-w-full truncate text-sm font-bold tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]"
+        class="pointer-events-none inline-block max-w-full truncate text-sm font-bold tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]"
         :style="textPreviewStyle"
       >
         {{ displayedSampleText }}
@@ -155,7 +181,13 @@ const pathPreviewStyle = computed(() => {
       >
         {{ displayedSampleText }}
       </span>
-      <svg v-else viewBox="0 0 64 36" class="pointer-events-none h-8 w-14" aria-hidden="true">
+      <svg
+        v-else
+        viewBox="0 0 64 36"
+        class="pointer-events-none h-8 w-14"
+        :style="pathContainerStyle"
+        aria-hidden="true"
+      >
         <path
           d="M10 26 Q32 4 54 26 Z"
           stroke-width="2.5"

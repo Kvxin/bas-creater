@@ -39,13 +39,27 @@ export interface EffectTypewriterPatch {
   cursor?: string;
 }
 
+export interface EffectTransformDelta {
+  /** 画布宽度百分比增量（叠加到目标基准 `x` 上）。 */
+  dx?: EffectPoint[];
+  /** 画布高度百分比增量（叠加到目标基准 `y` 上）。 */
+  dy?: EffectPoint[];
+  /** 乘法缩放系数（基准为 `1`，仅 `text` 支持）。 */
+  scaleFactor?: EffectPoint[];
+  /** Z 轴旋转角度增量（单位 `deg`，基准为 `0`，仅 `text` 支持）。 */
+  rotateZ?: EffectPoint[];
+}
+
+export type EffectTransformDeltaKey = keyof EffectTransformDelta;
+
 /**
  * 特效产出的中间表示（与 BAS 引擎能力严格对齐）：
  * - `defStyle`: BAS 仅在 `def` 初始化 DOM 时读取一次、不支持 `set` 动态变化的静态样式属性（全片段生效）；
  * - `color`: BAS 支持在 `set` 中通过 CSS `@keyframes` 动态切换的常量文字颜色；
  * - `colorStops`: 归一化 `[0, 1]` 多色标渐变序列，编译为带时长的 `set { color = ... }` 过渡链；
  * - `opacityLimit`: 时间与透明度均归一化的上限曲线，分割后两个片段可以各自采样原曲线的一段；
- * - `typewriter`: 仅 `text` / `button` 支持的逐字显现/擦除文本切换，编译为按时间递增的 `0s` `content` / `text` `set` 序列。
+ * - `typewriter`: 仅 `text` / `button` 支持的逐字显现/擦除文本切换，编译为按时间递增的 `0s` `content` / `text` `set` 序列；
+ * - `transformDelta`: 相对变换曲线（`dx`/`dy` 支持全类型，`scaleFactor`/`rotateZ` 仅 `text` 支持）。
  */
 export interface EffectPatch {
   defStyle?: Partial<Record<"strokeWidth" | "strokeColor" | "fillColor" | "textColor" | "borderColor", number>>;
@@ -53,6 +67,7 @@ export interface EffectPatch {
   colorStops?: EffectColorStop[];
   opacityLimit?: EffectPoint[];
   typewriter?: EffectTypewriterPatch;
+  transformDelta?: EffectTransformDelta;
 }
 
 export interface EffectPreviewConfig<S extends EffectSchema = EffectSchema> {
@@ -68,6 +83,10 @@ export interface EffectPreviewSample {
   opacity: number;
   color?: string;
   text?: string;
+  dx?: number;
+  dy?: number;
+  scaleFactor?: number;
+  rotateZ?: number;
   strokeWidth?: number;
   strokeColor?: string;
   fillColor?: string;
