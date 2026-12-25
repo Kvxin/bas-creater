@@ -6,6 +6,7 @@ import type { TimelineCameraClip, TimelineResourceClip, TimelineTrack } from "..
 import { DEFAULT_CAMERA_TRANSFORM } from "../src/core/camera";
 import { compileTimelineToBas } from "../src/core/compiler";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
+import * as keyframeChannels from "../src/core/keyframeChannels";
 import {
   DEFAULT_EXPANDED_CAMERA_CHANNELS,
   DEFAULT_EXPANDED_DANMU_CHANNELS,
@@ -27,6 +28,8 @@ import {
   snapshotChannelPropertiesAtTime,
   type ClipKeyframeAdapter
 } from "../src/core/keyframeChannels";
+import { getEffectiveCameraTransformAtTime } from "../src/core/camera";
+import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import fadeInPlugin from "../src/effects/plugins/fade-in";
 import { useAssetsStore } from "../src/stores/assets";
 import { useDanmuStore } from "../src/stores/danmu";
@@ -555,4 +558,581 @@ test("Issue #86: button and path support T (opacity) channel snapshots, toggle, 
 
   assert.equal(timeline.removeChannelKeyframe(btnClip.id, addedBtn!.keyframe!.id, "opacity"), true);
   assert.equal(getClipChannelKeyframes(timeline.tracks[0]!.clips[0]!, "opacity").length, 0);
+});
+
+test("Issue #103: repeatClipKeyframes supports Ping-Pong symmetric easing/steps, base keyframe start, and valid BAS compilation", () => {
+  const inspectRepeat = (keyframeChannels as Record<string, any>).inspectRepeatClipKeyframes;
+  const canRepeat = (keyframeChannels as Record<string, any>).canRepeatClipKeyframes;
+  const repeatFn = (keyframeChannels as Record<string, any>).repeatClipKeyframes;
+  assert.equal(typeof inspectRepeat, "function", "inspectRepeatClipKeyframes must exist");
+  assert.equal(typeof canRepeat, "function", "canRepeatClipKeyframes must exist");
+  assert.equal(typeof repeatFn, "function", "repeatClipKeyframes must exist");
+
+  const danmu = createTextDanmu("t_pingpong", { x: "10%", y: "50%", opacity: 1 });
+
+  // 0 non-base keyframes cannot repeat
+  const emptyClip = createResourceClip("c_empty", "track_1", { resourceId: danmu.id, duration: 4000, keyframes: [] });
+  assert.equal(canRepeat(emptyClip), false);
+
+  // Single non-base keyframe uses BASE_KEYFRAME_ID (0ms) -> [0, 500], maxFillCount = floor((4000 - 500) / 500) = 7
+  const singleKfClip = createResourceClip("c_single", "track_1", {
+    resourceId: danmu.id,
+    duration: 4000,
+    keyframes: [
+      { id: "kf_1", timeMs: 500, interpolation: "linear", easing: "ease-in", properties: { x: "80%" } }
+    ]
+  });
+  const singleInfo = inspectRepeat(singleKfClip, { channel: "position" });
+  assert.equal(singleInfo.canRepeat, true);
+  assert.equal(singleInfo.tStart, 0);
+  assert.equal(singleInfo.tEnd, 500);
+  assert.equal(singleInfo.cycleDuration, 500);
+  assert.equal(singleInfo.maxFillCount, 7);
+
+  // Multi-point ping-pong with cubic-bezier and steps(4, end)
+  const clip = createResourceClip("c_pp", "track_1", {
+    resourceId: danmu.id,
+    duration: 5000,
+    keyframes: [
+      { id: "kf_0", timeMs: 0, interpolation: "linear", properties: { x: "10%", opacity: 1 } },
+      {
+        id: "kf_1",
+        timeMs: 400,
+        interpolation: "linear",
+        easing: "ease-in",
+        properties: { x: "45%", opacity: 0.6 }
+      },
+      {
+        id: "kf_2",
+        timeMs: 1000,
+        interpolation: "linear",
+        easing: "steps(4, end)",
+        properties: { x: "90%", opacity: 0.2 }
+      }
+    ]
+  });
+
+  // count = 2 -> 1st repeat (1000..2000 reverse), 2nd repeat (2000..3000 forward)
+  const res = repeatFn(clip, {
+    mode: "ping-pong",
+    count: 2,
+    resource: danmu,
+    toleranceMs: 15
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.appliedCount, 2);
+  assert.equal(res.keyframes.length, 7);
+
+  const repeatedClip: TimelineResourceClip = { ...clip, keyframes: res.keyframes };
+  // Check backward cycle [1000..2000]: 1600ms (x=45%, opacity=0.6, steps(4, start)), 2000ms (x=10%, opacity=1, ease-out)
+  const kf1600 = repeatedClip.keyframes!.find((kf) => kf.timeMs === 1600)!;
+  const kf2000 = repeatedClip.keyframes!.find((kf) => kf.timeMs === 2000)!;
+  assert.ok(kf1600);
+  assert.ok(kf2000);
+  assert.equal(kf1600.easing, "steps(4, start)");
+  assert.equal(kf2000.easing, "ease-out");
+  assert.deepEqual(kf2000.properties, { x: "10%", opacity: 1 });
+
+  // Check forward cycle [2000..3000]: 2400ms (ease-in), 3000ms (steps(4, end))
+  const kf2400 = repeatedClip.keyframes!.find((kf) => kf.timeMs === 2400)!;
+  const kf3000 = repeatedClip.keyframes!.find((kf) => kf.timeMs === 3000)!;
+  assert.equal(kf2400.easing, "ease-in");
+  assert.equal(kf3000.easing, "steps(4, end)");
+
+  // Exact mirror evaluation between [0, 1000] and [1000, 2000] and identical forward cycle [2000, 3000]
+  // (avoiding exact step-jump discontinuity boundary at dt=850 where right-continuous limits differ)
+  for (const dt of [100, 250, 400, 625, 800]) {
+    const fwd0 = getEffectiveDanmuAtTime(danmu, repeatedClip, dt);
+    const rev1 = getEffectiveDanmuAtTime(danmu, repeatedClip, 2000 - dt);
+    const fwd2 = getEffectiveDanmuAtTime(danmu, repeatedClip, 2000 + dt);
+    assert.ok(Math.abs(Number.parseFloat(String(fwd0.x)) - Number.parseFloat(String(rev1.x))) < 1e-3);
+    assert.ok(Math.abs(Number.parseFloat(String(fwd0.x)) - Number.parseFloat(String(fwd2.x))) < 1e-3);
+    assert.ok(Math.abs((fwd0.opacity ?? 0) - (rev1.opacity ?? 0)) < 1e-3);
+    assert.ok(Math.abs((fwd0.opacity ?? 0) - (fwd2.opacity ?? 0)) < 1e-3);
+  }
+
+  // Real public/bas.js parseBas validation
+  const bas = compileTimelineToBas([createTrack("track_1", [repeatedClip])], [danmu]);
+  assert.doesNotThrow(() => parseBas(bas));
+});
+
+test("Issue #103: repeatClipKeyframes Loop mode inserts 0.1ms step reset for mismatched endpoints, omits reset when matched, and respects fillToEnd", () => {
+  const repeatFn = (keyframeChannels as Record<string, any>).repeatClipKeyframes;
+  const inspectRepeat = (keyframeChannels as Record<string, any>).inspectRepeatClipKeyframes;
+  assert.equal(typeof repeatFn, "function");
+  assert.equal(typeof inspectRepeat, "function");
+
+  const danmu = createTextDanmu("t_loop", { rotateZ: 0, x: "20%" });
+
+  // Mismatched endpoints: base(0ms, rotateZ=0) -> kf_1(1000ms, rotateZ=360) on 3500ms clip -> fillToEnd = 2 cycles
+  const spinClip = createResourceClip("c_spin", "track_1", {
+    resourceId: danmu.id,
+    duration: 3500,
+    keyframes: [{ id: "kf_spin", timeMs: 1000, interpolation: "linear", properties: { rotateZ: 360 } }]
+  });
+
+  const spinRes = repeatFn(spinClip, {
+    mode: "loop",
+    fillToEnd: true,
+    resource: danmu,
+    toleranceMs: 15
+  });
+  assert.equal(spinRes.ok, true);
+  assert.equal(spinRes.appliedCount, 2);
+  const spunClip: TimelineResourceClip = { ...spinClip, keyframes: spinRes.keyframes };
+  assert.deepEqual(
+    spunClip.keyframes!.map((kf) => ({
+      timeMs: kf.timeMs,
+      interpolation: kf.interpolation,
+      rotateZ: kf.properties.rotateZ
+    })),
+    [
+      { timeMs: 1000, interpolation: "linear", rotateZ: 360 },
+      { timeMs: 1000.1, interpolation: "step", rotateZ: 0 },
+      { timeMs: 2000, interpolation: "linear", rotateZ: 360 },
+      { timeMs: 2000.1, interpolation: "step", rotateZ: 0 },
+      { timeMs: 3000, interpolation: "linear", rotateZ: 360 }
+    ]
+  );
+
+  // Verify 0.1ms reset snaps back to 0 without drift and passes real parseBas
+  assert.equal(getEffectiveDanmuAtTime(danmu, spunClip, 1000).rotateZ, 360);
+  assert.equal(getEffectiveDanmuAtTime(danmu, spunClip, 1000.1).rotateZ, 0);
+  assert.equal(getEffectiveDanmuAtTime(danmu, spunClip, 2000).rotateZ, 360);
+  const bas = compileTimelineToBas([createTrack("track_1", [spunClip])], [danmu]);
+  assert.doesNotThrow(() => parseBas(bas));
+
+  // Matched endpoints: 0ms(x=20%) -> 500ms(x=80%) -> 1000ms(x=20%) -> NO 0.1ms step reset frames!
+  const matchedClip = createResourceClip("c_matched", "track_1", {
+    resourceId: danmu.id,
+    duration: 3000,
+    keyframes: [
+      { id: "kf_a", timeMs: 0, interpolation: "linear", properties: { x: "20%" } },
+      { id: "kf_b", timeMs: 500, interpolation: "linear", easing: "ease-out", properties: { x: "80%" } },
+      { id: "kf_c", timeMs: 1000, interpolation: "linear", easing: "ease-in", properties: { x: "20%" } }
+    ]
+  });
+  const matchedRes = repeatFn(matchedClip, { mode: "loop", fillToEnd: true, resource: danmu, toleranceMs: 15 });
+  assert.equal(matchedRes.ok, true);
+  assert.equal(matchedRes.appliedCount, 2);
+  assert.deepEqual(
+    matchedRes.keyframes.map((kf: any) => kf.timeMs),
+    [0, 500, 1000, 1500, 2000, 2500, 3000]
+  );
+  assert.equal(matchedRes.keyframes.some((kf: any) => kf.interpolation === "step"), false);
+
+  // Insufficient remaining duration for fillToEnd
+  const shortClip = createResourceClip("c_short", "track_1", {
+    resourceId: danmu.id,
+    duration: 1999.9,
+    keyframes: [{ id: "kf_s", timeMs: 1000, interpolation: "linear", properties: { rotateZ: 360 } }]
+  });
+  assert.equal(inspectRepeat(shortClip).maxFillCount, 0);
+  const shortRes = repeatFn(shortClip, { mode: "loop", fillToEnd: true, resource: danmu, toleranceMs: 15 });
+  assert.deepEqual(shortRes, { ok: false, reason: "insufficient-remaining-duration" });
+});
+
+test("Issue #103: repeatClipKeyframes preserves unselected linear channels and aborts atomically on easing conflict", () => {
+  const repeatFn = (keyframeChannels as Record<string, any>).repeatClipKeyframes;
+  assert.equal(typeof repeatFn, "function");
+  const danmu = createTextDanmu("t_shared", { x: "10%", opacity: 1 });
+
+  // Unselected linear opacity fade over [0, 3000ms]; repeating linear position [0..500ms] preserves opacity interpolation
+  const linearSharedClip = createResourceClip("c_lin_shared", "track_1", {
+    resourceId: danmu.id,
+    duration: 3000,
+    keyframes: [
+      { id: "kf_p1", timeMs: 500, interpolation: "linear", properties: { x: "60%" } },
+      { id: "kf_op", timeMs: 3000, interpolation: "linear", properties: { opacity: 0 } }
+    ]
+  });
+  const sampleTimes = [0, 500, 1000, 1500, 2000, 3000];
+  const beforeOpacities = sampleTimes.map((t) => getEffectiveDanmuAtTime(danmu, linearSharedClip, t).opacity ?? 0);
+  const okRes = repeatFn(linearSharedClip, {
+    mode: "ping-pong",
+    count: 2,
+    channel: "position",
+    resource: danmu,
+    toleranceMs: 15
+  });
+  assert.equal(okRes.ok, true);
+  const updatedClip: TimelineResourceClip = { ...linearSharedClip, keyframes: okRes.keyframes };
+  const afterOpacities = sampleTimes.map((t) => getEffectiveDanmuAtTime(danmu, updatedClip, t).opacity ?? 0);
+  for (let i = 0; i < sampleTimes.length; i += 1) {
+    assert.ok(
+      Math.abs(afterOpacities[i]! - beforeOpacities[i]!) < 1e-4,
+      `opacity drifted at ${sampleTimes[i]}: ${afterOpacities[i]} vs ${beforeOpacities[i]}`
+    );
+  }
+
+  // Unselected eased opacity [0, 3000ms] conflicts with repeating position -> atomic abort
+  const easedSharedClip = createResourceClip("c_ease_shared", "track_1", {
+    resourceId: danmu.id,
+    duration: 3000,
+    keyframes: [
+      { id: "kf_p1", timeMs: 500, interpolation: "linear", properties: { x: "60%" } },
+      { id: "kf_op", timeMs: 3000, interpolation: "linear", easing: "ease-in", properties: { opacity: 0 } }
+    ]
+  });
+  const beforeJson = JSON.stringify(easedSharedClip.keyframes);
+  const conflictRes = repeatFn(easedSharedClip, {
+    mode: "ping-pong",
+    count: 2,
+    channel: "position",
+    resource: danmu,
+    toleranceMs: 15
+  });
+  assert.deepEqual(conflictRes, { ok: false, reason: "easing-conflict" });
+  assert.equal(JSON.stringify(easedSharedClip.keyframes), beforeJson);
+});
+
+test("Issue #103: store repeatKeyframesWithDetail works on 3D camera clips, enforces parent lock, compiles BAS, and undoes in one step", async () => {
+  const { createRenderer, defineComponent, h, nextTick, ref } = await import("vue");
+  const { useProjectHistory } = await import("../src/composables/useProjectHistory");
+  const { i18n } = await import("../src/i18n");
+
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+  const prevHTMLElement = (globalThis as { HTMLElement?: unknown }).HTMLElement;
+  (globalThis as { window?: unknown }).window = {
+    addEventListener(type: string, cb: (event: unknown) => void) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(cb);
+    },
+    removeEventListener(type: string, cb: (event: unknown) => void) {
+      listeners.get(type)?.delete(cb);
+    }
+  };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform: "Win32" } });
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class {} });
+
+  const { timeline, danmu } = setupStores();
+  const resClip = createResourceClip("clip_3d", "parent_track", {
+    threeD: true,
+    z: 20,
+    duration: 4000
+  });
+  timeline.loadTimeline([createTrack("parent_track", [resClip])]);
+  const camClip = timeline.addCameraClip({
+    trackId: "parent_track",
+    startTime: 0,
+    duration: 4000,
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 0, fov: 55 }
+  })!;
+  timeline.addClipKeyframe(camClip.id, { timeMs: 1000, properties: { camX: 30, fov: 45 } });
+
+  const isHydrating = ref(true);
+  const noop = () => {};
+  const { createApp } = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+    patchProp: noop,
+    insert: noop,
+    remove: noop,
+    createElement: () => ({}),
+    createText: () => ({}),
+    createComment: () => ({}),
+    setText: noop,
+    setElementText: noop,
+    parentNode: () => null,
+    nextSibling: () => null
+  });
+  const app = createApp(
+    defineComponent({
+      setup() {
+        useProjectHistory(isHydrating, "proj_repeat");
+        return () => h("root");
+      }
+    })
+  );
+  app.use(i18n);
+  app.mount({});
+
+  const storeAny = timeline as Record<string, any>;
+  try {
+    isHydrating.value = false;
+    await nextTick();
+    await nextTick();
+
+    assert.equal(typeof storeAny.canRepeatKeyframes, "function", "timeline.canRepeatKeyframes must exist");
+    assert.equal(typeof storeAny.repeatKeyframesWithDetail, "function", "timeline.repeatKeyframesWithDetail must exist");
+
+    // Parent track lock blocks camera repeat
+    timeline.tracks[0]!.locked = true;
+    assert.equal(storeAny.canRepeatKeyframes(camClip.id), false);
+    assert.deepEqual(storeAny.repeatKeyframesWithDetail({ clipId: camClip.id, mode: "ping-pong", count: 2 }), {
+      repeated: false,
+      conflict: false
+    });
+    timeline.tracks[0]!.locked = false;
+
+    assert.equal(storeAny.canRepeatKeyframes(camClip.id), true);
+    const repeatRes = storeAny.repeatKeyframesWithDetail({
+      clipId: camClip.id,
+      mode: "ping-pong",
+      fillToEnd: true
+    });
+    assert.equal(repeatRes.repeated, true);
+    assert.equal(repeatRes.conflict, false);
+    assert.equal(repeatRes.appliedCount, 3);
+    await nextTick();
+    await nextTick();
+
+    const liveCamera = timeline.tracks[0]!.subTracks![0]!.clips[0] as TimelineCameraClip;
+    assert.equal(liveCamera.keyframes!.length, 4);
+    assert.deepEqual(
+      liveCamera.keyframes!.map((kf) => ({ timeMs: kf.timeMs, camX: kf.properties.camX, fov: kf.properties.fov })),
+      [
+        { timeMs: 1000, camX: 30, fov: 45 },
+        { timeMs: 2000, camX: 0, fov: 55 },
+        { timeMs: 3000, camX: 30, fov: 45 },
+        { timeMs: 4000, camX: 0, fov: 55 }
+      ]
+    );
+    assert.equal(getEffectiveCameraTransformAtTime(liveCamera, 1500).camX, 15);
+    assert.equal(getEffectiveCameraTransformAtTime(liveCamera, 2500).camX, 15);
+
+    const bas = compileTimelineToBas(timeline.rootTracks, [danmu]);
+    assert.doesNotThrow(() => parseBas(bas));
+
+    // Single-step Ctrl+Z undo restores original 1-keyframe camera clip
+    for (const cb of [...(listeners.get("keydown") ?? [])]) {
+      cb({
+        key: "z",
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        target: null,
+        preventDefault: noop
+      });
+    }
+    await nextTick();
+    await nextTick();
+    const afterUndoCamera = timeline.tracks[0]!.subTracks![0]!.clips[0] as TimelineCameraClip;
+    assert.equal(afterUndoCamera.keyframes!.length, 1);
+    assert.equal(afterUndoCamera.keyframes![0]!.timeMs, 1000);
+  } finally {
+    app.unmount();
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = prevWindow;
+    if (prevNavigator === undefined) delete (globalThis as { navigator?: unknown }).navigator;
+    else Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNavigator });
+    if (prevHTMLElement === undefined) delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
+    else Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: prevHTMLElement });
+  }
+});
+
+test("Issue #103: repeatClipKeyframes includes baseTimeMs for UI-authored multi-point cycles, overwrites selected channels in target range while preserving unselected/later frames, and emits 0.0001s BAS resets", () => {
+  const danmu = createTextDanmu("t_real_ui", { x: "20%", opacity: 1, content: "A" });
+
+  // 1. UI-authored 2-keyframe bounce (base@0ms x=20% -> kf_b@500ms x=80% -> kf_c@1000ms x=20%, no non-base keyframe at 0ms)
+  const uiBounceClip = createResourceClip("c_ui_bounce", "track_1", {
+    resourceId: danmu.id,
+    duration: 3000,
+    keyframes: [
+      { id: "kf_b", timeMs: 500, interpolation: "linear", easing: "ease-out", properties: { x: "80%" } },
+      { id: "kf_c", timeMs: 1000, interpolation: "linear", easing: "ease-in", properties: { x: "20%" } }
+    ]
+  });
+  const bounceInfo = keyframeChannels.inspectRepeatClipKeyframes(uiBounceClip, { channel: "position" });
+  assert.equal(bounceInfo.canRepeat, true);
+  assert.equal(bounceInfo.tStart, 0);
+  assert.equal(bounceInfo.tEnd, 1000);
+  assert.equal(bounceInfo.cycleDuration, 1000);
+  assert.equal(bounceInfo.maxFillCount, 2);
+
+  const bounceLoop = keyframeChannels.repeatClipKeyframes(uiBounceClip, {
+    mode: "loop",
+    fillToEnd: true,
+    channel: "position",
+    resource: danmu
+  });
+  assert.equal(bounceLoop.ok, true);
+  assert.deepEqual(
+    bounceLoop.keyframes.map((kf) => ({ timeMs: kf.timeMs, x: kf.properties.x, easing: kf.easing })),
+    [
+      { timeMs: 500, x: "80%", easing: "ease-out" },
+      { timeMs: 1000, x: "20%", easing: "ease-in" },
+      { timeMs: 1500, x: "80%", easing: "ease-out" },
+      { timeMs: 2000, x: "20%", easing: "ease-in" },
+      { timeMs: 2500, x: "80%", easing: "ease-out" },
+      { timeMs: 3000, x: "20%", easing: "ease-in" }
+    ]
+  );
+
+  // Explicit sub-selection [kf_b@500ms, kf_c@1000ms] still repeats only [500, 1000] without base@0ms
+  const subInfo = keyframeChannels.inspectRepeatClipKeyframes(uiBounceClip, {
+    entries: [
+      { keyframeId: "kf_b", channel: "position" },
+      { keyframeId: "kf_c", channel: "position" }
+    ]
+  });
+  assert.equal(subInfo.tStart, 500);
+  assert.equal(subInfo.cycleDuration, 500);
+
+  // 2. Overwriting existing selected-channel keyframes inside (tEnd, repeatEndTimeMs] while preserving unselected channels and frames > repeatEndTimeMs
+  const overwriteClip = createResourceClip("c_overwrite", "track_1", {
+    resourceId: danmu.id,
+    duration: 4000,
+    keyframes: [
+      { id: "kf_0", timeMs: 100, interpolation: "linear", properties: { x: "10%" } },
+      { id: "kf_1", timeMs: 500, interpolation: "linear", easing: "ease-out", properties: { x: "80%" } },
+      { id: "kf_stale_eased", timeMs: 800, interpolation: "linear", easing: "ease-in", properties: { x: "99%" } },
+      { id: "kf_mixed_mid", timeMs: 1100, interpolation: "linear", properties: { x: "95%", opacity: 0.5 } },
+      { id: "kf_after", timeMs: 2500, interpolation: "linear", properties: { x: "40%" } }
+    ]
+  });
+  // First verify non-linear repeat overwrites stale selected-channel keyframe when no unselected transition conflicts
+  const overwriteEasedOnly = createResourceClip("c_overwrite_eased", "track_1", {
+    resourceId: danmu.id,
+    duration: 4000,
+    keyframes: [
+      { id: "kf_0", timeMs: 100, interpolation: "linear", properties: { x: "10%" } },
+      { id: "kf_1", timeMs: 500, interpolation: "linear", easing: "ease-out", properties: { x: "80%" } },
+      { id: "kf_stale_eased", timeMs: 800, interpolation: "linear", easing: "ease-in", properties: { x: "99%" } },
+      { id: "kf_after", timeMs: 2500, interpolation: "linear", properties: { x: "40%" } }
+    ]
+  });
+  const owEasedRes = keyframeChannels.repeatClipKeyframes(overwriteEasedOnly, {
+    mode: "ping-pong",
+    count: 2,
+    entries: [
+      { keyframeId: "kf_0", channel: "position" },
+      { keyframeId: "kf_1", channel: "position" }
+    ],
+    resource: danmu
+  });
+  assert.equal(owEasedRes.ok, true);
+  assert.deepEqual(
+    owEasedRes.keyframes.map((kf) => ({ timeMs: kf.timeMs, x: kf.properties.x, easing: kf.easing })),
+    [
+      { timeMs: 100, x: "10%", easing: undefined },
+      { timeMs: 500, x: "80%", easing: "ease-out" },
+      { timeMs: 900, x: "10%", easing: "ease-in" },
+      { timeMs: 1300, x: "80%", easing: "ease-out" },
+      { timeMs: 2500, x: "40%", easing: undefined }
+    ]
+  );
+
+  // Linear repeat overwrites x on kf_first_seg@700 & kf_mixed_mid@1100 while preserving unselected opacity
+  const linearMixedClip: TimelineResourceClip = {
+    ...overwriteClip,
+    keyframes: [
+      { id: "kf_0", timeMs: 100, interpolation: "linear", properties: { x: "10%" } },
+      { id: "kf_1", timeMs: 500, interpolation: "linear", properties: { x: "90%" } },
+      { id: "kf_first_seg", timeMs: 700, interpolation: "linear", properties: { x: "98%", opacity: 0.8 } },
+      { id: "kf_mixed_mid", timeMs: 1100, interpolation: "linear", properties: { x: "95%", opacity: 0.5 } },
+      { id: "kf_after", timeMs: 2500, interpolation: "linear", properties: { x: "40%" } }
+    ]
+  };
+  const owMixedRes = keyframeChannels.repeatClipKeyframes(linearMixedClip, {
+    mode: "ping-pong",
+    count: 2,
+    entries: [
+      { keyframeId: "kf_0", channel: "position" },
+      { keyframeId: "kf_1", channel: "position" }
+    ],
+    resource: danmu
+  });
+  assert.equal(owMixedRes.ok, true);
+  const updatedLinearMixed: TimelineResourceClip = { ...linearMixedClip, keyframes: owMixedRes.keyframes };
+  // At 700ms (halfway through 500ms:90% -> 900ms:10%) and 1100ms (halfway through 900ms:10% -> 1300ms:90%), x is 50%!
+  const firstSegEval = getEffectiveDanmuAtTime(danmu, updatedLinearMixed, 700);
+  assert.equal(firstSegEval.x, "50%");
+  assert.equal(firstSegEval.opacity, 0.8);
+  const midEval = getEffectiveDanmuAtTime(danmu, updatedLinearMixed, 1100);
+  assert.equal(midEval.x, "50%");
+  assert.equal(midEval.opacity, 0.5);
+
+  // 3. +0.1ms step reset compiles to exact 0.0001s (never 0s) even with instant content & short cycle, and ping-pong reverses overshoot bezier / jump-none / jump-both / step
+  const shortInstantClip = createResourceClip("c_short_instant", "track_1", {
+    resourceId: danmu.id,
+    duration: 500,
+    keyframes: [
+      { id: "kf_short", timeMs: 100, interpolation: "linear", properties: { x: "70%", content: "B" } }
+    ]
+  });
+  const shortLoop = keyframeChannels.repeatClipKeyframes(shortInstantClip, {
+    mode: "loop",
+    count: 2,
+    resource: danmu
+  });
+  assert.equal(shortLoop.ok, true);
+  const basShort = compileTimelineToBas(
+    [createTrack("track_1", [{ ...shortInstantClip, keyframes: shortLoop.keyframes }])],
+    [danmu]
+  );
+  assert.match(basShort, /\b0\.0001s\b/, "0.1ms step reset wait must format as 0.0001s without zero-rounding");
+  assert.doesNotThrow(() => parseBas(basShort));
+
+  const exoticPingPongClip = createResourceClip("c_exotic_pp", "track_1", {
+    resourceId: danmu.id,
+    duration: 3000,
+    keyframes: [
+      {
+        id: "kf_bez",
+        timeMs: 300,
+        interpolation: "linear",
+        easing: "cubic-bezier(0.2, -0.3, 0.7, 1.4)",
+        properties: { x: "40%" }
+      },
+      {
+        id: "kf_jnone",
+        timeMs: 600,
+        interpolation: "linear",
+        easing: "steps(3, jump-none)",
+        properties: { x: "60%" }
+      },
+      {
+        id: "kf_jboth",
+        timeMs: 800,
+        interpolation: "linear",
+        easing: "steps(3, jump-both)",
+        properties: { x: "80%" }
+      },
+      {
+        id: "kf_step",
+        timeMs: 1000,
+        interpolation: "step",
+        properties: { x: "90%" }
+      }
+    ]
+  });
+  const exoticRes = keyframeChannels.repeatClipKeyframes(exoticPingPongClip, {
+    mode: "ping-pong",
+    count: 1,
+    resource: danmu
+  });
+  assert.equal(exoticRes.ok, true);
+  const exoticClip: TimelineResourceClip = { ...exoticPingPongClip, keyframes: exoticRes.keyframes };
+  // Verify exact reversed easing strings and step segment ownership
+  assert.deepEqual(
+    exoticClip.keyframes!.slice(4).map((kf) => ({
+      timeMs: kf.timeMs,
+      interpolation: kf.interpolation,
+      easing: kf.easing,
+      x: kf.properties.x
+    })),
+    [
+      { timeMs: 1200, interpolation: "step", easing: undefined, x: "80%" },
+      { timeMs: 1400, interpolation: "linear", easing: "steps(3, jump-both)", x: "60%" },
+      { timeMs: 1700, interpolation: "linear", easing: "steps(3, jump-none)", x: "40%" },
+      { timeMs: 2000, interpolation: "linear", easing: "cubic-bezier(0.3, -0.4, 0.8, 1.3)", x: "20%" }
+    ]
+  );
+  // Exact mirror symmetry on overshoot cubic-bezier, steps(3, jump-none), and steps(3, jump-both)
+  for (const dt of [50, 150, 350, 650]) {
+    const fwd = Number.parseFloat(String(getEffectiveDanmuAtTime(danmu, exoticClip, dt).x));
+    const rev = Number.parseFloat(String(getEffectiveDanmuAtTime(danmu, exoticClip, 2000 - dt).x));
+    assert.ok(Math.abs(fwd - rev) < 1e-3, `exotic ping-pong mismatch at dt=${dt}: ${fwd} vs ${rev}`);
+  }
+  // Reversed step segment [1000, 1200] holds 90% until 1200ms then jumps to 80% (matching reverseClipKeyframes)
+  assert.equal(getEffectiveDanmuAtTime(danmu, exoticClip, 1100).x, "90%");
+  assert.equal(getEffectiveDanmuAtTime(danmu, exoticClip, 1200).x, "80%");
+  assert.doesNotThrow(() => parseBas(compileTimelineToBas([createTrack("track_1", [exoticClip])], [danmu])));
 });

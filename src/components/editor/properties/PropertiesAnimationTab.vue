@@ -27,11 +27,13 @@ import {
   resolveBatchEasingTargets,
   snapshotChannelPropertiesAtTime,
   summarizeBatchKeyframeEasing,
-  type KeyframeEasingPatch
+  type KeyframeEasingPatch,
+  type KeyframeRepeatMode
 } from "@/core/keyframeChannels";
 import { formatEasingBadge, getClipChannelLabel, translateChannelLabelKey } from "@/utils/keyframeChannelUi";
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
 import KeyframeEasingControls from "./KeyframeEasingControls.vue";
+import KeyframeRepeatPopover from "./KeyframeRepeatPopover.vue";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
 import type { AnyDanmu } from "@/types/danmu";
@@ -362,6 +364,32 @@ const handleReverseKeyframes = () => {
   reverseError.value = res.conflict ? t("properties.animation.reverseConflict") : "";
 };
 
+const repeatInspection = computed(() =>
+  props.selectedClip
+    ? timelineStore.inspectRepeatKeyframes(props.selectedClip.id, { channel: activeChannel.value })
+    : null
+);
+
+const canRepeatKeyframes = computed(() => Boolean(repeatInspection.value?.canRepeat));
+
+const handleRepeatKeyframes = (payload: { mode: KeyframeRepeatMode; count?: number; fillToEnd?: boolean }) => {
+  if (!props.selectedClip) return;
+  const res = timelineStore.repeatKeyframesWithDetail({
+    clipId: props.selectedClip.id,
+    channel: activeChannel.value,
+    mode: payload.mode,
+    count: payload.count,
+    fillToEnd: payload.fillToEnd
+  });
+  if (res.repeated) {
+    reverseError.value = "";
+  } else if (res.conflict) {
+    reverseError.value = t("properties.animation.repeatConflict");
+  } else if (res.reason === "insufficient-remaining-duration") {
+    reverseError.value = t("properties.animation.repeatInsufficientRemaining");
+  }
+};
+
 const updateKeyframeTime = (value: string | number) => {
   if (!props.selectedClip || activeKeyframeId.value === BASE_KEYFRAME_ID) return;
   const parsed = Number(value);
@@ -506,6 +534,11 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
         <div class="flex items-center justify-between gap-2">
           <span class="text-xs text-muted-foreground font-medium">{{ t("properties.animation.keyframes") }}</span>
           <div class="flex items-center gap-1.5">
+            <KeyframeRepeatPopover
+              :disabled="!canRepeatKeyframes"
+              :max-fill-count="repeatInspection?.maxFillCount ?? 0"
+              @apply="handleRepeatKeyframes"
+            />
             <button
               type="button"
               :disabled="!canReverseKeyframes"

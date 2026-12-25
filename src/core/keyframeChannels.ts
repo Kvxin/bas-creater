@@ -24,7 +24,7 @@ import {
   normalizeCameraKeyframes,
   pickCameraTransformProperties
 } from "@/core/camera";
-import { resolveDanmuDefaults } from "@/core/danmuDefaults";
+import { normalizeColor, resolveDanmuDefaults } from "@/core/danmuDefaults";
 import {
   ANIMATABLE_KEYS_BY_TYPE,
   DANMU_PROPERTY_CHANNEL_MAP,
@@ -2480,3 +2480,434 @@ export const applyBatchKeyframesEasing = (
     skippedCameraUnsupportedCount: 0
   };
 };
+
+export type KeyframeRepeatMode = "loop" | "ping-pong";
+
+export const MAX_REPEAT_KEYFRAME_CYCLES = 256;
+
+export interface KeyframeRepeatInspection {
+  canRepeat: boolean;
+  tStart: number;
+  tEnd: number;
+  cycleDuration: number;
+  maxFillCount: number;
+  keyPointCount: number;
+}
+
+export interface KeyframeRepeatOptions {
+  mode?: KeyframeRepeatMode;
+  count?: number;
+  fillToEnd?: boolean;
+  entries?: ReadonlyArray<KeyframeChannelSelectionEntry>;
+  channel?: PropertyKeyframeChannelId | null;
+  toleranceMs?: number;
+  resource?: AnyDanmu;
+  reference?: KeyframeReferenceSize;
+}
+
+export type RepeatClipKeyframesResult<TKeyframe> =
+  | {
+      ok: true;
+      keyframes: TKeyframe[];
+      addedKeyframes: TKeyframe[];
+      selectedEntries: KeyframeChannelSelectionEntry[];
+      appliedCount: number;
+      mode: KeyframeRepeatMode;
+    }
+  | {
+      ok: false;
+      reason: "insufficient-keyframes" | "insufficient-remaining-duration" | "easing-conflict";
+    };
+
+interface ResolvedRepeatCycle {
+  adapter: AnyClipKeyframeAdapter;
+  baseTimeMs: number;
+  includeBase: boolean;
+  resolved: ResolvedSelectionEntry<AbstractKeyframeEntry<Record<string, unknown>>, Record<string, unknown>>[];
+  pointTimes: number[];
+  tStart: number;
+  tEnd: number;
+  cycleDuration: number;
+  maxFillCount: number;
+  relevantKeys: Set<string>;
+}
+
+const collectChannelEntries = (
+  clip: TimelineClip,
+  adapter: AnyClipKeyframeAdapter,
+  channel?: PropertyKeyframeChannelId | null
+): KeyframeChannelSelectionEntry[] => {
+  if (channel) {
+    return getClipChannelKeyframes(clip, channel).map((kf) => ({
+      keyframeId: kf.id,
+      channel
+    }));
+  }
+  const all: KeyframeChannelSelectionEntry[] = [];
+  for (const kf of adapter.getKeyframes(clip)) {
+    for (const ch of PROPERTY_KEYFRAME_CHANNEL_IDS) {
+      if (keyframeHasChannel(kf.properties, clip, ch)) {
+        all.push({ keyframeId: kf.id, channel: ch });
+      }
+    }
+  }
+  return all;
+};
+
+const resolveRepeatCycle = (
+  clip: TimelineClip,
+  options: Pick<KeyframeRepeatOptions, "entries" | "channel"> = {}
+): ResolvedRepeatCycle | null => {
+  const adapter = getClipKeyframeAdapter(clip);
+  if (!adapter) return null;
+
+  const baseTimeMs = adapter.getBaseTimeMs(clip);
+  let resolved: ResolvedSelectionEntry<AbstractKeyframeEntry<Record<string, unknown>>, Record<string, unknown>>[] = [];
+  let includeBase = false;
+
+  if (options.entries && options.entries.length > 0) {
+    const explicitResolved = resolveSelectionEntries(adapter, clip, options.entries);
+    const hasExplicitBase = options.entries.some((entry) => entry.keyframeId === BASE_KEYFRAME_ID);
+    const explicitTimes = new Set(explicitResolved.map((item) => item.sourceTimeMs));
+    if (hasExplicitBase && explicitResolved.length >= 1) {
+      explicitTimes.add(baseTimeMs);
+    }
+    if (explicitTimes.size >= 2 && explicitResolved.length >= 1) {
+      resolved = explicitResolved;
+      includeBase = hasExplicitBase;
+    }
+  }
+
+  if (resolved.length === 0) {
+    const fallbackEntries = collectChannelEntries(clip, adapter, options.channel);
+    const fallbackResolved = resolveSelectionEntries(adapter, clip, fallbackEntries);
+    if (fallbackResolved.length === 0) return null;
+    const distinctTimes = new Set(fallbackResolved.map((item) => item.sourceTimeMs));
+    if (!distinctTimes.has(baseTimeMs)) {
+      includeBase = true;
+    } else if (distinctTimes.size < 2) {
+      return null;
+    }
+    resolved = fallbackResolved;
+  }
+
+  const relevantKeys = new Set<string>();
+  for (const item of resolved) {
+    const channelKeys = adapter.getChannelPropertyKeys(item.channel, clip);
+    const props = item.keyframe.properties;
+    for (const key of channelKeys) {
+      if (props[key] !== undefined) relevantKeys.add(key);
+    }
+  }
+  if (relevantKeys.size === 0) return null;
+
+  const timeSet = new Set(resolved.map((item) => item.sourceTimeMs));
+  if (includeBase) timeSet.add(baseTimeMs);
+  const pointTimes = [...timeSet].sort((a, b) => a - b);
+  if (pointTimes.length < 2) return null;
+
+  const tStart = pointTimes[0]!;
+  const tEnd = pointTimes[pointTimes.length - 1]!;
+  const cycleDuration = roundKeyframeTime(tEnd - tStart);
+  if (cycleDuration <= 0) return null;
+
+  // Use integer 0.1ms tenths division to avoid IEEE-754 floor drift on exact multiples (e.g. 0.6 / 0.2).
+  const remainingTenths = Math.round((clip.duration - tEnd) * 10);
+  const cycleTenths = Math.round(cycleDuration * 10);
+  const rawFillCount =
+    cycleTenths > 0 && remainingTenths >= cycleTenths ? Math.floor(remainingTenths / cycleTenths) : 0;
+  const maxFillCount = Math.min(MAX_REPEAT_KEYFRAME_CYCLES, rawFillCount);
+
+  return {
+    adapter,
+    baseTimeMs,
+    includeBase,
+    resolved,
+    pointTimes,
+    tStart,
+    tEnd,
+    cycleDuration,
+    maxFillCount,
+    relevantKeys
+  };
+};
+
+const areSnapshotPropertyValuesEqual = (
+  key: string,
+  a: unknown,
+  b: unknown,
+  reference?: KeyframeReferenceSize
+): boolean => {
+  if (Object.is(a, b)) return true;
+  if (key === "color") {
+    const normA = normalizeColor(a);
+    const normB = normalizeColor(b);
+    return normA !== null && normB !== null && normA === normB;
+  }
+  if (typeof a === "number" && typeof b === "number") {
+    return Math.abs(a - b) <= 1e-6;
+  }
+  if (key === "x" || key === "y") {
+    const size = key === "x" ? reference?.width : reference?.height;
+    const toPercent = (val: unknown): number | null => {
+      if (typeof val === "string") {
+        const trimmed = val.trim();
+        const parsed = Number.parseFloat(trimmed);
+        if (!Number.isFinite(parsed)) return null;
+        if (trimmed.endsWith("%")) return parsed;
+        return size && size > 0 ? (parsed / size) * 100 : null;
+      }
+      if (typeof val === "number" && Number.isFinite(val)) {
+        return size && size > 0 ? (val / size) * 100 : null;
+      }
+      return null;
+    };
+    const pA = toPercent(a);
+    const pB = toPercent(b);
+    if (pA !== null && pB !== null) return Math.abs(pA - pB) <= 1e-4;
+  }
+  return false;
+};
+
+/** 探测单片段在当前选中/通道上下文下的可重复周期窗口与可填满片段的周期上限。 */
+export const inspectRepeatClipKeyframes = (
+  clip: TimelineClip | null | undefined,
+  options: Pick<KeyframeRepeatOptions, "entries" | "channel"> = {}
+): KeyframeRepeatInspection => {
+  if (!clip) {
+    return { canRepeat: false, tStart: 0, tEnd: 0, cycleDuration: 0, maxFillCount: 0, keyPointCount: 0 };
+  }
+  const cycle = resolveRepeatCycle(clip, options);
+  if (!cycle) {
+    return { canRepeat: false, tStart: 0, tEnd: 0, cycleDuration: 0, maxFillCount: 0, keyPointCount: 0 };
+  }
+  return {
+    canRepeat: true,
+    tStart: cycle.tStart,
+    tEnd: cycle.tEnd,
+    cycleDuration: cycle.cycleDuration,
+    maxFillCount: cycle.maxFillCount,
+    keyPointCount: cycle.pointTimes.length
+  };
+};
+
+/** 判断指定片段（在给定多选或通道上下文下）是否满足周期重复展开条件。 */
+export const canRepeatClipKeyframes = (
+  clip: TimelineClip | null | undefined,
+  options: Pick<KeyframeRepeatOptions, "entries" | "channel" | "fillToEnd"> = {}
+): boolean => {
+  const inspection = inspectRepeatClipKeyframes(clip, options);
+  if (!inspection.canRepeat) return false;
+  return options.fillToEnd ? inspection.maxFillCount >= 1 : true;
+};
+
+/**
+ * 关键帧周期重复展开（Loop / Ping-Pong Repeat）：
+ * - 基于 `[tStart, tEnd]` 周期快照（支持单个非基态帧自动以基帧 `BASE_KEYFRAME_ID` 作为起点）向 `tEnd` 之后展开；
+ * - `ping-pong`（`A → B → A → B`）：奇偶周期自动反转关键点顺序并经 `reverseEasing` 对称反转缓动（含 `cubic-bezier` 与 `steps(...)`）；
+ * - `loop`（`A → B | A → B`）：末态与初态一致时无缝续接，不一致时在 `roundKeyframeTime(cycleStart + 0.1)` 插入 `interpolation: "step"` 复位帧跳回初态；
+ * - 复用 `pasteClipKeyframeClipboardEntries`（精确时间戳匹配 `toleranceMs: 0`）保护未选线性通道并在缓动冲突时原子中止。
+ */
+export function repeatClipKeyframes(
+  clip: TimelineResourceClip,
+  options?: KeyframeRepeatOptions
+): RepeatClipKeyframesResult<TimelineKeyframe>;
+export function repeatClipKeyframes(
+  clip: TimelineCameraClip,
+  options?: KeyframeRepeatOptions
+): RepeatClipKeyframesResult<TimelineCameraKeyframe>;
+export function repeatClipKeyframes(
+  clip: TimelineClip,
+  options?: KeyframeRepeatOptions
+): RepeatClipKeyframesResult<TimelineKeyframe | TimelineCameraKeyframe>;
+export function repeatClipKeyframes(
+  clip: TimelineClip,
+  options: KeyframeRepeatOptions = {}
+): RepeatClipKeyframesResult<TimelineKeyframe | TimelineCameraKeyframe> {
+  const cycle = resolveRepeatCycle(clip, options);
+  if (!cycle) {
+    return { ok: false, reason: "insufficient-keyframes" };
+  }
+
+  const mode: KeyframeRepeatMode = options.mode ?? "ping-pong";
+  let repeatCount: number;
+  if (options.fillToEnd) {
+    if (cycle.maxFillCount < 1) {
+      return { ok: false, reason: "insufficient-remaining-duration" };
+    }
+    repeatCount = cycle.maxFillCount;
+  } else {
+    const rawCount = options.count ?? 1;
+    if (!Number.isFinite(rawCount) || rawCount < 1) {
+      return { ok: false, reason: "insufficient-keyframes" };
+    }
+    repeatCount = Math.min(MAX_REPEAT_KEYFRAME_CYCLES, Math.floor(rawCount));
+  }
+
+  const model = buildPrePasteTimelineModel(clip, options);
+  if (!model) {
+    return { ok: false, reason: "insufficient-keyframes" };
+  }
+
+  const keyframesByTime = new Map<number, (typeof cycle.resolved)[number]["keyframe"]>();
+  for (const item of cycle.resolved) {
+    if (!keyframesByTime.has(item.sourceTimeMs)) {
+      keyframesByTime.set(item.sourceTimeMs, item.keyframe);
+    }
+  }
+
+  interface RepeatSnapshot {
+    timeMs: number;
+    properties: Record<string, unknown>;
+    interpolation: KeyframeInterpolation;
+    easing?: string;
+  }
+
+  const sourceSnapshots: RepeatSnapshot[] = [];
+  for (const t of cycle.pointTimes) {
+    let sampled: Record<string, unknown>;
+    try {
+      sampled = model.sampleAt(t);
+    } catch {
+      return { ok: false, reason: "easing-conflict" };
+    }
+    const picked: Record<string, unknown> = {};
+    for (const key of cycle.relevantKeys) {
+      if (sampled[key] !== undefined) picked[key] = sampled[key];
+    }
+    const kf = keyframesByTime.get(t);
+    sourceSnapshots.push({
+      timeMs: t,
+      properties: picked,
+      interpolation: kf?.interpolation ?? "linear",
+      ...(kf?.easing ? { easing: kf.easing } : {})
+    });
+  }
+
+  const count = sourceSnapshots.length;
+  const { tStart, tEnd, cycleDuration } = cycle;
+  const repeatedEntries: KeyframeClipboardEntry[] = [];
+
+  const pushEntry = (
+    targetTimeMs: number,
+    properties: Record<string, unknown>,
+    interpolation: KeyframeInterpolation,
+    easing: string | undefined
+  ) => {
+    const relativeTimeMs = roundKeyframeTime(targetTimeMs - tEnd);
+    const channels = PROPERTY_KEYFRAME_CHANNEL_IDS.filter((ch) => keyframeHasChannel(properties, clip, ch));
+    repeatedEntries.push({
+      relativeTimeMs,
+      channels,
+      properties: JSON.parse(JSON.stringify(properties)) as TimelineKeyframeProperties | CameraTransformProperties,
+      interpolation,
+      ...(interpolation !== "step" && easing ? { easing } : {})
+    });
+  };
+
+  const anchorExistingKf = tEnd !== cycle.baseTimeMs ? keyframesByTime.get(tEnd) : undefined;
+  if (anchorExistingKf) {
+    const endSnapshot = sourceSnapshots[count - 1]!;
+    pushEntry(tEnd, endSnapshot.properties, endSnapshot.interpolation, endSnapshot.easing);
+  }
+
+  if (mode === "ping-pong") {
+    for (let rep = 1; rep <= repeatCount; rep += 1) {
+      const cycleStart = roundKeyframeTime(tEnd + (rep - 1) * cycleDuration);
+      const isReverse = rep % 2 === 1;
+      for (let k = 1; k < count; k += 1) {
+        const propSrc = isReverse ? sourceSnapshots[count - 1 - k]! : sourceSnapshots[k]!;
+        const transitionSrc = isReverse ? sourceSnapshots[count - k]! : sourceSnapshots[k]!;
+        const targetTimeMs = isReverse
+          ? roundKeyframeTime(cycleStart + (tEnd - propSrc.timeMs))
+          : roundKeyframeTime(cycleStart + (propSrc.timeMs - tStart));
+        const interpolation = transitionSrc.interpolation;
+        const easing =
+          interpolation === "step"
+            ? undefined
+            : isReverse
+              ? reverseEasing(transitionSrc.easing)
+              : transitionSrc.easing;
+        pushEntry(targetTimeMs, propSrc.properties, interpolation, easing);
+      }
+    }
+  } else {
+    const firstProps = sourceSnapshots[0]!.properties;
+    const lastProps = sourceSnapshots[count - 1]!.properties;
+    const needsStepReset = [...cycle.relevantKeys].some(
+      (key) => !areSnapshotPropertyValuesEqual(key, firstProps[key], lastProps[key], options.reference)
+    );
+    const firstStepTargetOffset = roundKeyframeTime(sourceSnapshots[1]!.timeMs - tStart);
+
+    for (let rep = 1; rep <= repeatCount; rep += 1) {
+      const cycleStart = roundKeyframeTime(tEnd + (rep - 1) * cycleDuration);
+      if (needsStepReset) {
+        const resetTimeMs = roundKeyframeTime(cycleStart + 0.1);
+        const firstStepTimeMs = roundKeyframeTime(cycleStart + firstStepTargetOffset);
+        if (resetTimeMs < firstStepTimeMs) {
+          pushEntry(resetTimeMs, firstProps, "step", undefined);
+        }
+      }
+      for (let k = 1; k < count; k += 1) {
+        const propSrc = sourceSnapshots[k]!;
+        const targetTimeMs = roundKeyframeTime(cycleStart + (propSrc.timeMs - tStart));
+        pushEntry(targetTimeMs, propSrc.properties, propSrc.interpolation, propSrc.easing);
+      }
+    }
+  }
+
+  const generatedEntryCount = anchorExistingKf ? repeatedEntries.length - 1 : repeatedEntries.length;
+  if (generatedEntryCount <= 0) {
+    return { ok: false, reason: "insufficient-keyframes" };
+  }
+
+  // Strip selected/repeated channels from existing keyframes strictly inside (tEnd, repeatEndTimeMs]
+  // so stale values on the repeated channels are cleanly overwritten while unselected channels & later frames stay intact.
+  const repeatEndTimeMs = roundKeyframeTime(tEnd + repeatCount * cycleDuration);
+  const repeatedChannels = new Set<PropertyKeyframeChannelId>(cycle.resolved.map((item) => item.channel));
+  const overwriteEntries: KeyframeChannelSelectionEntry[] = [];
+  for (const kf of cycle.adapter.getKeyframes(clip)) {
+    if (kf.timeMs <= tEnd || kf.timeMs > repeatEndTimeMs) continue;
+    for (const ch of repeatedChannels) {
+      if (keyframeHasChannel(kf.properties, clip, ch)) {
+        overwriteEntries.push({ keyframeId: kf.id, channel: ch });
+      }
+    }
+  }
+  let pasteTargetClip = clip;
+  if (overwriteEntries.length > 0) {
+    const stripped = batchRemoveChannelKeyframesWithAdapter(cycle.adapter, clip, overwriteEntries);
+    if (stripped) {
+      pasteTargetClip = {
+        ...clip,
+        keyframes: stripped.keyframes
+      } as TimelineClip;
+    }
+  }
+
+  // Use exact timestamp matching (toleranceMs: 0) so 0.1ms step-reset frames never overwrite/shift the cycle-end keyframe.
+  const pasted = pasteClipKeyframeClipboardEntries(pasteTargetClip, repeatedEntries, tEnd, {
+    toleranceMs: 0,
+    resource: options.resource,
+    reference: options.reference,
+    clampAnchor: false
+  });
+  if (!pasted.ok) {
+    return {
+      ok: false,
+      reason: pasted.reason === "easing-conflict" ? "easing-conflict" : "insufficient-keyframes"
+    };
+  }
+
+  const anchorId = anchorExistingKf?.id;
+  return {
+    ok: true,
+    keyframes: pasted.keyframes,
+    addedKeyframes: anchorId ? pasted.pastedKeyframes.filter((kf) => kf.id !== anchorId) : pasted.pastedKeyframes,
+    selectedEntries: anchorId
+      ? pasted.selectedEntries.filter((entry) => entry.keyframeId !== anchorId)
+      : pasted.selectedEntries,
+    appliedCount: repeatCount,
+    mode
+  };
+}
