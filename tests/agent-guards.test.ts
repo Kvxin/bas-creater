@@ -692,7 +692,7 @@ test("agent control-plane docs, subsystem index, links, and code references stay
 
     // 2. Backticked explicit repo file paths (skip globs/placeholders/brace expansions)
     for (const match of content.matchAll(
-      /`((?:src|src-tauri|tests|e2e|docs|scripts|public|rule|\.github|\.claude|\.githooks)\/[A-Za-z0-9._/-]+(?:\.[a-z0-9]+)?|(?:\.githooks)\/(?:pre-commit|commit-msg))`/g
+      /`((?:src|src-tauri|tests|e2e|docs|scripts|public|rule|\.github|\.githooks)\/[A-Za-z0-9._/-]+(?:\.[a-z0-9]+)?|(?:\.githooks)\/(?:pre-commit|commit-msg))`/g
     )) {
       const candidate = match[1]!;
       if (/[*<>\{\}]/.test(candidate)) continue;
@@ -1106,57 +1106,32 @@ test("BAS stage CSS exempts #danmaku from prefers-reduced-motion and Tauri windo
   assert.match(libRs, /StateFlags::VISIBLE/, "src-tauri/src/lib.rs must exclude StateFlags::VISIBLE");
 });
 
-test("Claude settings, PreToolUse guard hook, ratchet ceilings, and Git hooks enforce hard rules", async () => {
-  const settingsPath = path.join(rootDir, ".claude", "settings.json");
-  const preToolHookPath = path.join(rootDir, ".claude", "hooks", "pre-tool-guard.mjs");
+test("Git hooks and ratchet ceilings enforce commit-msg, pre-commit, and KNOWN_* anti-expansion rules", async () => {
   const gitHooksScriptPath = path.join(rootDir, "scripts", "git-hooks.mjs");
+  const installGitHooksPath = path.join(rootDir, "scripts", "install-git-hooks.mjs");
   const preCommitPath = path.join(rootDir, ".githooks", "pre-commit");
   const commitMsgPath = path.join(rootDir, ".githooks", "commit-msg");
 
-  assert.equal(fs.existsSync(settingsPath), true, ".claude/settings.json must exist");
-  assert.equal(fs.existsSync(preToolHookPath), true, ".claude/hooks/pre-tool-guard.mjs must exist");
+  assert.equal(fs.existsSync(path.join(rootDir, ".claude")), false, "Editor-specific .claude/ directory must not exist");
   assert.equal(fs.existsSync(gitHooksScriptPath), true, "scripts/git-hooks.mjs must exist");
+  assert.equal(fs.existsSync(installGitHooksPath), true, "scripts/install-git-hooks.mjs must exist");
   assert.equal(fs.existsSync(preCommitPath), true, ".githooks/pre-commit must exist");
   assert.equal(fs.existsSync(commitMsgPath), true, ".githooks/commit-msg must exist");
 
-  const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8")) as {
-    permissions?: { deny?: string[]; ask?: string[] };
-    hooks?: { PreToolUse?: Array<{ matcher?: string; hooks?: Array<{ type: string; command: string }> }> };
-  };
-  const denyRules = new Set(settings.permissions?.deny ?? []);
-  const askRules = new Set(settings.permissions?.ask ?? []);
-
-  // Unconditional global deny rules (never conditional/scoped rules!)
-  for (const requiredDeny of [
-    "Edit(public/bas.js)",
-    "Write(public/bas.js)",
-    "Edit(.changeset/**)",
-    "Write(.changeset/**)",
-    "Bash(git reset --hard*)",
-    "Bash(git clean -f*)",
-    "Bash(git checkout -- .)",
-    "Bash(git restore .)",
-    "Bash(rm *pnpm-lock.yaml*)",
-    "Bash(pnpm * --no-lockfile*)"
-  ]) {
-    assert.ok(denyRules.has(requiredDeny), `.claude/settings.json permissions.deny missing "${requiredDeny}"`);
-  }
-
-  // Conditional rules must be `ask`, NEVER global `deny`
-  assert.equal(denyRules.has("Bash(*UPDATE_GOLDEN=1*)"), false, "UPDATE_GOLDEN=1 must not be globally denied");
-  assert.ok(askRules.has("Bash(*UPDATE_GOLDEN=1*)"), ".claude/settings.json permissions.ask must gate UPDATE_GOLDEN=1");
-  assert.ok((settings.hooks?.PreToolUse ?? []).length > 0, ".claude/settings.json must wire hooks.PreToolUse");
-
-  // Unit-test PreToolUse hook decisions & ratchet ceiling enforcement
-  const { evaluatePreToolUse, extractRatchetSets, findRatchetExpansion } = (await import(
-    pathToFileURL(preToolHookPath).href
+  const { extractRatchetSets, findRatchetExpansion, validateCommitMessage, validateStagedChanges } = (await import(
+    pathToFileURL(gitHooksScriptPath).href
   )) as {
     extractRatchetSets: (text: string) => Map<string, Set<string>>;
     findRatchetExpansion: (beforeText: string, afterText: string) => { setName: string; addedItems: string[] } | null;
-    evaluatePreToolUse: (
-      payload: { tool_name: string; tool_input?: Record<string, unknown> },
-      options?: { projectDir?: string; currentGuardsText?: string }
-    ) => { decision: "allow" | "deny" | "ask"; reason: string };
+    validateCommitMessage: (msg: string) => { ok: boolean; reason: string };
+    validateStagedChanges: (input: {
+      stagedFiles: string[];
+      stagedPackageJson?: string | null;
+      headPackageJson?: string | null;
+      stagedGuardsContent?: string | null;
+      headGuardsContent?: string | null;
+      whitespaceCheckOk?: boolean;
+    }) => { ok: boolean; errors: string[]; warnings: string[] };
   };
 
   // Verify every KNOWN_* ratchet set in this file is sanctioned and within its frozen ceiling
@@ -1181,10 +1156,7 @@ test("Claude settings, PreToolUse guard hook, ratchet ceilings, and Git hooks en
     );
   }
   assert.deepEqual(
-    findRatchetExpansion(
-      `const KNOWN_FOO = new Set(["a"]);`,
-      `const KNOWN_FOO = new Set(["a", "b"]);`
-    ),
+    findRatchetExpansion(`const KNOWN_FOO = new Set(["a"]);`, `const KNOWN_FOO = new Set(["a", "b"]);`),
     { setName: "KNOWN_FOO", addedItems: ["b"] }
   );
   assert.equal(
@@ -1192,91 +1164,18 @@ test("Claude settings, PreToolUse guard hook, ratchet ceilings, and Git hooks en
     null
   );
 
-  // PreToolUse hook behavioral matrix
-  assert.equal(
-    evaluatePreToolUse({ tool_name: "Edit", tool_input: { file_path: "public/bas.js" } }, { projectDir: rootDir })
-      .decision,
-    "deny"
-  );
-  assert.equal(
-    evaluatePreToolUse(
-      { tool_name: "Write", tool_input: { file_path: ".changeset/cool-feature.md" } },
-      { projectDir: rootDir }
-    ).decision,
-    "deny"
-  );
-  assert.equal(
-    evaluatePreToolUse(
-      { tool_name: "Bash", tool_input: { command: "echo '// hack' >> public/bas.js" } },
-      { projectDir: rootDir }
-    ).decision,
-    "deny"
-  );
-  assert.equal(
-    evaluatePreToolUse(
-      { tool_name: "Bash", tool_input: { command: "rg DefButton public/bas.js" } },
-      { projectDir: rootDir }
-    ).decision,
-    "allow"
-  );
-  assert.equal(
-    evaluatePreToolUse({ tool_name: "Bash", tool_input: { command: "git reset --hard HEAD~1" } }).decision,
-    "deny"
-  );
-  assert.equal(
-    evaluatePreToolUse({ tool_name: "Bash", tool_input: { command: "UPDATE_GOLDEN=1 pnpm test:compiler" } }).decision,
-    "ask"
-  );
-  assert.equal(
-    evaluatePreToolUse({ tool_name: "Bash", tool_input: { command: "git restore --staged src/main.ts" } }).decision,
-    "allow"
-  );
-  assert.equal(
-    evaluatePreToolUse({ tool_name: "Bash", tool_input: { command: "git restore src/main.ts" } }).decision,
-    "ask"
-  );
-  assert.equal(
-    evaluatePreToolUse(
-      {
-        tool_name: "Edit",
-        tool_input: {
-          file_path: "tests/agent-guards.test.ts",
-          old_string: "const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set<string>([]);",
-          new_string: 'const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set<string>(["src/views/Bad.vue"]);'
-        }
-      },
-      {
-        projectDir: rootDir,
-        currentGuardsText: "const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set<string>([]);"
-      }
-    ).decision,
-    "deny"
-  );
-
-  // Unit-test Git pre-commit and commit-msg validators
-  const { validateCommitMessage, validateStagedChanges } = (await import(
-    pathToFileURL(gitHooksScriptPath).href
-  )) as {
-    validateCommitMessage: (msg: string) => { ok: boolean; reason: string };
-    validateStagedChanges: (input: {
-      stagedFiles: string[];
-      stagedPackageJson?: string | null;
-      headPackageJson?: string | null;
-      stagedGuardsContent?: string | null;
-      headGuardsContent?: string | null;
-      whitespaceCheckOk?: boolean;
-    }) => { ok: boolean; errors: string[]; warnings: string[] };
-  };
-
-  assert.equal(validateCommitMessage("chore(agents): enforce hard rules via hooks and guards\n").ok, true);
+  // Unit-test Git commit-msg validator
+  assert.equal(validateCommitMessage("chore(agents): enforce hard rules via git hooks and guards\n").ok, true);
   assert.equal(validateCommitMessage("feat(timeline,properties): support batch edit\n").ok, true);
   assert.equal(validateCommitMessage("Merge branch 'main' into chore/harden-agent-rules\n").ok, true);
   assert.equal(validateCommitMessage("update stuff\n").ok, false);
   assert.equal(validateCommitMessage("wip: hack\n").ok, false);
 
+  // Unit-test Git pre-commit validator
   assert.equal(validateStagedChanges({ stagedFiles: ["public/bas.js"] }).ok, false);
   assert.equal(validateStagedChanges({ stagedFiles: ["dist/index.js"] }).ok, false);
   assert.equal(validateStagedChanges({ stagedFiles: [".changeset/foo.md"] }).ok, false);
+  assert.equal(validateStagedChanges({ stagedFiles: [".env.production"] }).ok, false);
   assert.equal(validateStagedChanges({ stagedFiles: ["demo.mp3"] }).ok, false);
   assert.equal(validateStagedChanges({ stagedFiles: ["tests/fixtures/sample.mp3"] }).ok, true);
   assert.equal(
@@ -1294,6 +1193,14 @@ test("Claude settings, PreToolUse guard hook, ratchet ceilings, and Git hooks en
       stagedPackageJson: '{"scripts":{"a":"2"},"dependencies":{"vue":"3.5.25"}}'
     }).ok,
     true
+  );
+  assert.equal(
+    validateStagedChanges({
+      stagedFiles: ["tests/agent-guards.test.ts"],
+      headGuardsContent: 'const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set<string>([]);',
+      stagedGuardsContent: 'const KNOWN_LEGACY_NATIVE_SELECT_FILES = new Set<string>(["src/views/Bad.vue"]);'
+    }).ok,
+    false
   );
   const hintCheck = validateStagedChanges({ stagedFiles: ["src/core/compiler.ts"] });
   assert.equal(hintCheck.ok, true);

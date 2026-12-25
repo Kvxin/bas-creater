@@ -1,6 +1,6 @@
 # Code Standards & Acceptance Criteria
 
-本规范沉淀自仓库架构边界、历史复盘与评审实践。Coding Agent 编写代码与评审 PR 时须逐条核对；[LESSONS.md](../LESSONS.md) 中在 3 个不同日期重复出现的教训将自动晋升到本文件，并按作用域下沉为机械化防线：全局零例外红线进入 `.claude/settings.json`（`permissions.deny`）与 `.claude/hooks/pre-tool-guard.mjs`，条件性操作（如 `UPDATE_GOLDEN=1`）进入 `permissions.ask`（仅在特定会话如多 Agent `git worktree` 或带目录白名单的规则绝不设为全局 `deny`），提交边界由 `.githooks/pre-commit`、`.githooks/commit-msg`（`scripts/git-hooks.mjs`）拦截，静态与跨层不变量固化在 `tests/architecture.test.ts` 与 `tests/agent-guards.test.ts` 中。
+本规范沉淀自仓库架构边界、历史复盘与评审实践。Coding Agent 编写代码与评审 PR 时须逐条核对；[LESSONS.md](../LESSONS.md) 中在 3 个不同日期重复出现的教训将自动晋升到本文件，并按作用域下沉至与编辑器无关的机械化防线：提交边界由 `.githooks/pre-commit`、`.githooks/commit-msg`（`scripts/git-hooks.mjs`）拦截，静态架构、代码风格棘轮与跨层不变量固化在 `tests/architecture.test.ts` 与 `tests/agent-guards.test.ts` 中。
 
 ---
 

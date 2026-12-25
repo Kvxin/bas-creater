@@ -3,7 +3,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { findRatchetExpansion } from "../.claude/hooks/pre-tool-guard.mjs";
+const SANCTIONED_RATCHET_NAMES = new Set([
+  "KNOWN_UNMAPPED_RUST_ERROR_CODES",
+  "KNOWN_MISSING_I18N_CALLS",
+  "KNOWN_LEGACY_NATIVE_SELECT_FILES",
+  "KNOWN_LEGACY_NATIVE_INPUT_FILES",
+  "KNOWN_LEGACY_NATIVE_OVERLAY_FILES",
+  "KNOWN_LEGACY_WINDOW_DIALOG_FILES",
+  "KNOWN_LEGACY_PALETTE_COLORS",
+  "KNOWN_LEGACY_EXPLICIT_ANY_FILES",
+  "KNOWN_LEGACY_LOCALE_BRANCH_FILES"
+]);
 
 const COMMIT_SUBJECT_PATTERN = /^(?:feat|fix|docs|chore|refactor|test)\([a-z0-9,._/-]+\):\s+\S/;
 const DEPENDENCY_FIELDS = [
@@ -14,6 +24,46 @@ const DEPENDENCY_FIELDS = [
   "packageManager",
   "pnpm"
 ];
+
+const stripComments = (text) =>
+  text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:\\])\/\/[^\n]*/gm, "$1 ");
+
+export const extractRatchetSets = (sourceText) => {
+  const out = new Map();
+  if (typeof sourceText !== "string") return out;
+
+  const setDeclPattern =
+    /(?:^|\n)[ \t]*const\s+(KNOWN_[A-Z0-9_]+)\s*=\s*new\s+Set(?:<[^>]*>)?\(\s*\[([\s\S]*?)\]\s*\)/g;
+  for (const match of sourceText.matchAll(setDeclPattern)) {
+    const name = match[1];
+    const body = stripComments(match[2] ?? "");
+    const items = new Set();
+    for (const strMatch of body.matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'/g)) {
+      const val = strMatch[1] ?? strMatch[2] ?? "";
+      items.add(val);
+    }
+    out.set(name, items);
+  }
+  return out;
+};
+
+export const findRatchetExpansion = (beforeText, afterText) => {
+  const beforeMap = extractRatchetSets(beforeText);
+  const afterMap = extractRatchetSets(afterText);
+
+  for (const [name, afterItems] of afterMap) {
+    if (beforeMap.has(name)) {
+      const beforeItems = beforeMap.get(name);
+      const addedItems = [...afterItems].filter((item) => !beforeItems.has(item));
+      if (addedItems.length > 0) {
+        return { setName: name, addedItems };
+      }
+    } else if (afterItems.size > 0 && !SANCTIONED_RATCHET_NAMES.has(name)) {
+      return { setName: name, addedItems: [...afterItems] };
+    }
+  }
+  return null;
+};
 
 export const validateCommitMessage = (rawMessage) => {
   const lines = String(rawMessage ?? "")

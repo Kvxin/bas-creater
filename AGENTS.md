@@ -38,18 +38,18 @@ DanmakuCut 是基于 Vue 3 + TypeScript + Vite + Pinia + Tailwind CSS v4 + Tauri
 
 ## 核心硬规则与机械化执法分层（Hard Rules & Enforcement）
 
-每条硬规则在下方保留一句直白陈述（供 Auto Mode 与 Project 线程读取），并按作用域下沉至对应机械化防线：
+每条硬规则在下方保留一句直白陈述（供所有 Agent、Auto Mode 与 Project 线程直读），并按作用域下沉至与编辑器无关的机械化防线：
 
-- **全局零例外红线（Deny Rule + Hook + CI 闭环：`.claude/settings.json`、`.claude/hooks/pre-tool-guard.mjs`、`.githooks/pre-commit`、`tests/agent-guards.test.ts`）**
-  - `public/bas.js` 为只读外部引擎，严禁通过编辑工具或任何 Shell 命令修改（SHA-256 守卫锁死）。
+- **全局提交与仓库卫生红线（Git Hooks + CI 闭环：`.githooks/pre-commit`、`.githooks/commit-msg`、`scripts/git-hooks.mjs`、`tests/agent-guards.test.ts`）**
+  - `public/bas.js` 为只读外部引擎，任何情况下严禁修改或暂存（`pre-commit` 与 SHA-256 守卫双重锁死）。
   - 动手前先看 `git status` 保留用户已有改动，严禁执行 `git reset --hard`、`git clean -f`、`git checkout -- .` 或 `git restore .` 等批量丢弃命令。
   - 严禁向 Git 暂存或提交 `dist/`、`src-tauri/target/`、`node_modules/`、非测试 fixture 用户媒体文件或 `.env` 密钥凭据。
   - 本仓库无 Changesets 流程，严禁创建 `.changeset/` 目录或变更集文件。
   - 修改依赖时必须保留并同步更新 `pnpm-lock.yaml`，严禁删除锁文件或使用 `--no-lockfile`。
   - `tests/agent-guards.test.ts` 中的 `KNOWN_*` 棘轮白名单只能随修复缩减，严禁塞入新违规项绕过红灯。
 
-- **条件性 / 局部作用域硬规则（严禁配为全局 Deny Rule，改由 `ask` 规则、路径感知 Hook 或 AST/CI Check 执行）**
-  - 严禁无脑运行 `UPDATE_GOLDEN=1 pnpm test:compiler` 掩盖报错，仅在有意变更编译/导入契约时经确认刷新并逐行审阅 `tests/fixtures/` diff（`permissions.ask` + `PreToolUse` Hook）。
+- **条件性 / 局部作用域硬规则（由路径感知 AST / CI Check 或人工确认门禁执行，严禁一刀切全局封禁）**
+  - 严禁无脑运行 `UPDATE_GOLDEN=1 pnpm test:compiler` 掩盖报错，仅在有意变更编译/导入契约时刷新快照并逐行审阅 `tests/fixtures/` diff。
   - 并行运行多个 Agent / Subagent 会话时必须使用独立的 `git worktree add --detach`，严禁跨会话共享同一工作区或暂存区（仅并发会话生效，单 Agent 主工作区正常开发不适用）。
   - Vue 组件必须统一使用 `<script setup lang="ts">` 与类型声明式 `defineProps`/`defineEmits`，Pinia 统一用 setup store，禁止 Options API、`defineComponent`/`PropType`、TypeScript `enum` 与新增 `any`（`pnpm test:architecture` + `pnpm test:guards`）。
   - 界面严禁新增原生 `<select>`、可见原生 `checkbox/radio/range/color`、`<dialog>`/`<details>`、`window.alert/confirm/prompt`、非 `src/components/ui/dialog/` 的 `fixed inset-0` 裸遮罩或硬编码 Tailwind 调色板色（仅豁免 `<input type="file" class="hidden">` 上传兜底，`pnpm test:guards` 锁死）。
