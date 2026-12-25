@@ -699,7 +699,7 @@ const pathNodeView = computed(() => {
       ? model.nodes.find((node) => node.segmentIndex === selectedSegmentIndex) ?? null
       : null
   const activeCurveSegmentIndex =
-    selectedEdgeSegmentIndex ?? (selectedNode && selectedNode.segmentIndex > 0 ? selectedNode.segmentIndex : null)
+    selectedEdgeSegmentIndex ?? (selectedNode && selectedNode.command !== 'M' ? selectedNode.segmentIndex : null)
   const activeCurveSegment =
     activeCurveSegmentIndex !== null
       ? segmentPreviews.find((seg) => seg.segmentIndex === activeCurveSegmentIndex) ?? null
@@ -2195,7 +2195,7 @@ function onWindowKeyDown(event: KeyboardEvent) {
     !event.altKey &&
     !event.shiftKey
   ) {
-    if (isEditableEventTarget(event.target)) return
+    if (isEditableEventTarget(event.target) || isEditableEventTarget(document.activeElement)) return
     const view = pathNodeView.value
     if (!view || view.selectedSegmentIndex === null) return
     event.preventDefault()
@@ -2622,7 +2622,7 @@ watch(
         :style="getHandlePositionStyle(node.canvas, 18)"
         :aria-label="t('preview.transform.pathNodeHandle', { index: nodeIdx + 1 })"
         @pointerdown="(event) => onPathPointPointerDown(event, node.segmentIndex, 'anchor', { x: node.x, y: node.y })"
-        @dblclick.stop="node.segmentIndex > 0 && togglePathSegmentCurve(node.segmentIndex)"
+        @dblclick.stop="node.command !== 'M' && togglePathSegmentCurve(node.segmentIndex)"
       >
         <span class="transform-handle__cap" />
       </button>

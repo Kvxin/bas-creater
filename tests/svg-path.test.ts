@@ -784,6 +784,35 @@ test("Issue #87: insertSvgPathNodeAtSegment splits L/H/V/Z, preserves C/Q/S/T ge
   );
 
   const smoothCubicD = "M0 50 C10 10 30 10 40 50 S70 90 80 50";
+  // Subdividing C (index 1) when followed by S (index 2) must materialize S -> C so its reflected cp1 (50, 90) is preserved
+  const splitLeadingCubicD = insertSvgPathNodeAtSegment(smoothCubicD, 1, 0.5);
+  const splitLeadingCubic = parseEditableSvgPath(splitLeadingCubicD);
+  assert.equal(splitLeadingCubic.segments[1]?.kind, "C");
+  assert.equal(splitLeadingCubic.segments[2]?.kind, "C");
+  assert.equal(splitLeadingCubic.segments[3]?.kind, "C");
+  assert.deepEqual(
+    {
+      x1: (splitLeadingCubic.segments[3] as { x1: number }).x1,
+      y1: (splitLeadingCubic.segments[3] as { y1: number }).y1
+    },
+    { x1: 50, y1: 90 }
+  );
+
+  // Subdividing S1 (index 2) in C -> S1 -> S2 must also materialize S2 -> C with reflected cp1 (90, 10)
+  const chainedSmoothCubicD = "M0 50 C10 10 30 10 40 50 S70 90 80 50 S110 10 120 50";
+  const splitChainedSmoothD = insertSvgPathNodeAtSegment(chainedSmoothCubicD, 2, 0.5);
+  const splitChainedSmooth = parseEditableSvgPath(splitChainedSmoothD);
+  assert.equal(splitChainedSmooth.segments[2]?.kind, "C");
+  assert.equal(splitChainedSmooth.segments[3]?.kind, "C");
+  assert.equal(splitChainedSmooth.segments[4]?.kind, "C");
+  assert.deepEqual(
+    {
+      x1: (splitChainedSmooth.segments[4] as { x1: number }).x1,
+      y1: (splitChainedSmooth.segments[4] as { y1: number }).y1
+    },
+    { x1: 90, y1: 10 }
+  );
+
   const splitSmoothCubicD = insertSvgPathNodeAtSegment(smoothCubicD, 2, 0.5);
   const splitSmoothCubic = parseEditableSvgPath(splitSmoothCubicD);
   assert.equal(splitSmoothCubic.segments[2]?.kind, "C");
@@ -792,7 +821,7 @@ test("Issue #87: insertSvgPathNodeAtSegment splits L/H/V/Z, preserves C/Q/S/T ge
   assert.ok(Math.abs((splitSmoothCubic.segments[2] as { x: number }).x - 60) < 1e-3);
   assert.ok(Math.abs((splitSmoothCubic.segments[2] as { y: number }).y - 80) < 1e-3);
 
-  // 4. Arc A subdivision on circle preset keeps valid BAS-parseable arcs
+  // 4. Arc A subdivision on circle preset, rotated elliptical arc (rx != ry, rot != 0), and degenerate rx=0 arc
   const circleSplitD = insertSvgPathNodeAtSegment("M50 0 A50 50 0 1 0 50 100 A50 50 0 1 0 50 0 Z", 1, 0.5);
   const circleSplit = parseEditableSvgPath(circleSplitD);
   assert.equal(circleSplit.nodes.length, 4);
@@ -800,7 +829,23 @@ test("Issue #87: insertSvgPathNodeAtSegment splits L/H/V/Z, preserves C/Q/S/T ge
   assert.ok(Math.abs(circleSplit.nodes[1]!.x - 0) < 1e-2);
   assert.ok(Math.abs(circleSplit.nodes[1]!.y - 50) < 1e-2);
 
-  // 5. Guard invalid indices and M
+  const rotatedArcD = "M15 40 A35 18 35 0 1 85 60";
+  const rotatedArcSplitD = insertSvgPathNodeAtSegment(rotatedArcD, 1, 0.5);
+  const origRotArcBox = computePathBoundingBox(rotatedArcD)!;
+  const splitRotArcBox = computePathBoundingBox(rotatedArcSplitD)!;
+  for (const key of ["minX", "minY", "maxX", "maxY", "width", "height"] as const) {
+    assert.ok(Math.abs(splitRotArcBox[key] - origRotArcBox[key]) < 1e-2, `Rotated arc ${key} mismatch`);
+  }
+  const degenerateArcSplitD = insertSvgPathNodeAtSegment("M10 20 A0 25 0 0 1 90 20", 1, 0.5);
+  assert.equal(degenerateArcSplitD, "M10 20 L50 20 L90 20");
+
+  // 5. Multi-subpath with relative `m` after `Z` preserves second subpath origin across topology edits
+  const relMultiSubpathD = "M10 20 l30 0 v20 z m40 30 l20 0 v20 z";
+  const splitSecondSubpathD = insertSvgPathNodeAtSegment(relMultiSubpathD, 5, 0.5);
+  assert.equal(splitSecondSubpathD, "M10 20 L40 20 V40 Z M50 50 L60 50 L70 50 V70 Z");
+  assert.equal(toggleSvgPathClosed(splitSecondSubpathD, 1), "M10 20 L40 20 V40 Z M50 50 L60 50 L70 50 V70");
+
+  // 6. Guard invalid indices and M
   assert.equal(insertSvgPathNodeAtSegment(rect, 0, 0.5), rect);
   assert.equal(insertSvgPathNodeAtSegment(rect, 99, 0.5), rect);
   assert.equal(insertSvgPathNodeAtSegment(rect, 1, 0), rect);

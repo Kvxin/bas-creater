@@ -2384,6 +2384,7 @@ export const insertSvgPathNodeAtSegment = (d: string, segmentIndex: number, t = 
   }
 
   if (seg.kind === "C" || seg.kind === "S") {
+    materializeFollowingReflectionIfNeeded(nextSegments, contexts, segmentIndex, ["S"]);
     const p0 = ctx.start;
     const p1 = ctx.resolvedCubicCp1 ?? ctx.start;
     const p2 = { x: seg.x2, y: seg.y2 };
