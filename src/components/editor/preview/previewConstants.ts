@@ -1,4 +1,9 @@
 import {
+  CANVAS_MAX_SIZE,
+  CANVAS_MIN_SIZE,
+  clampCanvasDimension
+} from "@/core/coordinates";
+import {
   DEFAULT_TIMELINE_FPS,
   formatTimelineTime
 } from "@/core/timeline";
@@ -8,7 +13,13 @@ import {
 } from "@/core/canvasSnap";
 import type { TimelineDisplayMode } from "@/types/timeline";
 
-export { PREVIEW_RULE_OF_THIRDS_PERCENTS, PREVIEW_SAFE_AREA_INSETS };
+export {
+  CANVAS_MAX_SIZE,
+  CANVAS_MIN_SIZE,
+  PREVIEW_RULE_OF_THIRDS_PERCENTS,
+  PREVIEW_SAFE_AREA_INSETS,
+  clampCanvasDimension
+};
 
 // ---- 画布分辨率预设（快捷预设，用户可自定义任意宽高） ----
 export const CANVAS_PRESETS = [
@@ -46,15 +57,6 @@ export type CanvasPreset = (typeof CANVAS_PRESETS)[number];
 
 // ---- 视图缩放预设 (Fit + 25% ~ 200%) ----
 export const ZOOM_PRESETS = [25, 50, 75, 100, 150, 200] as const;
-
-export const CANVAS_MIN_SIZE = 1;
-export const CANVAS_MAX_SIZE = 9999;
-
-export const clampCanvasDimension = (value: number | string) => {
-  const numericValue = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(numericValue)) return CANVAS_MIN_SIZE;
-  return Math.min(CANVAS_MAX_SIZE, Math.max(CANVAS_MIN_SIZE, Math.round(numericValue)));
-};
 
 /** 视频/时间轴时间码显示：默认按参考帧率显示 HH:MM:SS:FF，并支持毫秒模式。 */
 export const toPreviewTimecode = (

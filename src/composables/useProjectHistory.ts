@@ -4,6 +4,7 @@ import { useAssetsStore } from "@/stores/assets";
 import { useDanmuStore } from "@/stores/danmu";
 import { useAudioStore } from "@/stores/audio";
 import { useTimelineStore } from "@/stores/timeline";
+import { DEFAULT_COORDINATE_REFERENCE, type CoordinateReferenceSize } from "@/core/coordinates";
 import type { ProjectAsset, ProjectBin } from "@/types/storage";
 import type { KeyframeChannelId, KeyframeSelectionKey, TimelineMarker, TimelineTrack } from "@/types/timeline";
 import { restoreProjectAudio } from "@/services/storage/projectStorage";
@@ -16,6 +17,7 @@ type Snapshot = {
   tracks: TimelineTrack[];
   markers: TimelineMarker[];
   fps: number;
+  canvas: CoordinateReferenceSize;
   assets: ProjectAsset[];
   bins: ProjectBin[];
   loadedAudioIds: string[];
@@ -54,6 +56,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
     tracks: timeline.rootTracks,
     markers: timeline.rootMarkers,
     fps: timeline.fps,
+    canvas: timeline.projectCanvas,
     assets: assets.assets.map((asset) => {
       if (asset.type !== "audio-file") return asset;
       const resource = audio.getById(asset.id);
@@ -79,6 +82,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
       state.tracks,
       state.markers,
       state.fps,
+      state.canvas,
       state.assets,
       state.bins,
       state.loadedAudioIds
@@ -117,7 +121,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
     scheduleCommit();
   };
 
-  watch(() => [timeline.rootTracks, timeline.rootMarkers, timeline.fps, assets.assets, assets.bins,
+  watch(() => [timeline.rootTracks, timeline.rootMarkers, timeline.fps, timeline.projectCanvas, assets.assets, assets.bins,
     audio.audioResources.map(({ id, name, duration, coverUrl, sourcePath, relativePath }) =>
       [id, name, duration, coverUrl, sourcePath, relativePath])], markDirty, { deep: true, flush: "sync" });
   watch(isHydrating, (hydrating) => {
@@ -147,6 +151,8 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
       timeline.rootTracks = state.tracks;
       timeline.rootMarkers = state.markers;
       timeline.setFps(state.fps);
+      const nextCanvas = state.canvas ?? DEFAULT_COORDINATE_REFERENCE;
+      timeline.setProjectCanvas(nextCanvas.width, nextCanvas.height);
       timeline.activeGroupPath = state.activeGroupPath;
       if (state.selectedTrackId && !state.selectedClipIds.length) {
         timeline.selectTrack(state.selectedTrackId);

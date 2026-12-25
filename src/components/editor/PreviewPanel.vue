@@ -47,7 +47,6 @@ import PreviewPlaybackBar from "./preview/PreviewPlaybackBar.vue";
 import {
   PREVIEW_RULE_OF_THIRDS_PERCENTS,
   PREVIEW_SAFE_AREA_INSETS,
-  clampCanvasDimension,
   toPreviewTimecode
 } from "./preview/previewConstants";
 import { getFrameDurationMs, getKeyframeToleranceMs, getPlaybackLoopEpsilonMs } from "@/core/timeline";
@@ -69,14 +68,14 @@ const { t } = useI18n();
 
 const SKIP_FORWARD_MS = 5000;
 
-// 当前画布分辨率（默认匹配原有 800×450）
-const canvasWidth = ref(800);
-const canvasHeight = ref(450);
-
 // Stores
 const timelineStore = useTimelineStore();
 const danmuStore = useDanmuStore();
 const audioStore = useAudioStore();
+
+// 当前工程画布基准分辨率（由 timelineStore.projectCanvas 统一持久化与撤销重做）
+const canvasWidth = computed(() => timelineStore.projectCanvas.width);
+const canvasHeight = computed(() => timelineStore.projectCanvas.height);
 
 const containerRef = ref<HTMLElement | null>(null);
 const danmakuRef = ref<HTMLElement | null>(null);
@@ -327,13 +326,26 @@ const handleCommitMotionPathWaypoint = (payload: {
 
 /** 设置画布分辨率 */
 const setCanvasResolution = (w: number, h: number) => {
-  canvasWidth.value = clampCanvasDimension(w);
-  canvasHeight.value = clampCanvasDimension(h);
-  nextTick(() => {
-    fitToScreen();
-    if (needsRecompile.value) void compileAndLoad(true);
-  });
+  timelineStore.setProjectCanvas(w, h);
 };
+
+watch(
+  () => [timelineStore.projectCanvas.width, timelineStore.projectCanvas.height] as const,
+  () => {
+    ++previewRevision;
+    timelineStore.parentReferenceSizes = {};
+    needsRecompile.value = true;
+    nextTick(() => {
+      fitToScreen();
+      if (syncCanvasReferenceSize()) {
+        refreshParentReferenceSizes();
+        if (!timelineStore.isPlaying && basInitialized.value && basService.isReady()) {
+          void compileAndLoad(true);
+        }
+      }
+    });
+  }
+);
 
 const handleTransformSelection = (payload: {
   clipIds: string[];

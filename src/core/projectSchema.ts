@@ -7,7 +7,11 @@ import { AppError } from "@/core/errors";
 import type { TimelineCameraClip, TimelineClip, TimelineDisplayMode, TimelineMarker, TimelineTrack } from "@/types/timeline";
 import { updateGroupDurations } from "@/core/timelineGroups";
 import { convertLegacyAnimations } from "@/core/legacyAnimations";
-import { normalizeCoordinates } from "@/core/coordinates";
+import {
+  DEFAULT_COORDINATE_REFERENCE,
+  clampCanvasDimension,
+  normalizeCoordinates
+} from "@/core/coordinates";
 import {
   MAX_TIMELINE_FPS,
   MAX_TIMELINE_ZOOM,
@@ -239,7 +243,7 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
   data.danmus = data.assets.flatMap((asset) => (asset.type === "audio-file" ? [] : [asset.danmu]));
   data.audioMeta = data.assets.flatMap((asset) => (asset.type === "audio-file" ? [asset.audio] : []));
   const danmuTypes = new Map(data.danmus.map((item) => [item.id, item.type]));
-  data.canvas ??= { width: 800, height: 450 };
+  data.canvas ??= { ...DEFAULT_COORDINATE_REFERENCE };
   if (
     !isRecord(data.canvas) ||
     !isTime(data.canvas.width) ||
@@ -248,7 +252,11 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
     !data.canvas.height
   )
     throw new Error("Invalid canvas size");
-  const canvas = data.canvas;
+  const canvas = {
+    width: clampCanvasDimension(data.canvas.width),
+    height: clampCanvasDimension(data.canvas.height)
+  };
+  data.canvas = canvas;
   const resourceIds = new Set<string>();
   const audioIds = new Set<string>();
   const nodeIds = new Set<string>();

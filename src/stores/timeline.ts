@@ -57,6 +57,11 @@ import {
   visitTimelineClipEntries,
   visitTimelineClips
 } from "@/core/timelineGroups";
+import {
+  DEFAULT_COORDINATE_REFERENCE,
+  clampCanvasDimension,
+  type CoordinateReferenceSize
+} from "@/core/coordinates";
 import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, roundKeyframeTime } from "@/core/keyframes";
 import {
   DEFAULT_EXPANDED_CAMERA_CHANNELS,
@@ -158,6 +163,14 @@ export const useTimelineStore = defineStore("timeline", () => {
   const rootDuration = computed(() => getTimelineDuration(rootTracks.value));
   const duration = computed(() => getTimelineDuration(tracks.value));
   const currentTime = ref(0);
+  // 工程级画布基准分辨率（持久化到 BasProjectData.canvas 并纳入撤销/重做栈）。
+  const projectCanvas = ref<CoordinateReferenceSize>({ ...DEFAULT_COORDINATE_REFERENCE });
+  const setProjectCanvas = (width: number, height: number) => {
+    const nextWidth = clampCanvasDimension(width);
+    const nextHeight = clampCanvasDimension(height);
+    if (projectCanvas.value.width === nextWidth && projectCanvas.value.height === nextHeight) return;
+    projectCanvas.value = { width: nextWidth, height: nextHeight };
+  };
   // 仅用于运行时采样，不写入工程；尺寸取自引擎实际内容盒。
   const canvasReferenceSize = ref<{ width: number; height: number } | null>(null);
   // BAS 在生成父子动画时按父文本定义基态计算局部尺寸，而非 DOM 的实时尺寸。
@@ -2002,7 +2015,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     markers: rootMarkers.value.map((marker) => ({ ...marker }))
   });
 
-  const loadTimeline = (nextTracks: TimelineTrack[], settings?: TimelineSettings & { zoomScale?: number }) => {
+  const loadTimeline = (
+    nextTracks: TimelineTrack[],
+    settings?: TimelineSettings & { zoomScale?: number; canvas?: CoordinateReferenceSize }
+  ) => {
     clearEditingState();
     loopEnabled.value = false;
     expandedTrackChannels.value = {};
@@ -2013,6 +2029,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     rootTracks.value = nextTracks;
     currentTime.value = 0;
     applyTimelineSettings(settings);
+    setProjectCanvas(
+      settings?.canvas?.width ?? DEFAULT_COORDINATE_REFERENCE.width,
+      settings?.canvas?.height ?? DEFAULT_COORDINATE_REFERENCE.height
+    );
     timelineScroll.value = { left: 0, top: 0 };
     viewStates.clear();
     clearClipboard();
@@ -2420,6 +2440,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     getTimelineSettings,
     tracks,
     currentTime,
+    projectCanvas,
+    setProjectCanvas,
     canvasReferenceSize,
     parentReferenceSizes,
     canvasAlignTargetIds,

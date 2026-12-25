@@ -163,6 +163,9 @@ const applyCustomResolution = () => {
   const h = clampCanvasDimension(editHeight.value);
   editWidth.value = w;
   editHeight.value = h;
+  if (document.activeElement instanceof HTMLElement && resolutionMenuRef.value?.contains(document.activeElement)) {
+    document.activeElement.blur();
+  }
   emit("set-canvas-resolution", w, h);
   isResolutionMenuOpen.value = false;
 };
@@ -328,6 +331,7 @@ const applyCustomResolution = () => {
           class="preview-menu-trigger"
           :aria-expanded="isResolutionMenuOpen"
           :title="t('preview.resolution.menu')"
+          data-ui="preview-resolution-trigger"
         >
           <span>{{ canvasSizeLabel }}</span>
           <ChevronDown class="size-3.5 text-muted-foreground" />
@@ -370,6 +374,7 @@ const applyCustomResolution = () => {
                 :max="CANVAS_MAX_SIZE"
                 inputmode="numeric"
                 :aria-label="t('preview.resolution.canvasWidth')"
+                data-ui="preview-resolution-width"
                 class="h-8 w-full rounded-sm border border-border bg-input px-2 text-center font-mono text-xs tabular-nums text-foreground [appearance:textfield] focus:border-ring focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 @keydown.enter.stop="applyCustomResolution()"
               />
@@ -384,6 +389,7 @@ const applyCustomResolution = () => {
                 :max="CANVAS_MAX_SIZE"
                 inputmode="numeric"
                 :aria-label="t('preview.resolution.canvasHeight')"
+                data-ui="preview-resolution-height"
                 class="h-8 w-full rounded-sm border border-border bg-input px-2 text-center font-mono text-xs tabular-nums text-foreground [appearance:textfield] focus:border-ring focus:outline-none [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 @keydown.enter.stop="applyCustomResolution()"
               />
@@ -392,6 +398,7 @@ const applyCustomResolution = () => {
               @click.stop="applyCustomResolution()"
               class="inline-flex size-8 items-center justify-center rounded-sm bg-primary text-primary-foreground transition-colors hover:brightness-110"
               :title="t('preview.resolution.applyCustomSize')"
+              data-ui="preview-resolution-apply"
             >
               <Check class="size-4" />
             </button>
