@@ -340,6 +340,10 @@ export const resourceClipKeyframeAdapter: ClipKeyframeAdapter<
       };
     } else {
       picked = pickChannelPropertiesFromKeys(resolvedEffective, RESOURCE_CHANNEL_KEYS[channel]);
+      if (channel === "style" && clip.effects?.some((effect) => effect.patch.typewriter !== undefined)) {
+        delete picked.content;
+        delete picked.text;
+      }
     }
     if (channel === "position" && clip.threeD) {
       picked.z = evaluateClipZAtTime(clip, localTimeMs);

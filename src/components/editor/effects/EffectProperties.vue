@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { ChevronUp, ChevronDown, Trash2 } from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { effectCatalog } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance, type EffectParams } from "@/core/effects";
 import { useTimelineStore } from "@/stores/timeline";
@@ -136,12 +137,28 @@ function apply() {
           <Label :for="effect.id + '-' + key" class="text-xs text-muted-foreground">{{
             effectText(field.label, locale)
           }}</Label>
+          <Select
+            v-if="field.type === 'select'"
+            :model-value="String(params[key] ?? field.default)"
+            :disabled="locked"
+            @update:model-value="value => (params[key] = String(value))"
+          >
+            <SelectTrigger :id="effect.id + '-' + key" size="sm" class="h-7 w-full text-xs" :data-effect-param="key">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="option in field.options" :key="option.value" :value="option.value">
+                {{ effectText(option.label, locale) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
           <Input
-            v-if="field.type === 'number'"
+            v-else-if="field.type === 'number'"
             :id="effect.id + '-' + key"
             type="number"
             required
             class="h-7 tabular-nums"
+            :data-effect-param="key"
             :step="field.step"
             :min="field.min"
             :max="field.max"
@@ -153,6 +170,8 @@ function apply() {
             :id="effect.id + '-' + key"
             :type="field.type === 'color' ? 'color' : 'text'"
             class="h-7"
+            :data-effect-param="key"
+            :placeholder="field.type === 'string' && field.placeholder ? effectText(field.placeholder, locale) : undefined"
             :model-value="params[key]"
             @update:model-value="value => (params[key] = String(value))"
           />

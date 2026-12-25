@@ -38,7 +38,7 @@ import {
   type SvgPathPresetId
 } from "@/core/svgPath";
 import type { AnyDanmu, ButtonDanmu, PathDanmu } from "@/types/danmu";
-import type { ResolvedDanmu } from "@/core/danmuDefaults";
+import { resolveDanmuDefaults, type ResolvedDanmu } from "@/core/danmuDefaults";
 import type { ParentClipCandidate, ParentClipLinkDiagnosis } from "@/core/timelineTracks";
 import type { TimelineClip } from "@/types/timeline";
 
@@ -381,6 +381,35 @@ const normalizeManualViewBox = (raw: string | number | undefined) => {
     emit("update-resource-field", "viewBox", normalized);
   }
 };
+const hasTypewriterEffect = computed(
+  () =>
+    props.selectedClip?.kind === "resource" &&
+    Boolean(props.selectedClip.effects?.some(effect => effect.patch.typewriter !== undefined))
+);
+
+const editableTextContent = computed(() => {
+  if (props.selected.type !== "text") return "";
+  if (hasTypewriterEffect.value) {
+    return (resolveDanmuDefaults(props.selected) as { content?: string }).content ?? "";
+  }
+  return (props.resolvedSelected as { content?: string } | null)?.content ?? "";
+});
+
+const editableButtonText = computed(() => {
+  if (props.selected.type !== "button") return "";
+  if (hasTypewriterEffect.value) {
+    return (resolveDanmuDefaults(props.selected) as { text?: string }).text ?? "";
+  }
+  return (props.resolvedSelected as { text?: string } | null)?.text ?? "";
+});
+
+const updateTextField = (key: "content" | "text", value: unknown) => {
+  if (hasTypewriterEffect.value) {
+    emit("update-resource-field", key, value);
+    return;
+  }
+  emit("update-field", key, value);
+};
 </script>
 
 <template>
@@ -446,8 +475,8 @@ const normalizeManualViewBox = (raw: string | number | undefined) => {
       <div v-if="props.selected.type === 'text'" class="space-y-1">
         <span class="text-xs text-muted-foreground font-medium">{{ t("properties.identity.content") }}</span>
         <Textarea
-          :model-value="(props.resolvedSelected as any)?.content"
-          @update:model-value="v => emit('update-field', 'content', v)"
+          :model-value="editableTextContent"
+          @update:model-value="v => updateTextField('content', v)"
           class="min-h-20 text-xs resize-y leading-extended"
           :placeholder="t('properties.identity.contentPlaceholder')"
         />
@@ -458,8 +487,8 @@ const normalizeManualViewBox = (raw: string | number | undefined) => {
         <div class="space-y-1">
           <span class="text-xs text-muted-foreground font-medium">{{ t("properties.identity.buttonText") }}</span>
           <Input
-            :model-value="(props.resolvedSelected as any)?.text"
-            @update:model-value="v => emit('update-field', 'text', v)"
+            :model-value="editableButtonText"
+            @update:model-value="v => updateTextField('text', v)"
             class="h-7 text-xs"
             :placeholder="t('properties.identity.buttonTextPlaceholder')"
           />

@@ -2,9 +2,16 @@ import type { DanmuType } from "@/types/danmu";
 
 export type EffectText = string | { "zh-CN": string; en?: string; ja?: string };
 export type EffectCategory = "animation" | "style";
+export interface EffectSelectOption {
+  value: string;
+  label: EffectText;
+}
+
 export type EffectParam =
-  | { type: "string" | "color"; label: EffectText; default: string }
-  | { type: "number"; label: EffectText; default: number; min: number; max: number; step: number };
+  | { type: "string"; label: EffectText; default: string; placeholder?: EffectText }
+  | { type: "color"; label: EffectText; default: string }
+  | { type: "number"; label: EffectText; default: number; min: number; max: number; step: number }
+  | { type: "select"; label: EffectText; default: string; options: readonly EffectSelectOption[] };
 export type EffectSchema = Record<string, EffectParam>;
 export type EffectParams = Record<string, string | number>;
 
@@ -13,16 +20,33 @@ export interface EffectPoint {
   value: number;
 }
 
+export type TypewriterMode = "reveal" | "erase";
+
+/**
+ * 逐字打字机特效中间表示：
+ * - `mode`: `"reveal"`（逐字显现）或 `"erase"`（逐字擦除）；
+ * - `start` / `end`: 归一化生效区间（`0 <= start < end <= 1`）；
+ * - `cursor`: 可选跟随光标字符（仅在中间步骤拼接，避免输出 BAS `transience` 会静默跳过的空串 `""`）。
+ */
+export interface EffectTypewriterPatch {
+  mode: TypewriterMode;
+  start: number;
+  end: number;
+  cursor?: string;
+}
+
 /**
  * 特效产出的中间表示（与 BAS 引擎能力严格对齐）：
  * - `defStyle`: BAS 仅在 `def` 初始化 DOM 时读取一次、不支持 `set` 动态变化的静态样式属性（全片段生效）；
  * - `color`: BAS 支持在 `set` 中通过 CSS `@keyframes` 动态切换/渐变的文字颜色；
- * - `opacityLimit`: 时间与透明度均归一化的上限曲线，分割后两个片段可以各自采样原曲线的一段。
+ * - `opacityLimit`: 时间与透明度均归一化的上限曲线，分割后两个片段可以各自采样原曲线的一段；
+ * - `typewriter`: 仅 `text` / `button` 支持的逐字显现/擦除文本切换，编译为按时间递增的 `0s` `content` / `text` `set` 序列。
  */
 export interface EffectPatch {
   defStyle?: Partial<Record<"strokeWidth" | "strokeColor" | "fillColor" | "textColor" | "borderColor", number>>;
   color?: number;
   opacityLimit?: EffectPoint[];
+  typewriter?: EffectTypewriterPatch;
 }
 
 export interface EffectPreviewConfig<S extends EffectSchema = EffectSchema> {
@@ -37,6 +61,7 @@ export interface EffectPreviewConfig<S extends EffectSchema = EffectSchema> {
 export interface EffectPreviewSample {
   opacity: number;
   color?: string;
+  text?: string;
   strokeWidth?: number;
   strokeColor?: string;
   fillColor?: string;

@@ -1,5 +1,10 @@
 import type { AnyDanmu } from "@/types/danmu";
-import type { TimelineCameraClip, TimelineKeyframe, TimelineResourceClip } from "@/types/timeline";
+import type {
+  TimelineCameraClip,
+  TimelineKeyframe,
+  TimelineKeyframeProperties,
+  TimelineResourceClip
+} from "@/types/timeline";
 import { splitCameraClipAnimation } from "@/core/camera";
 import { getStepsJumpTimesMs, isValidEasing, parseStepsEasing, splitEasingAtTime } from "@/core/easing";
 import {
@@ -35,7 +40,17 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
   // 基准关键帧仍落在右段时 clip.z 属于该基准时刻，分割点的深度改由右段 0 时刻关键帧承载。
   const rightZ = rightBaseKeyframeTimeMs === undefined ? splitZ : undefined;
   if (keyframes.length > 0) {
+    const hasAnimatedContent = keyframes.some((keyframe) => keyframe.properties.content !== undefined);
+    const hasAnimatedText = keyframes.some((keyframe) => keyframe.properties.text !== undefined);
+    const stripUnanimatedTextProps = (props: TimelineKeyframeProperties): TimelineKeyframeProperties => {
+      if (hasAnimatedContent && hasAnimatedText) return props;
+      const cleaned = { ...props };
+      if (!hasAnimatedContent) delete cleaned.content;
+      if (!hasAnimatedText) delete cleaned.text;
+      return cleaned;
+    };
     const { z: _z, ...rightProperties } = getEffectiveKeyframePropertiesAtTime(resource, clip, offsetMs, reference);
+    const splitKeyframeProperties = stripUnanimatedTextProps(rightProperties);
     const leftKeyframes = keyframes.filter((keyframe) => keyframe.timeMs <= offsetMs);
     const next = keyframes.find((keyframe) => keyframe.timeMs > offsetMs);
 
@@ -63,7 +78,8 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
       const jumpTimes = getStepsJumpTimesMs(midSegmentSteps, prevPoint.timeMs, next.timeMs);
       for (const jt of jumpTimes) {
         if (jt > offsetMs || leftKeyframes.some((keyframe) => keyframe.timeMs === jt)) continue;
-        const { z: _jz, ...jtProps } = getEffectiveKeyframePropertiesAtTime(resource, clip, jt, reference);
+        const { z: _jz, ...rawJtProps } = getEffectiveKeyframePropertiesAtTime(resource, clip, jt, reference);
+        const jtProps = stripUnanimatedTextProps(rawJtProps);
         const jtZ = hasDepth ? evaluateClipZAtTime(clip, jt) : undefined;
         leftKeyframes.push({
           id: createKeyframeId(),
@@ -76,7 +92,7 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
         leftKeyframes.push({
           id: createKeyframeId(),
           timeMs: offsetMs,
-          properties: splitZ === undefined ? rightProperties : { ...rightProperties, z: splitZ },
+          properties: splitZ === undefined ? splitKeyframeProperties : { ...splitKeyframeProperties, z: splitZ },
           interpolation: "step"
         });
       }
@@ -84,7 +100,8 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
       const rightKeyframes: TimelineKeyframe[] = [];
       for (const jt of jumpTimes) {
         if (jt <= offsetMs || jt >= next.timeMs) continue;
-        const { z: _jz, ...jtProps } = getEffectiveKeyframePropertiesAtTime(resource, clip, jt, reference);
+        const { z: _jz, ...rawJtProps } = getEffectiveKeyframePropertiesAtTime(resource, clip, jt, reference);
+        const jtProps = stripUnanimatedTextProps(rawJtProps);
         const jtZ = hasDepth ? evaluateClipZAtTime(clip, jt) : undefined;
         rightKeyframes.push({
           id: createKeyframeId(),
@@ -99,7 +116,7 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
           ...rest,
           id: createKeyframeId(),
           timeMs: roundKeyframeTime(keyframe.timeMs - offsetMs),
-          properties: resolveKeyframeProperties(resource, clip, keyframe.id),
+          properties: stripUnanimatedTextProps(resolveKeyframeProperties(resource, clip, keyframe.id)),
           interpolation: index === 0 ? "step" : keyframe.interpolation,
           ...(index > 0 && keyframe.easing ? { easing: keyframe.easing } : {})
         });
@@ -108,7 +125,7 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
         rightKeyframes.unshift({
           id: createKeyframeId(),
           timeMs: 0,
-          properties: splitZ === undefined ? rightProperties : { ...rightProperties, z: splitZ },
+          properties: splitZ === undefined ? splitKeyframeProperties : { ...splitKeyframeProperties, z: splitZ },
           interpolation: "step"
         });
       }
@@ -134,7 +151,7 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
       leftKeyframes.push({
         id: createKeyframeId(),
         timeMs: offsetMs,
-        properties: splitZ === undefined ? rightProperties : { ...rightProperties, z: splitZ },
+        properties: splitZ === undefined ? splitKeyframeProperties : { ...splitKeyframeProperties, z: splitZ },
         interpolation: next.interpolation,
         ...(splitLeftEasing ? { easing: splitLeftEasing } : {})
       });
@@ -150,7 +167,7 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
           id: createKeyframeId(),
           timeMs: roundKeyframeTime(keyframe.timeMs - offsetMs),
           // Sparse targets can depend on properties in frames before the split.
-          properties: resolveKeyframeProperties(resource, clip, keyframe.id),
+          properties: stripUnanimatedTextProps(resolveKeyframeProperties(resource, clip, keyframe.id)),
           ...(nextEasing ? { easing: nextEasing } : {})
         };
       });

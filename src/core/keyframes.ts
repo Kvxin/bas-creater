@@ -9,7 +9,8 @@ import {
   applyOpacityLimits,
   opacityAt,
   resolveEffectColorAtTime,
-  resolveEffectDefStyle
+  resolveEffectDefStyle,
+  resolveEffectTypewriterAtTime
 } from "@/core/effects";
 import {
   ANIMATABLE_KEYS,
@@ -500,6 +501,17 @@ export const getEffectiveDanmuAtTime = (
         clip.duration
       );
       resolved.opacity = opacityAt(limited, localTimeMs);
+    }
+    if (resolved.type === "text" || resolved.type === "button") {
+      const baseText = resolved.type === "text" ? (resolved.content ?? "") : (resolved.text ?? "");
+      const typedText = resolveEffectTypewriterAtTime(clip.effects, baseText, localTimeMs, clip.duration);
+      if (typedText !== undefined) {
+        if (resolved.type === "text") {
+          resolved.content = typedText;
+        } else {
+          resolved.text = typedText;
+        }
+      }
     }
   }
   if (

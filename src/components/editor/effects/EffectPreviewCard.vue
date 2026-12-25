@@ -75,14 +75,16 @@ const activeProgress = computed(() => {
   return isHovered.value ? playProgress.value : previewMeta.value.sampleAt;
 });
 
-const sampled = computed(() => {
-  if (!previewMeta.value) return { opacity: 1 };
-  return sampleEffectPreview(previewMeta.value.patch, activeProgress.value);
-});
-
 const sampleText = computed(() =>
   props.plugin.preview?.sampleText ? effectText(props.plugin.preview.sampleText, locale.value) : t("effects.previewSampleText")
 );
+
+const sampled = computed(() => {
+  if (!previewMeta.value) return { opacity: 1 };
+  return sampleEffectPreview(previewMeta.value.patch, activeProgress.value, sampleText.value);
+});
+
+const displayedSampleText = computed(() => sampled.value.text ?? sampleText.value);
 
 const titleText = computed(() => effectText(props.plugin.title, locale.value));
 const descriptionText = computed(() =>
@@ -144,14 +146,14 @@ const pathPreviewStyle = computed(() => {
         class="pointer-events-none max-w-full truncate text-sm font-bold tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]"
         :style="textPreviewStyle"
       >
-        {{ sampleText }}
+        {{ displayedSampleText }}
       </span>
       <span
         v-else-if="previewMeta.targetType === 'button'"
         class="pointer-events-none inline-flex items-center rounded-sm px-2.5 py-1 text-xs font-semibold shadow-xs"
         :style="buttonPreviewStyle"
       >
-        {{ sampleText }}
+        {{ displayedSampleText }}
       </span>
       <svg v-else viewBox="0 0 64 36" class="pointer-events-none h-8 w-14" aria-hidden="true">
         <path

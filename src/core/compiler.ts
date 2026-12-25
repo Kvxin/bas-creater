@@ -1,6 +1,7 @@
 import {
   applyOpacityLimits,
   effectColorSegments,
+  effectTypewriterSegments,
   opacityAt,
   resolveEffectDefStyle
 } from "@/core/effects";
@@ -699,9 +700,78 @@ function effectColorChain(clip: TimelineResourceClip, resource: AnyDanmu) {
   };
 }
 
-// bas.js 跨链争用同一属性时会整组覆盖，宿主关键帧动画已写入 color 时不能再由特效按局部区间切换 color。
+// BAS 支持在 set 中通过 0s 瞬时切换 text.content / button.text；打字机特效在独立链输出字符跳变，并经 resolveTransienceSafeChains 保序合流。
+function effectTypewriterChain(clip: TimelineResourceClip, resource: AnyDanmu) {
+  const field = resource.type === "button" ? ("text" as const) : resource.type === "text" ? ("content" as const) : null;
+  const hasTypewriter = Boolean(field && clip.effects?.some(effect => effect.patch.typewriter !== undefined));
+  if (!field || !hasTypewriter) {
+    return {
+      field,
+      baseText: "",
+      hasTypewriter: false,
+      initialText: undefined as string | undefined,
+      units: [] as BasUnit[],
+      hasAnimatedText: false
+    };
+  }
+
+  const baseText = (resolveDanmuDefaults(resource) as { content?: string; text?: string })[field] ?? "";
+  const segments = effectTypewriterSegments(clip.effects ?? [], baseText, clip.duration);
+  const [first, ...changes] = segments;
+  const units: BasUnit[] = [];
+  let hasAnimatedText = false;
+  let previousText = first?.text ?? baseText;
+  let time = 0;
+
+  for (const { at, text } of changes) {
+    const nextValue = text ?? baseText;
+    if (!nextValue || nextValue === previousText) continue;
+    previousText = nextValue;
+    const absolute = clip.startTime + at;
+    units.push({ command: units.length ? "then set" : "set", properties: {}, duration: absolute - time });
+    units.push({ command: "then set", properties: { [field]: nextValue }, duration: 0 });
+    hasAnimatedText = true;
+    time = absolute;
+  }
+
+  return {
+    field,
+    baseText,
+    hasTypewriter: true,
+    initialText: first?.text,
+    units,
+    hasAnimatedText
+  };
+}
+
+// bas.js 跨链争用同一属性时会整组覆盖，宿主关键帧动画已写入 color / content / text 时不能再由特效驱动同通道。
 const hasHostAnimatedColor = (units: BasUnit[]) =>
   units.some(unit => "color" in unit.properties && unit.properties.color !== undefined);
+
+// splitClipAnimation 会在切分点回填未变更的基础属性快照，仅当宿主关键帧实际改变了文案时才视为冲突。
+const hasHostAnimatedText = (units: BasUnit[], field: "content" | "text", baseText: string) =>
+  units.some(unit => {
+    const value = (unit.properties as Record<string, unknown>)[field];
+    return value !== undefined && value !== baseText;
+  });
+
+const stripRedundantHostText = (units: BasUnit[], field: "content" | "text"): BasUnit[] => {
+  const result: BasUnit[] = [];
+  for (const unit of units) {
+    if (!(field in unit.properties)) {
+      result.push(unit);
+      continue;
+    }
+    const { [field]: _ignored, ...rest } = unit.properties as Record<string, unknown>;
+    if (unit.duration === 0 && Object.keys(rest).length === 0) continue;
+    result.push({
+      ...unit,
+      command: result.length ? "then set" : "set",
+      properties: rest as SetProperties
+    });
+  }
+  return result;
+};
 
 /** 返回特效区间与宿主关键帧争用的属性名；没有冲突时返回 null。resource 需已合并片段 overrides。 */
 export const findEffectTimingConflict = (
@@ -710,13 +780,23 @@ export const findEffectTimingConflict = (
   reference?: KeyframeReferenceSize
 ) => {
   const colorChain = effectColorChain(clip, resource);
-  if (!colorChain.hasAnimatedColor) return null;
+  const typewriterChain = effectTypewriterChain(clip, resource);
+  if (!colorChain.hasAnimatedColor && !typewriterChain.hasTypewriter) return null;
   const compiled = resolveCompiledAnimation(clip, resource, reference);
   const initialResource =
     colorChain.initialColor !== undefined && compiled.resource.type === "text"
       ? { ...compiled.resource, color: colorChain.initialColor }
       : compiled.resource;
-  return hasHostAnimatedColor(hostSets(compiled.clip, initialResource)) ? "color" : null;
+  const host = hostSets(compiled.clip, initialResource);
+  if (colorChain.hasAnimatedColor && hasHostAnimatedColor(host)) return "color";
+  if (
+    typewriterChain.hasTypewriter &&
+    typewriterChain.field &&
+    hasHostAnimatedText(host, typewriterChain.field, typewriterChain.baseText)
+  ) {
+    return typewriterChain.field;
+  }
+  return null;
 };
 
 const CAMERA_RIG_KEYS = ["x", "y", "scale", "rotateX", "rotateY", "rotateZ"] as const;
@@ -1097,35 +1177,52 @@ const mergeChainsIntoSerial = (
   return result;
 };
 
+const permuteChains = (chains: BasUnit[][]): BasUnit[][][] => {
+  if (chains.length <= 1) return [chains];
+  const result: BasUnit[][][] = [];
+  for (let i = 0; i < chains.length; i += 1) {
+    const head = chains[i]!;
+    const rest = chains.filter((_, idx) => idx !== i);
+    for (const tail of permuteChains(rest)) {
+      result.push([head, ...tail]);
+    }
+  }
+  return result;
+};
+
 const resolveTransienceSafeChains = (
   otherUnits: BasUnit[],
   alphaUnits: BasUnit[],
   colorUnits: BasUnit[],
+  typewriterUnits: BasUnit[],
   resource: AnyDanmu,
   startTimeMs: number,
   reference?: KeyframeReferenceSize
 ): BasUnit[][] => {
-  const chains = [otherUnits, alphaUnits, colorUnits].filter(chain => chain.length > 0);
-  if (chains.length <= 1 || !otherUnits.some(isInstantUnit)) {
+  const chains = [otherUnits, alphaUnits, colorUnits, typewriterUnits].filter(chain => chain.length > 0);
+  if (chains.length <= 1 || !chains.some(chain => chain.some(isInstantUnit))) {
     return chains;
   }
 
-  if (!doesContinuousSpanCrossBoundaries(otherUnits, [alphaUnits, colorUnits])) {
+  if (!doesContinuousSpanCrossBoundaries(otherUnits, [alphaUnits, colorUnits, typewriterUnits])) {
     const merged = mergeChainsIntoSerial(chains, resource, startTimeMs, reference);
     if (merged && isTransienceScheduleSafe([merged])) {
       return [merged];
     }
   }
 
-  const candidates: BasUnit[][][] = [
-    [alphaUnits, colorUnits, otherUnits],
-    [colorUnits, alphaUnits, otherUnits],
-    [alphaUnits, otherUnits, colorUnits],
-    [colorUnits, otherUnits, alphaUnits],
-    [otherUnits, alphaUnits, colorUnits]
+  const preferredOrders: BasUnit[][][] = [
+    [alphaUnits, colorUnits, otherUnits, typewriterUnits],
+    [colorUnits, alphaUnits, otherUnits, typewriterUnits],
+    [alphaUnits, otherUnits, colorUnits, typewriterUnits],
+    [colorUnits, otherUnits, alphaUnits, typewriterUnits],
+    [otherUnits, alphaUnits, colorUnits, typewriterUnits],
+    [typewriterUnits, otherUnits, alphaUnits, colorUnits],
+    [alphaUnits, typewriterUnits, otherUnits, colorUnits],
+    [colorUnits, typewriterUnits, otherUnits, alphaUnits]
   ].map(order => order.filter(chain => chain.length > 0));
 
-  for (const candidate of candidates) {
+  for (const candidate of [...preferredOrders, ...permuteChains(chains)]) {
     if (isTransienceScheduleSafe(candidate)) {
       return candidate;
     }
@@ -1136,7 +1233,7 @@ const resolveTransienceSafeChains = (
     return [merged];
   }
 
-  return candidates[0]!;
+  return preferredOrders[0]!;
 };
 
 const resolveFontSizePx = (value: unknown, reference?: KeyframeReferenceSize): number | null => {
@@ -1321,6 +1418,7 @@ const compileResolvedClip = (
   // 1. BAS 仅在 def 中读取的静态样式（如 strokeWidth / strokeColor / fillColor / borderColor / textColor）直接并入定义。
   const defStyle = resolveEffectDefStyle(clip.effects);
   const colorChain = effectColorChain(clip, resource);
+  const typewriterChain = effectTypewriterChain(clip, resource);
   resource = {
     ...resource,
     ...defStyle,
@@ -1328,9 +1426,26 @@ const compileResolvedClip = (
   } as AnyDanmu;
   const hasCameraVisibility = cameraVisibilityPoints.some(point => point.value < 1);
   const usesOpacity = Boolean(clip.effects?.some(effect => effect.patch.opacityLimit) || hasCameraVisibility);
-  const host = hostSets(usesOpacity ? { ...clip, startTime: 0 } : clip, resource);
-  if (colorChain.hasAnimatedColor && hasHostAnimatedColor(host)) {
+  const rawHost = hostSets(usesOpacity ? { ...clip, startTime: 0 } : clip, resource);
+  if (colorChain.hasAnimatedColor && hasHostAnimatedColor(rawHost)) {
     throw new Error(`Effect timing conflicts with animated color on clip ${clip.id}`);
+  }
+  if (
+    typewriterChain.hasTypewriter &&
+    typewriterChain.field &&
+    hasHostAnimatedText(rawHost, typewriterChain.field, typewriterChain.baseText)
+  ) {
+    throw new Error(`Effect timing conflicts with animated ${typewriterChain.field} on clip ${clip.id}`);
+  }
+  const host =
+    typewriterChain.hasTypewriter && typewriterChain.field
+      ? stripRedundantHostText(rawHost, typewriterChain.field)
+      : rawHost;
+  if (typewriterChain.initialText !== undefined && typewriterChain.field) {
+    resource = {
+      ...resource,
+      [typewriterChain.field]: typewriterChain.initialText
+    } as AnyDanmu;
   }
   let otherUnits = host;
   let alphaUnits: BasUnit[] = [];
@@ -1349,6 +1464,7 @@ const compileResolvedClip = (
     otherUnits,
     alphaUnits,
     colorChain.units,
+    typewriterChain.units,
     resource,
     clip.startTime,
     reference
