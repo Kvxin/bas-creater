@@ -11,6 +11,10 @@ import pulseBlink from "../src/effects/plugins/pulse-blink";
 import colorHighlight from "../src/effects/plugins/color-highlight";
 import colorGradient from "../src/effects/plugins/color-gradient";
 import textOutline from "../src/effects/plugins/text-outline";
+import slideIn from "../src/effects/plugins/slide-in";
+import popIn from "../src/effects/plugins/pop-in";
+import shake from "../src/effects/plugins/shake";
+import typewriter from "../src/effects/plugins/typewriter";
 import { discoverEffects } from "../src/effects/registry";
 import {
   assertPlugin,
@@ -26,6 +30,7 @@ import {
   validatePatch
 } from "../src/core/effects";
 import { matchesEffect, type EffectInstance } from "../src/effects/types";
+import { DEFAULT_CAMERA_TRANSFORM } from "../src/core/camera";
 import { basNameForClip, compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
@@ -35,6 +40,7 @@ import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
 import type { AnyDanmu, TextDanmu } from "../src/types/danmu";
 import type { TimelineClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
+import { parseBas } from "./helpers/basParser";
 
 const outline = defineEffect({
   id: "test.text-outline",
@@ -1483,4 +1489,542 @@ test("core.color-gradient restores button defStyle.textColor after partial span 
   const overlapSegs = overlapGraph.def2set.obj_gb!.filter(s => s.valueEnd.color !== undefined);
   assert.equal(new Set(overlapSegs.map(s => s.group)).size, 1);
   assert.equal(overlapSegs[overlapSegs.length - 1]!.valueEnd.color, 0xabcdef);
+});
+
+function sampleTransformChannel(parsed: Parsed, name: string, key: "x" | "y" | "scale" | "rotateZ", time: number) {
+  const def = parsed.defs.find(entry => entry.name === name);
+  const rawDefault = def?.attrs[key];
+  let value = rawDefault !== undefined ? numeric(rawDefault) : key === "scale" ? 1 : 0;
+  const transformKeys = ["x", "y", "scale", "rotateX", "rotateY", "rotateZ"];
+  const allTransformSegs = parsed.def2set[name]!.filter(s =>
+    transformKeys.some(k => s.valueEnd[k] !== undefined)
+  );
+  // 同一时间段内不允许多个不同 group 并发修改 transform 通道。
+  assert.ok(new Set(allTransformSegs.map(s => s.group)).size <= 1, `transform channel conflict on ${name}`);
+
+  const segments = parsed.def2set[name]!.filter(s => s.valueEnd[key] !== undefined);
+  for (const s of segments) {
+    if (time < s.delay) break;
+    const to = numeric(s.valueEnd[key]);
+    if (s.duration > 0 && time < s.delay + s.duration) {
+      const from = s.valueStart?.[key] !== undefined ? numeric(s.valueStart[key]) : value;
+      return from + ((to - from) * (time - s.delay)) / s.duration;
+    }
+    value = to;
+  }
+  return value;
+}
+
+test("transformDelta enforces BAS target capability boundaries, previews, compiles with host keyframes, and survives split/trim/3D camera", async () => {
+  const slidePatch = {
+    transformDelta: {
+      dx: [
+        { at: 0, value: -20 },
+        { at: 0.5, value: 0 },
+        { at: 1, value: 0 }
+      ]
+    }
+  };
+  const scalePatch = {
+    transformDelta: {
+      scaleFactor: [
+        { at: 0, value: 0.5 },
+        { at: 0.5, value: 1.2 },
+        { at: 1, value: 1 }
+      ]
+    }
+  };
+  const rotatePatch = {
+    transformDelta: {
+      rotateZ: [
+        { at: 0, value: -15 },
+        { at: 1, value: 0 }
+      ]
+    }
+  };
+
+  const slidePlugin = defineEffect({
+    id: "test.td-slide",
+    apiVersion: 2,
+    version: "1.0.0",
+    targets: ["text", "button", "path"],
+    title: "td-slide",
+    params: {},
+    build: () => slidePatch as never
+  });
+  const scalePlugin = defineEffect({
+    id: "test.td-scale",
+    apiVersion: 2,
+    version: "1.0.0",
+    targets: ["text", "button", "path"],
+    title: "td-scale",
+    params: {},
+    build: () => scalePatch as never
+  });
+  const rotatePlugin = defineEffect({
+    id: "test.td-rotate",
+    apiVersion: 2,
+    version: "1.0.0",
+    targets: ["text", "button", "path"],
+    title: "td-rotate",
+    params: {},
+    build: () => rotatePatch as never
+  });
+
+  const { timeline, get, compile } = setup(
+    [
+      track([
+        instance("txt", {
+          startTime: 1000,
+          duration: 2000,
+          overrides: { x: "50%", y: "80%", scale: 2 },
+          keyframes: [
+            { id: "kf_x", timeMs: 2000, properties: { x: "70%" } },
+            { id: "kf_c", timeMs: 1000, properties: { content: "变化" }, interpolation: "step" }
+          ]
+        }),
+        instance("btn", { resourceId: "btn_res", startTime: 0, duration: 2000, overrides: { x: "30%", scale: 1.5 } }),
+        instance("pth", { resourceId: "pth_res", startTime: 0, duration: 2000, overrides: { x: "40%" } })
+      ])
+    ],
+    [
+      resource,
+      { id: "btn_res", type: "button", text: "按钮" },
+      { id: "pth_res", type: "path", d: "M0 0 L10 10" }
+    ]
+  );
+
+  // 1. 能力边界校验：button / path 严禁传入 scaleFactor 或 rotateZ，但允许 dx / dy
+  assert.throws(() => timeline.attachEffect("btn", scalePlugin));
+  assert.throws(() => timeline.attachEffect("pth", scalePlugin));
+  assert.throws(() => timeline.attachEffect("btn", rotatePlugin));
+  assert.throws(() => timeline.attachEffect("pth", rotatePlugin));
+
+  const txtSlideId = timeline.attachEffect("txt", slidePlugin);
+  timeline.attachEffect("txt", scalePlugin);
+  timeline.attachEffect("btn", slidePlugin);
+  timeline.attachEffect("pth", slidePlugin);
+
+  // 允许局部 span（isDynamicEffect 为 true）
+  timeline.updateEffectSpan("pth", get("pth").effects![0]!.id, [500, 1500]);
+  assert.deepEqual(get("pth").effects![0]!.span, [500, 1500]);
+
+  // 2. 实时预览求值与宿主关键帧叠加一致
+  const txtClip = get("txt");
+  const effStart = getEffectiveDanmuAtTime(resource, txtClip, 1000);
+  assert.equal(effStart.x, "30%"); // 50% + (-20%)
+  close(effStart.scale ?? 1, 1); // 2 * 0.5
+  const effMid = getEffectiveDanmuAtTime(resource, txtClip, 1500);
+  assert.equal(effMid.x, "40%"); // host 50% (held before kf_c at 1000ms) + (-10%)
+  close(effMid.scale ?? 1, 1.7); // host 2 * 0.85
+  const effDone = getEffectiveDanmuAtTime(resource, txtClip, 2000);
+  assert.equal(effDone.x, "50%"); // host 50% + 0%
+  close(effDone.scale ?? 1, 2.4); // host 2 * 1.2
+
+  // 3. 编译产物经真实 public/bas.js 解析通过，无 transform 通道冲突，且 button 静态 scale=1.5 走 _scale 支架
+  const script = compile();
+  assert.match(script, /def text obj_btn_scale/);
+  const graph = await render(script);
+  close(sampleTransformChannel(graph, "obj_txt", "x", 1.0), 30);
+  close(sampleTransformChannel(graph, "obj_txt", "x", 1.5), 40);
+  close(sampleTransformChannel(graph, "obj_txt", "x", 2.0), 50);
+  close(sampleTransformChannel(graph, "obj_txt", "x", 3.0), 70);
+  close(sampleTransformChannel(graph, "obj_txt", "scale", 1.0), 1);
+  close(sampleTransformChannel(graph, "obj_txt", "scale", 2.0), 2.4);
+  close(sampleTransformChannel(graph, "obj_txt", "scale", 3.0), 2);
+  close(sampleTransformChannel(graph, "obj_btn_scale", "x", 0.0), 10);
+  close(sampleTransformChannel(graph, "obj_btn_scale", "x", 1.0), 30);
+  close(sampleTransformChannel(graph, "obj_pth", "x", 0.25), 40);
+  close(sampleTransformChannel(graph, "obj_pth", "x", 0.5), 20);
+  close(sampleTransformChannel(graph, "obj_pth", "x", 1.0), 40);
+
+  // 4. 拆分与裁剪保真
+  const right = timeline.splitClip("txt", 1500);
+  assert.ok(right?.kind === "resource");
+  assert.deepEqual(get("txt").effects![0]!.range, [0, 0.25]);
+  assert.deepEqual(right.effects![0]!.range, [0.25, 1]);
+  assert.equal(getEffectiveDanmuAtTime(resource, right, 1500).x, "40%");
+  const splitGraph = await render(compile());
+  close(sampleTransformChannel(splitGraph, basNameForClip(right.id), "x", 1.5), 40);
+  close(sampleTransformChannel(splitGraph, basNameForClip(right.id), "x", 2.0), 50);
+
+  timeline.removeEffect("txt", txtSlideId);
+
+  // 5. 开启 threeD 摄像机后烘焙与预览一致且 parseBas 通过
+  const camCtx = setup(
+    [
+      {
+        id: "t_cam",
+        name: "t_cam",
+        type: "danmu",
+        visible: true,
+        locked: false,
+        clips: [
+          instance("cam_txt", {
+            startTime: 0,
+            duration: 2000,
+            threeD: true,
+            z: 20,
+            overrides: { x: "50%", y: "50%" }
+          })
+        ],
+        subTracks: [
+          {
+            id: "sub_cam",
+            kind: "camera",
+            name: "cam",
+            visible: true,
+            locked: false,
+            clips: [
+              {
+                id: "cam1",
+                kind: "camera",
+                trackId: "sub_cam",
+                name: "cam1",
+                startTime: 0,
+                duration: 2000,
+                cameraModel: "one-node",
+                scope: "track",
+                camera: { camX: 10, camY: 0, camZ: 0, rotateX: 0, rotateY: 0, rotateZ: 0, fov: 55 },
+                keyframes: []
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    [resource]
+  );
+  camCtx.timeline.attachEffect("cam_txt", slidePlugin);
+  const camScript = camCtx.compile();
+  const camGraph = await render(camScript);
+  const projectedStart = sampleTransformChannel(camGraph, "obj_cam_txt", "x", 0);
+  const projectedEnd = sampleTransformChannel(camGraph, "obj_cam_txt", "x", 1.0);
+  assert.ok(projectedStart < projectedEnd, "3D camera baked slide-in must advance screen x");
+});
+
+test("core.slide-in, core.pop-in, and core.shake compile via bas.js, compose with fade-in and eased host keyframes, and preview accurately", async () => {
+  assert.equal(slideIn.id, "core.slide-in");
+  assert.deepEqual(slideIn.targets, ["text", "button", "path"]);
+  assert.equal(popIn.id, "core.pop-in");
+  assert.deepEqual(popIn.targets, ["text"]);
+  assert.equal(shake.id, "core.shake");
+  assert.deepEqual(shake.targets, ["text", "button", "path"]);
+
+  const { timeline, get, compile } = setup(
+    [
+      track([
+        instance("hero", {
+          startTime: 500,
+          duration: 2000,
+          overrides: { x: "50%", y: "60%", scale: 1.5, rotateZ: 10 },
+          keyframes: [{ id: "kf_ease", timeMs: 2000, properties: { y: "40%" }, easing: "ease-out" }]
+        }),
+        instance("btn", { resourceId: "btn_res", startTime: 0, duration: 2000, overrides: { x: "20%", y: "70%" } }),
+        instance("pth", { resourceId: "pth_res", startTime: 0, duration: 2000, overrides: { x: "80%", y: "50%" } })
+      ])
+    ],
+    [
+      resource,
+      { id: "btn_res", type: "button", text: "点击" },
+      { id: "pth_res", type: "path", d: "M0 0 L20 20" }
+    ]
+  );
+
+  // Batch attach core.slide-in across all 3 selected types (text + button + path)
+  const batchRes = timeline.attachEffectToClips(["hero", "btn", "pth"], slideIn);
+  assert.equal(batchRes.attached.length, 3);
+  assert.equal(batchRes.skippedCount, 0);
+
+  // Invalid select option rejected atomically
+  const slideFxId = batchRes.attached[0]!.effectId;
+  assert.throws(() => timeline.updateEffect("hero", slideFxId, slideIn, { direction: "diagonal", distance: 16, percent: 30 }));
+  timeline.updateEffect("hero", slideFxId, slideIn, { direction: "top", distance: 20, percent: 50 });
+
+  // Stack pop-in + fade on hero, shake on btn (partial span) and pth
+  timeline.attachEffect("hero", popIn);
+  timeline.attachEffect("hero", fade);
+  const shakeBtnId = timeline.attachEffect("btn", shake);
+  timeline.updateEffectSpan("btn", shakeBtnId, [400, 1400]);
+  timeline.attachEffect("pth", shake);
+
+  // pop-in rejects button/path at store boundary
+  assert.throws(() => timeline.attachEffect("btn", popIn));
+  assert.throws(() => timeline.attachEffect("pth", popIn));
+
+  const heroClip = get("hero");
+  const heroAtStart = getEffectiveDanmuAtTime(resource, heroClip, 500);
+  // top slide-in starts at y - 20% = 40%, pop-in starts at 1.5 * 0.2 = 0.3
+  assert.equal(heroAtStart.y, "40%");
+  close(heroAtStart.scale ?? 1, 0.3);
+
+  const script = compile();
+  const graph = await render(script);
+  close(sampleTransformChannel(graph, "obj_hero", "y", 0.5), 40);
+  close(sampleTransformChannel(graph, "obj_hero", "scale", 0.5), 0.3);
+  // After slide-in + pop-in settle (t = 1.5s -> local 1.0s), scale settles to host 1.5 and continues eased y to 40%
+  close(sampleTransformChannel(graph, "obj_hero", "scale", 1.5), 1.5);
+  close(sampleTransformChannel(graph, "obj_hero", "y", 2.5), 40);
+  close(sample(graph, "obj_hero", 0.75), 0.5);
+
+  // Shake with both amplitudes 0 stays valid
+  timeline.updateEffect("btn", shakeBtnId, shake, { amplitudeX: 0, amplitudeY: 0, cycles: 4, decay: 0.5 });
+  await render(compile());
+
+  // Preview metadata marks all three plugins as animated and produces transform deltas
+  for (const plugin of [slideIn, popIn, shake]) {
+    const meta = resolveEffectPreviewPatch(plugin);
+    assert.equal(meta.animated, true);
+    const previewSample = sampleEffectPreview(meta.patch, meta.sampleAt);
+    assert.ok(
+      previewSample.dx !== undefined ||
+        previewSample.dy !== undefined ||
+        previewSample.scaleFactor !== undefined
+    );
+  }
+});
+
+test("transformDelta preserves host step+linear keyframes, steps(...) easing, and 4-chain transience composition", async () => {
+  // 1. step keyframe followed by linear keyframe must never snap back to stale step value after linear segment ends
+  const stepLinearCtx = setup(
+    [
+      track([
+        instance("sl", {
+          startTime: 0,
+          duration: 3000,
+          overrides: { x: "10%", y: "50%" },
+          keyframes: [
+            { id: "k_step", timeMs: 1000, properties: { x: "50%" }, interpolation: "step" },
+            { id: "k_lin", timeMs: 2000, properties: { x: "80%" }, interpolation: "linear" }
+          ]
+        })
+      ])
+    ],
+    [resource]
+  );
+  const shakeId = stepLinearCtx.timeline.attachEffect("sl", shake);
+  stepLinearCtx.timeline.updateEffect("sl", shakeId, shake, { amplitudeX: 0, amplitudeY: 5, cycles: 2, decay: 0.5 });
+  const slGraph = await render(stepLinearCtx.compile());
+  close(sampleTransformChannel(slGraph, "obj_sl", "x", 0.5), 10);
+  close(sampleTransformChannel(slGraph, "obj_sl", "x", 1.5), 65);
+  close(sampleTransformChannel(slGraph, "obj_sl", "x", 2.0), 80);
+  close(sampleTransformChannel(slGraph, "obj_sl", "x", 2.5), 80);
+
+  // 2. Host steps(2, end) and steps(2, start) must stay discrete plateaus instead of linear ramps
+  const stepsCtx = setup(
+    [
+      track([
+        instance("st_end", {
+          startTime: 0,
+          duration: 2000,
+          overrides: { x: "10%", y: "50%" },
+          keyframes: [{ id: "ks1", timeMs: 2000, properties: { x: "50%" }, easing: "steps(2, end)" }]
+        }),
+        instance("st_start", {
+          startTime: 0,
+          duration: 2000,
+          overrides: { x: "10%", y: "50%" },
+          keyframes: [{ id: "ks2", timeMs: 2000, properties: { x: "50%" }, easing: "steps(2, start)" }]
+        })
+      ])
+    ],
+    [resource]
+  );
+  const popEndId = stepsCtx.timeline.attachEffect("st_end", popIn);
+  stepsCtx.timeline.updateEffectSpan("st_end", popEndId, [0, 400]);
+  const popStartId = stepsCtx.timeline.attachEffect("st_start", popIn);
+  stepsCtx.timeline.updateEffectSpan("st_start", popStartId, [0, 400]);
+
+  const stGraph = await render(stepsCtx.compile());
+  // steps(2, end): holds 10% on [0, 1.0s), jumps to 30% at 1.0s, holds 30% on [1.0s, 2.0s), jumps to 50% at 2.0s
+  close(sampleTransformChannel(stGraph, "obj_st_end", "x", 0.5), 10);
+  close(sampleTransformChannel(stGraph, "obj_st_end", "x", 0.9), 10);
+  close(sampleTransformChannel(stGraph, "obj_st_end", "x", 1.0), 30);
+  close(sampleTransformChannel(stGraph, "obj_st_end", "x", 1.5), 30);
+  close(sampleTransformChannel(stGraph, "obj_st_end", "x", 2.0), 50);
+
+  // steps(2, start): jumps immediately to 30% at 0s, holds 30% on [0, 1.0s), jumps to 50% at 1.0s
+  close(sampleTransformChannel(stGraph, "obj_st_start", "x", 0.5), 30);
+  close(sampleTransformChannel(stGraph, "obj_st_start", "x", 0.9), 30);
+  close(sampleTransformChannel(stGraph, "obj_st_start", "x", 1.0), 50);
+  close(sampleTransformChannel(stGraph, "obj_st_start", "x", 1.5), 50);
+
+  // 3. Overlapping slide-in + pop-in + shake + fade + color-highlight + instant content compiles with zero warnings
+  const fullCtx = setup(
+    [
+      track([
+        instance("combo", {
+          startTime: 250,
+          duration: 2000,
+          overrides: { x: "50%", y: "50%", scale: 1.5 },
+          keyframes: [
+            { id: "k_txt", timeMs: 350, properties: { content: "切换文本" }, interpolation: "step" },
+            { id: "k_pos", timeMs: 1600, properties: { x: "75%", rotateZ: 25 }, easing: "ease-in-out" }
+          ]
+        })
+      ])
+    ],
+    [resource]
+  );
+  fullCtx.timeline.attachEffect("combo", slideIn);
+  fullCtx.timeline.attachEffect("combo", popIn);
+  const comboShake = fullCtx.timeline.attachEffect("combo", shake);
+  fullCtx.timeline.updateEffectSpan("combo", comboShake, [200, 1800]);
+  fullCtx.timeline.attachEffect("combo", fade);
+  const comboColor = fullCtx.timeline.attachEffect("combo", colorHighlight);
+  fullCtx.timeline.updateEffectSpan("combo", comboColor, [300, 1200]);
+
+  const warnings: string[] = [];
+  const comboBas = compileTimelineToBas(fullCtx.timeline.rootTracks, fullCtx.danmu.danmus, {
+    onDiagnostic: diag => {
+      if (diag.severity === "warning" && diag.code) warnings.push(diag.code);
+    }
+  });
+  assert.deepEqual(warnings, []);
+  await render(comboBas);
+
+  // 4. 3D clip with static camera + steps(2, end) + slide-in preserves crisp step hold/jump
+  const camStepsCtx = setup(
+    [
+      {
+        id: "t_cam_steps",
+        name: "t_cam_steps",
+        type: "danmu",
+        visible: true,
+        locked: false,
+        clips: [
+          instance("cs", {
+            startTime: 0,
+            duration: 2000,
+            threeD: true,
+            z: 0,
+            overrides: { x: "10%", y: "50%" },
+            keyframes: [{ id: "kcs", timeMs: 2000, properties: { x: "50%" }, easing: "steps(2, end)" }]
+          })
+        ]
+      }
+    ],
+    [resource]
+  );
+  const csSlideId = camStepsCtx.timeline.attachEffect("cs", slideIn);
+  camStepsCtx.timeline.updateEffectSpan("cs", csSlideId, [0, 400]);
+  const csGraph = await render(camStepsCtx.compile());
+  close(sampleTransformChannel(csGraph, "obj_cs", "x", 0.5), 10);
+  close(sampleTransformChannel(csGraph, "obj_cs", "x", 0.99), 10);
+  close(sampleTransformChannel(csGraph, "obj_cs", "x", 1.0), 30);
+  close(sampleTransformChannel(csGraph, "obj_cs", "x", 1.5), 30);
+});
+
+test("cross-PR integration: core.typewriter + core.color-gradient + core.slide-in + core.fade-in compose cleanly in 2D and 3D camera with 0 warnings", async () => {
+  const textRes: TextDanmu = {
+    id: "txt_combo",
+    type: "text",
+    content: "ABCD",
+    x: "25%",
+    y: "45%",
+    color: 0xffffff,
+    opacity: 1,
+    duration: 3000
+  };
+
+  // 1. 2D clip combining all 4 dynamic effect channels (typewriter + colorStops + transformDelta + opacityLimit)
+  const ctx2d = setup(
+    [track([instance("combo_2d", { resourceId: textRes.id, startTime: 200, duration: 2400 })])],
+    [textRes]
+  );
+  const tw2d = ctx2d.timeline.attachEffect("combo_2d", typewriter);
+  ctx2d.timeline.updateEffectSpan("combo_2d", tw2d, [0, 1600]);
+  const grad2d = ctx2d.timeline.attachEffect("combo_2d", colorGradient);
+  ctx2d.timeline.updateEffectSpan("combo_2d", grad2d, [200, 2000]);
+  const slide2d = ctx2d.timeline.attachEffect("combo_2d", slideIn);
+  ctx2d.timeline.updateEffectSpan("combo_2d", slide2d, [0, 800]);
+  const fade2d = ctx2d.timeline.attachEffect("combo_2d", fade);
+  ctx2d.timeline.updateEffectSpan("combo_2d", fade2d, [0, 600]);
+
+  const warnings2d: string[] = [];
+  const bas2d = compileTimelineToBas(ctx2d.timeline.rootTracks, ctx2d.danmu.danmus, {
+    onDiagnostic: diag => {
+      if (diag.severity === "warning" && diag.code) warnings2d.push(diag.code);
+    }
+  });
+  assert.deepEqual(warnings2d, []);
+  const parsed2d = parseBas(bas2d);
+  assert.ok(parsed2d.defs.some(d => d.name === "obj_combo_2d"));
+  const graph2d = await render(bas2d);
+  assert.ok(graph2d.def2set.obj_combo_2d && graph2d.def2set.obj_combo_2d.length > 0);
+  // Preview agrees on combined channels at mid-progress
+  const preview2d = getEffectiveDanmuAtTime(textRes, ctx2d.get("combo_2d"), 700);
+  assert.equal(preview2d.type, "text");
+  assert.ok(preview2d.type === "text" && preview2d.content && preview2d.content.length > 0);
+
+  // 2. 3D camera clip combining all 4 dynamic effects + eased camera track
+  const camTrack: TimelineTrack = {
+    id: "t_combo_3d",
+    name: "t_combo_3d",
+    type: "danmu",
+    visible: true,
+    locked: false,
+    clips: [
+      instance("combo_3d", {
+        resourceId: textRes.id,
+        startTime: 0,
+        duration: 2400,
+        threeD: true,
+        z: 20
+      })
+    ],
+    subTracks: [
+      {
+        id: "t_combo_cam",
+        kind: "camera",
+        name: "Camera",
+        type: "danmu",
+        visible: true,
+        locked: false,
+        clips: [
+          {
+            kind: "camera",
+            id: "cam_combo",
+            name: "Cam",
+            trackId: "t_combo_cam",
+            startTime: 0,
+            duration: 2400,
+            cameraModel: "one-node",
+            scope: "track",
+            camera: { ...DEFAULT_CAMERA_TRANSFORM, camZ: -20 },
+            keyframes: [
+              {
+                id: "ck_combo_1",
+                timeMs: 2400,
+                properties: { camZ: 20, rotateY: 12 },
+                interpolation: "linear",
+                easing: "ease-out"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  };
+  const ctx3d = setup([camTrack], [textRes]);
+  const tw3d = ctx3d.timeline.attachEffect("combo_3d", typewriter);
+  ctx3d.timeline.updateEffectSpan("combo_3d", tw3d, [0, 1600]);
+  const grad3d = ctx3d.timeline.attachEffect("combo_3d", colorGradient);
+  ctx3d.timeline.updateEffectSpan("combo_3d", grad3d, [200, 2000]);
+  const slide3d = ctx3d.timeline.attachEffect("combo_3d", slideIn);
+  ctx3d.timeline.updateEffectSpan("combo_3d", slide3d, [0, 800]);
+  const fade3d = ctx3d.timeline.attachEffect("combo_3d", fade);
+  ctx3d.timeline.updateEffectSpan("combo_3d", fade3d, [0, 600]);
+
+  const warnings3d: string[] = [];
+  const bas3d = compileTimelineToBas(ctx3d.timeline.rootTracks, ctx3d.danmu.danmus, {
+    onDiagnostic: diag => {
+      if (diag.severity === "warning" && diag.code) warnings3d.push(diag.code);
+    }
+  });
+  assert.deepEqual(warnings3d, []);
+  const parsed3d = parseBas(bas3d);
+  assert.ok(parsed3d.defs.some(d => d.name === "obj_combo_3d"));
+  const graph3d = await render(bas3d);
+  assert.ok(graph3d.def2set.obj_combo_3d && graph3d.def2set.obj_combo_3d.length > 0);
 });

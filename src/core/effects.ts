@@ -14,7 +14,9 @@ import type {
   EffectSelectOption,
   EffectText,
   EffectTypewriterPatch,
-  TypewriterMode
+  TypewriterMode,
+  EffectTransformDelta,
+  EffectTransformDeltaKey
 } from "@/types/effects";
 import { interpolateRgbColor } from "@/core/danmuDefaults";
 import { createTimelineId } from "@/core/timelineGroups";
@@ -34,7 +36,9 @@ export type {
   EffectSelectOption,
   EffectText,
   EffectTypewriterPatch,
-  TypewriterMode
+  TypewriterMode,
+  EffectTransformDelta,
+  EffectTransformDeltaKey
 };
 
 export type EffectDefStyle = NonNullable<EffectPatch["defStyle"]>;
@@ -59,12 +63,16 @@ export const effectText = (text: EffectText, locale: string) =>
 export const defaultEffectParams = (plugin: EffectPlugin): EffectParams =>
   Object.fromEntries(Object.entries(plugin.params).map(([key, field]) => [key, field.default]));
 
-/** 判断该特效是否包含 BAS `set` 支持按时间区间作用的动态属性（`opacityLimit`、`color`、`colorStops` 或 `typewriter`）。 */
+/** 判断该特效是否包含 BAS `set` 支持按时间区间作用的动态属性（`opacityLimit`、`color`、`colorStops`、`typewriter` 或 `transformDelta`）。 */
 export const isDynamicEffect = (effect: Pick<EffectInstance, "patch">): boolean =>
   effect.patch.opacityLimit !== undefined ||
   effect.patch.color !== undefined ||
   effect.patch.colorStops !== undefined ||
-  effect.patch.typewriter !== undefined;
+  effect.patch.typewriter !== undefined ||
+  effect.patch.transformDelta !== undefined;
+
+export const hasTransformDelta = (effects: readonly EffectInstance[] | undefined): boolean =>
+  Boolean(effects?.some(effect => effect.patch.transformDelta !== undefined));
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -89,6 +97,15 @@ const isLabel = (value: unknown): value is EffectText =>
     !!value["zh-CN"].trim() &&
     Object.values(value).every(label => typeof label === "string"));
 
+function isSelectOption(option: unknown): option is EffectSelectOption {
+  return (
+    isRecord(option) &&
+    typeof option.value === "string" &&
+    option.value.trim().length > 0 &&
+    isLabel(option.label)
+  );
+}
+
 function isParam(field: unknown): field is EffectParam {
   if (!isRecord(field) || !isLabel(field.label)) return false;
   if (field.type === "color") return isColor(field.default);
@@ -96,18 +113,10 @@ function isParam(field: unknown): field is EffectParam {
     return typeof field.default === "string" && (field.placeholder === undefined || isLabel(field.placeholder));
   }
   if (field.type === "select") {
-    if (!Array.isArray(field.options) || field.options.length === 0 || typeof field.default !== "string") {
-      return false;
-    }
-    const seen = new Set<string>();
-    for (const option of field.options) {
-      if (!isRecord(option) || typeof option.value !== "string" || !option.value || !isLabel(option.label)) {
-        return false;
-      }
-      if (seen.has(option.value)) return false;
-      seen.add(option.value);
-    }
-    return seen.has(field.default);
+    if (!Array.isArray(field.options) || !field.options.length || !field.options.every(isSelectOption)) return false;
+    const values = field.options.map(option => option.value);
+    if (new Set(values).size !== values.length) return false;
+    return typeof field.default === "string" && values.includes(field.default);
   }
   return (
     field.type === "number" &&
@@ -208,11 +217,42 @@ export function normalizeEffectPatch(rawPatch: unknown): unknown {
   return next;
 }
 
+const TRANSFORM_DELTA_KEYS: readonly EffectTransformDeltaKey[] = ["dx", "dy", "scaleFactor", "rotateZ"];
+const TEXT_ONLY_TRANSFORM_DELTA_KEYS = new Set<EffectTransformDeltaKey>(["scaleFactor", "rotateZ"]);
+
+function validateCurve(
+  points: unknown,
+  isValidValue: (value: unknown) => boolean,
+  curveError: string,
+  pointError: string
+): asserts points is EffectPoint[] {
+  if (
+    !Array.isArray(points) ||
+    points.length < 2 ||
+    points.length > MAX_CURVE_POINTS ||
+    points[0]?.at !== 0 ||
+    points[points.length - 1]?.at !== 1
+  )
+    throw new Error(curveError);
+  let last = -1;
+  for (const point of points) {
+    if (!isRecord(point) || !isUnit(point.at) || point.at <= last || !isValidValue(point.value))
+      throw new Error(pointError);
+    last = point.at;
+  }
+}
+
 export function validatePatch(patch: unknown, type: DanmuType): asserts patch is EffectPatch {
   if (
     !isRecord(patch) ||
     Object.keys(patch).some(
-      key => key !== "defStyle" && key !== "color" && key !== "colorStops" && key !== "opacityLimit" && key !== "typewriter"
+      key =>
+        key !== "defStyle" &&
+        key !== "color" &&
+        key !== "colorStops" &&
+        key !== "opacityLimit" &&
+        key !== "typewriter" &&
+        key !== "transformDelta"
     )
   )
     throw new Error("Invalid host effect patch");
@@ -260,20 +300,25 @@ export function validatePatch(patch: unknown, type: DanmuType): asserts patch is
   }
   const points = patch.opacityLimit;
   if (points !== undefined) {
-    if (
-      !Array.isArray(points) ||
-      points.length < 2 ||
-      points.length > MAX_CURVE_POINTS ||
-      points[0]?.at !== 0 ||
-      points[points.length - 1]?.at !== 1
-    )
-      throw new Error("Invalid opacity curve");
-    let last = -1;
-    for (const point of points) {
-      if (!isRecord(point) || !isUnit(point.at) || point.at <= last || !isUnit(point.value))
-        throw new Error("Invalid opacity point");
-      last = point.at;
+    validateCurve(points, isUnit, "Invalid opacity curve", "Invalid opacity point");
+  }
+  let hasTransformDeltaCurves = false;
+  if (patch.transformDelta !== undefined) {
+    if (!isRecord(patch.transformDelta)) throw new Error("Invalid transformDelta");
+    for (const [key, curve] of Object.entries(patch.transformDelta)) {
+      if (!TRANSFORM_DELTA_KEYS.includes(key as EffectTransformDeltaKey)) {
+        throw new Error(`Invalid transformDelta channel: ${key}`);
+      }
+      if (curve === undefined) continue;
+      if (type !== "text" && TEXT_ONLY_TRANSFORM_DELTA_KEYS.has(key as EffectTransformDeltaKey)) {
+        throw new Error(`Invalid ${type} effect transformDelta: ${key}`);
+      }
+      const valueGuard =
+        key === "scaleFactor" ? (v: unknown) => isFiniteNumber(v) && v >= 0 : isFiniteNumber;
+      validateCurve(curve, valueGuard, `Invalid transformDelta ${key} curve`, `Invalid transformDelta ${key} point`);
+      hasTransformDeltaCurves = true;
     }
+    if (!hasTransformDeltaCurves) throw new Error("Empty transformDelta");
   }
   if (patch.typewriter !== undefined) {
     if (type !== "text" && type !== "button") {
@@ -296,7 +341,14 @@ export function validatePatch(patch: unknown, type: DanmuType): asserts patch is
     }
   }
   const hasDefStyle = Object.keys(patch.defStyle ?? {}).length > 0;
-  if (!points && !colorStops && !hasDefStyle && patch.color === undefined && patch.typewriter === undefined)
+  if (
+    !points &&
+    !colorStops &&
+    !hasDefStyle &&
+    patch.color === undefined &&
+    patch.typewriter === undefined &&
+    !hasTransformDeltaCurves
+  )
     throw new Error("Empty host effect patch");
 }
 
@@ -474,6 +526,159 @@ export function applyOpacityLimits(host: EffectPoint[], effects: EffectInstance[
     host = limitCurve(host, limit);
   }
   return host;
+}
+
+export interface ResolvedTransformDelta {
+  dx: number;
+  dy: number;
+  scaleFactor: number;
+  rotateZ: number;
+}
+
+export interface TransformDeltaCurves {
+  dx?: EffectPoint[];
+  dy?: EffectPoint[];
+  scaleFactor?: EffectPoint[];
+  rotateZ?: EffectPoint[];
+  hasConcurrentScaleFactors: boolean;
+}
+
+const TRANSFORM_DELTA_IDENTITY: Record<EffectTransformDeltaKey, number> = {
+  dx: 0,
+  dy: 0,
+  scaleFactor: 1,
+  rotateZ: 0
+};
+
+const SCALE_CURVE_SAMPLE_STEP_MS = 50;
+
+function mapEffectCurveToSpan(
+  curve: EffectPoint[],
+  range: [number, number],
+  span: [number, number],
+  duration: number,
+  identity: number
+): EffectPoint[] | null {
+  const [from, to] = range;
+  const [start, end] = span;
+  if (duration === 0) {
+    return [{ at: 0, value: opacityAt(curve, from) }];
+  }
+  if (end <= start) return null;
+  return [
+    ...(start > 0 ? [{ at: 0, value: identity }, { at: start, value: identity }] : []),
+    { at: start, value: opacityAt(curve, from) },
+    ...curve
+      .filter(point => point.at > from && point.at < to)
+      .map(point => ({
+        at: start + ((point.at - from) / (to - from)) * (end - start),
+        value: point.value
+      })),
+    { at: end, value: opacityAt(curve, to) },
+    ...(end < duration ? [{ at: end, value: identity }, { at: duration, value: identity }] : [])
+  ];
+}
+
+function combineLinearCurves(
+  a: EffectPoint[],
+  b: EffectPoint[],
+  op: (va: number, vb: number) => number,
+  subdivideNonConstantProduct = false
+): EffectPoint[] {
+  const times = [...new Set([...a, ...b].map(point => point.at))].sort((t1, t2) => t1 - t2);
+  const result: EffectPoint[] = [];
+  for (let i = 0; i < times.length; i += 1) {
+    const at = times[i]!;
+    const before = op(opacityAt(a, at, true), opacityAt(b, at, true));
+    const after = op(opacityAt(a, at), opacityAt(b, at));
+    result.push({ at, value: before });
+    if (after !== before) result.push({ at, value: after });
+
+    const next = times[i + 1];
+    if (next === undefined || !subdivideNonConstantProduct || next <= at) continue;
+    const a0 = opacityAt(a, at);
+    const a1 = opacityAt(a, next, true);
+    const b0 = opacityAt(b, at);
+    const b1 = opacityAt(b, next, true);
+    if (Math.abs(a1 - a0) > 1e-6 && Math.abs(b1 - b0) > 1e-6) {
+      const steps = Math.max(2, Math.ceil((next - at) / SCALE_CURVE_SAMPLE_STEP_MS));
+      for (let step = 1; step < steps; step += 1) {
+        const sampleAt = at + ((next - at) * step) / steps;
+        result.push({ at: sampleAt, value: op(opacityAt(a, sampleAt), opacityAt(b, sampleAt)) });
+      }
+    }
+  }
+  return result;
+}
+
+/** 将片段全部特效的 `transformDelta` 合流为局部时间 `[0, duration]` 上的分段曲线。 */
+export function resolveTransformDeltaCurves(
+  effects: readonly EffectInstance[] | undefined,
+  duration: number
+): TransformDeltaCurves {
+  const result: TransformDeltaCurves = { hasConcurrentScaleFactors: false };
+  if (!effects?.length) return result;
+
+  for (const key of TRANSFORM_DELTA_KEYS) {
+    const identity = TRANSFORM_DELTA_IDENTITY[key];
+    let combined: EffectPoint[] | null = null;
+    for (const effect of effects) {
+      const curve = effect.patch.transformDelta?.[key];
+      if (!curve) continue;
+      const mapped = mapEffectCurveToSpan(curve, effect.range, effect.span, duration, identity);
+      if (!mapped) continue;
+      if (!combined) {
+        combined = mapped;
+      } else {
+        if (key === "scaleFactor") result.hasConcurrentScaleFactors = true;
+        combined = combineLinearCurves(
+          combined,
+          mapped,
+          key === "scaleFactor" ? (va, vb) => va * vb : (va, vb) => va + vb,
+          key === "scaleFactor"
+        );
+      }
+    }
+    if (combined) result[key] = combined;
+  }
+
+  return result;
+}
+
+/** 计算给定局部时刻（`0..clipDuration`）在特效叠加后的相对变换增量。 */
+export function evaluateTransformDeltaAtTime(
+  effects: readonly EffectInstance[] | undefined,
+  localTimeMs: number,
+  clipDuration: number
+): ResolvedTransformDelta {
+  let dx = 0;
+  let dy = 0;
+  let scaleFactor = 1;
+  let rotateZ = 0;
+  if (!effects?.length) return { dx, dy, scaleFactor, rotateZ };
+
+  for (const effect of effects) {
+    const td = effect.patch.transformDelta;
+    if (!td) continue;
+    const [start, end] = effect.span;
+    const [from, to] = effect.range;
+    let u: number;
+    if (clipDuration === 0) {
+      u = from;
+    } else {
+      if (end <= start) continue;
+      if (localTimeMs < start) continue;
+      if (localTimeMs >= end && end < clipDuration) continue;
+      const progress = Math.max(0, Math.min(1, (localTimeMs - start) / (end - start)));
+      u = from + (to - from) * progress;
+    }
+    if (td.dx) dx += opacityAt(td.dx, u);
+    if (td.dy) dy += opacityAt(td.dy, u);
+    if (td.scaleFactor) scaleFactor *= opacityAt(td.scaleFactor, u);
+    if (td.rotateZ) rotateZ += opacityAt(td.rotateZ, u);
+  }
+
+  return { dx, dy, scaleFactor, rotateZ };
 }
 
 /** 合并片段上所有特效的 `def` 静态样式，按 `effects[]` 栈顺序后者覆盖前者。 */
@@ -872,7 +1077,7 @@ export function resolveEffectPreviewPatch(plugin: EffectPlugin): {
   return {
     targetType,
     patch: rawPatch,
-    animated: Boolean(rawPatch.opacityLimit || rawPatch.colorStops || rawPatch.typewriter),
+    animated: Boolean(rawPatch.opacityLimit || rawPatch.colorStops || rawPatch.typewriter || rawPatch.transformDelta),
     sampleAt: plugin.preview?.sampleAt ?? 0.4
   };
 }
@@ -882,12 +1087,17 @@ export function sampleEffectPreview(patch: EffectPatch, progress: number, baseTe
   const clamped = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
   const defStyle = patch.defStyle;
   const dynamicColor = patch.colorStops ? colorAt(patch.colorStops, clamped) : patch.color;
+  const td = patch.transformDelta;
   return {
     opacity: patch.opacityLimit ? opacityAt(patch.opacityLimit, clamped) : 1,
     ...(dynamicColor !== undefined ? { color: hexIntToCss(dynamicColor) } : {}),
     ...(patch.typewriter && baseText !== undefined
       ? { text: evaluateTypewriterAtProgress(baseText, patch.typewriter, clamped) }
       : {}),
+    ...(td?.dx !== undefined ? { dx: opacityAt(td.dx, clamped) } : {}),
+    ...(td?.dy !== undefined ? { dy: opacityAt(td.dy, clamped) } : {}),
+    ...(td?.scaleFactor !== undefined ? { scaleFactor: opacityAt(td.scaleFactor, clamped) } : {}),
+    ...(td?.rotateZ !== undefined ? { rotateZ: opacityAt(td.rotateZ, clamped) } : {}),
     ...(defStyle?.strokeWidth !== undefined ? { strokeWidth: defStyle.strokeWidth } : {}),
     ...(defStyle?.strokeColor !== undefined ? { strokeColor: hexIntToCss(defStyle.strokeColor) } : {}),
     ...(defStyle?.fillColor !== undefined ? { fillColor: hexIntToCss(defStyle.fillColor) } : {}),

@@ -2,14 +2,18 @@ import {
   applyOpacityLimits,
   effectColorSegments,
   effectTypewriterSegments,
+  hasTransformDelta,
   opacityAt,
-  resolveEffectDefStyle
+  resolveEffectDefStyle,
+  resolveTransformDeltaCurves
 } from "@/core/effects";
 import {
   bakeClipWithCamera,
   buildCameraSceneContext,
+  parsePercentOrPixels,
   type CameraSceneContext
 } from "@/core/camera";
+import { DEFAULT_COORDINATE_REFERENCE } from "@/core/coordinates";
 import {
   canonicalizeEasing,
   evaluateEasing,
@@ -33,6 +37,7 @@ import type {
 import type { AnyDanmu } from "@/types/danmu";
 import {
   applyKeyframeProperties,
+  applyTransformDeltaToProperties,
   evaluateClipZAtTime,
   getBaseKeyframeTimeMs,
   getEffectiveKeyframePropertiesAtTime,
@@ -550,6 +555,366 @@ const isLimitUnattenuatedOn = (limitCurve: EffectPoint[], start: number, end: nu
   return !limitCurve.some(point => point.at > start && point.at < end);
 };
 
+const TRANSFORM_KEYS = ["x", "y", "scale", "rotateX", "rotateY", "rotateZ"] as const;
+type TransformKey = (typeof TRANSFORM_KEYS)[number];
+const TRANSFORM_KEY_SET = new Set<string>(TRANSFORM_KEYS);
+const TRANSFORM_EASING_SAMPLE_STEP_MS = 50;
+
+interface HostTransformState {
+  xPct: number;
+  yPct: number;
+  scale: number;
+  rotateX: number;
+  rotateY: number;
+  rotateZ: number;
+}
+
+interface HostTransformSegment {
+  start: number;
+  end: number;
+  from: HostTransformState;
+  to: HostTransformState;
+  easing: string;
+}
+
+const formatPercentValue = (pct: number) => `${Number(pct.toFixed(4))}%`;
+const roundTransformScalar = (val: number) => Number(val.toFixed(4));
+
+const readHostTransformState = (resource: AnyDanmu, reference?: KeyframeReferenceSize): HostTransformState => {
+  const ref =
+    reference && reference.width > 0 && reference.height > 0 ? reference : DEFAULT_COORDINATE_REFERENCE;
+  return {
+    xPct: parsePercentOrPixels(resource.x ?? "0%", "x", ref),
+    yPct: parsePercentOrPixels(resource.y ?? "0%", "y", ref),
+    scale: typeof resource.scale === "number" && Number.isFinite(resource.scale) ? resource.scale : 1,
+    rotateX: typeof resource.rotateX === "number" && Number.isFinite(resource.rotateX) ? resource.rotateX : 0,
+    rotateY: typeof resource.rotateY === "number" && Number.isFinite(resource.rotateY) ? resource.rotateY : 0,
+    rotateZ: typeof resource.rotateZ === "number" && Number.isFinite(resource.rotateZ) ? resource.rotateZ : 0
+  };
+};
+
+const applyHostTransformPatch = (
+  state: HostTransformState,
+  props: SetProperties,
+  reference?: KeyframeReferenceSize
+): HostTransformState => {
+  const ref =
+    reference && reference.width > 0 && reference.height > 0 ? reference : DEFAULT_COORDINATE_REFERENCE;
+  const next = { ...state };
+  if (props.x !== undefined) next.xPct = parsePercentOrPixels(props.x, "x", ref);
+  if (props.y !== undefined) next.yPct = parsePercentOrPixels(props.y, "y", ref);
+  if (typeof props.scale === "number" && Number.isFinite(props.scale)) next.scale = props.scale;
+  if (typeof props.rotateX === "number" && Number.isFinite(props.rotateX)) next.rotateX = props.rotateX;
+  if (typeof props.rotateY === "number" && Number.isFinite(props.rotateY)) next.rotateY = props.rotateY;
+  if (typeof props.rotateZ === "number" && Number.isFinite(props.rotateZ)) next.rotateZ = props.rotateZ;
+  return next;
+};
+
+const quantizeCurveToTenths = (curve: EffectPoint[] | undefined): EffectPoint[] | undefined => {
+  if (!curve?.length) return undefined;
+  return curve.map(point => ({ at: roundKeyframeTime(point.at), value: point.value }));
+};
+
+/**
+ * 将宿主 `x`/`y`/`scale`/`rotateX`/`rotateY`/`rotateZ` 关键帧与特效 `transformDelta` 曲线合流为
+ * 单条 `"transform"` 串联 `set` 链，同时剥离其余属性保留为局部时间 `nonTransformUnits`。
+ */
+function composeTransformChains(
+  clip: TimelineResourceClip,
+  resource: AnyDanmu,
+  localUnits: BasUnit[],
+  reference?: KeyframeReferenceSize
+): {
+  initialResource: AnyDanmu;
+  nonTransformUnits: BasUnit[];
+  transformUnits: BasUnit[];
+} {
+  const baseState = readHostTransformState(resource, reference);
+  const hostSegments: HostTransformSegment[] = [];
+  const hostZeroJumps = new Map<number, HostTransformState>();
+  const nonTransformRaw: BasUnit[] = [];
+
+  let cursor = 0;
+  let running = { ...baseState };
+  for (const unit of localUnits) {
+    const start = roundKeyframeTime(cursor);
+    const end = roundKeyframeTime(cursor + unit.duration);
+    const transformProps: SetProperties = {};
+    const restProps: SetProperties = {};
+    for (const [key, val] of Object.entries(unit.properties)) {
+      if (TRANSFORM_KEY_SET.has(key)) (transformProps as Record<string, unknown>)[key] = val;
+      else (restProps as Record<string, unknown>)[key] = val;
+    }
+    nonTransformRaw.push({ ...unit, properties: restProps });
+
+    const nextRunning = applyHostTransformPatch(running, transformProps, reference);
+    if (unit.duration <= 0) {
+      if (Object.keys(transformProps).length > 0) {
+        hostZeroJumps.set(start, nextRunning);
+      }
+    } else {
+      hostSegments.push({
+        start,
+        end,
+        from: running,
+        to: nextRunning,
+        easing: canonicalizeEasing(unit.easing) ?? "linear"
+      });
+    }
+    running = nextRunning;
+    cursor = end;
+  }
+
+  while (nonTransformRaw.length > 0 && Object.keys(nonTransformRaw[nonTransformRaw.length - 1]!.properties).length === 0) {
+    nonTransformRaw.pop();
+  }
+
+  const rawCurves = resolveTransformDeltaCurves(clip.effects, clip.duration);
+  const dxCurve = quantizeCurveToTenths(rawCurves.dx);
+  const dyCurve = quantizeCurveToTenths(rawCurves.dy);
+  const scaleCurve = quantizeCurveToTenths(rawCurves.scaleFactor);
+  const rotateZCurve = quantizeCurveToTenths(rawCurves.rotateZ);
+
+  const evalHostAt = (timeMs: number, before: boolean): HostTransformState => {
+    if (hostSegments.length === 0 && hostZeroJumps.size === 0) return baseState;
+    let state = baseState;
+    let lastSegEnd = -Infinity;
+    for (const seg of hostSegments) {
+      const zeroAtStart = hostZeroJumps.get(seg.start);
+      if (zeroAtStart && (seg.start < timeMs || (!before && seg.start === timeMs))) {
+        state = zeroAtStart;
+      }
+      if (timeMs < seg.start || (before && timeMs === seg.start)) return state;
+      if (timeMs < seg.end || (before && timeMs === seg.end)) {
+        const span = seg.end - seg.start;
+        if (span <= 0) return seg.to;
+        const stepsEasing = parseStepsEasing(seg.easing);
+        let eased: number;
+        if (stepsEasing) {
+          eased = 0;
+          for (const jump of getStepsJumpEvents(stepsEasing, seg.start, seg.end)) {
+            const jt = roundKeyframeTime(jump.timeMs);
+            if (jt < timeMs || (!before && jt === timeMs)) {
+              eased = jump.progress;
+            }
+          }
+        } else {
+          const progress = Math.min(1, Math.max(0, (timeMs - seg.start) / span));
+          eased = evaluateEasing(seg.easing, progress);
+        }
+        return {
+          xPct: seg.from.xPct + (seg.to.xPct - seg.from.xPct) * eased,
+          yPct: seg.from.yPct + (seg.to.yPct - seg.from.yPct) * eased,
+          scale: seg.from.scale + (seg.to.scale - seg.from.scale) * eased,
+          rotateX: seg.from.rotateX + (seg.to.rotateX - seg.from.rotateX) * eased,
+          rotateY: seg.from.rotateY + (seg.to.rotateY - seg.from.rotateY) * eased,
+          rotateZ: seg.from.rotateZ + (seg.to.rotateZ - seg.from.rotateZ) * eased
+        };
+      }
+      state = seg.to;
+      lastSegEnd = seg.end;
+    }
+    for (const [jumpTime, jumpState] of hostZeroJumps) {
+      if (jumpTime >= lastSegEnd && (jumpTime < timeMs || (!before && jumpTime === timeMs))) {
+        state = jumpState;
+      }
+    }
+    return state;
+  };
+
+  const evalComposedAt = (timeMs: number, before: boolean): HostTransformState => {
+    const host = evalHostAt(timeMs, before);
+    const dx = dxCurve ? opacityAt(dxCurve, timeMs, before) : 0;
+    const dy = dyCurve ? opacityAt(dyCurve, timeMs, before) : 0;
+    const sf = scaleCurve ? opacityAt(scaleCurve, timeMs, before) : 1;
+    const drz = rotateZCurve ? opacityAt(rotateZCurve, timeMs, before) : 0;
+    return {
+      xPct: host.xPct + dx,
+      yPct: host.yPct + dy,
+      scale: resource.type === "text" ? Math.max(0, host.scale * sf) : host.scale,
+      rotateX: host.rotateX,
+      rotateY: host.rotateY,
+      rotateZ: resource.type === "text" ? host.rotateZ + drz : host.rotateZ
+    };
+  };
+
+  const allowedKeys: readonly TransformKey[] =
+    resource.type === "text" ? TRANSFORM_KEYS : (["x", "y"] as const);
+
+  const formatState = (state: HostTransformState): HostTransformState => ({
+    xPct: Number(state.xPct.toFixed(4)),
+    yPct: Number(state.yPct.toFixed(4)),
+    scale: roundTransformScalar(state.scale),
+    rotateX: roundTransformScalar(state.rotateX),
+    rotateY: roundTransformScalar(state.rotateY),
+    rotateZ: roundTransformScalar(state.rotateZ)
+  });
+
+  const diffStates = (prev: HostTransformState, next: HostTransformState): SetProperties => {
+    const a = formatState(prev);
+    const b = formatState(next);
+    const diff: SetProperties = {};
+    for (const key of allowedKeys) {
+      if (key === "x" && a.xPct !== b.xPct) diff.x = formatPercentValue(b.xPct);
+      else if (key === "y" && a.yPct !== b.yPct) diff.y = formatPercentValue(b.yPct);
+      else if (key === "scale" && a.scale !== b.scale) diff.scale = b.scale;
+      else if (key === "rotateX" && a.rotateX !== b.rotateX) diff.rotateX = b.rotateX;
+      else if (key === "rotateY" && a.rotateY !== b.rotateY) diff.rotateY = b.rotateY;
+      else if (key === "rotateZ" && a.rotateZ !== b.rotateZ) diff.rotateZ = b.rotateZ;
+    }
+    return diff;
+  };
+
+  const clipEnd = roundKeyframeTime(clip.duration);
+  const breakpointSet = new Set<number>([0, clipEnd]);
+  for (const seg of hostSegments) {
+    breakpointSet.add(seg.start);
+    breakpointSet.add(seg.end);
+    const stepsEasing = parseStepsEasing(seg.easing);
+    if (stepsEasing) {
+      for (const jump of getStepsJumpEvents(stepsEasing, seg.start, seg.end)) {
+        const jt = roundKeyframeTime(jump.timeMs);
+        if (jt >= 0 && jt <= clipEnd) breakpointSet.add(jt);
+      }
+    }
+  }
+  for (const jt of hostZeroJumps.keys()) {
+    if (jt >= 0 && jt <= clipEnd) breakpointSet.add(jt);
+  }
+  for (const curve of [dxCurve, dyCurve, scaleCurve, rotateZCurve]) {
+    if (!curve) continue;
+    for (const point of curve) {
+      if (point.at >= 0 && point.at <= clipEnd) breakpointSet.add(point.at);
+    }
+  }
+  const breakpoints = [...breakpointSet].filter(t => t >= 0 && t <= clipEnd).sort((a, b) => a - b);
+
+  const initialComposed = evalComposedAt(0, true);
+  const initialFormatted = formatState(initialComposed);
+  const baseFormatted = formatState(baseState);
+  const initialResource: AnyDanmu = { ...resource };
+  if (initialFormatted.xPct !== baseFormatted.xPct) initialResource.x = formatPercentValue(initialFormatted.xPct);
+  if (initialFormatted.yPct !== baseFormatted.yPct) initialResource.y = formatPercentValue(initialFormatted.yPct);
+  if (resource.type === "text") {
+    if (initialFormatted.scale !== baseFormatted.scale) initialResource.scale = initialFormatted.scale;
+    if (initialFormatted.rotateZ !== baseFormatted.rotateZ) initialResource.rotateZ = initialFormatted.rotateZ;
+  }
+
+  const transformUnits: BasUnit[] = [];
+  let currentState = initialComposed;
+  let writtenTime = 0;
+
+  const writeTransform = (fromTime: number, toTime: number, nextState: HostTransformState, easing?: string) => {
+    const props = diffStates(currentState, nextState);
+    if (Object.keys(props).length === 0) return;
+    const waitMs = roundKeyframeTime(fromTime - writtenTime);
+    if (transformUnits.length === 0 && clip.startTime > 0) {
+      transformUnits.push({
+        command: "set",
+        properties: {},
+        duration: roundKeyframeTime(clip.startTime + fromTime)
+      });
+    } else if (waitMs > 0) {
+      transformUnits.push({
+        command: transformUnits.length ? "then set" : "set",
+        properties: {},
+        duration: waitMs
+      });
+    }
+    transformUnits.push({
+      command: transformUnits.length ? "then set" : "set",
+      properties: props,
+      duration: roundKeyframeTime(toTime - fromTime),
+      ...(easing && !isDefaultLinearEasing(easing) ? { easing } : {})
+    });
+    writtenTime = toTime;
+    currentState = nextState;
+  };
+
+  const zeroAtStart = evalComposedAt(0, false);
+  writeTransform(0, 0, zeroAtStart);
+
+  const curveVaries = (curve: EffectPoint[] | undefined, t0: number, t1: number) =>
+    Boolean(curve && Math.abs(opacityAt(curve, t1, true) - opacityAt(curve, t0, false)) > 1e-6);
+
+  for (let i = 0; i < breakpoints.length - 1; i += 1) {
+    const t0 = breakpoints[i]!;
+    const t1 = breakpoints[i + 1]!;
+    if (t1 <= t0) continue;
+
+    const hostSeg = hostSegments.find(seg => seg.start <= t0 + 1e-6 && seg.end >= t1 - 1e-6);
+    const hasNonlinearHostEasing = Boolean(
+      hostSeg && !isDefaultLinearEasing(hostSeg.easing) && !parseStepsEasing(hostSeg.easing)
+    );
+    const scaleDeltaVaries = curveVaries(scaleCurve, t0, t1);
+    const anyDeltaVaries =
+      curveVaries(dxCurve, t0, t1) ||
+      curveVaries(dyCurve, t0, t1) ||
+      scaleDeltaVaries ||
+      curveVaries(rotateZCurve, t0, t1);
+    const hostScaleVaries = Boolean(hostSeg && Math.abs(hostSeg.to.scale - hostSeg.from.scale) > 1e-6);
+
+    const endBeforeState = evalComposedAt(t1, true);
+    if (!anyDeltaVaries) {
+      let preservedEasing: string | undefined;
+      if (hostSeg && hasNonlinearHostEasing) {
+        const span = hostSeg.end - hostSeg.start;
+        preservedEasing =
+          span > 0
+            ? sliceEasingRange(hostSeg.easing, (t0 - hostSeg.start) / span, (t1 - hostSeg.start) / span).easing
+            : hostSeg.easing;
+      }
+      writeTransform(t0, t1, endBeforeState, preservedEasing);
+    } else if (
+      hasNonlinearHostEasing ||
+      (scaleDeltaVaries && (hostScaleVaries || rawCurves.hasConcurrentScaleFactors))
+    ) {
+      const steps = Math.max(2, Math.ceil((t1 - t0) / TRANSFORM_EASING_SAMPLE_STEP_MS));
+      let prevT = t0;
+      for (let step = 1; step <= steps; step += 1) {
+        const nextT = step === steps ? t1 : roundKeyframeTime(t0 + ((t1 - t0) * step) / steps);
+        if (nextT <= prevT) continue;
+        const nextState = step === steps ? endBeforeState : evalComposedAt(nextT, true);
+        writeTransform(prevT, nextT, nextState);
+        prevT = nextT;
+      }
+    } else {
+      writeTransform(t0, t1, endBeforeState);
+    }
+
+    const endAfterState = evalComposedAt(t1, false);
+    writeTransform(t1, t1, endAfterState);
+  }
+
+  return {
+    initialResource,
+    nonTransformUnits: nonTransformRaw,
+    transformUnits
+  };
+}
+
+const collectTransformDeltaBreakpoints = (
+  clip: TimelineResourceClip
+): { boundaries: number[]; hardBreaks: number[] } => {
+  const curves = resolveTransformDeltaCurves(clip.effects, clip.duration);
+  const boundaries = new Set<number>();
+  const hardBreaks = new Set<number>();
+  for (const curve of [curves.dx, curves.dy, curves.scaleFactor, curves.rotateZ]) {
+    if (!curve) continue;
+    for (let i = 0; i < curve.length; i += 1) {
+      const pt = curve[i]!;
+      boundaries.add(pt.at);
+      if (i > 0 && Math.abs(pt.at - curve[i - 1]!.at) <= 1e-6 && Math.abs(pt.value - curve[i - 1]!.value) > 1e-6) {
+        hardBreaks.add(pt.at);
+      }
+    }
+  }
+  return {
+    boundaries: [...boundaries].sort((a, b) => a - b),
+    hardBreaks: [...hardBreaks].sort((a, b) => a - b)
+  };
+};
+
 // 将宿主已有的透明度与其他属性分开输出，让播放器只收到一条 alpha 链。
 function composeOpacityChains(
   clip: TimelineResourceClip,
@@ -916,6 +1281,40 @@ const compileTransformRig = (
   );
 };
 
+const compileTransformRigFromUnits = (
+  clip: TimelineResourceClip,
+  resource: AnyDanmu,
+  rigName: string,
+  localUnits: BasUnit[],
+  options: { textShadow?: number } = {}
+): string => {
+  const rig: AnyDanmu = {
+    id: `${resource.id}__rig`,
+    type: "text",
+    content: "\u200b",
+    x: resource.x,
+    y: resource.y,
+    scale: resource.scale,
+    rotateX: resource.rotateX,
+    rotateY: resource.rotateY,
+    rotateZ: resource.rotateZ,
+    anchorX: 0,
+    anchorY: 0,
+    ...(options.textShadow !== undefined ? { textShadow: options.textShadow } : {}),
+    ...(resource.zIndex !== undefined ? { zIndex: resource.zIndex } : {})
+  };
+  const chain = [...localUnits];
+  const lifetime = clip.startTime + clip.duration;
+  const used = chain.reduce((sum, unit) => sum + unit.duration, 0);
+  if (lifetime - used > 0.5) {
+    chain.push({ command: chain.length ? "then set" : "set", properties: {}, duration: lifetime - used });
+  }
+  return (
+    compileDanmuDefinition(rig, rigName, lifetime, 0) +
+    chain.map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration, unit.easing)).join("")
+  );
+};
+
 const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: string): string =>
   compileTransformRig(clip, baked, rigName, CAMERA_RIG_KEYS);
 
@@ -1236,33 +1635,39 @@ const resolveTransienceSafeChains = (
   otherUnits: BasUnit[],
   alphaUnits: BasUnit[],
   colorUnits: BasUnit[],
+  transformUnits: BasUnit[],
   typewriterUnits: BasUnit[],
   resource: AnyDanmu,
   startTimeMs: number,
   reference?: KeyframeReferenceSize
 ): BasUnit[][] => {
-  const chains = [otherUnits, alphaUnits, colorUnits, typewriterUnits].filter(chain => chain.length > 0);
+  const chains = [otherUnits, alphaUnits, colorUnits, transformUnits, typewriterUnits].filter(
+    chain => chain.length > 0
+  );
   if (chains.length <= 1 || !chains.some(chain => chain.some(isInstantUnit))) {
     return chains;
   }
 
-  if (!doesContinuousSpanCrossBoundaries(otherUnits, [alphaUnits, colorUnits, typewriterUnits])) {
+  const extraChains = [alphaUnits, colorUnits, transformUnits, typewriterUnits].filter(chain => chain.length > 0);
+  if (!doesContinuousSpanCrossBoundaries(otherUnits, extraChains)) {
     const merged = mergeChainsIntoSerial(chains, resource, startTimeMs, reference);
     if (merged && isTransienceScheduleSafe([merged])) {
       return [merged];
     }
   }
 
-  const preferredOrders: BasUnit[][][] = [
-    [alphaUnits, colorUnits, otherUnits, typewriterUnits],
-    [colorUnits, alphaUnits, otherUnits, typewriterUnits],
-    [alphaUnits, otherUnits, colorUnits, typewriterUnits],
-    [colorUnits, otherUnits, alphaUnits, typewriterUnits],
-    [otherUnits, alphaUnits, colorUnits, typewriterUnits],
-    [typewriterUnits, otherUnits, alphaUnits, colorUnits],
-    [alphaUnits, typewriterUnits, otherUnits, colorUnits],
-    [colorUnits, typewriterUnits, otherUnits, alphaUnits]
-  ].map(order => order.filter(chain => chain.length > 0));
+  const rawOrders: BasUnit[][][] = [
+    [alphaUnits, colorUnits, transformUnits, otherUnits, typewriterUnits],
+    [transformUnits, alphaUnits, colorUnits, otherUnits, typewriterUnits],
+    [alphaUnits, transformUnits, colorUnits, otherUnits, typewriterUnits],
+    [colorUnits, alphaUnits, transformUnits, otherUnits, typewriterUnits],
+    [alphaUnits, colorUnits, otherUnits, transformUnits, typewriterUnits],
+    [otherUnits, alphaUnits, colorUnits, transformUnits, typewriterUnits],
+    [typewriterUnits, transformUnits, otherUnits, alphaUnits, colorUnits],
+    [alphaUnits, typewriterUnits, transformUnits, otherUnits, colorUnits],
+    [colorUnits, typewriterUnits, transformUnits, otherUnits, alphaUnits]
+  ];
+  const preferredOrders: BasUnit[][][] = rawOrders.map(order => order.filter(chain => chain.length > 0));
 
   for (const candidate of [...preferredOrders, ...permuteChains(chains)]) {
     if (isTransienceScheduleSafe(candidate)) {
@@ -1399,22 +1804,42 @@ const compileResolvedClip = (
   let cameraVisibilityPoints: EffectPoint[] = [];
   let rigCode = "";
   let usedCameraRig = false;
+  let bakedTransformDelta = false;
   if (cameraScene && !cameraScene.disabled && originalClip.threeD && !originalClip.parentClipId) {
     const stepTimes = new Set(
       (clip.keyframes ?? []).filter(keyframe => keyframe.interpolation === "step").map(keyframe => keyframe.timeMs)
     );
+    const clipHasDelta = hasTransformDelta(originalClip.effects);
+    const deltaBreaks = clipHasDelta
+      ? collectTransformDeltaBreakpoints(originalClip)
+      : { boundaries: [], hardBreaks: [] };
     const baked = bakeClipWithCamera({
       clip,
       resource,
       scene: cameraScene,
       reference,
-      getEffectivePropsAtTime: localTimeMs =>
-        getEffectiveKeyframePropertiesAtTime(originalResource, originalClip, localTimeMs, reference),
+      getEffectivePropsAtTime: localTimeMs => {
+        const hostProps = getEffectiveKeyframePropertiesAtTime(originalResource, originalClip, localTimeMs, reference);
+        return clipHasDelta
+          ? applyTransformDeltaToProperties(
+              hostProps,
+              originalResource.type,
+              originalClip.effects,
+              localTimeMs,
+              originalClip.duration,
+              reference
+            )
+          : hostProps;
+      },
       evaluateZAtTime: localTimeMs => evaluateClipZAtTime(originalClip, localTimeMs),
       localKeyframeTimes: (clip.keyframes ?? []).map(keyframe => keyframe.timeMs),
       stepKeyframeTimes: stepTimes,
+      extraBoundaries: deltaBreaks.boundaries,
+      extraHardBreaks: deltaBreaks.hardBreaks,
+      forceDenseSampling: clipHasDelta,
       includeRotation: true
     });
+    bakedTransformDelta = clipHasDelta;
     cameraVisibilityPoints = baked.cameraVisibilityPoints;
     if (resource.type === "text") {
       clip = baked.clip;
@@ -1437,7 +1862,15 @@ const compileResolvedClip = (
     clip = { ...clip, startTime: outputStartTimeMs };
   }
 
-  if (resource.type === "button" && !usedCameraRig && hasNonUnitScale(resource) && hasAnimatedPosition(clip)) {
+  const usesTransform = !bakedTransformDelta && hasTransformDelta(clip.effects);
+
+  if (
+    !usesTransform &&
+    resource.type === "button" &&
+    !usedCameraRig &&
+    hasNonUnitScale(resource) &&
+    hasAnimatedPosition(clip)
+  ) {
     if (originalClip.parentClipId) {
       warningContext?.onWarning?.({
         severity: "warning",
@@ -1468,7 +1901,7 @@ const compileResolvedClip = (
   }
   const hasCameraVisibility = cameraVisibilityPoints.some(point => point.value < 1);
   const usesOpacity = Boolean(clip.effects?.some(effect => effect.patch.opacityLimit) || hasCameraVisibility);
-  const rawHost = hostSets(usesOpacity ? { ...clip, startTime: 0 } : clip, resource);
+  const rawHost = hostSets(usesOpacity || usesTransform ? { ...clip, startTime: 0 } : clip, resource);
   if (colorChain.hasAnimatedColor && hasHostAnimatedColor(rawHost)) {
     throw new Error(`Effect timing conflicts with animated color on clip ${clip.id}`);
   }
@@ -1490,27 +1923,70 @@ const compileResolvedClip = (
     } as AnyDanmu;
   }
   let otherUnits = host;
+  let transformUnits: BasUnit[] = [];
+  if (usesTransform) {
+    const composedTransform = composeTransformChains(clip, resource, host, reference);
+    resource = composedTransform.initialResource;
+    otherUnits = composedTransform.nonTransformUnits;
+    transformUnits = composedTransform.transformUnits;
+    if (resource.type === "button" && !usedCameraRig && hasNonUnitScale(resource) && transformUnits.length > 0) {
+      if (originalClip.parentClipId) {
+        warningContext?.onWarning?.({
+          severity: "warning",
+          code: "buttonScaleLostInMove",
+          params: { clip: warningContext.clipLabel },
+          message: `Clip ${warningContext.clipLabel}: button static scale is ignored by bas.js during x/y animation when bound to a parent clip`,
+          clipId: originalClip.id,
+          property: "scale"
+        });
+      } else {
+        const rigName = `${varName}${BUTTON_SCALE_RIG_SUFFIX}`;
+        rigCode = compileTransformRigFromUnits(clip, resource, rigName, transformUnits, { textShadow: 0 });
+        transformUnits = [];
+        const { zIndex: _zIndex, ...child } = resource;
+        resource = { ...child, x: "0%", y: "0%", scale: 1, parentId: rigName } as AnyDanmu;
+      }
+    }
+  }
   let alphaUnits: BasUnit[] = [];
   if (usesOpacity) {
     const composed = composeOpacityChains(
       clip,
       resource,
-      host,
+      otherUnits,
       hasCameraVisibility ? cameraVisibilityPoints : undefined
     );
     otherUnits = composed.otherUnits;
     alphaUnits = composed.alphaUnits;
     resource = { ...resource, opacity: composed.initial };
+  } else if (usesTransform && clip.startTime > 0) {
+    const reveal: BasUnit[] = [
+      { command: "set", properties: {}, duration: clip.startTime },
+      { command: "then set", properties: { opacity: resource.opacity ?? 1 }, duration: 0 }
+    ];
+    if (otherUnits.some(unit => Object.keys(unit.properties).length > 0)) {
+      otherUnits = [...reveal, ...otherUnits.map(unit => ({ ...unit, command: "then set" as const }))];
+    } else {
+      otherUnits = reveal;
+    }
+  } else if (usesTransform && otherUnits.some(unit => Object.keys(unit.properties).length > 0)) {
+    otherUnits[0] = { ...otherUnits[0]!, command: "set" };
+  } else if (usesTransform) {
+    otherUnits = [];
   }
   const finalChains = resolveTransienceSafeChains(
     otherUnits,
     alphaUnits,
     colorChain.units,
+    transformUnits,
     typewriterChain.units,
     resource,
     clip.startTime,
     reference
   );
+  if (clip.duration === 0 && finalChains.every(chain => chain.length === 0)) {
+    finalChains.push([{ command: "set", properties: {}, duration: 0 }]);
+  }
   if (warningContext) {
     collectTransienceWarnings(finalChains, resource, reference, warningContext);
   }
