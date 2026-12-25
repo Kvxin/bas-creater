@@ -34,6 +34,7 @@ import {
   type EffectParams,
   type EffectPlugin
 } from "@/core/effects";
+import { useAssetsStore } from "@/stores/assets";
 import { useAudioStore } from "@/stores/audio";
 import { i18n } from "@/i18n";
 import { getItemName } from "@/utils/resourceUtils";
@@ -1166,10 +1167,26 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   };
 
+  const resolveAudioTrimMeta = (clip: TimelineResourceClip, track?: TimelineTrack) => {
+    const liveAudio = useAudioStore().audioResources.find((resource) => resource.id === clip.resourceId);
+    const audioAsset = useAssetsStore().assets.find(
+      (item) => item.id === clip.resourceId && item.type === "audio-file"
+    );
+    const isAudio =
+      Boolean(liveAudio) ||
+      audioAsset?.type === "audio-file" ||
+      track?.type === "audio" ||
+      clip.sourceInMs !== undefined;
+    const audioDurationMs =
+      liveAudio?.duration ?? (audioAsset?.type === "audio-file" ? audioAsset.audio.duration : undefined) ?? null;
+    return { isAudio, audioDurationMs };
+  };
+
   const buildTrimClipPatch = (
     clip: TimelineClip,
     startTime: number,
-    duration: number
+    duration: number,
+    track?: TimelineTrack
   ): Partial<TimelineClip> | null => {
     if (clip.kind === "camera") {
       const deltaStart = roundKeyframeTime(startTime - clip.startTime);
@@ -1187,24 +1204,18 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
     if (clip.kind === "resource") {
       const deltaStart = roundKeyframeTime(startTime - clip.startTime);
-      const audio = useAudioStore().audioResources.find((resource) => resource.id === clip.resourceId);
-      const isAudio = Boolean(audio) || clip.sourceInMs !== undefined;
+      const { isAudio, audioDurationMs } = resolveAudioTrimMeta(clip, track);
       const patch: Partial<TimelineResourceClip> = { startTime, duration };
       if (clip.effects?.length) {
-        patch.effects = sliceEffects(clip.effects, startTime - clip.startTime, duration);
+        patch.effects = sliceEffects(clip.effects, deltaStart, duration);
       }
       if (isAudio) {
         const nextSourceInMs = roundKeyframeTime((clip.sourceInMs ?? 0) + deltaStart);
         if (nextSourceInMs < 0) return null;
-        if (
-          audio &&
-          typeof audio.duration === "number" &&
-          Number.isFinite(audio.duration) &&
-          audio.duration > 0
-        ) {
+        if (typeof audioDurationMs === "number" && Number.isFinite(audioDurationMs) && audioDurationMs > 0) {
           const oldSourceEnd = roundTimelineMs((clip.sourceInMs ?? 0) + clip.duration);
           const nextSourceEnd = roundTimelineMs(nextSourceInMs + duration);
-          if (nextSourceEnd > roundTimelineMs(audio.duration) + 0.05 && nextSourceEnd > oldSourceEnd + 0.05) {
+          if (nextSourceEnd > roundTimelineMs(audioDurationMs) + 0.05 && nextSourceEnd > oldSourceEnd + 0.05) {
             return null;
           }
         }
@@ -1238,7 +1249,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       duration <= 0
     )
       return;
-    const patch = buildTrimClipPatch(location.clip, startTime, duration);
+    const patch = buildTrimClipPatch(location.clip, startTime, duration, location.track);
     if (!patch) return;
     updateClip(clipId, patch);
   };
@@ -1247,14 +1258,14 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (effectScopeLocked.value) return null;
     const location = findClipLocation(clipId);
     if (!location || isTrackLocked(location.track.id)) return null;
-    const audio =
+    const audioMeta =
       location.clip.kind === "resource"
-        ? useAudioStore().audioResources.find((resource) => resource.id === location.clip.resourceId)
-        : undefined;
+        ? resolveAudioTrimMeta(location.clip, location.track)
+        : { isAudio: false, audioDurationMs: null };
     const plan = computeTrimClipToPlayhead(location.clip, edge, timeMs, {
       minDurationMs: getMinClipDurationMs(fps.value),
-      isAudio: Boolean(audio),
-      audioDurationMs: audio?.duration ?? null
+      isAudio: audioMeta.isAudio,
+      audioDurationMs: audioMeta.audioDurationMs
     });
     if (!plan) return null;
     return { location, plan };
@@ -1299,7 +1310,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       const resolved = resolveTrimToPlayheadPlan(clipId, edge, timeMs);
       if (!resolved) continue;
       const { location, plan } = resolved;
-      const patch = buildTrimClipPatch(location.clip, plan.startTime, plan.duration);
+      const patch = buildTrimClipPatch(location.clip, plan.startTime, plan.duration, location.track);
       if (!patch) continue;
       applyClipUpdates(location.clip, patch);
       touchedTracks.add(location.track);

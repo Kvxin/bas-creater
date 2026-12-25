@@ -664,3 +664,100 @@ test("context menu items for trim-to-playhead and ripple delete are registered a
   assert.equal(timeline.tracks[0]!.clips[0]!.startTime, 2000);
   assert.equal(timeline.tracks[0]!.clips[0]!.duration, 2000);
 });
+
+test("left-trim uses quantized deltaStart for sliceEffects, advances offline audio sourceInMs, and ripples multi-clip & nested group tracks", () => {
+  const { assets, timeline } = setup();
+
+  // 1. Fractional 30fps timestamps must not leave a sub-picosecond ghost effect when trimmed flush with effect end
+  const fractionalClip: TimelineResourceClip = {
+    ...makeTextClip("c_frac", "t_frac", 1033.3, 2000),
+    effects: [buildInstance(fadeIn, "text", defaultEffectParams(fadeIn), { id: "fx_frac", span: [0, 1033.4] }, 2000)]
+  };
+
+  // 2. Offline audio clip (present in assets store & audio track, not loaded in useAudioStore, sourceInMs omitted)
+  assets.upsertAsset({
+    id: "res_offline_audio",
+    type: "audio-file",
+    binId: null,
+    audio: { id: "res_offline_audio", name: "offline.wav", duration: 6000 }
+  });
+  const offlineAudioClip: TimelineResourceClip = {
+    id: "c_offline_audio",
+    kind: "resource",
+    resourceId: "res_offline_audio",
+    trackId: "t_offline_audio",
+    startTime: 1000,
+    duration: 5000,
+    keyframes: [],
+    params: { volume: 0, muted: false }
+  };
+
+  timeline.loadTimeline([
+    makeTrack("t_frac", [fractionalClip]),
+    makeTrack("t_offline_audio", [offlineAudioClip], { type: "audio", solo: true })
+  ]);
+
+  assert.equal(timeline.trimClipsStartToPlayhead(["c_frac"], 2066.7), 1);
+  const trimmedFrac = timeline.tracks[0]!.clips[0] as TimelineResourceClip;
+  assert.deepEqual([trimmedFrac.startTime, trimmedFrac.duration], [2066.7, 966.6]);
+  assert.equal(trimmedFrac.effects, undefined);
+
+  assert.equal(timeline.trimClipsStartToPlayhead(["c_offline_audio"], 2000), 1);
+  const trimmedOfflineAudio = timeline.tracks[1]!.clips[0] as TimelineResourceClip;
+  assert.deepEqual(
+    [trimmedOfflineAudio.startTime, trimmedOfflineAudio.duration, trimmedOfflineAudio.sourceInMs],
+    [2000, 4000, 1000]
+  );
+
+  // Offline audio exceeding asset duration on left-trim is rejected
+  const overlongOfflineAudio: TimelineResourceClip = {
+    id: "c_overlong_audio",
+    kind: "resource",
+    resourceId: "res_offline_audio",
+    trackId: "t_offline_audio",
+    startTime: 0,
+    duration: 8000,
+    keyframes: [],
+    params: { volume: 0, muted: false }
+  };
+  timeline.tracks[1]!.clips.push(overlongOfflineAudio);
+  assert.equal(timeline.canTrimClipStartToPlayhead("c_overlong_audio", 1000), false);
+
+  // Ripple-deleting all clips on a solo audio track resets track type and clears solo
+  assert.equal(timeline.rippleRemoveClips(["c_offline_audio", "c_overlong_audio"]), 2);
+  assert.equal(timeline.tracks[1]!.type, undefined);
+  assert.equal(timeline.tracks[1]!.solo, undefined);
+
+  // 3. Multi-clip non-consecutive same-track ripple delete inside an unlocked nested group updates group duration
+  const innerGroup: TimelineGroupClip = {
+    kind: "group",
+    id: "grp_nested_ripple",
+    trackId: "t_root",
+    startTime: 500,
+    duration: 14000,
+    tracks: [
+      makeTrack("t_in", [
+        makeTextClip("in_A", "t_in", 0, 2000),
+        makeTextClip("in_B", "t_in", 2000, 2000),
+        makeTextClip("in_C", "t_in", 5000, 2000),
+        makeTextClip("in_D", "t_in", 7500, 2000),
+        makeTextClip("in_E", "t_in", 10000, 2000),
+        makeTextClip("in_F", "t_in", 13000, 1000)
+      ])
+    ]
+  };
+  timeline.loadTimeline([makeTrack("t_root", [innerGroup])]);
+  timeline.enterGroup("grp_nested_ripple");
+  assert.equal(timeline.rippleRemoveClips(["in_B", "in_D"]), 2);
+  assert.deepEqual(
+    timeline.tracks[0]!.clips.map((c) => [c.id, c.startTime]),
+    [
+      ["in_A", 0],
+      ["in_C", 2000],
+      ["in_E", 4000],
+      ["in_F", 7000]
+    ]
+  );
+  timeline.leaveGroup();
+  assert.equal((timeline.rootTracks[0]!.clips[0] as TimelineGroupClip).duration, 8000);
+});
