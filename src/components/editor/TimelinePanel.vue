@@ -23,6 +23,7 @@ import {
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
   normalizeMarqueeRect,
+  parseTimelineJumpInput,
   resolvePlayheadFollowScrollLeft,
   resolveTimelineSnap,
   roundTimelineMs,
@@ -62,6 +63,7 @@ import type {
   KeyframeChannelId,
   PropertyKeyframeChannelId,
   TimelineClip,
+  TimelineMarker,
   TimelineSnapKind,
   TimelineTrack,
   TimelineTrackType
@@ -95,6 +97,20 @@ const renameTrackId = ref<string | null>(null);
 const renameTrackName = ref("");
 const renameTrackError = ref("");
 const renameTrackInputRef = ref<InstanceType<typeof Input> | null>(null);
+const editingMarkerId = ref<string | null>(null);
+const editingMarkerLabel = ref("");
+const editingMarkerTime = ref("");
+const editingMarkerError = ref("");
+const markerEditInputRef = ref<InstanceType<typeof Input> | null>(null);
+const isMarkerEditDialogOpen = computed({
+  get: () => editingMarkerId.value !== null,
+  set: (open: boolean) => {
+    if (!open) {
+      editingMarkerId.value = null;
+      editingMarkerError.value = "";
+    }
+  }
+});
 const isRenameTrackDialogOpen = computed({
   get: () => renameTrackId.value !== null,
   set: (open: boolean) => {
@@ -126,6 +142,51 @@ const confirmRenameTrack = () => {
   }
   timelineStore.renameTrack(renameTrackId.value, trimmed);
   isRenameTrackDialogOpen.value = false;
+};
+
+const editingMarker = computed(() =>
+  editingMarkerId.value ? timelineStore.markers.find(marker => marker.id === editingMarkerId.value) ?? null : null
+);
+
+const beginMarkerEdit = (marker: TimelineMarker | string) => {
+  const target = typeof marker === "string"
+    ? timelineStore.markers.find(item => item.id === marker) ?? null
+    : marker;
+  if (!target) return;
+  editingMarkerId.value = target.id;
+  editingMarkerLabel.value = target.label && !isBeatMarker(target) ? target.label : "";
+  editingMarkerTime.value = formatTimelineTime(target.timeMs, {
+    mode: timelineStore.timeDisplayMode,
+    fps: timelineStore.fps
+  });
+  editingMarkerError.value = "";
+  nextTick(() => {
+    markerEditInputRef.value?.focus();
+    markerEditInputRef.value?.select();
+  });
+};
+
+const confirmMarkerEdit = () => {
+  const markerId = editingMarkerId.value;
+  if (!markerId) return;
+  const nextTimeMs = parseTimelineJumpInput(editingMarkerTime.value, {
+    mode: timelineStore.timeDisplayMode,
+    fps: timelineStore.fps,
+    durationMs: timelineStore.duration
+  });
+  if (nextTimeMs === null) {
+    editingMarkerError.value = t("timeline.markers.invalidTime");
+    return;
+  }
+  const updated = timelineStore.updateMarker(markerId, {
+    timeMs: nextTimeMs,
+    label: editingMarkerLabel.value
+  });
+  if (!updated) {
+    editingMarkerError.value = t("timeline.markers.editUnavailable");
+    return;
+  }
+  isMarkerEditDialogOpen.value = false;
 };
 const timelineContentRef = ref<HTMLElement | null>(null);
 const trackHeadersRef = ref<InstanceType<typeof TimelineTrackHeaders> | null>(null);
@@ -219,6 +280,15 @@ const visibleMarkerGuides = computed(() => {
     }))
     .filter(guide => guide.leftPx >= minLeft && guide.leftPx <= maxLeft);
 });
+
+const markerSnapCandidates = computed(() =>
+  collectTimelineSnapCandidates({
+    tracks: timelineStore.tracks,
+    markers: timelineStore.markers,
+    playheadTimeMs: timelineStore.currentTime,
+    maxTimeMs: timelineStore.duration
+  })
+);
 
 const inferTrackTypeFromClips = (track: TimelineTrack): TimelineTrackType | null => {
   if (track.clips.length === 0) return null;
@@ -1044,6 +1114,18 @@ const handleRulerContextMenu = (event: MouseEvent, timeMs: number) => {
   });
 };
 
+const handleMarkerUpdate = (markerId: string, timeMs: number) => {
+  timelineStore.updateMarker(markerId, { timeMs });
+};
+
+const handleMarkerContextMenu = (event: MouseEvent, marker: TimelineMarker) => {
+  contextMenu.show(event, "timeline-marker", marker, {
+    "marker.edit": () => beginMarkerEdit(marker),
+    "marker.seek": () => timelineStore.setCurrentTime(marker.timeMs),
+    "marker.delete": () => timelineStore.removeMarker(marker.id)
+  });
+};
+
 const marqueeRect = ref<TimelineMarqueeRect | null>(null);
 let suppressTimelineMarqueeClick = false;
 let suppressTimelineMarqueeClickTimer: number | null = null;
@@ -1595,6 +1677,7 @@ watch(
   async () => {
     contextMenu.hide();
     editingGroupId.value = null;
+    editingMarkerId.value = null;
     cancelAllInteractions();
     stopDragPlayhead();
     stopDragEffect();
@@ -1678,6 +1761,7 @@ function handleVolumeSelect(clipId: string) {
       @zoom-in="zoomIn"
       @zoom-out="zoomOut"
       @zoom-fit="zoomToFit"
+      @edit-marker="beginMarkerEdit"
     />
 
     <!-- 头部区域 (Header Row) -->
@@ -1698,11 +1782,17 @@ function handleVolumeSelect(clipId: string) {
           :mode="timelineStore.timeDisplayMode"
           :fps="timelineStore.fps"
           :markers="timelineStore.markers"
+          :snap-candidates="markerSnapCandidates"
+          :snap-enabled="timelineStore.snapEnabled"
+          :duration-ms="timelineStore.duration"
           :work-area="timelineStore.workArea"
           :loop-enabled="timelineStore.loopEnabled"
           @click="handleRulerClick"
           @select-marker="timeMs => timelineStore.setCurrentTime(timeMs)"
           @remove-marker="markerId => timelineStore.removeMarker(markerId)"
+          @update-marker="handleMarkerUpdate"
+          @edit-marker="beginMarkerEdit"
+          @marker-contextmenu="handleMarkerContextMenu"
           @clear-work-area="timelineStore.clearWorkArea()"
           @ruler-contextmenu="handleRulerContextMenu"
         />
@@ -2392,6 +2482,55 @@ function handleVolumeSelect(clipId: string) {
             </Button>
             <Button type="submit">
               {{ t("timeline.track.renameConfirm") }}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="isMarkerEditDialogOpen">
+      <DialogContent class="sm:max-w-[420px]" data-ui="timeline-marker-edit-dialog">
+        <DialogHeader>
+          <DialogTitle>{{ t("timeline.markers.editTitle") }}</DialogTitle>
+          <DialogDescription>{{ t("timeline.markers.editDescription") }}</DialogDescription>
+        </DialogHeader>
+        <form class="grid gap-4" @submit.prevent="confirmMarkerEdit">
+          <div class="grid gap-2">
+            <Label for="timeline-marker-label-input">{{ t("timeline.markers.label") }}</Label>
+            <Input
+              id="timeline-marker-label-input"
+              ref="markerEditInputRef"
+              v-model="editingMarkerLabel"
+              :disabled="Boolean(editingMarker && isBeatMarker(editingMarker))"
+              :placeholder="t('timeline.markers.labelPlaceholder')"
+              maxlength="80"
+              autocomplete="off"
+              data-ui="timeline-marker-label-input"
+              @input="editingMarkerError = ''"
+            />
+          </div>
+          <div class="grid gap-2">
+            <Label for="timeline-marker-time-input">{{ t("timeline.markers.timeLabel") }}</Label>
+            <Input
+              id="timeline-marker-time-input"
+              v-model="editingMarkerTime"
+              :placeholder="formatTimelineTime(editingMarker?.timeMs ?? 0, { mode: timelineStore.timeDisplayMode, fps: timelineStore.fps })"
+              autocomplete="off"
+              class="font-mono tabular-nums"
+              data-ui="timeline-marker-time-input"
+              @input="editingMarkerError = ''"
+            />
+          </div>
+          <p v-if="editingMarker && isBeatMarker(editingMarker)" class="text-xs text-muted-foreground">
+            {{ t("timeline.markers.beatLabelLocked") }}
+          </p>
+          <p v-if="editingMarkerError" role="alert" class="text-xs text-destructive">{{ editingMarkerError }}</p>
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="isMarkerEditDialogOpen = false">
+              {{ t("app.cancel") }}
+            </Button>
+            <Button type="submit" data-ui="timeline-marker-edit-submit">
+              {{ t("timeline.markers.saveEdit") }}
             </Button>
           </DialogFooter>
         </form>

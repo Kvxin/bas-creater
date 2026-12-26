@@ -2097,6 +2097,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   type MarkerUpdate = Partial<Pick<TimelineMarker, "timeMs" | "label">>;
+  type MarkerClearMode = "all" | "manual" | "beat";
 
   const updateMarker = (markerId: string, patch: MarkerUpdate): TimelineMarker | null => {
     const marker = rootMarkers.value.find((item) => item.id === markerId);
@@ -2139,8 +2140,20 @@ export const useTimelineStore = defineStore("timeline", () => {
     return { action: "added" as const, marker: addMarker(currentTime.value) };
   };
 
-  const clearMarkers = () => {
-    rootMarkers.value = [];
+  const clearMarkers = (mode: MarkerClearMode = "all"): number => {
+    const scope = getActiveMarkerScopeRangeMs();
+    const isInScope = (marker: TimelineMarker) =>
+      !scope || (marker.timeMs >= scope.minMs - 0.1 && marker.timeMs <= scope.maxMs + 0.1);
+    const shouldRemove = (marker: TimelineMarker) => {
+      if (!isInScope(marker)) return false;
+      if (mode === "manual") return !isBeatMarker(marker);
+      if (mode === "beat") return isBeatMarker(marker);
+      return true;
+    };
+    const next = rootMarkers.value.filter(marker => !shouldRemove(marker));
+    const removedCount = rootMarkers.value.length - next.length;
+    if (removedCount > 0) rootMarkers.value = next;
+    return removedCount;
   };
 
   const getActiveMarkerScopeRangeMs = (): { minMs: number; maxMs: number } | null => {

@@ -395,6 +395,15 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
     ],
   },
+  "timeline-marker": {
+    labelKey: "menus.markerActions",
+    items: [
+      { id: "seek", labelKey: "menus.markerSeek", action: "marker.seek" },
+      { id: "edit", labelKey: "menus.markerEdit", action: "marker.edit" },
+      { id: "sep0", separator: true, labelKey: "" },
+      { id: "delete", labelKey: "common.delete", action: "marker.delete", class: "text-destructive" }
+    ]
+  },
   // 弹幕资源区域的弹幕列表的右键菜单区域
   "resource-item": {
     labelKey: "menus.resourceActions",
@@ -722,5 +731,14 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   },
   "playback.toggleLoop": () => {
     useTimelineStore().toggleLoop();
+  },
+  "marker.seek": (data) => {
+    if (typeof data?.timeMs === "number") useTimelineStore().setCurrentTime(data.timeMs);
+  },
+  "marker.edit": () => {
+    // 标记编辑需要组件上下文，TimelinePanel 通过 callbacks 覆盖此命令。
+  },
+  "marker.delete": (data) => {
+    if (typeof data?.id === "string") useTimelineStore().removeMarker(data.id);
   },
 };

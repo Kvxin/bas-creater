@@ -102,3 +102,40 @@ test("manualOnly marker navigation skips beat markers in both directions", () =>
   assert.equal(seekToAdjacentMarker(-1, { manualOnly: true }), true);
   assert.equal(timeline.currentTime, intro.timeMs);
 });
+
+test("clearMarkers can remove only manual markers, only beat markers, or all markers", () => {
+  const timeline = setup();
+  timeline.loadTimeline([track("t", [textClip("c", "t")])]);
+  timeline.addMarker(500, "Intro");
+  timeline.addMarker(1000, "beat");
+  timeline.addMarker(1500, "Outro");
+  timeline.addMarker(2000, "beat");
+
+  assert.equal(timeline.clearMarkers("manual"), 2);
+  assert.deepEqual(timeline.markers.map(marker => marker.label), ["beat", "beat"]);
+  assert.equal(timeline.clearMarkers("beat"), 2);
+  assert.equal(timeline.markers.length, 0);
+
+  timeline.addMarker(2500, "manual");
+  assert.equal(timeline.clearMarkers(), 1);
+  assert.equal(timeline.markers.length, 0);
+});
+
+test("clearMarkers respects the active nested group scope", () => {
+  const timeline = setup();
+  timeline.loadTimeline([
+    track("root", [group("g", "root", 2000, [track("inner", [textClip("c", "inner")])])])
+  ]);
+  timeline.addMarker(1000, "before");
+  timeline.addMarker(2250, "inside");
+  timeline.addMarker(2500, "beat");
+  timeline.addMarker(8000, "after");
+
+  timeline.enterGroup("g");
+  assert.equal(timeline.clearMarkers("manual"), 1);
+  assert.deepEqual(timeline.rootMarkers.map(marker => marker.label), ["before", "beat", "after"]);
+  assert.equal(timeline.clearMarkers("beat"), 1);
+  assert.deepEqual(timeline.rootMarkers.map(marker => marker.label), ["before", "after"]);
+  assert.equal(timeline.clearMarkers(), 0);
+  assert.deepEqual(timeline.rootMarkers.map(marker => marker.label), ["before", "after"]);
+});
