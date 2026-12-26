@@ -74,6 +74,7 @@ import {
 } from "@/core/keyframeChannels";
 import {
   clampTimelineFps,
+  BEAT_MARKER_LABEL,
   DEFAULT_TIMELINE_FPS,
   generateBeatMarkerTimes,
   getKeyframeToleranceMs,
@@ -2095,6 +2096,33 @@ export const useTimelineStore = defineStore("timeline", () => {
     return created;
   };
 
+  type MarkerUpdate = Partial<Pick<TimelineMarker, "timeMs" | "label">>;
+  type MarkerClearMode = "all" | "manual" | "beat";
+
+  const updateMarker = (markerId: string, patch: MarkerUpdate): TimelineMarker | null => {
+    const marker = rootMarkers.value.find((item) => item.id === markerId);
+    if (!marker || !markers.value.some((item) => item.id === markerId)) return null;
+
+    if (patch.timeMs !== undefined && !Number.isFinite(patch.timeMs)) return null;
+
+    if (patch.timeMs !== undefined) {
+      const localTimeMs = Math.max(0, patch.timeMs);
+      const boundedLocalTimeMs = duration.value > 0 ? Math.min(localTimeMs, duration.value) : localTimeMs;
+      marker.timeMs = roundTimelineMs(boundedLocalTimeMs + activeGroupOffsetMs.value);
+    }
+
+    if (isBeatMarker(marker)) {
+      marker.label = BEAT_MARKER_LABEL;
+    } else if (patch.label !== undefined) {
+      const trimmed = patch.label.trim();
+      if (trimmed) marker.label = trimmed;
+      else delete marker.label;
+    }
+
+    rootMarkers.value.sort((left, right) => left.timeMs - right.timeMs || left.id.localeCompare(right.id));
+    return marker;
+  };
+
   const removeMarker = (markerId: string) => {
     const index = rootMarkers.value.findIndex((item) => item.id === markerId);
     if (index !== -1) {
@@ -2112,8 +2140,20 @@ export const useTimelineStore = defineStore("timeline", () => {
     return { action: "added" as const, marker: addMarker(currentTime.value) };
   };
 
-  const clearMarkers = () => {
-    rootMarkers.value = [];
+  const clearMarkers = (mode: MarkerClearMode = "all"): number => {
+    const scope = getActiveMarkerScopeRangeMs();
+    const isInScope = (marker: TimelineMarker) =>
+      !scope || (marker.timeMs >= scope.minMs - 0.1 && marker.timeMs <= scope.maxMs + 0.1);
+    const shouldRemove = (marker: TimelineMarker) => {
+      if (!isInScope(marker)) return false;
+      if (mode === "manual") return !isBeatMarker(marker);
+      if (mode === "beat") return isBeatMarker(marker);
+      return true;
+    };
+    const next = rootMarkers.value.filter(marker => !shouldRemove(marker));
+    const removedCount = rootMarkers.value.length - next.length;
+    if (removedCount > 0) rootMarkers.value = next;
+    return removedCount;
   };
 
   const getActiveMarkerScopeRangeMs = (): { minMs: number; maxMs: number } | null => {
@@ -2171,8 +2211,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     return removedCount;
   };
 
-  const seekToAdjacentMarker = (direction: -1 | 1): boolean => {
-    const visible = markers.value;
+  const seekToAdjacentMarker = (direction: -1 | 1, options: { manualOnly?: boolean } = {}): boolean => {
+    const visible = options.manualOnly ? markers.value.filter((marker) => !isBeatMarker(marker)) : markers.value;
     if (!visible.length) return false;
     const epsilon = 0.5;
     if (direction > 0) {
@@ -2478,6 +2518,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     toggleSnap,
     stepFrames,
     addMarker,
+    updateMarker,
     removeMarker,
     toggleMarkerAtCurrentTime,
     clearMarkers,

@@ -9,9 +9,16 @@ import {
   getPixelsPerSecond,
   getRulerTicks,
   isBeatMarker,
+  resolveTimelineSnap,
   roundTimelineMs
 } from "@/core/timeline";
-import type { TimelineDisplayMode, TimelineMarker, TimelineWorkAreaRange } from "@/types/timeline";
+import type {
+  TimelineDisplayMode,
+  TimelineMarker,
+  TimelineSnapCandidate,
+  TimelineSnapKind,
+  TimelineWorkAreaRange
+} from "@/types/timeline";
 
 type Props = {
   scale?: number; // 缩放比例 (MIN_TIMELINE_ZOOM..MAX_TIMELINE_ZOOM)
@@ -20,6 +27,9 @@ type Props = {
   mode?: TimelineDisplayMode;
   fps?: number;
   markers?: TimelineMarker[];
+  snapCandidates?: TimelineSnapCandidate[];
+  snapEnabled?: boolean;
+  durationMs?: number;
   workArea?: TimelineWorkAreaRange | null;
   loopEnabled?: boolean;
 };
@@ -31,6 +41,9 @@ const props = withDefaults(defineProps<Props>(), {
   mode: "frames",
   fps: DEFAULT_TIMELINE_FPS,
   markers: () => [],
+  snapCandidates: () => [],
+  snapEnabled: true,
+  durationMs: Number.POSITIVE_INFINITY,
   workArea: null,
   loopEnabled: false
 });
@@ -39,6 +52,9 @@ const emit = defineEmits<{
   (e: "click", timeMs: number, shiftKey: boolean): void;
   (e: "select-marker", timeMs: number): void;
   (e: "remove-marker", markerId: string): void;
+  (e: "update-marker", markerId: string, timeMs: number): void;
+  (e: "edit-marker", marker: TimelineMarker): void;
+  (e: "marker-contextmenu", event: MouseEvent, marker: TimelineMarker): void;
   (e: "clear-work-area"): void;
   (e: "ruler-contextmenu", event: MouseEvent, timeMs: number): void;
 }>();
@@ -63,6 +79,138 @@ const getTimeFromX = (clientX: number): number => {
   return roundTimelineMs(Math.max(0, (relativeX / pps) * 1000));
 };
 
+const draggingMarkerId = ref<string | null>(null);
+const draggingMarkerTime = ref<number | null>(null);
+const draggingMarkerX = ref(0);
+const draggingMarkerSnapKind = ref<TimelineSnapKind | null>(null);
+let markerDragStartTime = 0;
+let markerDragMoved = false;
+let markerDragRafId: number | null = null;
+let pendingMarkerDragInput: { clientX: number; shiftKey: boolean } | null = null;
+let suppressMarkerClick = false;
+
+const getMarkerSnapLabel = (kind: TimelineSnapKind | null) => {
+  if (!kind) return "";
+  return t(`timeline.snap.${kind}`);
+};
+
+const markerDragTooltip = computed(() => {
+  if (draggingMarkerTime.value === null) return "";
+  const time = formatMarkerLabel(draggingMarkerTime.value);
+  const snap = getMarkerSnapLabel(draggingMarkerSnapKind.value);
+  return snap ? t("timeline.snap.indicator", { label: `${snap} · ${time}` }) : time;
+});
+
+const resolveMarkerDragTime = (clientX: number, shiftKey: boolean) => {
+  const rawTimeMs = getTimeFromX(clientX);
+  const currentTime = draggingMarkerTime.value ?? markerDragStartTime;
+  const candidates = props.snapCandidates.filter(
+    candidate => candidate.kind !== "marker" || Math.abs(candidate.timeMs - markerDragStartTime) > 0.1
+  );
+  const resolved = resolveTimelineSnap(rawTimeMs, {
+    candidates,
+    pixelsPerSecond: getPixelsPerSecond(props.scale),
+    mode: props.mode,
+    fps: props.fps,
+    snapEnabled: props.snapEnabled,
+    disableSnap: shiftKey,
+    maxTimeMs: props.durationMs
+  });
+  return {
+    timeMs: resolved.timeMs,
+    kind: resolved.kind,
+    moved: Math.abs(resolved.timeMs - markerDragStartTime) > 0.1 || Math.abs(rawTimeMs - currentTime) > 0.1
+  };
+};
+
+const applyMarkerDragInput = (input: { clientX: number; shiftKey: boolean }) => {
+  if (!draggingMarkerId.value) return;
+  const resolved = resolveMarkerDragTime(input.clientX, input.shiftKey);
+  draggingMarkerTime.value = resolved.timeMs;
+  draggingMarkerSnapKind.value = resolved.kind;
+  draggingMarkerX.value = props.paddingLeft + getGridPixel(props.scale, resolved.timeMs) - props.scrollLeft;
+  markerDragMoved = markerDragMoved || resolved.moved;
+};
+
+const cancelPendingMarkerDragFrame = () => {
+  pendingMarkerDragInput = null;
+  if (markerDragRafId !== null) {
+    if (typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(markerDragRafId);
+    }
+    markerDragRafId = null;
+  }
+};
+
+const flushPendingMarkerDragFrame = () => {
+  if (markerDragRafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+    window.cancelAnimationFrame(markerDragRafId);
+  }
+  markerDragRafId = null;
+  const input = pendingMarkerDragInput;
+  pendingMarkerDragInput = null;
+  if (input) applyMarkerDragInput(input);
+};
+
+const handleMarkerDragMove = (event: MouseEvent) => {
+  if (!draggingMarkerId.value) return;
+  const input = { clientX: event.clientX, shiftKey: Boolean(event.shiftKey) };
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    pendingMarkerDragInput = input;
+    if (markerDragRafId === null) {
+      markerDragRafId = window.requestAnimationFrame(() => {
+        markerDragRafId = null;
+        const nextInput = pendingMarkerDragInput;
+        pendingMarkerDragInput = null;
+        if (nextInput) applyMarkerDragInput(nextInput);
+      });
+    }
+    return;
+  }
+  applyMarkerDragInput(input);
+};
+
+const clearMarkerDragListeners = () => {
+  cancelPendingMarkerDragFrame();
+  if (typeof window !== "undefined") {
+    window.removeEventListener("mousemove", handleMarkerDragMove);
+    window.removeEventListener("mouseup", stopMarkerDrag);
+  }
+  if (typeof document !== "undefined") document.body.style.cursor = "";
+};
+
+const stopMarkerDrag = () => {
+  if (!draggingMarkerId.value) return;
+  flushPendingMarkerDragFrame();
+  const markerId = draggingMarkerId.value;
+  const nextTime = draggingMarkerTime.value ?? markerDragStartTime;
+  const shouldCommit = markerDragMoved && Math.abs(nextTime - markerDragStartTime) > 0.1;
+  clearMarkerDragListeners();
+  draggingMarkerId.value = null;
+  draggingMarkerTime.value = null;
+  draggingMarkerSnapKind.value = null;
+  if (shouldCommit) {
+    suppressMarkerClick = true;
+    emit("update-marker", markerId, nextTime);
+  }
+};
+
+const startMarkerDrag = (event: MouseEvent, marker: TimelineMarker) => {
+  if (event.button !== 0 || isBeatMarker(marker)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  clearMarkerDragListeners();
+  draggingMarkerId.value = marker.id;
+  draggingMarkerTime.value = marker.timeMs;
+  draggingMarkerX.value = props.paddingLeft + getGridPixel(props.scale, marker.timeMs) - props.scrollLeft;
+  draggingMarkerSnapKind.value = null;
+  markerDragStartTime = marker.timeMs;
+  markerDragMoved = false;
+  document.body.style.cursor = "ew-resize";
+  window.addEventListener("mousemove", handleMarkerDragMove);
+  window.addEventListener("mouseup", stopMarkerDrag);
+};
+
 const handleClick = (event: MouseEvent) => {
   const timeMs = getTimeFromX(event.clientX);
   emit("click", timeMs, event.shiftKey);
@@ -70,11 +218,26 @@ const handleClick = (event: MouseEvent) => {
 
 const visibleMarkers = computed(() => {
   const maxWidth = containerWidth.value || 1600;
-  return props.markers
-    .map(marker => ({
-      marker,
-      x: props.paddingLeft + getGridPixel(props.scale, marker.timeMs) - props.scrollLeft
-    }))
+  const positioned = props.markers.map(marker => {
+    const previewTime = draggingMarkerId.value === marker.id ? draggingMarkerTime.value : null;
+    const displayMarker = previewTime === null ? marker : { ...marker, timeMs: previewTime };
+    return {
+      marker: displayMarker,
+      x: props.paddingLeft + getGridPixel(props.scale, displayMarker.timeMs) - props.scrollLeft
+    };
+  });
+  return positioned
+    .map((item, index, items) => {
+      if (!item.marker.label || isBeatMarker(item.marker)) return { ...item, showLabel: false };
+      const nearestMarkerDistance = items.reduce((nearest, candidate, candidateIndex) => {
+        if (candidateIndex === index) return nearest;
+        return Math.min(nearest, Math.abs(candidate.x - item.x));
+      }, Number.POSITIVE_INFINITY);
+      return {
+        ...item,
+        showLabel: draggingMarkerId.value === item.marker.id || nearestMarkerDistance >= 72
+      };
+    })
     .filter(item => item.x >= -16 && item.x <= maxWidth + 16);
 });
 
@@ -90,11 +253,23 @@ const getMarkerTitle = (marker: TimelineMarker) =>
   });
 
 const handleMarkerClick = (event: MouseEvent, marker: TimelineMarker) => {
+  if (suppressMarkerClick) {
+    suppressMarkerClick = false;
+    event.preventDefault();
+    return;
+  }
   if (event.altKey) {
     emit("remove-marker", marker.id);
     return;
   }
   emit("select-marker", marker.timeMs);
+};
+
+const handleMarkerDoubleClick = (event: MouseEvent, marker: TimelineMarker) => {
+  if (isBeatMarker(marker)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  emit("edit-marker", marker);
 };
 
 const workAreaLayout = computed(() => {
@@ -244,6 +419,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  clearMarkerDragListeners();
   resizeObserver?.disconnect();
 });
 </script>
@@ -280,20 +456,43 @@ onUnmounted(() => {
       ></span>
     </div>
     <canvas ref="canvasRef" class="time-ruler-canvas absolute inset-0 pointer-events-none"></canvas>
-    <button
-      v-for="{ marker, x } in visibleMarkers"
+    <div
+      v-for="{ marker, x, showLabel } in visibleMarkers"
       :key="marker.id"
-      type="button"
-      class="ruler-marker"
-      :class="{ 'ruler-marker--beat': isBeatMarker(marker) }"
+      class="ruler-marker-wrap"
+      :class="{ 'ruler-marker-wrap--dragging': draggingMarkerId === marker.id }"
       :style="{ left: `${x}px` }"
-      :title="getMarkerTitle(marker)"
-      :aria-label="getMarkerTitle(marker)"
-      :data-marker-kind="isBeatMarker(marker) ? 'beat' : 'manual'"
-      data-ui="timeline-ruler-marker"
-      @click.stop="handleMarkerClick($event, marker)"
-      @contextmenu.prevent.stop="emit('remove-marker', marker.id)"
-    ></button>
+    >
+      <button
+        type="button"
+        class="ruler-marker"
+        :class="{ 'ruler-marker--beat': isBeatMarker(marker) }"
+        :title="getMarkerTitle(marker)"
+        :aria-label="getMarkerTitle(marker)"
+        :aria-grabbed="draggingMarkerId === marker.id"
+        :data-marker-kind="isBeatMarker(marker) ? 'beat' : 'manual'"
+        data-ui="timeline-ruler-marker"
+        @mousedown.stop="startMarkerDrag($event, marker)"
+        @click.stop="handleMarkerClick($event, marker)"
+        @dblclick.stop="handleMarkerDoubleClick($event, marker)"
+        @contextmenu.prevent.stop="emit('marker-contextmenu', $event, marker)"
+      ></button>
+      <span
+        v-if="marker.label && !isBeatMarker(marker)"
+        class="ruler-marker-label"
+        :class="{ 'ruler-marker-label--hidden': !showLabel }"
+        data-ui="timeline-ruler-marker-label"
+      >{{ marker.label }}</span>
+    </div>
+    <div
+      v-if="draggingMarkerId && draggingMarkerTime !== null"
+      class="ruler-marker-drag-tooltip"
+      :style="{ left: `${draggingMarkerX}px` }"
+      role="status"
+      data-ui="timeline-marker-drag-tooltip"
+    >
+      {{ markerDragTooltip }}
+    </div>
   </div>
 </template>
 
@@ -304,16 +503,17 @@ onUnmounted(() => {
 
 .ruler-marker {
   position: absolute;
-  top: 2px;
+  top: 0;
+  left: 0;
   width: 9px;
   height: 11px;
   padding: 0;
   border: none;
-  transform: translateX(-50%);
   background: var(--caution);
   clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%);
   z-index: 25;
   opacity: 0.92;
+  transform: translateX(-50%);
   transition: transform var(--motion-fast) ease, filter var(--motion-fast) ease;
 }
 
@@ -327,6 +527,62 @@ onUnmounted(() => {
   width: 7px;
   height: 9px;
   background: var(--constructive);
+}
+
+.ruler-marker-wrap {
+  position: absolute;
+  top: 2px;
+  z-index: 25;
+  width: 0;
+  height: 14px;
+}
+
+.ruler-marker-wrap--dragging {
+  z-index: 40;
+}
+
+.ruler-marker-label {
+  position: absolute;
+  top: 0;
+  left: 7px;
+  max-width: 150px;
+  overflow: hidden;
+  color: var(--caution);
+  font-size: 10px;
+  line-height: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow: 0 1px 2px var(--background);
+}
+
+.ruler-marker-label--hidden {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.ruler-marker-wrap:hover .ruler-marker-label--hidden {
+  visibility: visible;
+  opacity: 1;
+}
+
+.ruler-marker-drag-tooltip {
+  position: absolute;
+  top: 20px;
+  z-index: 45;
+  max-width: 240px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+  box-shadow: 0 4px 12px color-mix(in oklab, var(--background) 35%, transparent);
 }
 
 .ruler-work-area {

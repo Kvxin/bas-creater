@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   Bookmark,
   Camera,
+  Check,
   ChevronDown,
   ChevronFirst,
   ChevronLast,
@@ -16,11 +17,13 @@ import {
   FolderPlus,
   Magnet,
   Music,
+  Pencil,
   Scan,
   Scissors,
   ScissorsLineDashed,
   Trash2,
   Ungroup,
+  X,
   ZoomIn,
   ZoomOut
 } from "lucide-vue-next";
@@ -31,10 +34,12 @@ import {
   DEFAULT_BEAT_BPM,
   formatTimelineTime,
   getKeyframeToleranceMs,
+  isBeatMarker,
   MAX_BEAT_BPM,
   MAX_TIMELINE_FPS,
   MIN_BEAT_BPM,
   MIN_TIMELINE_FPS,
+  parseTimelineJumpInput,
   roundTimelineMs,
   roundTimelineZoom,
   TIMELINE_FPS_PRESETS,
@@ -42,7 +47,7 @@ import {
 } from "@/core/timeline";
 import { useAudioStore } from "@/stores/audio";
 import { useTimelineStore } from "@/stores/timeline";
-import type { TimelineDisplayMode } from "@/types/timeline";
+import type { TimelineDisplayMode, TimelineMarker } from "@/types/timeline";
 import { runSplitAction } from "@/utils/splitAction";
 
 const props = defineProps<{
@@ -53,6 +58,7 @@ const emit = defineEmits<{
   (e: "zoom-in"): void;
   (e: "zoom-out"): void;
   (e: "zoom-fit"): void;
+  (e: "edit-marker", marker: TimelineMarker): void;
 }>();
 
 const { t } = useI18n();
@@ -129,6 +135,30 @@ const hasCustomBeatEnd = ref(false);
 const beatSubdivision = ref<BeatSubdivision>(1);
 const tapTimestamps = ref<number[]>([]);
 
+const isMarkerPopoverOpen = ref(false);
+const markerTriggerRef = ref<HTMLButtonElement | null>(null);
+const markerPopoverRef = ref<HTMLDivElement | null>(null);
+const markerPopoverPosition = ref({ left: 8, top: 44 });
+const markerFilter = ref<"all" | "manual">("all");
+const markerFilterOptions = ["all", "manual"] as const;
+const editingMarkerId = ref<string | null>(null);
+const editingMarkerLabel = ref("");
+const editingMarkerTime = ref("");
+const editingMarkerError = ref("");
+
+const markerItems = computed(() =>
+  timelineStore.markers.filter(marker => markerFilter.value === "manual" ? !isBeatMarker(marker) : true)
+);
+
+const getMarkerListLabel = (marker: TimelineMarker) =>
+  isBeatMarker(marker) ? t("timeline.markers.beatName") : marker.label || t("timeline.markers.unnamed");
+
+const formatMarkerListTime = (marker: TimelineMarker) =>
+  formatTimelineTime(marker.timeMs, {
+    mode: timelineStore.timeDisplayMode,
+    fps: timelineStore.fps
+  });
+
 const parseFiniteNumberInput = (value: number | string): number | null => {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   const trimmed = value.trim();
@@ -181,6 +211,77 @@ const toggleBeatPopover = () => {
     updateBeatPopoverPosition();
     void nextTick(updateBeatPopoverPosition);
   }
+};
+
+const updateMarkerPopoverPosition = () => {
+  const rect = markerTriggerRef.value?.getBoundingClientRect();
+  if (!rect) return;
+  const width = 360;
+  const height = markerPopoverRef.value?.offsetHeight || 360;
+  const maxLeft = Math.max(8, window.innerWidth - width - 8);
+  const maxTop = Math.max(8, window.innerHeight - height - 8);
+  markerPopoverPosition.value = {
+    left: Math.min(Math.max(8, rect.left), maxLeft),
+    top: Math.min(rect.bottom + 4, maxTop)
+  };
+};
+
+const toggleMarkerPopover = () => {
+  isMarkerPopoverOpen.value = !isMarkerPopoverOpen.value;
+  if (isMarkerPopoverOpen.value) {
+    isTimebaseOpen.value = false;
+    isBeatPopoverOpen.value = false;
+    editingMarkerId.value = null;
+    updateMarkerPopoverPosition();
+    void nextTick(updateMarkerPopoverPosition);
+  }
+};
+
+const selectMarkerFromList = (marker: TimelineMarker) => {
+  timelineStore.setCurrentTime(marker.timeMs);
+  isMarkerPopoverOpen.value = false;
+};
+
+const navigateMarkers = (direction: -1 | 1) => {
+  timelineStore.seekToAdjacentMarker(direction, { manualOnly: markerFilter.value === "manual" });
+};
+
+const beginInlineMarkerEdit = (marker: TimelineMarker) => {
+  editingMarkerId.value = marker.id;
+  editingMarkerLabel.value = marker.label && !isBeatMarker(marker) ? marker.label : "";
+  editingMarkerTime.value = formatMarkerListTime(marker);
+  editingMarkerError.value = "";
+  void nextTick(() => {
+    const input = markerPopoverRef.value?.querySelector<HTMLInputElement>(
+      `[data-marker-edit-label="${marker.id}"]`
+    );
+    input?.focus();
+    input?.select();
+  });
+};
+
+const cancelInlineMarkerEdit = () => {
+  editingMarkerId.value = null;
+  editingMarkerError.value = "";
+};
+
+const commitInlineMarkerEdit = () => {
+  const markerId = editingMarkerId.value;
+  if (!markerId) return;
+  const parsedTime = parseTimelineJumpInput(editingMarkerTime.value, {
+    mode: timelineStore.timeDisplayMode,
+    fps: timelineStore.fps,
+    durationMs: timelineStore.duration
+  });
+  if (parsedTime === null) {
+    editingMarkerError.value = t("timeline.markers.invalidTime");
+    return;
+  }
+  if (!timelineStore.updateMarker(markerId, { timeMs: parsedTime, label: editingMarkerLabel.value })) {
+    editingMarkerError.value = t("timeline.markers.editUnavailable");
+    return;
+  }
+  cancelInlineMarkerEdit();
 };
 
 const subdivisionOptions = computed<Array<{ value: BeatSubdivision; label: string }>>(() => [
@@ -250,20 +351,33 @@ onClickOutside(
   { ignore: [beatTriggerRef] }
 );
 
+onClickOutside(
+  markerPopoverRef,
+  () => {
+    isMarkerPopoverOpen.value = false;
+    cancelInlineMarkerEdit();
+  },
+  { ignore: [markerTriggerRef] }
+);
+
 useEventListener("keydown", (event: KeyboardEvent) => {
   if (event.key === "Escape") {
     if (isTimebaseOpen.value) isTimebaseOpen.value = false;
     if (isBeatPopoverOpen.value) isBeatPopoverOpen.value = false;
+    if (isMarkerPopoverOpen.value) isMarkerPopoverOpen.value = false;
+    cancelInlineMarkerEdit();
   }
 });
 useEventListener("resize", () => {
   if (isTimebaseOpen.value) updatePopoverPosition();
   if (isBeatPopoverOpen.value) updateBeatPopoverPosition();
+  if (isMarkerPopoverOpen.value) updateMarkerPopoverPosition();
 });
 
 onUnmounted(() => {
   isTimebaseOpen.value = false;
   isBeatPopoverOpen.value = false;
+  isMarkerPopoverOpen.value = false;
 });
 
 const modeBadgeText = computed(() => {
@@ -389,22 +503,38 @@ const cancelJumpTimeInput = () => {
           class="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
           :title="t('timeline.markers.previous')"
           :aria-label="t('timeline.markers.previous')"
-          @click="timelineStore.seekToAdjacentMarker(-1)"
+          @click="navigateMarkers(-1)"
         >
           <ChevronFirst class="size-3.5" />
         </button>
-        <span
-          class="px-1 font-mono text-[11px] tabular-nums text-muted-foreground"
-          :title="t('timeline.markers.count', { n: timelineStore.markers.length })"
+        <button
+          ref="markerTriggerRef"
+          type="button"
+          class="min-w-7 px-1 font-mono text-[11px] tabular-nums text-muted-foreground hover:bg-accent hover:text-foreground"
+          :aria-expanded="isMarkerPopoverOpen"
+          :title="t('timeline.markers.listTitle')"
+          :aria-label="t('timeline.markers.listTitle')"
+          data-ui="timeline-marker-list-trigger"
+          @click="toggleMarkerPopover"
         >
-          {{ timelineStore.markers.length }}
-        </span>
+          {{ markerItems.length }}
+        </button>
+        <button
+          type="button"
+          class="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
+          :title="t('timeline.markers.listTitle')"
+          :aria-label="t('timeline.markers.listTitle')"
+          data-ui="timeline-marker-list-open"
+          @click="toggleMarkerPopover"
+        >
+          <ChevronDown class="size-3" :class="{ 'rotate-180': isMarkerPopoverOpen }" />
+        </button>
         <button
           type="button"
           class="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
           :title="t('timeline.markers.next')"
           :aria-label="t('timeline.markers.next')"
-          @click="timelineStore.seekToAdjacentMarker(1)"
+          @click="navigateMarkers(1)"
         >
           <ChevronLast class="size-3.5" />
         </button>
@@ -813,6 +943,166 @@ const cancelJumpTimeInput = () => {
         </Button>
       </div>
     </div>
+
+    <div
+      v-if="isMarkerPopoverOpen"
+      ref="markerPopoverRef"
+      class="marker-popover fixed z-50 w-[360px] rounded-md border border-border bg-popover p-2.5 text-popover-foreground"
+      :style="{ left: `${markerPopoverPosition.left}px`, top: `${markerPopoverPosition.top}px` }"
+      data-ui="timeline-marker-popover"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[11px] font-medium text-muted-foreground">{{ t("timeline.markers.listTitle") }}</span>
+        <span class="font-mono text-[11px] tabular-nums text-tertiary">{{ markerItems.length }}</span>
+      </div>
+
+      <div class="mt-2 grid grid-cols-2 gap-0.5 rounded-sm border border-border bg-surface p-0.5">
+        <button
+          v-for="filter in markerFilterOptions"
+          :key="filter"
+          type="button"
+          class="h-6 rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors"
+          :class="
+            markerFilter === filter
+              ? 'border-secondary-border bg-secondary text-secondary-foreground'
+              : 'border-transparent text-muted-foreground hover:bg-accent hover:text-foreground'
+          "
+          :aria-pressed="markerFilter === filter"
+          :data-ui="`timeline-marker-filter-${filter}`"
+          @click="markerFilter = filter"
+        >
+          {{ filter === "all" ? t("timeline.markers.allFilter") : t("timeline.markers.manualFilter") }}
+        </button>
+      </div>
+
+      <div class="mt-2 max-h-64 overflow-y-auto rounded-sm border border-border" data-ui="timeline-marker-list">
+        <p v-if="markerItems.length === 0" class="px-3 py-4 text-center text-xs text-muted-foreground">
+          {{ t("timeline.markers.empty") }}
+        </p>
+        <div
+          v-for="marker in markerItems"
+          v-else
+          :key="marker.id"
+          class="border-b border-border last:border-b-0"
+          :data-marker-id="marker.id"
+        >
+          <div v-if="editingMarkerId === marker.id" class="grid gap-1.5 p-2">
+            <Input
+              v-model="editingMarkerLabel"
+              type="text"
+              :disabled="isBeatMarker(marker)"
+              :placeholder="t('timeline.markers.labelPlaceholder')"
+              :data-marker-edit-label="marker.id"
+              :aria-label="t('timeline.markers.label')"
+              maxlength="80"
+              class="h-7 px-2 text-xs"
+            />
+            <div class="flex items-center gap-1.5">
+              <Input
+                v-model="editingMarkerTime"
+                type="text"
+                :aria-label="t('timeline.markers.timeLabel')"
+                class="h-7 min-w-0 flex-1 px-2 font-mono text-xs tabular-nums"
+                @keydown.enter.prevent.stop="commitInlineMarkerEdit"
+              />
+              <button
+                type="button"
+                class="inline-flex size-7 shrink-0 items-center justify-center rounded-sm text-primary hover:bg-accent"
+                :title="t('timeline.markers.saveEdit')"
+                :aria-label="t('timeline.markers.saveEdit')"
+                data-ui="timeline-marker-inline-save"
+                @click="commitInlineMarkerEdit"
+              >
+                <Check class="size-3.5" />
+              </button>
+              <button
+                type="button"
+                class="inline-flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent"
+                :title="t('app.cancel')"
+                :aria-label="t('app.cancel')"
+                data-ui="timeline-marker-inline-cancel"
+                @click="cancelInlineMarkerEdit"
+              >
+                <X class="size-3.5" />
+              </button>
+            </div>
+            <p v-if="editingMarkerError" role="alert" class="text-[11px] text-destructive">{{ editingMarkerError }}</p>
+          </div>
+          <div v-else class="flex items-center gap-1 px-2 py-1.5 hover:bg-accent/50">
+            <button
+              type="button"
+              class="min-w-0 flex-1 text-left"
+              :title="t('timeline.markers.itemTitle', { time: formatMarkerListTime(marker) })"
+              :data-marker-select="marker.id"
+              @click="selectMarkerFromList(marker)"
+            >
+              <span class="flex min-w-0 items-center gap-1.5">
+                <span
+                  class="size-2 shrink-0 rounded-full"
+                  :class="isBeatMarker(marker) ? 'bg-constructive' : 'bg-caution'"
+                  :data-marker-kind="isBeatMarker(marker) ? 'beat' : 'manual'"
+                ></span>
+                <span class="min-w-0 flex-1 truncate text-xs">{{ getMarkerListLabel(marker) }}</span>
+                <span class="shrink-0 font-mono text-[10px] tabular-nums text-tertiary">{{ formatMarkerListTime(marker) }}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+              :title="t('timeline.markers.edit')"
+              :aria-label="t('timeline.markers.edit')"
+              :data-marker-edit="marker.id"
+              @click="beginInlineMarkerEdit(marker)"
+            >
+              <Pencil class="size-3" />
+            </button>
+            <button
+              type="button"
+              class="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+              :title="t('timeline.markers.delete')"
+              :aria-label="t('timeline.markers.delete')"
+              :data-marker-delete="marker.id"
+              @click="timelineStore.removeMarker(marker.id)"
+            >
+              <Trash2 class="size-3" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="mt-2 flex items-center gap-1.5">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          class="h-7 flex-1 px-2 text-[11px]"
+          data-ui="timeline-markers-clear-manual"
+          @click="timelineStore.clearMarkers('manual')"
+        >
+          {{ t("timeline.markers.clearManual") }}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          class="h-7 flex-1 px-2 text-[11px]"
+          data-ui="timeline-markers-clear-beats"
+          @click="timelineStore.clearMarkers('beat')"
+        >
+          {{ t("timeline.markers.clearBeats") }}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          class="h-7 shrink-0 px-2 text-[11px] text-destructive hover:text-destructive"
+          data-ui="timeline-markers-clear-all"
+          @click="timelineStore.clearMarkers()"
+        >
+          {{ t("timeline.markers.clearAll") }}
+        </Button>
+      </div>
+    </div>
   </Teleport>
 </template>
 
@@ -846,6 +1136,10 @@ const cancelJumpTimeInput = () => {
 }
 
 .timebase-popover {
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.24);
+}
+
+.marker-popover {
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.24);
 }
 
