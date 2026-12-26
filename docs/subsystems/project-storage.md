@@ -6,7 +6,7 @@
 
 | 关注域 | 唯一事实源（文件与符号） | 说明 |
 | --- | --- | --- |
-| **工程 Schema 与迁移** | `src/core/projectSchema.ts`（`PROJECT_VERSION = 7`、`normalizeProjectData`、`serializeProjectData`、`validateTracks`、`moveCameraClipsToSubTracks`） | 落盘前剥离 `danmus` 与 `audioMeta`，只写 `assets` 与 `bins` |
+| **工程 Schema 与迁移** | `src/core/projectSchema.ts`（`PROJECT_VERSION = 7`、`normalizeProjectData`、`serializeProjectData`、`validateTracks`、`moveCameraClipsToSubTracks`）、`src/core/coordinates.ts`（`DEFAULT_COORDINATE_REFERENCE`、`CANVAS_MIN_SIZE`、`CANVAS_MAX_SIZE`、`clampCanvasDimension`） | 落盘前剥离 `danmus` 与 `audioMeta`，只写 `assets` 与 `bins`；`canvas` 默认 `800×450` 并经 `clampCanvasDimension` 整数钳制至 `[CANVAS_MIN_SIZE, CANVAS_MAX_SIZE]` |
 | **结构化错误码与译文** | `src/types/error.ts`、`src/core/errors.ts`（`APP_ERROR_CODES`、`AppError`、`toStructuredError`、`toAppError`）、`src/utils/errorMessage.ts`（`resolveStructuredErrorMessage`、`formatErrorMessage`） | 34 个结构化错误码 + `never` 穷尽 `switch` 映射到 `src/i18n/messages/errors.ts` |
 | **存储协调入口** | `src/services/storage/projectStorage.ts`、`projectAssets.ts`、`projectBundle.ts` | 统一分派 Web / Tauri 实现、处理资产打包与近期项目列表 |
 | **Web 端实现** | `src/services/storage/browserProjectFile.ts`、`browserProjectHandles.ts`、`browserBackups.ts`、`browserMediaFile.ts` | 基于 File System Access API + IndexedDB 目录句柄缓存 + `localStorage` 近期列表 + Web Locks（**未使用 OPFS**） |

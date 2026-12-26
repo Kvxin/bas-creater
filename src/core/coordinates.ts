@@ -10,6 +10,15 @@ export interface CoordinateReferenceSize {
 
 export const DEFAULT_COORDINATE_REFERENCE: CoordinateReferenceSize = { width: 800, height: 450 };
 
+export const CANVAS_MIN_SIZE = 1;
+export const CANVAS_MAX_SIZE = 9999;
+
+export const clampCanvasDimension = (value: number | string): number => {
+  const numericValue = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(numericValue)) return CANVAS_MIN_SIZE;
+  return Math.min(CANVAS_MAX_SIZE, Math.max(CANVAS_MIN_SIZE, Math.round(numericValue)));
+};
+
 export const isCoordinateField = (key: string): key is CoordinateField => key === "x" || key === "y";
 
 const roundPercent = (value: number) => Number(value.toFixed(4));

@@ -34,7 +34,6 @@ export function useProjectAutoSave(projectId: string) {
   const isHydrating = ref(true);
   useProjectHistory(isHydrating, projectId);
   const createdAt = ref(Date.now());
-  const canvas = ref({ width: 800, height: 450 });
   let saveBlocked = false;
   let revision = 0;
   let saveChain: Promise<void> = Promise.resolve();
@@ -116,7 +115,7 @@ export function useProjectAutoSave(projectId: string) {
     }
     return normalizeProjectData({
       version: PROJECT_VERSION, id: projectId, name: projectName.value,
-      createdAt: createdAt.value, updatedAt: Date.now(), canvas: canvas.value,
+      createdAt: createdAt.value, updatedAt: Date.now(), canvas: { ...timelineStore.projectCanvas },
       timeline: { duration: timelineStore.rootDuration, ...timelineStore.getTimelineSettings() },
       tracks: JSON.parse(JSON.stringify(timelineStore.rootTracks)),
       assets, bins: JSON.parse(JSON.stringify(assetsStore.bins)),
@@ -187,7 +186,6 @@ export function useProjectAutoSave(projectId: string) {
 
       const { project, audioResources } = draft;
       createdAt.value = project.createdAt;
-      canvas.value = project.canvas;
       assetsStore.setProject(project.assets, project.bins);
       saveBlocked = false;
 
@@ -202,9 +200,9 @@ export function useProjectAutoSave(projectId: string) {
       // 2. 弹幕数据已随 assets 恢复，这里只恢复选中项
       danmuStore.select(danmuStore.danmus[0]?.id ?? null);
 
-      // 3. 恢复时间轴与轨道
+      // 3. 恢复时间轴、轨道与工程画布尺寸
       timelineStore.isPlaying = false;
-      timelineStore.loadTimeline(project.tracks, project.timeline);
+      timelineStore.loadTimeline(project.tracks, { ...project.timeline, canvas: project.canvas });
 
       lastSavedTime.value = new Date(project.updatedAt || Date.now());
       saveStatus.value = "saved";
@@ -236,7 +234,6 @@ export function useProjectAutoSave(projectId: string) {
       await clearProjectDraft(projectId);
       saveBlocked = false;
       assetsStore.setProject([], []);
-      canvas.value = { width: 800, height: 450 };
       danmuStore.select(null);
       audioStore.clear();
       timelineStore.loadTimeline([
@@ -282,11 +279,10 @@ export function useProjectAutoSave(projectId: string) {
       audioStore.clear();
       assetsStore.setProject(data.assets, data.bins);
       createdAt.value = data.createdAt;
-      canvas.value = data.canvas;
       saveBlocked = false;
       projectName.value = data.name;
       danmuStore.select(danmuStore.danmus[0]?.id ?? null);
-      timelineStore.loadTimeline(data.tracks, data.timeline);
+      timelineStore.loadTimeline(data.tracks, { ...data.timeline, canvas: data.canvas });
 
       // 导入后立即保存为当前活动草稿
       isDirty.value = true;
@@ -310,7 +306,8 @@ export function useProjectAutoSave(projectId: string) {
       timelineStore.fps,
       timelineStore.timeDisplayMode,
       timelineStore.snapEnabled,
-      timelineStore.rootMarkers
+      timelineStore.rootMarkers,
+      timelineStore.projectCanvas
     ],
     () => queueSave(),
     { deep: true }
