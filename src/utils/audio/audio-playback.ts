@@ -46,6 +46,7 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
     for (const track of scopeTracks) {
       if (!isAudioTrackAudible(scopeTracks, track)) continue;
       for (const clip of track.clips) {
+        if (clip.disabled) continue;
         const clipStart = offsetMs + clip.startTime;
         if (clip.kind === "group") {
           scheduleTracks(clip.tracks, clipStart);

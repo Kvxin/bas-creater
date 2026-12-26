@@ -485,7 +485,7 @@ export const buildCameraSceneContext = (
       for (const subTrack of track.subTracks ?? []) {
         if (subTrack.kind !== "camera" || !subTrack.visible) continue;
         for (const clip of subTrack.clips) {
-          if (clip.kind !== "camera") continue;
+          if (clip.kind !== "camera" || clip.disabled) continue;
           const absStartMs = offsetMs + clip.startTime;
           scopeCameras.push({
             clip,
@@ -508,6 +508,7 @@ export const buildCameraSceneContext = (
       }
 
       for (const clip of track.clips) {
+        if (clip.disabled) continue;
         const absStartMs = offsetMs + clip.startTime;
         if (clip.kind === "group") {
           const passthroughChain = clip.cameraPassthrough === false ? [] : currentChain;

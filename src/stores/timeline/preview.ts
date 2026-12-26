@@ -58,6 +58,7 @@ export const createTimelinePreview = (ctx: TimelineStoreContext) => {
 
   /** 获取 clip 是否被静音 */
   const isClipMuted = (clip: TimelineClip): boolean => {
+    if (clip.disabled) return true;
     const params = getEffectiveParams(clip);
     return params.muted === true;
   };
