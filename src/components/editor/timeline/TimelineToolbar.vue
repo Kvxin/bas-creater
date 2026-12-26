@@ -134,6 +134,13 @@ const beatEndMsInput = ref<number | string>(0);
 const hasCustomBeatEnd = ref(false);
 const beatSubdivision = ref<BeatSubdivision>(1);
 const tapTimestamps = ref<number[]>([]);
+const beatSensitivityInput = ref<number | string>(0.65);
+const beatMinIntervalInput = ref<number | string>(180);
+const detectingAudioBeats = ref(false);
+const lastDetectedBeatCount = ref<number | null>(null);
+const selectedAudioClipId = computed(() =>
+  timelineStore.isAudioClip(timelineStore.selectedClipId) ? timelineStore.selectedClipId : null
+);
 
 const isMarkerPopoverOpen = ref(false);
 const markerTriggerRef = ref<HTMLButtonElement | null>(null);
@@ -333,6 +340,25 @@ const handleGenerateBeats = () => {
     endMs,
     subdivision: beatSubdivision.value
   });
+};
+
+const handleDetectAudioBeats = async () => {
+  const clipId = selectedAudioClipId.value;
+  if (!clipId || detectingAudioBeats.value) return;
+  const sensitivity = parseFiniteNumberInput(beatSensitivityInput.value);
+  const minIntervalMs = parseFiniteNumberInput(beatMinIntervalInput.value);
+  detectingAudioBeats.value = true;
+  try {
+    const before = timelineStore.beatMarkerCount;
+    const markers = await timelineStore.detectBeatMarkersFromClip({
+      clipId,
+      sensitivity: sensitivity === null ? 0.65 : Math.min(1, Math.max(0, sensitivity)),
+      minIntervalMs: minIntervalMs === null ? 180 : Math.max(0, minIntervalMs)
+    });
+    lastDetectedBeatCount.value = Math.max(0, markers.length - before);
+  } finally {
+    detectingAudioBeats.value = false;
+  }
 };
 
 onClickOutside(
@@ -731,8 +757,6 @@ const cancelJumpTimeInput = () => {
         </div>
       </div>
 
-      <div class="my-2.5 h-px bg-divider"></div>
-
       <!-- 2. 参考帧率 (FPS) -->
       <div class="space-y-1.5">
         <div class="flex items-center justify-between">
@@ -845,6 +869,53 @@ const cancelJumpTimeInput = () => {
             {{ t("timeline.beatMarkers.tapButton") }}
           </Button>
         </div>
+      </div>
+
+      <div class="my-2.5 h-px bg-divider"></div>
+
+      <div class="space-y-2" data-ui="audio-beat-detection">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-medium text-muted-foreground">{{ t("timeline.beatMarkers.detectAudio") }}</span>
+          <span v-if="lastDetectedBeatCount !== null" class="font-mono text-[10px] tabular-nums text-tertiary">
+            {{ t("timeline.beatMarkers.detectedCount", { n: lastDetectedBeatCount }) }}
+          </span>
+        </div>
+        <div class="grid grid-cols-2 gap-1.5">
+          <Input
+            v-model="beatSensitivityInput"
+            type="number"
+            min="0"
+            max="1"
+            step="0.05"
+            :aria-label="t('timeline.beatMarkers.sensitivityLabel')"
+            class="h-7 min-w-0 px-2 font-mono text-xs tabular-nums select-text"
+            data-ui="beat-detection-sensitivity"
+          />
+          <Input
+            v-model="beatMinIntervalInput"
+            type="number"
+            min="0"
+            step="10"
+            :aria-label="t('timeline.beatMarkers.minIntervalLabel')"
+            class="h-7 min-w-0 px-2 font-mono text-xs tabular-nums select-text"
+            data-ui="beat-detection-min-interval"
+          />
+        </div>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          class="h-7 w-full text-xs"
+          data-ui="beat-detection-submit"
+          :title="t('timeline.beatMarkers.detectAudioTitle')"
+          :disabled="!selectedAudioClipId || detectingAudioBeats"
+          @click="handleDetectAudioBeats"
+        >
+          {{ detectingAudioBeats ? t("timeline.beatMarkers.detecting") : t("timeline.beatMarkers.detectAudio") }}
+        </Button>
+        <p v-if="!selectedAudioClipId" class="text-[10px] text-tertiary">
+          {{ t("timeline.beatMarkers.noAudioClip") }}
+        </p>
       </div>
 
       <div class="my-2.5 h-px bg-divider"></div>

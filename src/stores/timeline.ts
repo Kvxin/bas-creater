@@ -94,6 +94,12 @@ import {
   stepFrameTimeMs
 } from "@/core/timeline";
 import {
+  DEFAULT_AUDIO_BEAT_MIN_INTERVAL_MS,
+  DEFAULT_AUDIO_BEAT_SENSITIVITY,
+  MAX_AUDIO_BEAT_MARKERS
+} from "@/core/audioBeats";
+import { detectAudioBeatsFromUrl } from "@/utils/audio/audio-beats";
+import {
   applyClipUpdates,
   applyTrackType,
   canMoveTrackInList,
@@ -2202,6 +2208,52 @@ export const useTimelineStore = defineStore("timeline", () => {
     return markers.value.filter((marker) => isBeatMarker(marker));
   };
 
+  /** 从音频片段的 PCM 包络检测瞬态，并只写入当前时间轴作用域内的节拍标记。 */
+  const detectBeatMarkersFromClip = async (options: {
+    clipId: string;
+    sensitivity?: number;
+    minIntervalMs?: number;
+    frameIntervalMs?: number;
+    maxCount?: number;
+    replaceExistingBeats?: boolean;
+  }): Promise<TimelineMarker[]> => {
+    const location = findClipLocation(options.clipId);
+    if (!location || location.clip.kind !== "resource") return [];
+    const audio = useAudioStore().getById(location.clip.resourceId);
+    const audioAsset = useAssetsStore().assets.find(
+      (item) => item.id === location.clip.resourceId && item.type === "audio-file"
+    );
+    const audioUrl = audio?.url;
+    if (!audioUrl || (location.track.type !== "audio" && !audio && !audioAsset)) return [];
+
+    const localTimes = await detectAudioBeatsFromUrl(audioUrl, {
+      clipStartMs: location.clip.startTime,
+      clipDurationMs: location.clip.duration,
+      sourceInMs: location.clip.sourceInMs ?? 0,
+      sourceDurationMs: audio?.duration ?? (audioAsset?.type === "audio-file" ? audioAsset.audio.duration : undefined),
+      sensitivity: options.sensitivity ?? DEFAULT_AUDIO_BEAT_SENSITIVITY,
+      minIntervalMs: options.minIntervalMs ?? DEFAULT_AUDIO_BEAT_MIN_INTERVAL_MS,
+      frameIntervalMs: options.frameIntervalMs,
+      maxCount: options.maxCount ?? MAX_AUDIO_BEAT_MARKERS
+    });
+    if (localTimes.length === 0) return [];
+    const scope = getActiveMarkerScopeRangeMs();
+    rootMarkers.value = mergeBeatMarkers({
+      existingMarkers: rootMarkers.value,
+      beatTimesMs: localTimes,
+      replaceExistingBeats: options.replaceExistingBeats ?? false,
+      scopeRangeMs: scope
+    });
+    return markers.value.filter((marker) => isBeatMarker(marker));
+  };
+
+  const isAudioClip = (clipId: string | null | undefined): boolean => {
+    if (!clipId) return false;
+    const location = findClipLocation(clipId);
+    if (!location || location.clip.kind !== "resource") return false;
+    return location.track.type === "audio" || Boolean(useAudioStore().getById(location.clip.resourceId));
+  };
+
   const clearBeatMarkers = (): number => {
     const next = removeBeatMarkers(rootMarkers.value, getActiveMarkerScopeRangeMs());
     const removedCount = rootMarkers.value.length - next.length;
@@ -2523,6 +2575,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     toggleMarkerAtCurrentTime,
     clearMarkers,
     generateBeatMarkers,
+    detectBeatMarkersFromClip,
+    isAudioClip,
     clearBeatMarkers,
     seekToAdjacentMarker,
     selectedClipId,

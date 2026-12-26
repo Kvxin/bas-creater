@@ -218,6 +218,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         action: "clip.trimEndToPlayhead",
         disabled: (clip) => !useTimelineStore().canTrimClipsEndToPlayhead(resolveTargetClipIds(clip))
       },
+      {
+        id: "detectAudioBeats",
+        labelKey: "menus.detectAudioBeats",
+        action: "clip.detectAudioBeats",
+        disabled: (clip) => !useTimelineStore().isAudioClip(clip?.id)
+      },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
       {
@@ -326,6 +332,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         labelKey: "menus.trimEndToPlayhead",
         action: "clip.trimEndToPlayhead",
         disabled: (clip) => !useTimelineStore().canTrimClipsEndToPlayhead(resolveTargetClipIds(clip))
+      },
+      {
+        id: "detectAudioBeats",
+        labelKey: "menus.detectAudioBeats",
+        action: "clip.detectAudioBeats",
+        disabled: (clip) => !useTimelineStore().isAudioClip(clip?.id)
       },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
@@ -624,6 +636,11 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   },
   "clip.trimEndToPlayhead": (clip) => {
     useTimelineStore().trimClipsEndToPlayhead(resolveTargetClipIds(clip));
+  },
+  "clip.detectAudioBeats": (clip) => {
+    if (typeof clip?.id === "string") {
+      void useTimelineStore().detectBeatMarkersFromClip({ clipId: clip.id });
+    }
   },
   "clip.split": (clip) => {
     runSplitAction(() => useTimelineStore().splitClip(clip?.id));
