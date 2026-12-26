@@ -65,6 +65,10 @@ import { isValidBvid } from "@/core/buttonTarget";
 import { normalizeViewBoxString } from "@/core/svgPath";
 
 export type BasExportFormat = "readable" | "compact";
+type BasFormatOption = BasExportFormat | { format?: BasExportFormat };
+
+const resolveBasExportFormat = (option?: BasFormatOption): BasExportFormat =>
+  typeof option === "string" ? option : option?.format ?? "readable";
 
 const formatCompactNumber = (value: number): string => {
   if (!Number.isFinite(value)) return String(value);
@@ -314,8 +318,9 @@ export const compileDanmuDefinition = (
   varName: string,
   durationMs: number,
   startTimeMs = 0,
-  format: BasExportFormat = "readable"
+  formatOption?: BasFormatOption
 ) => {
+  const format = resolveBasExportFormat(formatOption);
   const startSec = startTimeMs / 1000;
   const totalDurationSec = (startTimeMs + durationMs) / 1000;
   const rawResource = resource as unknown as Record<string, unknown>;
@@ -2177,8 +2182,9 @@ export const compileClipToBas = (
   resource: AnyDanmu,
   reference?: KeyframeReferenceSize,
   cameraScene?: CameraSceneContext,
-  format: BasExportFormat = "readable"
+  formatOption?: BasFormatOption
 ): string => {
+  const format = resolveBasExportFormat(formatOption);
   if (clip.kind === "group") throw new Error("Cannot compile a group as a single clip");
   if (clip.kind === "camera") throw new Error("Cannot compile a camera as a single clip");
   if (clip.parentClipId || resource.parentId || clip.overrides?.parentId) {
