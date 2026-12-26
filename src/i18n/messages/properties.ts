@@ -76,6 +76,7 @@ const zhCN = {
     flipVertical: '垂直翻转',
     rotateCw90: '顺时针旋转 90°',
     rotateCcw90: '逆时针旋转 90°',
+    splitText: '拆分文本',
     pathPresets: {
       rect: '矩形',
       circle: '圆形',
@@ -283,6 +284,7 @@ const en: typeof zhCN = {
     flipVertical: 'Flip vertical',
     rotateCw90: 'Rotate 90° clockwise',
     rotateCcw90: 'Rotate 90° counter-clockwise',
+    splitText: 'Split text',
     pathPresets: {
       rect: 'Rectangle',
       circle: 'Circle',
@@ -488,6 +490,7 @@ const ja: typeof zhCN = {
     flipVertical: '垂直方向に反転',
     rotateCw90: '時計回りに 90° 回転',
     rotateCcw90: '反時計回りに 90° 回転',
+    splitText: 'テキストを分割',
     pathPresets: {
       rect: '四角形',
       circle: '円形',

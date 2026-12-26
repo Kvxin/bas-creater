@@ -2,6 +2,7 @@ import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
 import { useClipDetailsStore } from "@/stores/clipDetails";
 import { useBasImportStore } from "@/stores/basImport";
+import { useSplitTextStore } from "@/stores/splitText";
 import type { KeyframeEasingPatch } from "@/core/keyframeChannels";
 import { findTrackLocation } from "@/core/timelineTracks";
 import type { KeyframeSelectionKey } from "@/types/timeline";
@@ -118,6 +119,38 @@ const resolveTargetClipIds = (clip: any): string[] => {
   return typeof clip?.id === "string" ? [clip.id] : [];
 };
 
+const getMenuClipId = (clip: unknown): string | null => {
+  if (!clip || typeof clip !== "object" || !("id" in clip)) return null;
+  const id = (clip as { id?: unknown }).id;
+  return typeof id === "string" ? id : null;
+};
+
+const isClipDisabled = (clip: unknown): boolean => {
+  const clipId = getMenuClipId(clip);
+  if (!clipId) return false;
+  return Boolean(
+    useTimelineStore().trackLanes.flatMap((track) => track.clips).find((item) => item.id === clipId)?.disabled
+  );
+};
+
+const canSplitTextClip = (clip: unknown): boolean => {
+  const clipId = getMenuClipId(clip);
+  if (!clipId) return false;
+  const store = useTimelineStore();
+  const location = store.trackLanes
+    .flatMap((track) => track.clips.map((item) => ({ track, clip: item })))
+    .find((entry) => entry.clip.id === clipId);
+  if (!location || location.track.locked || location.clip.kind !== "resource") return false;
+  const resource = useDanmuStore().danmus.find((item) => item.id === location.clip.resourceId);
+  const overrideContent = location.clip.overrides && "content" in location.clip.overrides
+    ? location.clip.overrides.content
+    : undefined;
+  const text = String(
+    overrideContent ?? (resource?.type === "text" ? (resource as import("@/types/danmu").TextDanmu).content ?? "" : "")
+  );
+  return resource?.type === "text" && [...text].length > 1 && !location.clip.parentClipId;
+};
+
 export interface MenuConfig {
   labelKey?: string; // 可选的分组标签的 i18n 消息键 (例如 "menus.clipActions")
   items: MenuItem[];
@@ -194,6 +227,19 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
     items: [
       { id: "detail", labelKey: "common.details", action: "clip.viewDetails" },
       {
+        id: "splitText",
+        labelKey: "menus.splitText",
+        action: "clip.splitText",
+        hidden: (clip) => !canSplitTextClip(clip),
+        disabled: (clip) => !canSplitTextClip(clip)
+      },
+      {
+        id: "toggleDisabled",
+        labelKey: (clip) => (isClipDisabled(clip) ? "menus.clipEnable" : "menus.clipDisable"),
+        action: "clip.toggleDisabled",
+        disabled: (clip) => !useTimelineStore().canToggleClipsDisabled(resolveTargetClipIds(clip))
+      },
+      {
         id: "addCameraForClip",
         labelKey: "menus.addCameraForClip",
         action: "camera.addForClip",
@@ -246,6 +292,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
     labelKey: "menus.cameraClipActions",
     items: [
       {
+        id: "toggleDisabled",
+        labelKey: (clip) => (isClipDisabled(clip) ? "menus.clipEnable" : "menus.clipDisable"),
+        action: "clip.toggleDisabled",
+        disabled: (clip) => !useTimelineStore().canToggleClipsDisabled(resolveTargetClipIds(clip))
+      },
+      {
         id: "split",
         labelKey: "menus.splitElement",
         action: "clip.split",
@@ -291,6 +343,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "timeline-group-clip": {
     labelKey: "groups.actions",
     items: [
+      {
+        id: "toggleDisabled",
+        labelKey: (clip) => (isClipDisabled(clip) ? "menus.clipEnable" : "menus.clipDisable"),
+        action: "clip.toggleDisabled",
+        disabled: (clip) => !useTimelineStore().canToggleClipsDisabled(resolveTargetClipIds(clip))
+      },
       { id: "enter", labelKey: "groups.enter", action: "group.enter" },
       { id: "group", labelKey: "groups.create", action: "group.create", disabled: () => !useTimelineStore().canCreateGroup() },
       { id: "ungroup", labelKey: "groups.ungroup", action: "group.ungroup", disabled: () => !useTimelineStore().canUngroupClip() },
@@ -315,6 +373,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "timeline-audio-clip": {
     labelKey: "menus.audioClipActions",
     items: [
+      {
+        id: "toggleDisabled",
+        labelKey: (clip) => (isClipDisabled(clip) ? "menus.clipEnable" : "menus.clipDisable"),
+        action: "clip.toggleDisabled",
+        disabled: (clip) => !useTimelineStore().canToggleClipsDisabled(resolveTargetClipIds(clip))
+      },
       {
         id: "trimStartToPlayhead",
         labelKey: "menus.trimStartToPlayhead",
@@ -605,6 +669,9 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
     const store = useClipDetailsStore();
     store.open(clip);
   },
+  "clip.splitText": (clip) => {
+    if (typeof clip?.id === "string") useSplitTextStore().open(clip.id);
+  },
   "clip.locate": (data) => {
     const clipId = typeof data?.id === "string" ? data.id : typeof data?.clipId === "string" ? data.clipId : null;
     if (clipId) {
@@ -618,6 +685,9 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   },
   "clip.rippleDelete": (clip) => {
     useTimelineStore().rippleRemoveClips(resolveTargetClipIds(clip));
+  },
+  "clip.toggleDisabled": (clip) => {
+    useTimelineStore().toggleClipsDisabled(resolveTargetClipIds(clip));
   },
   "clip.trimStartToPlayhead": (clip) => {
     useTimelineStore().trimClipsStartToPlayhead(resolveTargetClipIds(clip));

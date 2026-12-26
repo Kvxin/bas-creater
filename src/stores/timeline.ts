@@ -43,6 +43,9 @@ import { useDanmuStore } from "@/stores/danmu";
 import { findEffectTimingConflict } from "@/core/compiler";
 import type { CanvasAlignAction, CanvasAlignTarget } from "@/core/canvasAlign";
 import { splitCameraClip, splitClipAnimation } from "@/core/splitClip";
+import { planTextSplitLayout, type TextSplitMode } from "@/core/textSplit";
+import { createTextMeasure } from "@/utils/textMeasure";
+import { createDanmuByKey } from "@/core/danmuFactory";
 import {
   filterCompatibleBatchOverrides,
   resolveBatchEditableTargets,
@@ -156,6 +159,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const activeGroupOffsetMs = computed(() =>
     activeGroups.value.reduce((sum, group) => sum + group.startTime, 0)
   );
+  const activeScopeDisabled = computed(() => activeGroups.value.some((group) => group.disabled));
   const activeTracks = computed<TimelineTrack[]>(() => {
     const groups = activeGroups.value;
     return groups[groups.length - 1]?.tracks ?? rootTracks.value;
@@ -933,6 +937,199 @@ export const useTimelineStore = defineStore("timeline", () => {
         return;
       }
     }
+  };
+
+  type TextSplitOptions = {
+    mode?: TextSplitMode;
+    staggerMs?: number;
+    inheritAnimation?: boolean;
+    replaceSource?: boolean;
+  };
+
+  /** 将单个文本片段拆成按字或按行的独立文本资源，并原子放入同一分组。 */
+  const splitTextClipToGroup = (clipId: string | null, options: TextSplitOptions = {}) => {
+    if (!clipId) return null;
+    const location = findClipLocation(clipId);
+    if (!location || location.clip.kind !== "resource" || isTrackLocked(location.track.id)) return null;
+    const sourceClip = location.clip;
+    if (sourceClip.parentClipId) return null;
+    const sourceResource = useDanmuStore().danmus.find((item) => item.id === sourceClip.resourceId);
+    if (!sourceResource || sourceResource.type !== "text") return null;
+    const sourceOverrideContent = sourceClip.overrides && "content" in sourceClip.overrides
+      ? sourceClip.overrides.content
+      : undefined;
+    const sourceContent = String(sourceOverrideContent ?? sourceResource.content ?? "");
+    const mode = options.mode ?? "character";
+    const staggerMs = Math.max(0, roundTimelineMs(options.staggerMs ?? 0));
+    const inheritAnimation = options.inheritAnimation !== false;
+    const replaceSource = options.replaceSource !== false;
+    const canvas = canvasReferenceSize.value ?? DEFAULT_COORDINATE_REFERENCE;
+    const originX = sourceClip.overrides?.x ?? sourceResource.x ?? "50%";
+    const originY = sourceClip.overrides?.y ?? sourceResource.y ?? "50%";
+    const toPercent = (value: unknown, size: number) => {
+      if (typeof value === "string" && value.trim().endsWith("%")) {
+        const parsed = Number(value.trim().slice(0, -1));
+        return Number.isFinite(parsed) ? parsed : 50;
+      }
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? (parsed / size) * 100 : 50;
+    };
+    const resolved = { ...sourceResource, ...sourceClip.overrides, id: sourceResource.id, type: "text" as const };
+    const measure = createTextMeasure(resolved, { referenceWidth: canvas.width });
+    const layout = planTextSplitLayout({
+      text: sourceContent,
+      mode,
+      originXPercent: toPercent(originX, canvas.width),
+      originYPercent: toPercent(originY, canvas.height),
+      anchorX: Number(resolved.anchorX ?? 0.5),
+      anchorY: Number(resolved.anchorY ?? 0.5),
+      rotateZ: Number(resolved.rotateZ ?? 0),
+      canvas,
+      fontSizePx: measure.fontSizePx,
+      lineHeightPx: measure.lineHeightPx,
+      measureText: measure.measureText
+    });
+    if (layout.length < 2) return null;
+
+    const assetsStore = useAssetsStore();
+    const sourceAsset = assetsStore.assets.find((asset) => asset.id === sourceResource.id && asset.type !== "audio-file");
+    const createdResourceIds: string[] = [];
+    const childTracks: TimelineTrack[] = [];
+    const createdClips: TimelineResourceClip[] = [];
+    const sourceIndex = location.track.clips.findIndex((clip) => clip.id === sourceClip.id);
+    const sourceTrackIndex = tracks.value.indexOf(location.track);
+    if (sourceIndex < 0 || sourceTrackIndex < 0) return null;
+
+    const cloneAnimation = <T extends { id: string }>(items: T[] | undefined, prefix: string): T[] | undefined =>
+      items?.map((item) => ({ ...JSON.parse(JSON.stringify(item)), id: createTimelineId(prefix) }));
+
+    let insertedGroupTrackId: string | null = null;
+    let replacedSource = false;
+    let groupId: string | null = null;
+    try {
+      layout.forEach((unit, index) => {
+        const resource = createDanmuByKey("text", {
+          ...resolved,
+          id: undefined,
+          name: `${sourceResource.name ?? i18n.global.t("danmu.defaultText")} · ${index + 1}`,
+          content: unit.text,
+          x: `${unit.xPercent}%`,
+          y: `${unit.yPercent}%`
+        } as Partial<AnyDanmu>);
+        if (resource.type !== "text") throw new Error("Text split resource creation failed");
+        const resourceId = resource.id;
+        createdResourceIds.push(resourceId);
+        assetsStore.upsertAsset({
+          id: resourceId,
+          type: "text",
+          binId: sourceAsset?.binId ?? null,
+          danmu: resource
+        });
+        const trackId = createTimelineId("track");
+        const clipStart = roundTimelineMs(index * staggerMs);
+        const child: TimelineResourceClip = {
+          kind: "resource",
+          id: createTimelineId("clip"),
+          resourceId,
+          name: resource.name,
+          startTime: clipStart,
+          duration: sourceClip.duration,
+          trackId,
+          ...(inheritAnimation && sourceClip.baseKeyframeTimeMs !== undefined
+            ? { baseKeyframeTimeMs: sourceClip.baseKeyframeTimeMs }
+            : {}),
+          ...(inheritAnimation && sourceClip.threeD ? { threeD: true } : {}),
+          ...(inheritAnimation && sourceClip.billboard ? { billboard: true } : {}),
+          ...(inheritAnimation && sourceClip.z !== undefined ? { z: sourceClip.z } : {}),
+          ...(inheritAnimation && sourceClip.effects?.length ? { effects: cloneAnimation(sourceClip.effects, "fx") } : {}),
+          ...(inheritAnimation && sourceClip.keyframes?.length ? { keyframes: cloneAnimation(sourceClip.keyframes, "kf") } : {})
+        };
+        createdClips.push(child);
+        childTracks.push({
+          id: trackId,
+          name: i18n.global.t("timeline.defaultTrackName", { n: index + 1 }),
+          type: "danmu",
+          clips: [child],
+          visible: location.track.visible,
+          muted: false,
+          locked: false,
+          expanded: false
+        });
+      });
+
+      const groupTrackId = replaceSource ? location.track.id : createTimelineId("track");
+      const group: TimelineGroupClip = {
+        kind: "group",
+        id: createTimelineId("clip"),
+        name: `${sourceClip.name ?? sourceResource.name ?? "Text"} · ${i18n.global.t("groups.splitSuffix")}`,
+        startTime: sourceClip.startTime,
+        duration: Math.max(...createdClips.map((clip) => clip.startTime + clip.duration)),
+        trackId: groupTrackId,
+        tracks: childTracks
+      };
+      groupId = group.id;
+      if (replaceSource) {
+        location.track.clips.splice(sourceIndex, 1, group);
+        replacedSource = true;
+      } else {
+        insertedGroupTrackId = groupTrackId;
+        tracks.value.splice(sourceTrackIndex + 1, 0, {
+          id: groupTrackId,
+          name: group.name ?? i18n.global.t("groups.defaultName", { n: 1 }),
+          type: "danmu",
+          clips: [group],
+          visible: location.track.visible,
+          muted: false,
+          locked: false,
+          expanded: false
+        });
+      }
+      recalculateDuration();
+      setSelectedClip(group.id);
+      useDanmuStore().select(createdResourceIds[0] ?? null);
+      return { groupId: group.id, clipIds: createdClips.map((clip) => clip.id), resourceIds: createdResourceIds };
+    } catch (error) {
+      for (const resourceId of createdResourceIds) {
+        const assetIndex = assetsStore.assets.findIndex((asset) => asset.id === resourceId);
+        if (assetIndex >= 0) assetsStore.assets.splice(assetIndex, 1);
+      }
+      if (replacedSource && groupId) {
+        const currentIndex = location.track.clips.findIndex((clip) => clip.id === groupId);
+        if (currentIndex >= 0) location.track.clips.splice(currentIndex, 1, sourceClip);
+      } else if (insertedGroupTrackId) {
+        const insertedIndex = tracks.value.findIndex((track) => track.id === insertedGroupTrackId);
+        if (insertedIndex >= 0) tracks.value.splice(insertedIndex, 1);
+      }
+      recalculateDuration();
+      throw error;
+    }
+  };
+
+  const getToggleDisabledTargets = (clipIds: readonly string[]) => {
+    const targets: NonNullable<ReturnType<typeof findClipLocation>>[] = [];
+    for (const id of new Set(clipIds)) {
+      const location = findClipLocation(id);
+      if (location && !isTrackLocked(location.track.id) && !effectScopeLocked.value) targets.push(location);
+    }
+    return targets;
+  };
+
+  const canToggleClipsDisabled = (clipIds: readonly string[] = selectedClipIds.value): boolean =>
+    getToggleDisabledTargets(clipIds).length > 0;
+
+  /** 批量切换片段的非破坏性启用态，锁定轨道与祖先锁定片段保持不变。 */
+  const setClipsDisabled = (clipIds: readonly string[], disabled: boolean): number => {
+    const targets = getToggleDisabledTargets(clipIds);
+    for (const location of targets) applyClipUpdates(location.clip, { disabled });
+    return targets.length;
+  };
+
+  const toggleClipsDisabled = (clipIds: readonly string[] = selectedClipIds.value): number => {
+    const targets = getToggleDisabledTargets(clipIds);
+    if (!targets.length) return 0;
+    const nextDisabled = targets.some(({ clip }) => !clip.disabled);
+    for (const location of targets) applyClipUpdates(location.clip, { disabled: nextDisabled });
+    return targets.length;
   };
 
   // 根据 resourceId 移除片段
@@ -2443,6 +2640,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     activeGroupPath,
     activeGroups,
     activeGroupOffsetMs,
+    activeScopeDisabled,
     navigationRevision,
     timelineScroll,
     selectedClipIds,
@@ -2549,6 +2747,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     addCameraForClip,
     removeClip,
     removeClipsByResourceId,
+    splitTextClipToGroup,
+    canToggleClipsDisabled,
+    setClipsDisabled,
+    toggleClipsDisabled,
     updateClip,
     batchUpdateResourceClips,
     syncClipStyleToUnlockedInstances,

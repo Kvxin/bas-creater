@@ -50,13 +50,29 @@
 - **同轨涟漪删除（`Shift+Delete` / `Shift+Backspace`）**：`computeSameTrackRippleDeletePlan` 按各自轨道（含 `group` 与未锁定摄像机子轨，跳过锁定轨及父轨锁定的子轨）移除选中片段，并将同轨后序片段按非负无重叠边界左移闭合空隙（保留未删区间相对间距、不跨轨联动）；Store 层 `rippleRemoveSelectedClips` 同步复用 `cleanupRemovedClipReferences` 级联清理悬空 `parentClipId` 与摄像机目标并在无剩余子片段时清理空子轨，整次操作单步撤销可完整还原。
 - **片段拆分**：`splitClipAnimation` 在切点求值写入右段 `overrides`（不修改共享 `resource`），按需在左段末尾补关键帧保斜率，遇到切点落在三次贝塞尔缓动段中间时经 `splitEasingAtTime`（De Casteljau 细分）拆分为左右两段 `cubic-bezier(...)`，遇到切点落在 `steps(...)` 阶梯缓动段中间时按 `getStepsJumpTimesMs` 将左右两半精确展开为离散 `interpolation: "step"` 关键帧（绝不退化为平滑线性插值），并平移右段关键帧与 `baseKeyframeTimeMs`；Store 层同步更新音频 `sourceInMs`、摄像机 `targetClipIds`/`inheritedTargets` 与特效切片。
 
-### 4. AE 风格抽象关键帧通道、特效通道与交互性能边界
+### 5. 文本拆分与片段启用态
+
+- **文本拆分**：`src/core/textSplit.ts`（`planTextSplitLayout`）只负责按字或按行拆分文本、测量单位宽度、应用锚点与旋转并返回百分比坐标。`src/utils/textMeasure.ts`（`createTextMeasure`）在浏览器 Canvas 可用时测量字体，测试与无 DOM 环境使用确定性回退值。
+- **拆分编排**：`src/stores/timeline.ts`（`splitTextClipToGroup`）读取资源与片段覆盖值，按 `staggerMs` 创建独立文本资源、子轨道和分组。默认替换源片段，关闭替换时在同层新建轨道。动画关键帧、特效和三维标记按 `inheritAnimation` 控制深拷贝，任何中途失败都会删除已创建资源并恢复原片段。
+- **片段启用态**：`src/types/timeline.ts`（`TimelineClipBase.disabled`）以可选布尔字段保存非破坏性禁用状态，缺省和 `false` 都表示启用。`src/stores/timeline.ts`（`setClipsDisabled`、`toggleClipsDisabled`）批量更新时跳过锁定轨道和锁定作用域，`Shift+E` 与 `src/config/menus.ts`（`clip.toggleDisabled`）共用同一入口。
+- **渲染与编译隔离**：`src/core/timelineGroups.ts`（`flattenTimelineClips`）、`src/core/compiler.ts`（`collectSelectedExportClips`）、`src/core/camera.ts`（`buildCameraSceneContext`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/components/editor/PreviewPanel.vue` 和 `src/components/editor/preview/CameraScene.vue` 均跳过 `disabled === true` 的片段。禁用只影响预览、摄像机、音频与 BAS 编译，不删除片段、资源、关键帧或工程结构。
+- **持久化校验**：`src/core/projectSchema.ts` 只接受布尔 `disabled`，读取旧工程时缺省字段保持启用。测试覆盖禁用片段的编译展平、锁定轨道批量切换和 Schema 拒绝非法值。
+
+### 6. AE 风格抽象关键帧通道、特效通道与交互性能边界
 - **抽象能力注册与可扩展边界**：所有可动画属性在各自数据源声明抽象通道归属（`src/core/danmuProperties.ts` 的 `DANMU_PROPERTY_LIST[].keyframeChannel` 与 `src/core/camera.ts` 的 `CAMERA_PROPERTY_CHANNEL_MAP`，由 `tests/agent-guards.test.ts` 守卫 100% 覆盖）；时间轴与属性面板（`PropertiesAnimationTab.vue`、`CameraClipProperties.vue` 共用 `KeyframeChannelFilterBar.vue`）均经 `ClipKeyframeAdapter` 消费抽象通道，支持文本/按钮/路径弹幕、摄像机，以及未来任何新增的可关键帧片段。
 - **独立通道与快捷键**：选中可关键帧轨道/片段后，单按 `P`（位置）、`S`（缩放 / 摄像机 FOV）、`R`（旋转）、`T`（不透明度）、`E`（特效）单选展开对应通道，按住 `Shift` 可叠加展开多条通道，按 `U` 一键展开全部已设关键帧或特效的通道（再按收起）；原片段拆分快捷键调整为 AE 习惯的 `Ctrl/Cmd+Shift+D`。
 - **零 Schema 变更的单通道拆分、多选平移、`Alt` 时间拉伸、跨片段批量复制粘贴、时间反转与周期重复**：`moveChannelKeyframeWithAdapter` / `moveClipChannelKeyframe` 在某时间戳同时存有多通道字段（如 `{ scale, rotateZ }` 或 `{ camX, fov }`）时，仅将拖拽通道的字段拆分到目标时刻（容差内自动并入目标帧），其余通道保持原时间戳与数值不变；单片段关键帧多选以 `KeyframeSelectionKey`（`clipId` + `keyframeId` + `channel`）精确区分同帧不同通道，支持 `Shift/Ctrl/Cmd+Click` 多选反选（切换片段自动重置，基态帧不参与改写）、`Delete/Backspace` 与 `Ctrl/Cmd+X` 按通道批量剥离、`computeKeyframeBatchMovePlan` 整体平移、按住 `Alt` 拖拽边界帧经 `computeKeyframeStretchPlan` 以对端边界为锚点等比缩放（保留窗口外关键帧与 `baseKeyframeTimeMs`，不隐式裁到 `[0, duration]`）、`extractClipKeyframeClipboardEntries` + `pasteClipKeyframeClipboardEntries` 单目标跨时刻/跨片段批量粘贴（自动过滤不兼容属性；针对共享分段时间线，若未选连续通道与贴入段均为线性则采样粘贴前中间值确保求值不变，若存在非 `linear` / `step` 缓动冲突则整批原子中止并告警）、`reverseClipKeyframes` 按 `[tMin, tMax]` 镜像时间与属性快照并经 `reverseEasing`（`[1 - x2, 1 - y2, 1 - x1, 1 - y1]` 与 `steps(n, start) <-> steps(n, end)`）对称反转过渡段缓动，以及 `repeatClipKeyframes`（覆盖弹幕与 3D 摄像机，在未显式多选子区间时自动纳入 `BASE_KEYFRAME_ID` 作为周期锚点，支持指定次数或按整数 `0.1ms` 精度 `floor((clipDuration - tEnd) / cycleDuration)` 填满片段末尾，上限 `MAX_REPEAT_KEYFRAME_CYCLES = 256`；`ping-pong` 奇偶周期经 `reverseEasing` 对称反转序列与缓动，`loop` 在端点不一致时于 `roundKeyframeTime(cycleStart + 0.1)` 插入 `interpolation: "step"` 复位帧，自动覆写目标重复区间内已选通道旧帧并以 `toleranceMs: 0` 复用 `pasteClipKeyframeClipboardEntries` 保护未选通道与区间外关键帧）。
 - **左右行高严格对齐与游标层级**：`src/components/editor/timeline/TimelineTrackHeaders.vue` 与 `src/components/editor/TimelinePanel.vue` 均消费同一组 `getTrackExpandedChannels(track.id)`，按每通道固定 `32px`（`h-8`）渲染左侧 `< ◆ >` 关键帧控制条与右侧关键帧/特效行；关键帧菱形与特效条置于内容游标线之上，确保与游标重合时仍可直接点击拖拽。
 - **自适应胶片条与双入口单选特效时间条**：轨道高度超过 `CLIP_FILMSTRIP_HEIGHT_THRESHOLD`（`56px`）时展开胶片条与 `[data-effect-rail]`（`TimelineClipFilmstrip.vue` 按可见瓦片 `layoutKey` 去重水平平移重绘，并仅在片段含 3D 内容时订阅摄像机子轨道变更）；同时按 `E` 或通过轨道头 / 特效子轨头 `FX` 菜单可在任意轨高（含默认紧凑轨高）下展开 `[data-timeline-channel="effects"]`。两处统一经 `useTimelineStore.getVisibleClipEffects`（`resolveVisibleClipEffects`）在每条轨道内**严格单选渲染单个激活特效区间（绝不重叠多个特效条）**：新挂载特效或加载多特效工程时默认优先展示最后添加的特效（`effects[effects.length - 1]`），在轨道 `FX`「片段特效」菜单或右侧属性面板 `EffectProperties.vue` 中点击/聚焦任意动态或静态特效即同步切换为当前显示项，删除激活项后自动回退至剩余最后添加项；工程含特效时在 `TimelinePanel.vue` 自动调用 `loadEffects()` 显示正式插件名。
 - 60fps 拖拽与音量线编辑必须经 `src/composables/useTimelineInteractions.ts`（含 `draggedKeyframeChannel` 单通道拖拽隔离、多选关键帧本地 `tempKeyframeTimes` 平移与 `Alt` 等比时间拉伸预览及松手 `click` 抑制、多选未锁定片段同轨水平平移与松手后 `consumeSuppressedClipClick` 选区保留）与 `src/stores/timeline/preview.ts` 的 `previewOverlay` / 本地瞬态状态，松手后一次性提交 Store；销毁作用域时取消进行中拖拽并清理点击抑制定时器，防止 `mouseup` 漏提交。
+
+### 5. 文本拆分与片段启用态
+
+- **文本拆分**：`src/core/textSplit.ts`（`planTextSplitLayout`）只负责按字或按行拆分文本、测量单位宽度、应用锚点与旋转并返回百分比坐标。`src/utils/textMeasure.ts`（`createTextMeasure`）在浏览器 Canvas 可用时测量字体，测试与无 DOM 环境使用确定性回退值。
+- **拆分编排**：`src/stores/timeline.ts`（`splitTextClipToGroup`）读取资源与片段覆盖值，按 `staggerMs` 创建独立文本资源、子轨道和分组。默认替换源片段，关闭替换时在同层新建轨道。动画关键帧、特效和三维标记按 `inheritAnimation` 控制深拷贝，任何中途失败都会删除已创建资源并恢复原片段。
+- **片段启用态**：`src/types/timeline.ts`（`TimelineClipBase.disabled`）以可选布尔字段保存非破坏性禁用状态，缺省和 `false` 都表示启用。`src/stores/timeline.ts`（`setClipsDisabled`、`toggleClipsDisabled`）批量更新时跳过锁定轨道和锁定作用域，`Shift+E` 与 `src/config/menus.ts`（`clip.toggleDisabled`）共用同一入口。
+- **渲染与编译隔离**：`src/core/timelineGroups.ts`（`flattenTimelineClips`）、`src/core/compiler.ts`（`collectSelectedExportClips`）、`src/core/camera.ts`（`buildCameraSceneContext`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/components/editor/PreviewPanel.vue` 和 `src/components/editor/preview/CameraScene.vue` 均跳过 `disabled === true` 的片段。禁用只影响预览、摄像机、音频与 BAS 编译，不删除片段、资源、关键帧或工程结构。
+- **持久化校验**：`src/core/projectSchema.ts` 只接受布尔 `disabled`，读取旧工程时缺省字段保持启用。测试覆盖禁用片段的编译展平、锁定轨道批量切换和 Schema 拒绝非法值。
 
 ---
 
