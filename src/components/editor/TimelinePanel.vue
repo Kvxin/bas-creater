@@ -1442,6 +1442,16 @@ const handleKeyDown = (e: KeyboardEvent) => {
     timelineStore.toggleMarkerAtCurrentTime();
     return;
   }
+  if (e.code === "BracketLeft" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+    e.preventDefault();
+    timelineStore.seekToAdjacentMarker(-1, { manualOnly: true });
+    return;
+  }
+  if (e.code === "BracketRight" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+    e.preventDefault();
+    timelineStore.seekToAdjacentMarker(1, { manualOnly: true });
+    return;
+  }
   if (e.code === "BracketLeft" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
     e.preventDefault();
     timelineStore.seekToAdjacentMarker(-1);
