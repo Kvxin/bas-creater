@@ -66,14 +66,6 @@
 - **自适应胶片条与双入口单选特效时间条**：轨道高度超过 `CLIP_FILMSTRIP_HEIGHT_THRESHOLD`（`56px`）时展开胶片条与 `[data-effect-rail]`（`TimelineClipFilmstrip.vue` 按可见瓦片 `layoutKey` 去重水平平移重绘，并仅在片段含 3D 内容时订阅摄像机子轨道变更）；同时按 `E` 或通过轨道头 / 特效子轨头 `FX` 菜单可在任意轨高（含默认紧凑轨高）下展开 `[data-timeline-channel="effects"]`。两处统一经 `useTimelineStore.getVisibleClipEffects`（`resolveVisibleClipEffects`）在每条轨道内**严格单选渲染单个激活特效区间（绝不重叠多个特效条）**：新挂载特效或加载多特效工程时默认优先展示最后添加的特效（`effects[effects.length - 1]`），在轨道 `FX`「片段特效」菜单或右侧属性面板 `EffectProperties.vue` 中点击/聚焦任意动态或静态特效即同步切换为当前显示项，删除激活项后自动回退至剩余最后添加项；工程含特效时在 `TimelinePanel.vue` 自动调用 `loadEffects()` 显示正式插件名。
 - 60fps 拖拽与音量线编辑必须经 `src/composables/useTimelineInteractions.ts`（含 `draggedKeyframeChannel` 单通道拖拽隔离、多选关键帧本地 `tempKeyframeTimes` 平移与 `Alt` 等比时间拉伸预览及松手 `click` 抑制、多选未锁定片段同轨水平平移与松手后 `consumeSuppressedClipClick` 选区保留）与 `src/stores/timeline/preview.ts` 的 `previewOverlay` / 本地瞬态状态，松手后一次性提交 Store；销毁作用域时取消进行中拖拽并清理点击抑制定时器，防止 `mouseup` 漏提交。
 
-### 5. 文本拆分与片段启用态
-
-- **文本拆分**：`src/core/textSplit.ts`（`planTextSplitLayout`）只负责按字或按行拆分文本、测量单位宽度、应用锚点与旋转并返回百分比坐标。`src/utils/textMeasure.ts`（`createTextMeasure`）在浏览器 Canvas 可用时测量字体，测试与无 DOM 环境使用确定性回退值。
-- **拆分编排**：`src/stores/timeline.ts`（`splitTextClipToGroup`）读取资源与片段覆盖值，按 `staggerMs` 创建独立文本资源、子轨道和分组。默认替换源片段，关闭替换时在同层新建轨道。动画关键帧、特效和三维标记按 `inheritAnimation` 控制深拷贝，任何中途失败都会删除已创建资源并恢复原片段。
-- **片段启用态**：`src/types/timeline.ts`（`TimelineClipBase.disabled`）以可选布尔字段保存非破坏性禁用状态，缺省和 `false` 都表示启用。`src/stores/timeline.ts`（`setClipsDisabled`、`toggleClipsDisabled`）批量更新时跳过锁定轨道和锁定作用域，`Shift+E` 与 `src/config/menus.ts`（`clip.toggleDisabled`）共用同一入口。
-- **渲染与编译隔离**：`src/core/timelineGroups.ts`（`flattenTimelineClips`）、`src/core/compiler.ts`（`collectSelectedExportClips`）、`src/core/camera.ts`（`buildCameraSceneContext`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/components/editor/PreviewPanel.vue` 和 `src/components/editor/preview/CameraScene.vue` 均跳过 `disabled === true` 的片段。禁用只影响预览、摄像机、音频与 BAS 编译，不删除片段、资源、关键帧或工程结构。
-- **持久化校验**：`src/core/projectSchema.ts` 只接受布尔 `disabled`，读取旧工程时缺省字段保持启用。测试覆盖禁用片段的编译展平、锁定轨道批量切换和 Schema 拒绝非法值。
-
 ---
 
 ## Verification
