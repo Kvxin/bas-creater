@@ -125,6 +125,12 @@ import {
   type TimelineClipLocation,
   type TrimClipEdge
 } from "@/core/timelineTracks";
+import {
+  computeArrangeClipsToMarkers,
+  computeQuantizeClipsToMarkers,
+  type ArrangeClipsToMarkersOptions,
+  type ChoreographyMarkerFilter
+} from "@/core/markerChoreography";
 import type { TimelineStoreContext } from "@/stores/timeline/context";
 import { createTimelineClipboard } from "@/stores/timeline/clipboard";
 import { createTimelinePreview } from "@/stores/timeline/preview";
@@ -302,6 +308,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const context: TimelineStoreContext = {
     rootTracks,
     tracks,
+    markers,
     activeGroupPath,
     fps,
     currentTime,
@@ -1289,6 +1296,78 @@ export const useTimelineStore = defineStore("timeline", () => {
       for (const track of touchedTracks) {
         track.clips.sort((a, b) => a.startTime - b.startTime);
       }
+      recalculateDuration();
+    }
+    return updatedCount;
+  };
+
+  const arrangeClipsToMarkers = (
+    clipIds: readonly string[],
+    options: ArrangeClipsToMarkersOptions & { markerFilter?: ChoreographyMarkerFilter } = {}
+  ): number => {
+    const entries = collectUnlockedTimingEntries(clipIds);
+    if (entries.length === 0) return 0;
+    const audioByResourceId = new Map(useAudioStore().audioResources.map((item) => [item.id, item.duration ?? 0]));
+    const audioDurationByClipId = new Map<string, number>();
+    for (const { clip } of entries) {
+      if (clip.kind === "resource") {
+        const durationMs = audioByResourceId.get(clip.resourceId);
+        if (typeof durationMs === "number" && durationMs > 0) audioDurationByClipId.set(clip.id, durationMs);
+      }
+    }
+    const plan = computeArrangeClipsToMarkers(
+      entries.map(({ clip, trackIndex, clipIndex }) => ({ clip, trackIndex, clipIndex })),
+      markers.value,
+      { ...options, minClipDurationMs: options.minClipDurationMs ?? getMinClipDurationMs(fps.value), audioDurationByClipId }
+    );
+    const planById = new Map(plan.map((item) => [item.clipId, item]));
+    const touchedTracks = new Set<TimelineTrack>();
+    let updatedCount = 0;
+    for (const { track, clip } of entries) {
+      const target = planById.get(clip.id);
+      if (!target) continue;
+      if (clip.startTime !== target.startTime) {
+        clip.startTime = target.startTime;
+        touchedTracks.add(track);
+        updatedCount += 1;
+      }
+      if (target.duration !== undefined && clip.kind !== "group" && clip.duration !== target.duration) {
+        applyClipUpdates(clip, { duration: target.duration });
+        touchedTracks.add(track);
+        updatedCount += 1;
+      }
+    }
+    if (updatedCount > 0) {
+      for (const track of touchedTracks) track.clips.sort((left, right) => left.startTime - right.startTime);
+      recalculateDuration();
+    }
+    return updatedCount;
+  };
+
+  const quantizeClipsToMarkers = (
+    clipIds: readonly string[],
+    options: { toleranceMs?: number; markerFilter?: ChoreographyMarkerFilter } = {}
+  ): number => {
+    const entries = collectUnlockedTimingEntries(clipIds);
+    if (entries.length === 0) return 0;
+    const plan = computeQuantizeClipsToMarkers(
+      entries.map(({ clip, trackIndex, clipIndex }) => ({ clip, trackIndex, clipIndex })),
+      markers.value,
+      options.toleranceMs ?? Number.POSITIVE_INFINITY,
+      options.markerFilter ?? "all"
+    );
+    const planById = new Map(plan.map((item) => [item.clipId, item.startTime]));
+    const touchedTracks = new Set<TimelineTrack>();
+    let updatedCount = 0;
+    for (const { track, clip } of entries) {
+      const nextStart = planById.get(clip.id);
+      if (nextStart === undefined || clip.startTime === nextStart) continue;
+      clip.startTime = nextStart;
+      touchedTracks.add(track);
+      updatedCount += 1;
+    }
+    if (updatedCount > 0) {
+      for (const track of touchedTracks) track.clips.sort((left, right) => left.startTime - right.startTime);
       recalculateDuration();
     }
     return updatedCount;
@@ -2611,6 +2690,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     alignClipsStartToPlayhead,
     setClipsEqualDuration,
     staggerClips,
+    arrangeClipsToMarkers,
+    quantizeClipsToMarkers,
     trimClip,
     canTrimClipStartToPlayhead,
     canTrimClipEndToPlayhead,

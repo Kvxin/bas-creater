@@ -218,12 +218,6 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         action: "clip.trimEndToPlayhead",
         disabled: (clip) => !useTimelineStore().canTrimClipsEndToPlayhead(resolveTargetClipIds(clip))
       },
-      {
-        id: "detectAudioBeats",
-        labelKey: "menus.detectAudioBeats",
-        action: "clip.detectAudioBeats",
-        disabled: (clip) => !useTimelineStore().isAudioClip(clip?.id)
-      },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
       {
@@ -525,6 +519,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
             data?.channel ? { channel: data.channel } : {}
           )
       },
+      {
+        id: "quantizeToMarkers",
+        labelKey: "menus.quantizeKeyframesToMarkers",
+        action: "keyframe.quantizeToMarkers",
+        disabled: (data) => Boolean(data?.isBase) || useTimelineStore().markers.length === 0 || useTimelineStore().isTrackLocked(data?.trackId)
+      },
       { id: "sepEasing", separator: true, labelKey: "" },
       {
         id: "easingLinear",
@@ -694,6 +694,12 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
     store.reverseSelectedKeyframes({
       ...(typeof data?.clipId === "string" ? { clipId: data.clipId } : {}),
       ...(typeof data?.channel === "string" ? { channel: data.channel } : {})
+    });
+  },
+  "keyframe.quantizeToMarkers": (data) => {
+    useTimelineStore().quantizeKeyframesToMarkers({
+      clipId: typeof data?.clipId === "string" ? data.clipId : undefined,
+      keyframeIds: typeof data?.keyframeId === "string" ? new Set([data.keyframeId]) : undefined
     });
   },
   "keyframe.easing.linear": (data) => applyMenuKeyframeEasing(data, { interpolation: "linear" }),

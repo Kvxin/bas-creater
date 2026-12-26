@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowLeftRight, Plus, Trash2 } from "lucide-vue-next";
+import { ArrowLeftRight, Plus, Sparkles, Trash2 } from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -390,6 +390,23 @@ const handleRepeatKeyframes = (payload: { mode: KeyframeRepeatMode; count?: numb
   }
 };
 
+const markerBeatDeltaInput = ref<number | string>(0.2);
+const markerBeatCount = computed(() => timelineStore.markers.filter(marker => marker.label?.trim().toLowerCase() === "beat").length);
+const handleGenerateMarkerBeat = () => {
+  if (!props.selectedClip || markerBeatCount.value === 0) return;
+  const delta = Number(markerBeatDeltaInput.value);
+  if (!Number.isFinite(delta)) return;
+  timelineStore.generateMarkerBeatKeyframes(props.selectedClip.id, {
+    property: "scale",
+    delta,
+    pattern: "pulse",
+    markerFilter: "beat",
+    attackMs: 80,
+    releaseMs: 120,
+    easing: "ease-out"
+  });
+};
+
 const updateKeyframeTime = (value: string | number) => {
   if (!props.selectedClip || activeKeyframeId.value === BASE_KEYFRAME_ID) return;
   const parsed = Number(value);
@@ -539,6 +556,25 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
               :max-fill-count="repeatInspection?.maxFillCount ?? 0"
               @apply="handleRepeatKeyframes"
             />
+            <Input
+              v-model="markerBeatDeltaInput"
+              type="number"
+              step="0.05"
+              class="h-6 w-14 px-1.5 text-[10px] font-mono tabular-nums"
+              :aria-label="t('properties.animation.markerBeatDelta')"
+              data-ui="marker-beat-delta"
+            />
+            <button
+              type="button"
+              class="size-6 rounded-sm border border-border bg-accent hover:bg-primary/10 hover:text-primary transition-colors inline-flex items-center justify-center disabled:opacity-40 disabled:pointer-events-none"
+              data-ui="marker-beat-pulse"
+              :disabled="markerBeatCount === 0 || timelineStore.isTrackLocked(props.selectedClip?.trackId)"
+              :title="t('properties.animation.markerBeatPulse')"
+              :aria-label="t('properties.animation.markerBeatPulse')"
+              @click="handleGenerateMarkerBeat"
+            >
+              <Sparkles class="size-3.5" />
+            </button>
             <button
               type="button"
               :disabled="!canReverseKeyframes"
