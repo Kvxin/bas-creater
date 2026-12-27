@@ -150,6 +150,24 @@ const zhCN = {
   zoom: {
     fitToTimeline: '适配全长',
   },
+  search: {
+    openHint: '查找时间轴文本（Ctrl/Cmd+F）',
+    findLabel: '查找时间轴文本',
+    findPlaceholder: '查找文本、片段名称或关键帧文案',
+    replaceLabel: '替换为',
+    replacePlaceholder: '替换为…',
+    replace: '替换',
+    replaceCurrent: '替换当前',
+    replaceAll: '全部替换',
+    replaceSummary: '已替换 {clips} 个片段、{occurrences} 处；跳过锁定命中 {skipped} 处',
+    caseSensitive: '区分大小写',
+    wholeWord: '全词',
+    projectScope: '全工程',
+    currentGroupScope: '当前分组',
+    previous: '上一个命中',
+    next: '下一个命中',
+    close: '关闭查找栏',
+  },
 }
 
 const en: typeof zhCN = {
@@ -289,6 +307,24 @@ const en: typeof zhCN = {
   zoom: {
     fitToTimeline: 'Fit timeline',
   },
+  search: {
+    openHint: 'Find timeline text (Ctrl/Cmd+F)',
+    findLabel: 'Find timeline text',
+    findPlaceholder: 'Find text, clip names, or keyframe copy',
+    replaceLabel: 'Replace with',
+    replacePlaceholder: 'Replace with…',
+    replace: 'Replace',
+    replaceCurrent: 'Replace',
+    replaceAll: 'Replace all',
+    replaceSummary: 'Replaced {occurrences} occurrence(s) in {clips} clip(s); skipped {skipped} locked match(es)',
+    caseSensitive: 'Match case',
+    wholeWord: 'Whole word',
+    projectScope: 'Project',
+    currentGroupScope: 'Current group',
+    previous: 'Previous match',
+    next: 'Next match',
+    close: 'Close find bar',
+  },
 }
 
 const ja: typeof zhCN = {
@@ -427,6 +463,24 @@ const ja: typeof zhCN = {
   keyframesEasingConflict: 'キーフレームを貼り付けできません：対象時刻が未選択チャンネルのイージング区間と競合するため一括中止しました。',
   zoom: {
     fitToTimeline: '全体を表示',
+  },
+  search: {
+    openHint: 'タイムラインを検索（Ctrl/Cmd+F）',
+    findLabel: 'タイムラインのテキストを検索',
+    findPlaceholder: 'テキスト、クリップ名、キーフレーム文言を検索',
+    replaceLabel: '置換後',
+    replacePlaceholder: '置換後…',
+    replace: '置換',
+    replaceCurrent: '現在を置換',
+    replaceAll: 'すべて置換',
+    replaceSummary: '{clips} 個のクリップで {occurrences} 箇所を置換、ロックされた {skipped} 件をスキップ',
+    caseSensitive: '大文字/小文字を区別',
+    wholeWord: '単語単位',
+    projectScope: '全体',
+    currentGroupScope: '現在のグループ',
+    previous: '前の一致',
+    next: '次の一致',
+    close: '検索バーを閉じる',
   },
 }
 
