@@ -14,7 +14,7 @@ import {
   opacityAt,
   resolveEffectColorAtTime,
   resolveEffectDefStyle,
-  resolveEffectTypewriterAtTime
+  resolveEffectTextAtTime
 } from "@/core/effects";
 import {
   ANIMATABLE_KEYS,
@@ -462,7 +462,14 @@ export const applyTransformDeltaToProperties = (
 ): TimelineKeyframeProperties => {
   if (!hasTransformDelta(effects)) return properties;
   const delta = evaluateTransformDeltaAtTime(effects, localTimeMs, clipDuration);
-  if (delta.dx === 0 && delta.dy === 0 && delta.scaleFactor === 1 && delta.rotateZ === 0) {
+  if (
+    delta.dx === 0 &&
+    delta.dy === 0 &&
+    delta.scaleFactor === 1 &&
+    delta.rotateX === 0 &&
+    delta.rotateY === 0 &&
+    delta.rotateZ === 0
+  ) {
     return properties;
   }
   const ref =
@@ -480,6 +487,14 @@ export const applyTransformDeltaToProperties = (
     if (delta.scaleFactor !== 1) {
       const baseScale = typeof next.scale === "number" && Number.isFinite(next.scale) ? next.scale : 1;
       next.scale = Number(Math.max(0, baseScale * delta.scaleFactor).toFixed(4));
+    }
+    if (delta.rotateX !== 0) {
+      const baseRotateX = typeof next.rotateX === "number" && Number.isFinite(next.rotateX) ? next.rotateX : 0;
+      next.rotateX = Number((baseRotateX + delta.rotateX).toFixed(4));
+    }
+    if (delta.rotateY !== 0) {
+      const baseRotateY = typeof next.rotateY === "number" && Number.isFinite(next.rotateY) ? next.rotateY : 0;
+      next.rotateY = Number((baseRotateY + delta.rotateY).toFixed(4));
     }
     if (delta.rotateZ !== 0) {
       const baseRotateZ = typeof next.rotateZ === "number" && Number.isFinite(next.rotateZ) ? next.rotateZ : 0;
@@ -538,7 +553,7 @@ export const getEffectiveDanmuAtTime = (
     }
     if (resolved.type === "text" || resolved.type === "button") {
       const baseText = resolved.type === "text" ? (resolved.content ?? "") : (resolved.text ?? "");
-      const typedText = resolveEffectTypewriterAtTime(clip.effects, baseText, localTimeMs, clip.duration);
+      const typedText = resolveEffectTextAtTime(clip.effects, baseText, localTimeMs, clip.duration);
       if (typedText !== undefined) {
         if (resolved.type === "text") {
           resolved.content = typedText;
