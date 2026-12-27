@@ -77,7 +77,7 @@
         "zIndex": 0,
         "scale": 1
       },
-      "durationMs": 4000,
+      "durationMs": 3000,
       "keyframes": [
         {
           "id": "kf_0",

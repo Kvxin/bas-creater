@@ -128,7 +128,8 @@ test("bas import: serial `then` sets produce keyframes at every boundary", () =>
     object.keyframes.map(keyframe => keyframe.timeMs),
     [0, 1000, 3000]
   );
-  assert.equal(object.durationMs, 4000);
+  assert.equal(object.durationMs, 3000);
+  assert.equal(result.durationMs, 3000);
 
   const start = keyframeAt(object.keyframes, 0);
   // 该属性只要出现过百分比，整条时间线都会统一成百分比，避免混用单位。
@@ -144,13 +145,145 @@ test("bas import: serial `then` sets produce keyframes at every boundary", () =>
   assert.equal(end.properties.opacity, 0);
 });
 
+test("bas import: omitted duration follows the last effective set while explicit duration truncates animation", () => {
+  const omitted = convertParsedBas(
+    parseBas(`
+def text t {
+    content = "x"
+}
+set t { x = 50% } 1s
+`)
+  );
+  assert.equal(omitted.objects[0]!.durationMs, 1000);
+  assert.equal(omitted.durationMs, 1000);
+
+  const noAnimation = convertParsedBas(
+    parseBas(`
+def text t {
+    content = "x"
+}
+`)
+  );
+  assert.equal(noAnimation.objects[0]!.durationMs, 4000);
+
+  const explicit = convertParsedBas(
+    parseBas(`
+def text t {
+    content = "x"
+    duration = 2s
+}
+set t { x = 50% } 5s
+`)
+  );
+  assert.equal(explicit.objects[0]!.durationMs, 2000);
+  assert.deepEqual(explicit.objects[0]!.keyframes.map(keyframe => keyframe.timeMs), [0, 2000]);
+  assert.equal(explicit.objects[0]!.keyframes.at(-1)!.properties.x, "20%");
+});
+
+test("bas import: mixed pixel and percent fontSize uses the reference canvas", () => {
+  const result = convertParsedBas(
+    parseBas(`
+def text t {
+    content = "x"
+    fontSize = 25
+}
+set t { fontSize = 5% } 1s
+`),
+    { startTimeMs: 0, referenceSize: { width: 800, height: 450 } }
+  );
+  const object = result.objects[0]!;
+  assert.equal(object.resource.fontSize, "3.125%");
+  assert.equal(object.keyframes.at(-1)!.properties.fontSize, "5%");
+
+  const widescreen = convertParsedBas(
+    parseBas(`
+def text t {
+    content = "x"
+    fontSize = 25
+}
+set t { fontSize = 5% } 1s
+`),
+    { startTimeMs: 0, referenceSize: { width: 1920, height: 1080 } }
+  );
+  assert.equal(widescreen.objects[0]!.resource.fontSize, "1.302%");
+});
+
+test("bas import: runtime channel conflicts drop the earlier top-level group", () => {
+  const result = convertParsedBas(
+    parseBas(`
+def text t {
+    content = "x"
+}
+set t { x = 50% } 2s
+set t { rotateZ = 180 } 2s
+`)
+  );
+  assert.deepEqual(result.warnings, [
+    { code: "channelConflictDropped", params: { object: "t", channel: "transform" } }
+  ]);
+  assert.ok(result.objects[0]!.keyframes.every(keyframe => keyframe.properties.x === undefined));
+  assert.equal(result.objects[0]!.keyframes.at(-1)!.properties.rotateZ, 180);
+});
+
+test("bas import: unsupported property easing and nested Parallel are reported structurally", () => {
+  const propertyEasing = convertParsedBas(
+    parseBas(`
+def text t {
+    content = "x"
+}
+set t { x = [50%, "ease-in"] } 1s
+`)
+  );
+  assert.deepEqual(propertyEasing.warnings, [
+    { code: "unsupportedPropertyEasing", params: { object: "t", property: "x" } }
+  ]);
+
+  const nestedParallel = convertParsedBas(
+    parse(
+      [textDef("t", { content: "x" })],
+      [
+        {
+          type: "Serial",
+          items: [
+            {
+              type: "Parallel",
+              items: [unit("t", 500, { x: percent(50) }), unit("t", 500, { y: percent(50) })]
+            }
+          ]
+        }
+      ]
+    )
+  );
+  assert.deepEqual(nestedParallel.warnings, [{ code: "unsupportedNestedParallel" }]);
+});
+
+test("bas import: missing color uses the BAS text default as interpolation origin", () => {
+  const result = convertParsedBas(
+    parse(
+      [
+        {
+          type: "DefText",
+          obj_type: "text",
+          name: "t",
+          attrs: { content: "x", fontSize: number(25) }
+        }
+      ],
+      [unit("t", 1000, { color: 0xff0000 })]
+    )
+  );
+  assert.equal(result.objects[0]!.keyframes[0]!.properties.color, 0xffffff);
+  assert.equal(result.objects[0]!.keyframes.at(-1)!.properties.color, 0xff0000);
+});
+
 test("bas import: parallel segments are sampled on their boundaries", () => {
   const result = convertParsedBas(
     parse(
       [textDef("t", { content: "a" })],
       [
-        unit("t", 1000, { x: percent(50) }),
-        unit("t", 2000, { scale: number(2) })
+        {
+          type: "Parallel",
+          items: [unit("t", 1000, { x: percent(50) }), unit("t", 2000, { scale: number(2) })]
+        }
       ]
     )
   );

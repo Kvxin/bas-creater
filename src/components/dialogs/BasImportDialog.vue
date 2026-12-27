@@ -224,6 +224,12 @@ const warningText = (warning: BasImportWarning) => {
       return t("dialogs.basImport.warnings.easingApproximated", params);
     case "unsupportedAnimation":
       return t("dialogs.basImport.warnings.unsupportedAnimation", params);
+    case "unsupportedPropertyEasing":
+      return t("dialogs.basImport.warnings.unsupportedPropertyEasing", params);
+    case "unsupportedNestedParallel":
+      return t("dialogs.basImport.warnings.unsupportedNestedParallel");
+    case "channelConflictDropped":
+      return t("dialogs.basImport.warnings.channelConflictDropped", params);
     case "unsupportedTarget":
       return t("dialogs.basImport.warnings.unsupportedTarget", params);
     case "unknownObject":
