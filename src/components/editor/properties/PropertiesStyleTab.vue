@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import ColorPicker from "@/components/ui/color-picker/ColorPicker.vue";
 import type { AnyDanmu, PathDanmu } from "@/types/danmu";
 import type { ResolvedDanmu } from "@/core/danmuDefaults";
+import type { ProjectFontFamily } from "@/core/fontFamily";
 import type { TimelineClip } from "@/types/timeline";
 import {
   formatColorHexInput,
@@ -18,12 +19,14 @@ import {
   toHtmlColor,
   type PercentageField
 } from "./propertyInputHelpers";
+import FontFamilyPicker from "./FontFamilyPicker.vue";
 
 const props = defineProps<{
   selected: AnyDanmu;
   resolvedSelected: ResolvedDanmu<AnyDanmu> | null;
   selectedClip: TimelineClip | null;
   hasCanvasReferenceSize: boolean;
+  usedFontFamilies: readonly ProjectFontFamily[];
   getPercentageInputValue: (field: PercentageField) => string | number | undefined;
   isPercentageValue: (field: PercentageField) => boolean;
   inert?: boolean;
@@ -53,6 +56,11 @@ const hasPathViewBox = computed(() => {
   if (props.selected.type !== "path") return false;
   const resolved = props.resolvedSelected as PathDanmu | null;
   return Boolean((resolved?.viewBox ?? props.selected.viewBox ?? "").trim());
+});
+
+const selectedFontFamily = computed(() => {
+  if (props.resolvedSelected?.type !== "text") return "";
+  return props.resolvedSelected.fontFamily ?? "";
 });
 </script>
 
@@ -125,10 +133,11 @@ const hasPathViewBox = computed(() => {
           </div>
           <div class="space-y-1">
             <span class="text-xs text-muted-foreground">{{ t("properties.style.fontFamily") }}</span>
-            <Input
-              :model-value="(props.resolvedSelected as any)?.fontFamily"
+            <FontFamilyPicker
+              data-ui="style-field-fontFamily"
+              :model-value="selectedFontFamily"
+              :used-families="props.usedFontFamilies"
               @update:model-value="v => emit('update-field', 'fontFamily', v)"
-              class="h-7 text-xs"
             />
           </div>
           <div class="space-y-1">

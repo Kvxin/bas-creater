@@ -37,6 +37,7 @@ import {
   summarizeBatchClipFields
 } from "@/core/batchClipProperties";
 import { parseEditableSvgPath } from "@/core/svgPath";
+import { collectProjectFontFamilies } from "@/core/fontFamily";
 import { getMinClipDurationMs } from "@/core/timeline";
 import { countResourceReferences } from "@/core/timelineGroups";
 import { collectParentClipCandidates, diagnoseParentClipLink, isAudioTrackAudible } from "@/core/timelineTracks";
@@ -202,6 +203,8 @@ const batchTargets = computed(() =>
 );
 
 const batchSummary = computed(() => summarizeBatchClipFields(batchTargets.value.editable));
+
+const projectFontFamilies = computed(() => collectProjectFontFamilies(danmuStore.danmus, timelineStore.tracks));
 
 const handleBatchOverrideUpdate = (key: string, value: unknown) => {
   timelineStore.batchUpdateResourceClips(timelineStore.selectedClipIds, {
@@ -791,6 +794,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
         :summary="batchSummary"
         :has-canvas-reference-size="Boolean(timelineStore.canvasReferenceSize)"
         :canvas-reference-size="timelineStore.canvasReferenceSize"
+        :used-font-families="projectFontFamilies"
         @update-override="handleBatchOverrideUpdate"
         @update-duration="handleBatchDurationUpdate"
       />
@@ -962,6 +966,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :resolved-selected="resolvedSelected"
           :selected-clip="boundSelectedClip"
           :has-canvas-reference-size="Boolean(timelineStore.canvasReferenceSize)"
+          :used-font-families="projectFontFamilies"
           :get-percentage-input-value="getPercentageInputValue"
           :is-percentage-value="isPercentageValue"
           :inert="effectiveSelection.error"
