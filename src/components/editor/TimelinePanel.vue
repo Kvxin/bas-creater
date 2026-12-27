@@ -14,6 +14,7 @@ import {
   collectTimelineSnapCandidates,
   computeFitTimelineZoom,
   findMarqueeHitClipIds,
+  findMarqueeHitKeyframes,
   formatTime,
   formatTimelineTime,
   getKeyframeToleranceMs,
@@ -29,6 +30,7 @@ import {
   roundTimelineMs,
   roundTimelineZoom,
   type TimelineMarqueeClipBox,
+  type TimelineMarqueeKeyframeBox,
   type TimelineMarqueeRect
 } from "@/core/timeline";
 import { getItemName } from "@/utils/resourceUtils";
@@ -1170,13 +1172,20 @@ const startTimelineMarquee = (e: MouseEvent) => {
   const startContentY = startClientY - containerRect.top + container.scrollTop;
   const additive = e.shiftKey || e.ctrlKey || e.metaKey;
   const baseSelectedIds = [...timelineStore.selectedClipIds];
+  const baseSelectedKeyframes = [...timelineStore.selectedKeyframeKeys];
+  const channelElement = target?.closest<HTMLElement>("[data-timeline-channel]");
+  const marqueeChannel = channelElement?.dataset.timelineChannel ?? null;
+  const keyframeMarquee = Boolean(marqueeChannel && isPropertyKeyframeChannel(marqueeChannel as KeyframeChannelId));
   const prevUserSelect = document.body.style.userSelect;
   let active = false;
   let rafId: number | null = null;
   let pendingClientX = startClientX;
   let pendingClientY = startClientY;
   let clipBoxes: TimelineMarqueeClipBox[] = [];
-  let lastSelectionKey = baseSelectedIds.join("\0");
+  let keyframeBoxes: TimelineMarqueeKeyframeBox[] = [];
+  let lastSelectionKey = keyframeMarquee
+    ? baseSelectedKeyframes.map(item => `${item.clipId}::${item.keyframeId}::${item.channel}`).join("\0")
+    : baseSelectedIds.join("\0");
 
   const snapshotClipBoxes = (): TimelineMarqueeClipBox[] => {
     const curRect = container.getBoundingClientRect();
@@ -1200,12 +1209,49 @@ const startTimelineMarquee = (e: MouseEvent) => {
     return boxes;
   };
 
+  const snapshotKeyframeBoxes = (): TimelineMarqueeKeyframeBox[] => {
+    const curRect = container.getBoundingClientRect();
+    const curScrollLeft = container.scrollLeft;
+    const curScrollTop = container.scrollTop;
+    const elements = container.querySelectorAll<HTMLElement>("[data-keyframe-marker]");
+    const boxes: TimelineMarqueeKeyframeBox[] = [];
+    for (const el of elements) {
+      if (el.dataset.keyframeBase === "true" || el.dataset.keyframeChannel !== marqueeChannel) continue;
+      const clipId = el.dataset.keyframeClipId;
+      const keyframeId = el.dataset.keyframeId;
+      const channel = el.dataset.keyframeChannel;
+      if (!clipId || !keyframeId || !channel || el.closest("[data-track-locked='true']")) continue;
+      const box = el.getBoundingClientRect();
+      boxes.push({
+        clipId,
+        keyframeId,
+        channel: channel as PropertyKeyframeChannelId,
+        left: box.left - curRect.left + curScrollLeft,
+        top: box.top - curRect.top + curScrollTop,
+        right: box.right - curRect.left + curScrollLeft,
+        bottom: box.bottom - curRect.top + curScrollTop
+      });
+    }
+    return boxes;
+  };
+
   const applyMarqueeAt = (clientX: number, clientY: number) => {
     const curRect = container.getBoundingClientRect();
     const endContentX = Math.max(0, clientX - curRect.left + container.scrollLeft);
     const endContentY = Math.max(0, clientY - curRect.top + container.scrollTop);
     const nextRect = normalizeMarqueeRect(startContentX, startContentY, endContentX, endContentY);
     marqueeRect.value = nextRect;
+    if (keyframeMarquee) {
+      const hitKeys = findMarqueeHitKeyframes(nextRect, keyframeBoxes);
+      const nextKeys = additive
+        ? [...baseSelectedKeyframes, ...hitKeys]
+        : hitKeys;
+      const nextKey = nextKeys.map(item => `${item.clipId}::${item.keyframeId}::${item.channel}`).join("\0");
+      if (nextKey === lastSelectionKey) return;
+      lastSelectionKey = nextKey;
+      timelineStore.setSelectedKeyframeKeys(nextKeys);
+      return;
+    }
     const hitIds = findMarqueeHitClipIds(nextRect, clipBoxes);
     const nextIds = additive ? Array.from(new Set([...baseSelectedIds, ...hitIds])) : hitIds;
     const nextKey = nextIds.join("\0");
@@ -1233,7 +1279,8 @@ const startTimelineMarquee = (e: MouseEvent) => {
     if (!active) {
       active = true;
       document.body.style.userSelect = "none";
-      clipBoxes = snapshotClipBoxes();
+      if (keyframeMarquee) keyframeBoxes = snapshotKeyframeBoxes();
+      else clipBoxes = snapshotClipBoxes();
     }
     pendingClientX = moveEvent.clientX;
     pendingClientY = moveEvent.clientY;
@@ -1251,7 +1298,10 @@ const startTimelineMarquee = (e: MouseEvent) => {
     const wasActive = active;
     cancelTimelineMarquee();
     if (wasActive) {
-      if (baseSelectedIds.length > 0) timelineStore.setSelectedClips(baseSelectedIds);
+      if (keyframeMarquee) {
+        timelineStore.setSelectedClips(baseSelectedIds, baseSelectedIds[0] ?? null);
+        timelineStore.setSelectedKeyframeKeys(baseSelectedKeyframes);
+      } else if (baseSelectedIds.length > 0) timelineStore.setSelectedClips(baseSelectedIds);
       else timelineStore.setSelectedClip(null);
     }
   };
@@ -1376,8 +1426,6 @@ const resolveShortcutTargetTrackId = (): string | null => {
 };
 
 const hasSelectedNonBaseKeyframe = (): boolean =>
-  timelineStore.selectedClipIds.length === 1 &&
-  Boolean(timelineStore.selectedClipId) &&
   (timelineStore.selectedKeyframeKeys.length > 0 ||
     (Boolean(timelineStore.selectedKeyframeId) &&
       timelineStore.selectedKeyframeId !== BASE_KEYFRAME_ID));
@@ -1662,7 +1710,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
       return;
     }
 
-    if (timelineStore.selectedKeyframeKeys.length > 0 && timelineStore.selectedClipId) {
+    if (timelineStore.selectedKeyframeKeys.length > 0) {
       if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         timelineStore.removeSelectedKeyframes();
@@ -2302,6 +2350,8 @@ function handleVolumeSelect(clipId: string) {
                       ]"
                       :style="getKeyframeMarkerStyle(clip, marker, channel)"
                       :data-keyframe-marker="marker.id"
+                      :data-keyframe-id="marker.id"
+                      :data-keyframe-clip-id="clip.id"
                       :data-keyframe-channel="channel"
                       :data-keyframe-base="marker.isBase ? 'true' : 'false'"
                       :title="getChannelMarkerTooltip(track, channel, marker)"

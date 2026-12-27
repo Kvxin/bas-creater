@@ -31,6 +31,8 @@ import {
   canReverseClipKeyframes,
   computeClipKeyframeBatchMovePlan,
   computeClipKeyframeStretchPlan,
+  computeCrossClipKeyframeBatchMovePlan,
+  computeCrossClipKeyframeStretchPlan,
   findAdjacentChannelKeyframe,
   getClipChannelKeyframes,
   getClipKeyframeAdapter,
@@ -47,6 +49,7 @@ import {
   type BatchUpdateKeyframesEasingResult,
   type KeyframeChannelSelectionEntry,
   type KeyframeChannelTargetItem,
+  type CrossClipKeyframeTargetItem,
   type KeyframeEasingPatch,
   type KeyframeRepeatInspection,
   type KeyframeRepeatMode
@@ -70,7 +73,8 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     isTrackLocked,
     isScopeLocked,
     setCurrentTime,
-    setSelectedClip
+  setSelectedClip,
+  setSelectedClips
   } = ctx;
 
   const syncSelectedKeyframes = (
@@ -100,7 +104,11 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       )
         ? primary
         : deduped[deduped.length - 1]!;
-    if (selectedClipId.value !== head.clipId || selectedClipIds.value.length !== 1) {
+    const clipIds = [...new Set(deduped.map((item) => item.clipId))];
+    if (clipIds.length > 1 || selectedClipIds.value.length !== clipIds.length || clipIds.some((id) => !selectedClipIds.value.includes(id))) {
+      setSelectedClips(clipIds, head.clipId);
+      selectedKeyframeKeys.value = deduped;
+    } else if (selectedClipId.value !== head.clipId) {
       setSelectedClip(head.clipId);
       selectedKeyframeKeys.value = deduped;
     }
@@ -110,6 +118,15 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
 
   const clearSelectedKeyframes = () => {
     selectedKeyframeKeys.value = [];
+  };
+
+  const setSelectedKeyframeKeys = (keys: ReadonlyArray<KeyframeSelectionKey>) => {
+    if (keys.length === 0) {
+      selectedKeyframeKeys.value = [];
+      selectedKeyframeId.value = null;
+      return;
+    }
+    syncSelectedKeyframes(keys, keys[keys.length - 1] ?? null);
   };
 
   const selectChannelKeyframe = (
@@ -154,13 +171,11 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     if (!targetKeyframe) return;
     if (channel !== null && !keyframeHasChannel(targetKeyframe.properties, location.clip, channel)) return;
 
-    const sameSingleClip = selectedClipId.value === clipId && selectedClipIds.value.length === 1;
-    let baseKeys = sameSingleClip
-      ? selectedKeyframeKeys.value.filter((item) => item.clipId === clipId)
-      : [];
+    const sameClipSelection = selectedClipIds.value.includes(clipId);
+    let baseKeys = sameClipSelection ? [...selectedKeyframeKeys.value] : [];
 
     if (
-      sameSingleClip &&
+      sameClipSelection &&
       baseKeys.length === 0 &&
       selectedKeyframeId.value &&
       selectedKeyframeId.value !== BASE_KEYFRAME_ID
@@ -185,8 +200,8 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       }
     }
 
-    if (!sameSingleClip) {
-      setSelectedClip(clipId);
+    if (!sameClipSelection) {
+      setSelectedClips([clipId], clipId);
     }
 
     if (channel === null) {
@@ -642,11 +657,60 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     return null;
   };
 
+  const resolveCrossBatchEntries = () => {
+    const grouped = new Map<string, KeyframeChannelSelectionEntry[]>();
+    for (const key of selectedKeyframeKeys.value) {
+      if (key.keyframeId === BASE_KEYFRAME_ID) continue;
+      const list = grouped.get(key.clipId) ?? [];
+      list.push({ keyframeId: key.keyframeId, channel: key.channel });
+      grouped.set(key.clipId, list);
+    }
+    return [...grouped.entries()]
+      .map(([clipId, entries]) => ({ clipId, entries, location: findClipLocation(clipId) }))
+      .filter((item) => item.location && isClipKeyframeable(item.location.clip));
+  };
+
+  const applyCrossBatchKeyframeTargets = (targets: ReadonlyArray<CrossClipKeyframeTargetItem>): boolean => {
+    const grouped = new Map<string, KeyframeChannelTargetItem[]>();
+    for (const target of targets) {
+      const list = grouped.get(target.clipId) ?? [];
+      list.push({ keyframeId: target.keyframeId, channel: target.channel, sourceTimeMs: target.sourceTimeMs, targetTimeMs: target.targetTimeMs });
+      grouped.set(target.clipId, list);
+    }
+    const results: Array<{ clipId: string; keyframes: unknown[]; selectedEntries: KeyframeChannelSelectionEntry[] }> = [];
+    for (const [clipId, entries] of grouped) {
+      const location = findClipLocation(clipId);
+      if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) continue;
+      const moved = applyBatchClipChannelKeyframes(location.clip, entries, getKeyframeToleranceMs(fps.value));
+      if (moved) results.push({ clipId, keyframes: moved.keyframes as unknown[], selectedEntries: moved.selectedEntries });
+    }
+    if (!results.length) return false;
+    for (const result of results) {
+      const clip = findClipLocation(result.clipId)?.clip;
+      if (clip) (clip as { keyframes?: unknown[] }).keyframes = result.keyframes;
+    }
+    const nextKeys = results.flatMap((result) => result.selectedEntries.map((entry) => ({
+      clipId: result.clipId,
+      keyframeId: entry.keyframeId,
+      channel: entry.channel
+    })));
+    syncSelectedKeyframes(nextKeys, nextKeys[nextKeys.length - 1] ?? null);
+    return true;
+  };
+
   /** 批量平移当前片段多选关键帧（单次同步事务 -> 单步撤销）。 */
   const moveSelectedKeyframes = (
     deltaMs: number,
     options: { clipId?: string; entries?: ReadonlyArray<KeyframeChannelSelectionEntry> } = {}
   ): boolean => {
+    if (!options.clipId && !options.entries && new Set(selectedKeyframeKeys.value.map((item) => item.clipId)).size > 1) {
+      const groups = resolveCrossBatchEntries();
+      const plan = computeCrossClipKeyframeBatchMovePlan(
+        groups.map((item) => ({ clipId: item.clipId, clip: item.location!.clip, entries: item.entries })),
+        deltaMs
+      );
+      return plan ? applyCrossBatchKeyframeTargets(plan.targets) : false;
+    }
     const resolved = resolveBatchTargetEntries(options.clipId, options.entries);
     if (!resolved) return false;
     const location = findClipLocation(resolved.clipId);
@@ -663,6 +727,15 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     targetBoundaryTimeMs: number,
     options: { clipId?: string; entries?: ReadonlyArray<KeyframeChannelSelectionEntry> } = {}
   ): boolean => {
+    if (!options.clipId && !options.entries && new Set(selectedKeyframeKeys.value.map((item) => item.clipId)).size > 1) {
+      const groups = resolveCrossBatchEntries();
+      const plan = computeCrossClipKeyframeStretchPlan(
+        groups.map((item) => ({ clipId: item.clipId, clip: item.location!.clip, entries: item.entries })),
+        side,
+        targetBoundaryTimeMs
+      );
+      return plan ? applyCrossBatchKeyframeTargets(plan.targets) : false;
+    }
     const resolved = resolveBatchTargetEntries(options.clipId, options.entries);
     if (!resolved) return false;
     const location = findClipLocation(resolved.clipId);
@@ -677,6 +750,23 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
   const removeSelectedKeyframes = (
     options: { clipId?: string; entries?: ReadonlyArray<KeyframeChannelSelectionEntry> } = {}
   ): boolean => {
+    if (!options.clipId && !options.entries && new Set(selectedKeyframeKeys.value.map((item) => item.clipId)).size > 1) {
+      const groups = resolveCrossBatchEntries();
+      const removedGroups: Array<{ clipId: string; keyframes: unknown[] }> = [];
+      for (const group of groups) {
+        if (!group.location || isTrackLocked(group.location.track.id)) continue;
+        const removed = batchRemoveClipChannelKeyframes(group.location.clip, group.entries);
+        if (removed) removedGroups.push({ clipId: group.clipId, keyframes: removed.keyframes as unknown[] });
+      }
+      if (!removedGroups.length) return false;
+      for (const group of removedGroups) {
+        const clip = findClipLocation(group.clipId)?.clip;
+        if (clip) (clip as { keyframes?: unknown[] }).keyframes = group.keyframes;
+      }
+      selectedKeyframeKeys.value = [];
+      selectedKeyframeId.value = BASE_KEYFRAME_ID;
+      return true;
+    }
     const resolved = resolveBatchTargetEntries(options.clipId, options.entries);
     if (!resolved) return false;
     const location = findClipLocation(resolved.clipId);
@@ -984,6 +1074,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     selectChannelKeyframe,
     toggleKeyframeSelection,
     clearSelectedKeyframes,
+    setSelectedKeyframeKeys,
     addClipKeyframe,
     upsertClipKeyframeAtTime,
     updateClipKeyframe,

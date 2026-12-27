@@ -647,6 +647,37 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
     <div v-if="timelineStore.selectedClipIds.length > 1" class="flex-1 overflow-y-auto p-3 space-y-3">
       <p class="font-medium">{{ t("groups.selection", { n: timelineStore.selectedClipIds.length }) }}</p>
 
+      <div
+        v-if="timelineStore.selectedKeyframeKeys.length > 0"
+        class="space-y-2 border-t border-border/70 pt-3"
+        data-ui="batch-keyframe-controls"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <Label class="text-xs font-medium text-muted-foreground">
+            {{ t("properties.animation.batchSelectedCount", { count: timelineStore.selectedKeyframeKeys.length }) }}
+          </Label>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-6 px-2 text-[11px]"
+            :aria-label="t('properties.animation.removeSelectedKeyframes')"
+            :title="t('properties.animation.removeSelectedKeyframes')"
+            @click="timelineStore.removeSelectedKeyframes()"
+          >
+            {{ t("common.delete") }}
+          </Button>
+        </div>
+        <div class="grid grid-cols-2 gap-1">
+          <Button type="button" variant="outline" size="sm" class="h-7 text-[11px]" @click="handleBatchUpdateEasing({ interpolation: 'linear', easing: 'linear' })">
+            {{ t("menus.setEasingLinear") }}
+          </Button>
+          <Button type="button" variant="outline" size="sm" class="h-7 text-[11px]" @click="handleBatchUpdateEasing({ interpolation: 'step' })">
+            {{ t("menus.setEasingStep") }}
+          </Button>
+        </div>
+      </div>
+
       <div class="space-y-2 border-t border-border/70 pt-3" data-ui="canvas-align-controls">
         <div class="flex items-center justify-between gap-2">
           <Label class="text-xs font-medium text-muted-foreground">{{ t("properties.align.title") }}</Label>
