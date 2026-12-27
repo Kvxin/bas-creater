@@ -21,7 +21,9 @@ import {
   colorAt,
   defineEffect,
   effectColorSegments,
+  getActiveEffects,
   isDynamicEffect,
+  isEffectEnabled,
   MAX_CLIP_EFFECTS,
   resolveEffectColorAtTime,
   resolveEffectPreviewPatch,
@@ -202,6 +204,35 @@ test("attach changes only the selected instance's BAS and removing the last effe
   timeline.removeEffect("a", fadeId);
   timeline.removeEffect("a", outlineId);
   assert.equal(compile(), original);
+});
+
+test("disabled effects are preserved but excluded from evaluation and BAS output", () => {
+  const { timeline, get, compile } = setup();
+  const original = compile();
+  const effectId = timeline.attachEffect("a", fade);
+  const effect = get("a").effects?.[0];
+  assert.ok(effect);
+  assert.equal(isEffectEnabled(effect), true);
+  assert.equal(getActiveEffects([effect]).length, 1);
+  assert.equal(timeline.toggleEffectEnabled("a", effectId), false);
+  assert.equal(isEffectEnabled(get("a").effects?.[0]!), false);
+  assert.equal(getActiveEffects(get("a").effects).length, 0);
+  assert.equal(compile(), original);
+  assert.equal(timeline.toggleEffectEnabled("a", effectId), true);
+  assert.notEqual(compile(), original);
+});
+
+test("duplicating an effect creates an independent instance and keeps the source untouched", () => {
+  const { timeline, get } = setup();
+  const effectId = timeline.attachEffect("a", outline);
+  const duplicateId = timeline.duplicateEffect("a", effectId);
+  const effects = get("a").effects!;
+  assert.equal(effects.length, 2);
+  assert.notEqual(duplicateId, effectId);
+  assert.notEqual(effects[0], effects[1]);
+  assert.deepEqual(effects[0]!.patch, effects[1]!.patch);
+  effects[1]!.patch.defStyle = { strokeWidth: 9 };
+  assert.notDeepEqual(effects[0]!.patch, effects[1]!.patch);
 });
 
 test("stack order determines static property precedence and updates are atomic", async () => {
