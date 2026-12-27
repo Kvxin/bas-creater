@@ -42,7 +42,7 @@ import { getItemName } from "@/utils/resourceUtils";
 import { useDanmuStore } from "@/stores/danmu";
 import { findEffectTimingConflict } from "@/core/compiler";
 import type { CanvasAlignAction, CanvasAlignTarget } from "@/core/canvasAlign";
-import { splitCameraClip, splitClipAnimation } from "@/core/splitClip";
+import { splitTimelineClipParts } from "@/core/splitClip";
 import {
   filterCompatibleBatchOverrides,
   resolveBatchEditableTargets,
@@ -222,6 +222,13 @@ export const useTimelineStore = defineStore("timeline", () => {
   const fps = ref(DEFAULT_TIMELINE_FPS);
   const timeDisplayMode = ref<TimelineDisplayMode>("frames");
   const snapEnabled = ref(true);
+  const timelineToolMode = ref<"select" | "razor">("select");
+  const setTimelineToolMode = (mode: "select" | "razor") => {
+    timelineToolMode.value = mode;
+  };
+  const toggleRazorTool = () => {
+    timelineToolMode.value = timelineToolMode.value === "razor" ? "select" : "razor";
+  };
   const rootMarkers = ref<TimelineMarker[]>([]);
   const markers = computed<TimelineMarker[]>(() => {
     if (!activeGroupPath.value.length) return rootMarkers.value;
@@ -1619,123 +1626,160 @@ export const useTimelineStore = defineStore("timeline", () => {
     return newClip;
   };
 
-  const canSplitClip = (clipId: string | null, timeMs = currentTime.value) => {
-    if (!clipId || !Number.isFinite(timeMs)) return false;
-    const location = findClipLocation(clipId);
-    if (
-      !location ||
-      location.clip.kind === "group" ||
-      isTrackLocked(location.track.id) ||
-      selectedClipIds.value.length > 1
-    )
-      return false;
-    const { clip } = location;
-    const offsetMs = roundTimelineMs(timeMs - clip.startTime);
-    if (clip.kind === "camera") {
-      return Number.isFinite(clip.duration) && timeMs > clip.startTime && offsetMs > 0 && offsetMs < clip.duration;
-    }
-    return (
-      Number.isFinite(clip.duration) &&
-      timeMs > clip.startTime &&
-      offsetMs > 0 &&
-      offsetMs < clip.duration &&
-      (useDanmuStore().danmus.some((resource) => resource.id === clip.resourceId) ||
-        useAudioStore().audioResources.some((resource) => resource.id === clip.resourceId))
-    );
+  const canSplitClips = (clipIds: readonly string[], timeMs = currentTime.value): boolean => {
+    if (!Number.isFinite(timeMs) || clipIds.length === 0) return false;
+    return [...new Set(clipIds)].some((clipId) => {
+      const location = findClipLocation(clipId);
+      if (!location || location.clip.kind === "group" || isTrackLocked(location.track.id)) return false;
+      const { clip } = location;
+      const offsetMs = roundTimelineMs(timeMs - clip.startTime);
+      if (!Number.isFinite(clip.duration) || timeMs <= clip.startTime || offsetMs <= 0 || offsetMs >= clip.duration) {
+        return false;
+      }
+      if (clip.kind === "camera") return true;
+      return useDanmuStore().danmus.some((resource) => resource.id === clip.resourceId) ||
+        useAudioStore().audioResources.some((resource) => resource.id === clip.resourceId);
+    });
   };
 
-  const splitClip = (clipId: string | null, timeMs = currentTime.value): TimelineClip | null => {
-    if (!canSplitClip(clipId, timeMs)) return null;
-    const { track, clip } = findClipLocation(clipId!)!;
-    if (clip.kind === "camera") {
-      const source: TimelineCameraClip = JSON.parse(JSON.stringify(clip));
-      const offsetMs = roundTimelineMs(timeMs - clip.startTime);
-      const split = splitCameraClip(source, offsetMs);
-      const remainingMs = roundTimelineMs(clip.duration - offsetMs);
-      const rightClip: TimelineCameraClip = {
-        ...source,
-        id: createTimelineId("clip"),
-        startTime: roundTimelineMs(clip.startTime + offsetMs),
-        duration: remainingMs,
-        camera: split.rightCamera,
-        keyframes: split.rightKeyframes
-      };
-      if (split.rightBaseKeyframeTimeMs) rightClip.baseKeyframeTimeMs = split.rightBaseKeyframeTimeMs;
-      else delete rightClip.baseKeyframeTimeMs;
-      clip.duration = offsetMs;
-      clip.keyframes = split.leftKeyframes;
-      track.clips.push(rightClip);
-      track.clips.sort((a, b) => a.startTime - b.startTime);
-      recalculateDuration();
-      selectedClipId.value = rightClip.id;
-      selectedKeyframeId.value = BASE_KEYFRAME_ID;
-      selectedKeyframeKeys.value = [];
-      return rightClip;
-    }
-    if (clip.kind !== "resource") return null;
-    const resource = useDanmuStore().danmus.find((item) => item.id === clip.resourceId);
-    const source: typeof clip = JSON.parse(JSON.stringify(clip));
-    const offsetMs = roundTimelineMs(timeMs - clip.startTime);
-    const reference = canvasReferenceSize.value ?? undefined;
-    const split = resource ? splitClipAnimation(source, resource, offsetMs, reference) : null;
-    const remainingMs = roundTimelineMs(clip.duration - offsetMs);
+  const canSplitClip = (clipId: string | null, timeMs = currentTime.value) =>
+    Boolean(clipId && canSplitClips([clipId], timeMs));
 
-    const rightClip: TimelineClip = {
-      ...source,
-      id: createTimelineId("clip"),
-      startTime: roundTimelineMs(clip.startTime + offsetMs),
-      duration: remainingMs,
-      sourceInMs: resource ? source.sourceInMs : roundTimelineMs((source.sourceInMs ?? 0) + offsetMs),
-      overrides: split ? { ...source.overrides, ...split.rightProperties } : source.overrides,
-      keyframes: split?.rightKeyframes ?? source.keyframes
-    };
-    if (split?.rightBaseKeyframeTimeMs) rightClip.baseKeyframeTimeMs = split.rightBaseKeyframeTimeMs;
-    else delete rightClip.baseKeyframeTimeMs;
-    if (split?.rightZ !== undefined && rightClip.kind === "resource") rightClip.z = split.rightZ;
-    visitTimelineClips(rootTracks.value, (camera) => {
-      if (camera.kind !== "camera") return;
-      if (camera.targetClipIds?.includes(clip.id)) camera.targetClipIds = [...camera.targetClipIds, rightClip.id];
-      if (camera.inheritedTargets?.clipIds.includes(clip.id)) camera.inheritedTargets.clipIds.push(rightClip.id);
-    });
-    if (source.effects?.length) {
-      const left = sliceEffects(source.effects, 0, offsetMs);
-      const right = sliceEffects(source.effects, offsetMs, remainingMs, true);
-      if (left.length) clip.effects = left;
-      else delete clip.effects;
-      if (right.length) rightClip.effects = right;
-      else delete rightClip.effects;
+  type SplitBatchResult = { count: number; rightClipIds: string[] };
+  type SplitKeepSide = "both" | "left" | "right";
+
+  const applyBatchSplit = (
+    clipIds: readonly string[],
+    timeMs: number,
+    keep: SplitKeepSide
+  ): SplitBatchResult => {
+    if (!Number.isFinite(timeMs) || effectScopeLocked.value) return { count: 0, rightClipIds: [] };
+    const wanted = [...new Set(clipIds)];
+    const entries: Array<{
+      track: TimelineTrack;
+      clip: Exclude<TimelineClip, TimelineGroupClip>;
+      left: Exclude<TimelineClip, TimelineGroupClip>;
+      right: Exclude<TimelineClip, TimelineGroupClip>;
+    }> = [];
+
+    for (const clipId of wanted) {
+      const location = findClipLocation(clipId);
+      if (!location || location.clip.kind === "group" || isTrackLocked(location.track.id)) continue;
+      const clip = location.clip as Exclude<TimelineClip, TimelineGroupClip>;
+      const offsetMs = roundTimelineMs(timeMs - clip.startTime);
+      if (!Number.isFinite(clip.duration) || offsetMs <= 0 || offsetMs >= clip.duration) continue;
+      const resource = clip.kind === "resource"
+        ? useDanmuStore().danmus.find((item) => item.id === clip.resourceId)
+        : undefined;
+      if (clip.kind === "resource" && !resource && !useAudioStore().audioResources.some((item) => item.id === clip.resourceId)) {
+        continue;
+      }
+      const parts = splitTimelineClipParts(clip, resource, offsetMs, canvasReferenceSize.value ?? undefined);
+      entries.push({
+        track: location.track,
+        clip,
+        left: parts.left as Exclude<TimelineClip, TimelineGroupClip>,
+        right: parts.right as Exclude<TimelineClip, TimelineGroupClip>
+      });
     }
-    clip.duration = offsetMs;
-    if (split) {
-      clip.keyframes = split.leftKeyframes;
+
+    if (entries.length === 0) return { count: 0, rightClipIds: [] };
+    const idMap = new Map(entries.map((entry) => [entry.clip.id, entry.right.id]));
+    for (const entry of entries) {
+      if (entry.right.kind === "resource" && entry.right.parentClipId) {
+        const remapped = idMap.get(entry.right.parentClipId);
+        if (remapped) entry.right.parentClipId = remapped;
+      }
+      if (entry.right.kind === "camera") {
+        if (entry.right.targetClipIds) {
+          entry.right.targetClipIds = entry.right.targetClipIds.map((id) => idMap.get(id) ?? id);
+        }
+        if (entry.right.inheritedTargets) {
+          entry.right.inheritedTargets = {
+            ...entry.right.inheritedTargets,
+            clipIds: entry.right.inheritedTargets.clipIds.map((id) => idMap.get(id) ?? id)
+          };
+        }
+      }
     }
-    track.clips.push(rightClip);
-    track.clips.sort((a, b) => a.startTime - b.startTime);
+
+    if (keep === "both" || keep === "right") {
+      visitTimelineClips(rootTracks.value, (item) => {
+        if (item.kind !== "camera") return;
+        if (item.targetClipIds) {
+          if (keep === "right") {
+            item.targetClipIds = item.targetClipIds.map((id) => idMap.get(id) ?? id);
+          } else {
+            const additions = item.targetClipIds.flatMap((id) => {
+              const rightId = idMap.get(id);
+              return rightId && !item.targetClipIds!.includes(rightId) ? [rightId] : [];
+            });
+            if (additions.length) item.targetClipIds = [...item.targetClipIds, ...additions];
+          }
+        }
+        if (item.inheritedTargets) {
+          if (keep === "right") {
+            item.inheritedTargets.clipIds = item.inheritedTargets.clipIds.map((id) => idMap.get(id) ?? id);
+          } else {
+            const additions = item.inheritedTargets.clipIds.flatMap((id) => {
+              const rightId = idMap.get(id);
+              return rightId && !item.inheritedTargets!.clipIds.includes(rightId) ? [rightId] : [];
+            });
+            if (additions.length) item.inheritedTargets.clipIds.push(...additions);
+          }
+        }
+      });
+      if (keep === "right") {
+        visitTimelineClips(rootTracks.value, (item) => {
+          if (item.kind === "resource" && item.parentClipId) {
+            const remapped = idMap.get(item.parentClipId);
+            if (remapped) item.parentClipId = remapped;
+          }
+        });
+      }
+    }
+
+    for (const entry of entries) {
+      const index = entry.track.clips.findIndex((item) => item.id === entry.clip.id);
+      if (index === -1) continue;
+      const replacement = keep === "both" ? [entry.left, entry.right] : keep === "left" ? [entry.left] : [entry.right];
+      entry.track.clips.splice(index, 1, ...replacement);
+      entry.track.clips.sort((a, b) => a.startTime - b.startTime);
+    }
     recalculateDuration();
-    selectedClipId.value = rightClip.id;
+    const rightClipIds = entries.map((entry) => entry.right.id);
+    const selectedIds = keep === "left" ? entries.map((entry) => entry.left.id) : rightClipIds;
+    setSelectedClips(selectedIds, selectedIds[selectedIds.length - 1] ?? null);
     selectedKeyframeId.value = BASE_KEYFRAME_ID;
     selectedKeyframeKeys.value = [];
-    return rightClip;
+    return { count: entries.length, rightClipIds };
+  };
+
+  const splitClips = (clipIds: readonly string[], timeMs = currentTime.value): SplitBatchResult =>
+    applyBatchSplit(clipIds, timeMs, "both");
+
+  const splitClipsLeft = (clipIds: readonly string[], timeMs = currentTime.value): number =>
+    applyBatchSplit(clipIds, timeMs, "right").count;
+
+  const splitClipsRight = (clipIds: readonly string[], timeMs = currentTime.value): number =>
+    applyBatchSplit(clipIds, timeMs, "left").count;
+
+  const splitClip = (clipId: string | null, timeMs = currentTime.value): TimelineClip | null => {
+    if (!clipId) return null;
+    const result = splitClips([clipId], timeMs);
+    return result.count ? findClipLocation(result.rightClipIds[0]!)?.clip ?? null : null;
   };
 
   const splitClipLeft = (clipId: string | null, timeMs = currentTime.value): TimelineClip | null => {
-    const rightClip = splitClip(clipId, timeMs);
-    if (!rightClip || !clipId) return null;
-    if (rightClip.kind === "group") return null;
-    removeClip(clipId);
-    return rightClip;
+    if (!clipId) return null;
+    const result = applyBatchSplit([clipId], timeMs, "right");
+    return result.count ? findClipLocation(result.rightClipIds[0]!)?.clip ?? null : null;
   };
 
   const splitClipRight = (clipId: string | null, timeMs = currentTime.value): TimelineClip | null => {
-    const rightClip = splitClip(clipId, timeMs);
-    if (!rightClip || !clipId) return null;
-    removeClip(rightClip.id);
-    selectedClipId.value = clipId;
-    selectedKeyframeId.value = BASE_KEYFRAME_ID;
-    selectedKeyframeKeys.value = [];
-    const leftClip = findClipLocation(clipId)?.clip ?? null;
-    if (leftClip?.kind === "resource") useDanmuStore().select(leftClip.resourceId);
-    return leftClip;
+    if (!clipId) return null;
+    const result = applyBatchSplit([clipId], timeMs, "left");
+    return result.count ? findClipLocation(clipId)?.clip ?? null : null;
   };
 
   // 更新当前时间
@@ -2027,6 +2071,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     activeClipEffects.value = {};
     selectedKeyframeChannel.value = null;
     activeGroupPath.value = [];
+    timelineToolMode.value = "select";
     rootTracks.value = nextTracks;
     currentTime.value = 0;
     applyTimelineSettings(settings);
@@ -2508,6 +2553,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     fps,
     timeDisplayMode,
     snapEnabled,
+    timelineToolMode,
+    setTimelineToolMode,
+    toggleRazorTool,
     rootMarkers,
     markers,
     beatMarkerCount,
@@ -2569,7 +2617,11 @@ export const useTimelineStore = defineStore("timeline", () => {
     moveClipToTrack,
     copyClipToTrack,
     canSplitClip,
+    canSplitClips,
     splitClip,
+    splitClips,
+    splitClipsLeft,
+    splitClipsRight,
     splitClipLeft,
     splitClipRight,
     setCurrentTime,

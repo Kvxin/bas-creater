@@ -1146,7 +1146,7 @@ const cancelTimelineMarquee = () => {
 };
 
 const startTimelineMarquee = (e: MouseEvent) => {
-  if (e.button !== 0 || isDraggingPlayhead.value) return;
+  if (e.button !== 0 || isDraggingPlayhead.value || timelineStore.timelineToolMode === "razor") return;
   const target = e.target instanceof Element ? e.target : null;
   if (
     target?.closest(
@@ -1293,6 +1293,32 @@ const handleTimelineClick = (e: MouseEvent) => {
   }
   if (isDraggingPlayhead.value || consumeSuppressedClipClick()) return;
 
+  if (timelineStore.timelineToolMode === "razor") {
+    const rect = timelineContentRef.value?.getBoundingClientRect();
+    if (!rect) return;
+    const clickX = e.clientX - rect.left + scrollLeft.value;
+    const rawTime = Math.max(0, (clickX / pixelsPerSecond.value) * 1000);
+    const snapped = resolveTimelineSnap(rawTime, {
+      candidates: markerSnapCandidates.value,
+      pixelsPerSecond: pixelsPerSecond.value,
+      mode: timelineStore.timeDisplayMode,
+      fps: timelineStore.fps,
+      snapEnabled: timelineStore.snapEnabled,
+      disableSnap: e.shiftKey
+    });
+    runSplitAction(() => timelineStore.splitClips(
+      timelineStore.trackLanes.flatMap(track =>
+        track.clips
+          .filter(clip => clip.kind !== "group" && !isTrackLocked(track.id))
+          .filter(clip => snapped.timeMs > clip.startTime && snapped.timeMs < clip.startTime + clip.duration)
+          .map(clip => clip.id)
+      ),
+      snapped.timeMs
+    ));
+    e.preventDefault();
+    return;
+  }
+
   const rect = timelineContentRef.value!.getBoundingClientRect();
   const clickX = e.clientX - rect.left + scrollLeft.value;
   const time = Math.max(0, (clickX / pixelsPerSecond.value) * 1000);
@@ -1301,6 +1327,28 @@ const handleTimelineClick = (e: MouseEvent) => {
 
   timelineStore.setSelectedClip(null);
   danmuStore.select(null);
+};
+
+const handleClipClickOrRazor = (clip: TimelineClip, e: MouseEvent) => {
+  if (timelineStore.timelineToolMode !== "razor") {
+    handleClipClick(clip, e);
+    return;
+  }
+  const rect = timelineContentRef.value?.getBoundingClientRect();
+  if (!rect || clip.kind === "group" || isTrackLocked(clip.trackId)) return;
+  const rawTime = Math.max(0, ((e.clientX - rect.left + scrollLeft.value) / pixelsPerSecond.value) * 1000);
+  const snapped = resolveTimelineSnap(rawTime, {
+    candidates: markerSnapCandidates.value,
+    pixelsPerSecond: pixelsPerSecond.value,
+    mode: timelineStore.timeDisplayMode,
+    fps: timelineStore.fps,
+    snapEnabled: timelineStore.snapEnabled,
+    disableSnap: e.shiftKey
+  });
+  if (snapped.timeMs > clip.startTime && snapped.timeMs < clip.startTime + clip.duration) {
+    runSplitAction(() => timelineStore.splitClips([clip.id], snapped.timeMs));
+  }
+  e.preventDefault();
 };
 
 const handleClipClick = (clip: TimelineClip, e: MouseEvent) => {
@@ -1451,9 +1499,9 @@ const handleKeyDown = (e: KeyboardEvent) => {
     }
     // AE 风格拆分片段快捷键：Ctrl/Cmd + Shift + D（释放单键 S 给 AE 缩放关键帧通道）
     if (e.shiftKey && e.code === "KeyD" && !e.repeat) {
-      if (timelineStore.canSplitClip(timelineStore.selectedClipId)) {
+      if (timelineStore.canSplitClips(timelineStore.selectedClipIds)) {
         e.preventDefault();
-        runSplitAction(() => timelineStore.splitClip(timelineStore.selectedClipId));
+        runSplitAction(() => timelineStore.splitClips(timelineStore.selectedClipIds));
       }
       return;
     }
@@ -1567,6 +1615,17 @@ const handleKeyDown = (e: KeyboardEvent) => {
   if (e.code === "KeyX" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat) {
     e.preventDefault();
     timelineStore.clearWorkArea();
+    return;
+  }
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat && e.code === "KeyC") {
+    if (window.getSelection?.()?.toString()) return;
+    e.preventDefault();
+    timelineStore.setTimelineToolMode("razor");
+    return;
+  }
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat && e.code === "KeyV") {
+    e.preventDefault();
+    timelineStore.setTimelineToolMode("select");
     return;
   }
   // AE 风格单属性通道快捷键：P(位置) / S(缩放) / R(旋转) / T(不透明度) / E(特效)，按住 Shift 叠加；U 展开全部已设动画通道
@@ -1927,7 +1986,7 @@ function handleVolumeSelect(clipId: string) {
                 @dragover="clipDragOver($event, clip.id)"
                 @dragleave="effectHoverId === clip.id && (effectHoverId = null)"
                 @drop="dropEffect($event, clip.id)"
-                @click.stop="handleClipClick(clip, $event)"
+                @click.stop="handleClipClickOrRazor(clip, $event)"
                 @dblclick.stop="clip.kind === 'group' && timelineStore.enterGroup(clip.id)"
                 @mousedown.stop="startDragClip($event, clip)"
                 @contextmenu.stop="handleContextMenu($event, 'clip', clip)"

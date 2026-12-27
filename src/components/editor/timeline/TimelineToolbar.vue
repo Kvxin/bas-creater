@@ -17,6 +17,7 @@ import {
   FolderPlus,
   Magnet,
   Music,
+  MousePointer2,
   Pencil,
   Scan,
   Scissors,
@@ -74,6 +75,7 @@ const createGroupTitle = computed(() => formatPlatformShortcutText(t("groups.cre
 const ungroupTitle = computed(() => formatPlatformShortcutText(t("groups.ungroupHint")));
 const zoomFitTitle = computed(() => `${t("timeline.zoom.fitToTimeline")} (Shift+Z)`);
 const formattedZoomLabel = computed(() => `${roundTimelineZoom(timelineStore.zoomScale)}%`);
+const canSplitSelection = computed(() => timelineStore.canSplitClips(timelineStore.selectedClipIds));
 
 const isTimebaseOpen = ref(false);
 const triggerRef = ref<HTMLButtonElement | null>(null);
@@ -557,6 +559,28 @@ const cancelJumpTimeInput = () => {
       <button
         type="button"
         class="ui-icon-button"
+        data-ui="select-tool"
+        :class="{ 'bg-primary/15 text-primary': timelineStore.timelineToolMode === 'select' }"
+        :title="t('menus.selectTool')"
+        :aria-label="t('menus.selectTool')"
+        @click="timelineStore.setTimelineToolMode('select')"
+      >
+        <MousePointer2 class="size-3.5" />
+      </button>
+      <button
+        type="button"
+        class="ui-icon-button"
+        data-ui="razor-tool"
+        :class="{ 'bg-primary/15 text-primary': timelineStore.timelineToolMode === 'razor' }"
+        :title="t('menus.razorHint')"
+        :aria-label="t('menus.razorTool')"
+        @click="timelineStore.setTimelineToolMode('razor')"
+      >
+        <ScissorsLineDashed class="size-3.5" />
+      </button>
+      <button
+        type="button"
+        class="ui-icon-button"
         data-ui="add-camera"
         :title="t('camera.addHint')"
         :aria-label="t('camera.add')"
@@ -592,8 +616,8 @@ const cancelJumpTimeInput = () => {
         data-ui="split-element"
         :title="splitElementTitle"
         :aria-label="t('menus.splitElement')"
-        :disabled="!timelineStore.canSplitClip(timelineStore.selectedClipId)"
-        @click="runSplitAction(() => timelineStore.splitClip(timelineStore.selectedClipId))"
+        :disabled="!canSplitSelection"
+        @click="runSplitAction(() => timelineStore.splitClips(timelineStore.selectedClipIds))"
       >
         <Scissors class="size-3.5" />
       </button>
@@ -603,8 +627,8 @@ const cancelJumpTimeInput = () => {
         data-ui="split-left"
         :title="t('menus.splitLeft')"
         :aria-label="t('menus.splitLeft')"
-        :disabled="!timelineStore.canSplitClip(timelineStore.selectedClipId)"
-        @click="runSplitAction(() => timelineStore.splitClipLeft(timelineStore.selectedClipId))"
+        :disabled="!canSplitSelection"
+        @click="runSplitAction(() => timelineStore.splitClipsLeft(timelineStore.selectedClipIds))"
       >
         <ScissorsLineDashed class="size-3.5 rotate-180" />
       </button>
@@ -614,8 +638,8 @@ const cancelJumpTimeInput = () => {
         data-ui="split-right"
         :title="t('menus.splitRight')"
         :aria-label="t('menus.splitRight')"
-        :disabled="!timelineStore.canSplitClip(timelineStore.selectedClipId)"
-        @click="runSplitAction(() => timelineStore.splitClipRight(timelineStore.selectedClipId))"
+        :disabled="!canSplitSelection"
+        @click="runSplitAction(() => timelineStore.splitClipsRight(timelineStore.selectedClipIds))"
       >
         <ScissorsLineDashed class="size-3.5" />
       </button>
