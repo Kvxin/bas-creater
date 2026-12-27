@@ -5,7 +5,8 @@ import {
   hasTransformDelta,
   opacityAt,
   resolveEffectDefStyle,
-  resolveTransformDeltaCurves
+  resolveTransformDeltaCurves,
+  sliceEffects
 } from "@/core/effects";
 import {
   bakeClipWithCamera,
@@ -32,7 +33,8 @@ import type {
   TimelineResourceClip,
   TimelineKeyframe,
   TimelineKeyframeProperties,
-  TimelineTrack
+  TimelineTrack,
+  TimelineWorkAreaRange
 } from "@/types/timeline";
 import type { AnyDanmu } from "@/types/danmu";
 import {
@@ -2050,12 +2052,13 @@ export interface BasDiagnostic {
   sourceLine?: string;
 }
 
-export type BasExportScope = "project" | "currentGroup" | "selection";
+export type BasExportScope = "project" | "currentGroup" | "selection" | "workArea";
 
 export interface BasExportScopeOptions {
   scope?: BasExportScope;
   activeGroupPath?: readonly string[];
   selectedClipIds?: readonly string[];
+  workArea?: TimelineWorkAreaRange | null;
   rebaseToZero?: boolean;
 }
 
@@ -2145,6 +2148,44 @@ const collectSelectedExportClips = (
   return collected;
 };
 
+const clipResourceClipToWindow = (
+  clip: TimelineResourceClip,
+  globalInMs: number,
+  globalOutMs: number
+): TimelineResourceClip | null => {
+  const clipStart = roundKeyframeTime(clip.startTime);
+  const clipDuration = Math.max(0, roundKeyframeTime(clip.duration));
+  if (clipDuration === 0) {
+    return clipStart >= globalInMs && clipStart < globalOutMs ? { ...clip, startTime: clipStart, duration: 0 } : null;
+  }
+  const clipEnd = roundKeyframeTime(clipStart + clipDuration);
+  if (clipStart >= globalOutMs || clipEnd <= globalInMs) return null;
+
+  const windowStart = Math.max(clipStart, globalInMs);
+  const windowEnd = Math.min(clipEnd, globalOutMs);
+  const deltaStart = roundKeyframeTime(windowStart - clipStart);
+  const duration = roundKeyframeTime(windowEnd - windowStart);
+  if (duration < 0) return null;
+
+  return {
+    ...clip,
+    startTime: windowStart,
+    duration,
+    ...(deltaStart > 0 && clip.baseKeyframeTimeMs !== undefined
+      ? { baseKeyframeTimeMs: roundKeyframeTime(clip.baseKeyframeTimeMs - deltaStart) }
+      : {}),
+    ...(deltaStart > 0 && clip.keyframes
+      ? {
+          keyframes: clip.keyframes.map(keyframe => ({
+            ...keyframe,
+            timeMs: roundKeyframeTime(keyframe.timeMs - deltaStart)
+          }))
+        }
+      : {}),
+    ...(clip.effects ? { effects: sliceEffects(clip.effects, deltaStart, duration, true) } : {})
+  };
+};
+
 const resolveScopedExportClips = (
   tracks: TimelineTrack[],
   options: BasExportScopeOptions & { audioResourceIds?: Iterable<string> } = {}
@@ -2172,7 +2213,7 @@ const resolveScopedExportClips = (
         clip => !audioClipIds.has(clip.id) && !audioResourceIds.has(clip.resourceId)
       );
     }
-  } else {
+  } else if (scope === "selection") {
     const selectedSet = new Set(options.selectedClipIds ?? []);
     if (selectedSet.size > 0) {
       if (activeGroupPath.length > 0) {
@@ -2191,11 +2232,43 @@ const resolveScopedExportClips = (
         clips = collectSelectedExportClips(tracks, 0, selectedSet, audioClipIds, audioResourceIds);
       }
     }
+  } else {
+    const requestedRange = options.workArea;
+    if (requestedRange && requestedRange.endMs > requestedRange.startMs) {
+      let scopedTracks = tracks;
+      let scopeOffsetMs = 0;
+      if (activeGroupPath.length > 0) {
+        const target = resolveGroupTarget(tracks, activeGroupPath);
+        if (target) {
+          if (!target.ancestorsVisible) fallbackGroupTarget = target;
+          scopedTracks = target.group.tracks;
+          scopeOffsetMs = target.offsetMs;
+        }
+      }
+      const globalInMs = roundKeyframeTime(scopeOffsetMs + Math.max(0, requestedRange.startMs));
+      const globalOutMs = roundKeyframeTime(scopeOffsetMs + Math.max(requestedRange.startMs, requestedRange.endMs));
+      clips = flattenTimelineClips(scopedTracks, scopeOffsetMs)
+        .filter(clip => !audioClipIds.has(clip.id) && !audioResourceIds.has(clip.resourceId))
+        .map(clip => clipResourceClipToWindow(clip, globalInMs, globalOutMs))
+        .filter((clip): clip is TimelineResourceClip => clip !== null);
+    }
   }
 
   const rebaseToZero = scope !== "project" && Boolean(options.rebaseToZero);
+  const workAreaGroupOffsetMs =
+    activeGroupPath.length > 0 ? resolveGroupTarget(tracks, activeGroupPath)?.offsetMs ?? 0 : 0;
+  const workAreaOffsetMs =
+    scope === "workArea" && options.workArea
+      ? Math.max(0, roundKeyframeTime(workAreaGroupOffsetMs + options.workArea.startMs))
+      : 0;
   const rebaseOffsetMs =
-    rebaseToZero && clips.length > 0 ? Math.min(...clips.map(clip => Math.max(0, clip.startTime))) : 0;
+    rebaseToZero
+      ? scope === "workArea"
+        ? workAreaOffsetMs
+        : clips.length > 0
+          ? Math.min(...clips.map(clip => Math.max(0, clip.startTime)))
+          : 0
+      : 0;
 
   return { clips, rebaseOffsetMs, fallbackGroupTarget };
 };
@@ -2215,6 +2288,7 @@ export const compileTimelineToBas = (
     scope?: BasExportScope;
     activeGroupPath?: readonly string[];
     selectedClipIds?: readonly string[];
+    workArea?: TimelineWorkAreaRange | null;
     rebaseToZero?: boolean;
     onError?: (message: string, clipId?: string) => void;
     onDiagnostic?: (diagnostic: BasDiagnostic) => void;

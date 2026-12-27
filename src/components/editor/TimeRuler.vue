@@ -9,6 +9,8 @@ import {
   getPixelsPerSecond,
   getRulerTicks,
   isBeatMarker,
+  computeWorkAreaResize,
+  computeWorkAreaShift,
   resolveTimelineSnap,
   roundTimelineMs
 } from "@/core/timeline";
@@ -56,6 +58,7 @@ const emit = defineEmits<{
   (e: "edit-marker", marker: TimelineMarker): void;
   (e: "marker-contextmenu", event: MouseEvent, marker: TimelineMarker): void;
   (e: "clear-work-area"): void;
+  (e: "update-work-area", range: TimelineWorkAreaRange): void;
   (e: "ruler-contextmenu", event: MouseEvent, timeMs: number): void;
 }>();
 
@@ -212,6 +215,11 @@ const startMarkerDrag = (event: MouseEvent, marker: TimelineMarker) => {
 };
 
 const handleClick = (event: MouseEvent) => {
+  if (suppressWorkAreaClick) {
+    suppressWorkAreaClick = false;
+    event.preventDefault();
+    return;
+  }
   const timeMs = getTimeFromX(event.clientX);
   emit("click", timeMs, event.shiftKey);
 };
@@ -265,6 +273,146 @@ const handleMarkerClick = (event: MouseEvent, marker: TimelineMarker) => {
   emit("select-marker", marker.timeMs);
 };
 
+type WorkAreaDragMode = "in" | "out" | "shift";
+const WORK_AREA_DRAG_THRESHOLD_PX = 3;
+
+const draggingWorkArea = ref<WorkAreaDragMode | null>(null);
+const workAreaDragPreview = ref<TimelineWorkAreaRange | null>(null);
+const workAreaDragSnapKind = ref<TimelineSnapKind | null>(null);
+const workAreaDragTooltipX = ref(0);
+let workAreaDragInitial: TimelineWorkAreaRange | null = null;
+let workAreaDragStartClientX = 0;
+let workAreaDragMoved = false;
+let workAreaDragRafId: number | null = null;
+let pendingWorkAreaDragInput: { clientX: number; shiftKey: boolean } | null = null;
+let suppressWorkAreaClick = false;
+
+const workAreaDragTooltip = computed(() => {
+  const range = workAreaDragPreview.value;
+  if (!range) return "";
+  const snap = workAreaDragSnapKind.value ? getMarkerSnapLabel(workAreaDragSnapKind.value) : "";
+  const label = `${formatMarkerLabel(range.startMs)} – ${formatMarkerLabel(range.endMs)} · ${formatMarkerLabel(
+    range.endMs - range.startMs
+  )}`;
+  return snap ? t("timeline.snap.indicator", { label: `${snap} · ${label}` }) : label;
+});
+
+const applyWorkAreaDragInput = (input: { clientX: number; shiftKey: boolean }) => {
+  const initial = workAreaDragInitial;
+  const mode = draggingWorkArea.value;
+  if (!initial || !mode) return;
+  if (Math.abs(input.clientX - workAreaDragStartClientX) < WORK_AREA_DRAG_THRESHOLD_PX) return;
+
+  const rawTimeMs = getTimeFromX(input.clientX);
+  const initialTimeMs = getTimeFromX(workAreaDragStartClientX);
+  let nextRange: TimelineWorkAreaRange;
+  if (mode === "shift") {
+    const spanMs = initial.endMs - initial.startMs;
+    const snappedStart = resolveTimelineSnap(initial.startMs + (rawTimeMs - initialTimeMs), {
+      candidates: props.snapCandidates,
+      pixelsPerSecond: getPixelsPerSecond(props.scale),
+      mode: props.mode,
+      fps: props.fps,
+      snapEnabled: props.snapEnabled,
+      disableSnap: input.shiftKey,
+      maxTimeMs: props.durationMs,
+      clipDurationMs: spanMs
+    });
+    workAreaDragSnapKind.value = snappedStart.kind;
+    nextRange = computeWorkAreaShift(initial, snappedStart.timeMs - initial.startMs, {
+      durationMs: props.durationMs
+    });
+  } else {
+    const snapped = resolveTimelineSnap(rawTimeMs, {
+      candidates: props.snapCandidates,
+      pixelsPerSecond: getPixelsPerSecond(props.scale),
+      mode: props.mode,
+      fps: props.fps,
+      snapEnabled: props.snapEnabled,
+      disableSnap: input.shiftKey,
+      maxTimeMs: props.durationMs
+    });
+    workAreaDragSnapKind.value = snapped.kind;
+    nextRange = computeWorkAreaResize(initial, mode, snapped.timeMs, { durationMs: props.durationMs, fps: props.fps });
+  }
+
+  workAreaDragMoved =
+    workAreaDragMoved ||
+    Math.abs(nextRange.startMs - initial.startMs) > 0.1 ||
+    Math.abs(nextRange.endMs - initial.endMs) > 0.1;
+  workAreaDragPreview.value = nextRange;
+  const centerTimeMs = mode === "in" ? nextRange.startMs : mode === "out" ? nextRange.endMs : (nextRange.startMs + nextRange.endMs) / 2;
+  workAreaDragTooltipX.value = props.paddingLeft + getGridPixel(props.scale, centerTimeMs) - props.scrollLeft;
+};
+
+const cancelPendingWorkAreaDragFrame = () => {
+  pendingWorkAreaDragInput = null;
+  if (workAreaDragRafId !== null) {
+    window.cancelAnimationFrame(workAreaDragRafId);
+    workAreaDragRafId = null;
+  }
+};
+
+const handleWorkAreaDragMove = (event: MouseEvent) => {
+  if (!draggingWorkArea.value) return;
+  pendingWorkAreaDragInput = { clientX: event.clientX, shiftKey: Boolean(event.shiftKey) };
+  if (workAreaDragRafId === null) {
+    workAreaDragRafId = window.requestAnimationFrame(() => {
+      workAreaDragRafId = null;
+      const input = pendingWorkAreaDragInput;
+      pendingWorkAreaDragInput = null;
+      if (input) applyWorkAreaDragInput(input);
+    });
+  }
+};
+
+const clearWorkAreaDragListeners = () => {
+  cancelPendingWorkAreaDragFrame();
+  window.removeEventListener("mousemove", handleWorkAreaDragMove);
+  window.removeEventListener("mouseup", stopWorkAreaDrag);
+  window.removeEventListener("keydown", handleWorkAreaDragKeyDown);
+  document.body.style.cursor = "";
+};
+
+const finishWorkAreaDrag = (cancelled: boolean) => {
+  if (!draggingWorkArea.value) return;
+  const initial = workAreaDragInitial;
+  const preview = workAreaDragPreview.value;
+  clearWorkAreaDragListeners();
+  draggingWorkArea.value = null;
+  workAreaDragInitial = null;
+  workAreaDragPreview.value = null;
+  workAreaDragSnapKind.value = null;
+  if (!cancelled && initial && preview && workAreaDragMoved) {
+    suppressWorkAreaClick = true;
+    emit("update-work-area", preview);
+  }
+  workAreaDragMoved = false;
+};
+
+const stopWorkAreaDrag = () => finishWorkAreaDrag(false);
+
+const handleWorkAreaDragKeyDown = (event: KeyboardEvent) => {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    finishWorkAreaDrag(true);
+  }
+};
+
+const startWorkAreaDrag = (event: MouseEvent, mode: WorkAreaDragMode) => {
+  if (event.button !== 0 || !props.workArea) return;
+  event.stopPropagation();
+  draggingWorkArea.value = mode;
+  workAreaDragInitial = { ...props.workArea };
+  workAreaDragPreview.value = { ...props.workArea };
+  workAreaDragStartClientX = event.clientX;
+  workAreaDragMoved = false;
+  document.body.style.cursor = mode === "shift" ? "grabbing" : "ew-resize";
+  window.addEventListener("mousemove", handleWorkAreaDragMove);
+  window.addEventListener("mouseup", stopWorkAreaDrag);
+  window.addEventListener("keydown", handleWorkAreaDragKeyDown);
+};
+
 const handleMarkerDoubleClick = (event: MouseEvent, marker: TimelineMarker) => {
   if (isBeatMarker(marker)) return;
   event.preventDefault();
@@ -273,9 +421,10 @@ const handleMarkerDoubleClick = (event: MouseEvent, marker: TimelineMarker) => {
 };
 
 const workAreaLayout = computed(() => {
-  if (!props.workArea) return null;
-  const rawStartX = props.paddingLeft + getGridPixel(props.scale, props.workArea.startMs) - props.scrollLeft;
-  const rawEndX = props.paddingLeft + getGridPixel(props.scale, props.workArea.endMs) - props.scrollLeft;
+  const range = workAreaDragPreview.value ?? props.workArea;
+  if (!range) return null;
+  const rawStartX = props.paddingLeft + getGridPixel(props.scale, range.startMs) - props.scrollLeft;
+  const rawEndX = props.paddingLeft + getGridPixel(props.scale, range.endMs) - props.scrollLeft;
   const maxWidth = containerWidth.value || 1600;
   if (rawEndX < -16 || rawStartX > maxWidth + 16) return null;
   const left = Math.max(-16, rawStartX);
@@ -286,11 +435,11 @@ const workAreaLayout = computed(() => {
     showInEdge: rawStartX >= -8 && rawStartX <= maxWidth + 8,
     showOutEdge: rawEndX >= -8 && rawEndX <= maxWidth + 8,
     title: t("timeline.workArea.rangeTitle", {
-      start: formatMarkerLabel(props.workArea.startMs),
-      end: formatMarkerLabel(props.workArea.endMs)
+      start: formatMarkerLabel(range.startMs),
+      end: formatMarkerLabel(range.endMs)
     }),
-    inLabel: t("timeline.workArea.inMarker", { time: formatMarkerLabel(props.workArea.startMs) }),
-    outLabel: t("timeline.workArea.outMarker", { time: formatMarkerLabel(props.workArea.endMs) })
+    inLabel: t("timeline.workArea.inMarker", { time: formatMarkerLabel(range.startMs) }),
+    outLabel: t("timeline.workArea.outMarker", { time: formatMarkerLabel(range.endMs) })
   };
 });
 
@@ -420,6 +569,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   clearMarkerDragListeners();
+  clearWorkAreaDragListeners();
   resizeObserver?.disconnect();
 });
 </script>
@@ -434,11 +584,15 @@ onUnmounted(() => {
     <div
       v-if="workAreaLayout"
       class="ruler-work-area"
-      :class="{ 'ruler-work-area--active': props.loopEnabled }"
+      :class="{
+        'ruler-work-area--active': props.loopEnabled,
+        'ruler-work-area--dragging': draggingWorkArea,
+      }"
       :style="{ left: `${workAreaLayout.left}px`, width: `${workAreaLayout.width}px` }"
       :title="workAreaLayout.title"
       :data-loop-active="props.loopEnabled ? 'true' : 'false'"
       data-ui="timeline-work-area"
+      @mousedown.stop="startWorkAreaDrag($event, 'shift')"
       @dblclick.stop="emit('clear-work-area')"
       @contextmenu.prevent.stop="emit('ruler-contextmenu', $event, getTimeFromX($event.clientX))"
     >
@@ -447,12 +601,14 @@ onUnmounted(() => {
         class="ruler-work-area__edge ruler-work-area__edge--in"
         :aria-label="workAreaLayout.inLabel"
         data-ui="timeline-work-area-in"
+        @mousedown.stop="startWorkAreaDrag($event, 'in')"
       ></span>
       <span
         v-if="workAreaLayout.showOutEdge"
         class="ruler-work-area__edge ruler-work-area__edge--out"
         :aria-label="workAreaLayout.outLabel"
         data-ui="timeline-work-area-out"
+        @mousedown.stop="startWorkAreaDrag($event, 'out')"
       ></span>
     </div>
     <canvas ref="canvasRef" class="time-ruler-canvas absolute inset-0 pointer-events-none"></canvas>
@@ -492,6 +648,15 @@ onUnmounted(() => {
       data-ui="timeline-marker-drag-tooltip"
     >
       {{ markerDragTooltip }}
+    </div>
+    <div
+      v-if="draggingWorkArea && workAreaDragPreview"
+      class="ruler-work-area-drag-tooltip"
+      :style="{ left: `${workAreaDragTooltipX}px` }"
+      role="status"
+      data-ui="timeline-work-area-drag-tooltip"
+    >
+      {{ workAreaDragTooltip }}
     </div>
   </div>
 </template>
@@ -592,6 +757,12 @@ onUnmounted(() => {
   background: color-mix(in oklab, var(--primary) 12%, transparent);
   border-top: 2px solid color-mix(in oklab, var(--primary) 55%, transparent);
   z-index: 5;
+  cursor: grab;
+  pointer-events: auto;
+}
+
+.ruler-work-area--dragging {
+  cursor: grabbing;
 }
 
 .ruler-work-area--active {
@@ -603,9 +774,11 @@ onUnmounted(() => {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 2px;
+  width: 8px;
   background: color-mix(in oklab, var(--primary) 70%, transparent);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: ew-resize;
+  transform: translateX(-3px);
 }
 
 .ruler-work-area--active .ruler-work-area__edge {
@@ -618,5 +791,25 @@ onUnmounted(() => {
 
 .ruler-work-area__edge--out {
   right: 0;
+  transform: translateX(3px);
+}
+
+.ruler-work-area-drag-tooltip {
+  position: absolute;
+  top: 20px;
+  z-index: 45;
+  max-width: 280px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(-50%);
+  box-shadow: 0 4px 12px color-mix(in oklab, var(--background) 35%, transparent);
 }
 </style>

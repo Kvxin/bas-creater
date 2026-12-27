@@ -10,6 +10,7 @@ import {
 import { buildInstance, defaultEffectParams } from "../src/core/effects";
 import fadeInPlugin from "../src/effects/plugins/fade-in/index";
 import { parseBas } from "./helpers/basParser";
+import { computeWorkAreaResize, computeWorkAreaShift } from "../src/core/timeline";
 
 const REF = { width: 800, height: 450 };
 
@@ -291,4 +292,112 @@ test("Issue #84: selection export inside activeGroupPath handles left-trimmed cl
   assert.match(bas, /x = 50%/);
   assert.match(bas, /def text obj_c_trim[\s\S]*duration = 2s/);
   assert.doesNotMatch(bas, /set obj_c_trim \{\}/);
+});
+
+test("Issue #123: work-area resize and shift plans keep boundaries and span stable", () => {
+  assert.deepEqual(
+    computeWorkAreaResize({ startMs: 1000, endMs: 3000 }, "in", 2900, { durationMs: 5000, fps: 30 }),
+    { startMs: 2900, endMs: 3000 }
+  );
+  assert.deepEqual(
+    computeWorkAreaResize({ startMs: 1000, endMs: 3000 }, "out", 1050, { durationMs: 5000, fps: 30 }),
+    { startMs: 1000, endMs: 1100 }
+  );
+  assert.deepEqual(
+    computeWorkAreaShift({ startMs: 1000, endMs: 3000 }, 2500, { durationMs: 4000 }),
+    { startMs: 2000, endMs: 4000 }
+  );
+});
+
+test("Issue #123: work-area export clips both boundaries, keeps source data intact, and rebases to In", () => {
+  const resources: AnyDanmu[] = [
+    { id: "r_left", type: "text", content: "Left", x: "10%", y: "20%" },
+    { id: "r_right", type: "text", content: "Right", x: "30%", y: "40%" },
+    { id: "r_full", type: "text", content: "Full", x: "50%", y: "60%" },
+    { id: "r_out", type: "text", content: "Out", x: "70%", y: "80%" }
+  ];
+  const left = makeResourceClip("c_left", "t1", "r_left", {
+    startTime: 0,
+    duration: 3000,
+    baseKeyframeTimeMs: 500,
+    effects: [
+      buildInstance(fadeInPlugin, "text", { ...defaultEffectParams(fadeInPlugin), percent: 100 }, { span: [0, 3000] })
+    ],
+    keyframes: [
+      { id: "left_1", timeMs: 1000, properties: { x: "20%" } },
+      { id: "left_2", timeMs: 2500, properties: { x: "80%" } }
+    ]
+  });
+  const right = makeResourceClip("c_right", "t1", "r_right", { startTime: 1500, duration: 2000 });
+  const full = makeResourceClip("c_full", "t1", "r_full", { startTime: 0, duration: 5000 });
+  const out = makeResourceClip("c_out", "t1", "r_out", { startTime: 3000, duration: 500 });
+  const tracks = [makeTrack("t1", [left, right, full, out])];
+
+  const rebased = compileTimelineToBas(tracks, resources, {
+    reference: REF,
+    scope: "workArea",
+    workArea: { startMs: 1000, endMs: 2500 },
+    rebaseToZero: true
+  });
+
+  assert.doesNotThrow(() => parseBas(rebased));
+  assert.match(rebased, /def text obj_c_left[\s\S]*duration = 1\.5s/);
+  assert.match(rebased, /def text obj_c_left[\s\S]*alpha =/);
+  assert.match(rebased, /alpha = 0\.3333/);
+  assert.match(rebased, /def text obj_c_right[\s\S]*duration = 1\.5s/);
+  assert.match(rebased, /def text obj_c_full[\s\S]*duration = 1\.5s/);
+  assert.doesNotMatch(rebased, /obj_c_out/);
+  assert.match(rebased, /set obj_c_left \{ x = 80% \} 1\.5s/);
+  assert.match(rebased, /set obj_c_right \{\}[\s\S]*0\.5s/);
+  assert.doesNotMatch(rebased, /set obj_c_left \{\}[\s\S]*1s/);
+
+  assert.equal(left.startTime, 0);
+  assert.equal(left.duration, 3000);
+  assert.equal(left.baseKeyframeTimeMs, 500);
+  assert.equal(left.keyframes?.[0]?.timeMs, 1000);
+});
+
+test("Issue #123: work-area export honors left-closed right-open zero-duration clips and nested group offsets", () => {
+  const resources: AnyDanmu[] = [
+    { id: "r_at_in", type: "text", content: "AtIn", x: "10%", y: "10%" },
+    { id: "r_at_out", type: "text", content: "AtOut", x: "20%", y: "20%" },
+    { id: "r_nested", type: "text", content: "Nested", x: "30%", y: "30%" }
+  ];
+  const nested = makeResourceClip("c_nested", "nt1", "r_nested", { startTime: 500, duration: 2000 });
+  const group: TimelineGroupClip = {
+    kind: "group",
+    id: "grp_work",
+    trackId: "tg",
+    startTime: 5000,
+    duration: 3000,
+    tracks: [makeTrack("nt1", [nested])]
+  };
+  const tracks = [
+    makeTrack("t1", [
+      makeResourceClip("c_at_in", "t1", "r_at_in", { startTime: 1000, duration: 0 }),
+      makeResourceClip("c_at_out", "t1", "r_at_out", { startTime: 2500, duration: 0 })
+    ]),
+    makeTrack("tg", [group])
+  ];
+
+  const rootBas = compileTimelineToBas(tracks, resources, {
+    reference: REF,
+    scope: "workArea",
+    workArea: { startMs: 1000, endMs: 2500 },
+    rebaseToZero: true
+  });
+  assert.doesNotThrow(() => parseBas(rootBas));
+  assert.match(rootBas, /obj_c_at_in/);
+  assert.doesNotMatch(rootBas, /obj_c_at_out/);
+
+  const nestedBas = compileTimelineToBas(tracks, resources, {
+    reference: REF,
+    scope: "workArea",
+    activeGroupPath: ["grp_work"],
+    workArea: { startMs: 500, endMs: 1500 },
+    rebaseToZero: true
+  });
+  assert.doesNotThrow(() => parseBas(nestedBas));
+  assert.match(nestedBas, /def text obj_c_nested[\s\S]*duration = 1s/);
+  assert.doesNotMatch(nestedBas, /set obj_c_nested \{\}/);
 });

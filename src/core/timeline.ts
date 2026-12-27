@@ -911,6 +911,63 @@ export function resolveWorkAreaRange(options: {
 }
 
 /**
+ * 计算工作区单侧边界拖拽后的范围。拖拽过程中保持入/出点身份，
+ * 不交换边界，并确保区间跨度满足当前帧率下的最小工作区时长。
+ */
+export function computeWorkAreaResize(
+  initial: TimelineWorkAreaRange,
+  edge: "in" | "out",
+  targetTimeMs: number,
+  options: { durationMs: number; fps?: number }
+): TimelineWorkAreaRange {
+  const duration = Number.isFinite(options.durationMs)
+    ? Math.max(0, roundTimelineMs(options.durationMs))
+    : 0;
+  if (duration <= 0) return { startMs: 0, endMs: 0 };
+
+  const initialStart = Math.min(duration, Math.max(0, roundTimelineMs(initial.startMs)));
+  const initialEnd = Math.min(duration, Math.max(initialStart, roundTimelineMs(initial.endMs)));
+  const minSpan = getMinWorkAreaDurationMs(options.fps, duration);
+  const target = Math.min(duration, Math.max(0, roundTimelineMs(Number.isFinite(targetTimeMs) ? targetTimeMs : 0)));
+
+  if (edge === "in") {
+    return {
+      startMs: Math.min(target, Math.max(0, roundTimelineMs(initialEnd - minSpan))),
+      endMs: initialEnd
+    };
+  }
+
+  return {
+    startMs: initialStart,
+    endMs: Math.max(initialStart, Math.min(duration, roundTimelineMs(Math.max(target, initialStart + minSpan))))
+  };
+}
+
+/**
+ * 计算工作区整体平移后的范围。区间跨度严格保持不变，并将结果钳制在工程时长内。
+ */
+export function computeWorkAreaShift(
+  initial: TimelineWorkAreaRange,
+  deltaMs: number,
+  options: { durationMs: number }
+): TimelineWorkAreaRange {
+  const duration = Number.isFinite(options.durationMs)
+    ? Math.max(0, roundTimelineMs(options.durationMs))
+    : 0;
+  if (duration <= 0) return { startMs: 0, endMs: 0 };
+
+  const start = Math.min(duration, Math.max(0, roundTimelineMs(initial.startMs)));
+  const end = Math.min(duration, Math.max(start, roundTimelineMs(initial.endMs)));
+  const span = Math.min(duration, Math.max(0, roundTimelineMs(end - start)));
+  const rawStart = roundTimelineMs(start + (Number.isFinite(deltaMs) ? deltaMs : 0));
+  const nextStart = Math.min(Math.max(0, rawStart), Math.max(0, roundTimelineMs(duration - span)));
+  return {
+    startMs: nextStart,
+    endMs: roundTimelineMs(nextStart + span)
+  };
+}
+
+/**
  * 解析当前循环播放边界：未设置自定义工作区时回退到 `[0, durationMs)`。
  */
 export function resolvePlaybackLoopBounds(options: {

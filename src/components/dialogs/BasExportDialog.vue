@@ -24,6 +24,7 @@ import {
   type BasExportScope,
   type BasWarningCode
 } from "@/core/compiler";
+import { formatTimelineTime } from "@/core/timeline";
 import { parseBasDSL } from "@/utils/bas";
 import { saveTextFile } from "@/utils/desktop";
 import { useDanmuStore } from "@/stores/danmu";
@@ -67,6 +68,26 @@ const clearCopyTimer = () => {
 onBeforeUnmount(clearCopyTimer);
 
 const hasActiveGroup = computed(() => timelineStore.activeGroupPath.length > 0);
+const hasWorkArea = computed(() => timelineStore.workArea !== null);
+const workAreaClipCount = computed(() =>
+  countScopedExportClips(timelineStore.rootTracks, {
+    scope: "workArea",
+    activeGroupPath: timelineStore.activeGroupPath,
+    workArea: timelineStore.workArea,
+    audioResourceIds: props.audioResourceIds
+  })
+);
+const workAreaScopeLabel = computed(() => {
+  const range = timelineStore.workArea;
+  if (!range) return t("dialogs.basExport.scopes.workArea", { start: "—", end: "—", n: 0 });
+  const format = (timeMs: number) =>
+    formatTimelineTime(timeMs, { mode: timelineStore.timeDisplayMode, fps: timelineStore.fps });
+  return t("dialogs.basExport.scopes.workArea", {
+    start: format(range.startMs),
+    end: format(range.endMs),
+    n: workAreaClipCount.value
+  });
+});
 const selectedExportableCount = computed(() =>
   countScopedExportClips(timelineStore.rootTracks, {
     scope: "selection",
@@ -95,6 +116,8 @@ const runCompileAndValidate = async () => {
   const effectiveScope: BasExportScope =
     exportScope.value === "currentGroup" && !hasActiveGroup.value
       ? "project"
+      : exportScope.value === "workArea" && !hasWorkArea.value
+        ? "project"
       : exportScope.value === "selection" && selectedExportableCount.value === 0
         ? "project"
         : exportScope.value;
@@ -110,6 +133,7 @@ const runCompileAndValidate = async () => {
     scope: effectiveScope,
     activeGroupPath: timelineStore.activeGroupPath,
     selectedClipIds: timelineStore.selectedClipIds,
+    workArea: timelineStore.workArea,
     rebaseToZero: effectiveScope !== "project" && rebaseToZero.value,
     onDiagnostic: diag => nextDiagnostics.push(diag),
     onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
@@ -150,8 +174,9 @@ const onExtChange = (val: unknown) => {
 };
 
 const onScopeChange = (val: unknown) => {
-  if (val !== "project" && val !== "currentGroup" && val !== "selection") return;
+  if (val !== "project" && val !== "currentGroup" && val !== "selection" && val !== "workArea") return;
   if (val === "currentGroup" && !hasActiveGroup.value) return;
+  if (val === "workArea" && !hasWorkArea.value) return;
   if (val === "selection" && selectedExportableCount.value === 0) return;
   if (exportScope.value === val) return;
   exportScope.value = val;
@@ -274,6 +299,9 @@ const handleLocateDiagnostic = (clipId: string | undefined) => {
                 </SelectItem>
                 <SelectItem value="selection" :disabled="selectedExportableCount === 0">
                   {{ t("dialogs.basExport.scopes.selection", { n: selectedExportableCount }) }}
+                </SelectItem>
+                <SelectItem value="workArea" :disabled="!hasWorkArea">
+                  {{ workAreaScopeLabel }}
                 </SelectItem>
               </SelectContent>
             </Select>

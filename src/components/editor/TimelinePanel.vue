@@ -1794,6 +1794,7 @@ function handleVolumeSelect(clipId: string) {
           @edit-marker="beginMarkerEdit"
           @marker-contextmenu="handleMarkerContextMenu"
           @clear-work-area="timelineStore.clearWorkArea()"
+          @update-work-area="range => timelineStore.setWorkArea(range.startMs, range.endMs)"
           @ruler-contextmenu="handleRulerContextMenu"
         />
         <!-- 标尺上的游标指示器 -->
