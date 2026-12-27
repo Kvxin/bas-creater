@@ -1,4 +1,5 @@
 import type { TimelineClip, TimelineResourceClip, TimelineTrack } from "@/types/timeline";
+import { isDanmuTrackEffectivelyVisible } from "@/core/timelineVisibility";
 
 const TIMELINE_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 const TIMELINE_ID_UNBIASED_MAX = 252; // 36 * 7 = 252 <= 256，消除取模偏差
@@ -96,7 +97,7 @@ export const countResourceReferences = (tracks: TimelineTrack[], resourceId: str
 export const flattenTimelineClips = (tracks: TimelineTrack[], offsetMs = 0): TimelineResourceClip[] => {
   const clips: TimelineResourceClip[] = [];
   for (const track of tracks) {
-    if (!track.visible) continue;
+    if (!isDanmuTrackEffectivelyVisible(tracks, track)) continue;
     for (const clip of track.clips) {
       const startTime = offsetMs + clip.startTime;
       if (clip.kind === "group") {

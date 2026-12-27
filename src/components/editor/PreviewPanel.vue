@@ -51,6 +51,7 @@ import {
 } from "./preview/previewConstants";
 import { getFrameDurationMs, getKeyframeToleranceMs, getPlaybackLoopEpsilonMs } from "@/core/timeline";
 import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
+import { isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip } from "@/types/timeline";
@@ -181,7 +182,7 @@ const previewEntryMeta = computed(() => {
   }> = [];
 
   for (const track of timelineStore.trackLanes) {
-    if (!track.visible) continue;
+    if (!isDanmuTrackEffectivelyVisible(timelineStore.tracks, track)) continue;
     const trackLocked = timelineStore.isTrackLocked(track.id);
     for (const clip of track.clips) {
       if (clip.kind !== "resource") continue;

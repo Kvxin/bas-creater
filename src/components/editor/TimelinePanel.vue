@@ -53,7 +53,8 @@ import {
   buildParentClipLabelMap,
   getTrackEffectClips,
   getVisibleTrackLanes,
-  isAudioTrackAudible
+  isAudioTrackAudible,
+  isDanmuTrackEffectivelyVisible
 } from "@/core/timelineTracks";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
@@ -207,7 +208,8 @@ const laneParents = computed(
 );
 /** 右侧行与左侧轨道头保持相同顺序：普通轨道后紧跟其未折叠的子轨道。 */
 const visibleLanes = computed(() => getVisibleTrackLanes(timelineStore.tracks));
-const isLaneVisible = (track: TimelineTrack) => track.visible && laneParents.value.get(track.id)?.visible !== false;
+const isLaneVisible = (track: TimelineTrack) =>
+  isDanmuTrackEffectivelyVisible(timelineStore.tracks, track) && laneParents.value.get(track.id)?.visible !== false;
 
 const danmuById = computed(() => new Map(danmuStore.danmus.map(item => [item.id, item])));
 const audioById = computed(() => new Map(audioStore.audioResources.map(resource => [resource.id, resource])));
@@ -1829,7 +1831,7 @@ function handleVolumeSelect(clipId: string) {
         @toggle-expand="timelineStore.toggleTrackExpand"
         @toggle-visibility="timelineStore.toggleTrackVisibility"
         @toggle-mute="timelineStore.toggleTrackMute"
-        @toggle-solo="timelineStore.toggleTrackSolo"
+        @toggle-solo="(trackId, exclusive) => timelineStore.toggleTrackSolo(trackId, { exclusive })"
         @toggle-lock="timelineStore.toggleTrackLock"
         @move-track="(trackId, targetIndex) => timelineStore.moveTrack(trackId, targetIndex)"
         @remove-track="timelineStore.removeTrack"

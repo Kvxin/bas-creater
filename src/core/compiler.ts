@@ -61,6 +61,7 @@ import {
   type AnimatableKey
 } from "@/core/danmuProperties";
 import { flattenTimelineClips, visitTimelineClips } from "@/core/timelineGroups";
+import { isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { isValidBvid } from "@/core/buttonTarget";
 import { normalizeViewBoxString } from "@/core/svgPath";
 
@@ -2102,7 +2103,7 @@ const resolveGroupTarget = (
       }
     }
     if (!matchedTrack || !matchedGroup) return null;
-    if (!matchedTrack.visible) ancestorsVisible = false;
+    if (!isDanmuTrackEffectivelyVisible(scopeTracks, matchedTrack)) ancestorsVisible = false;
     offsetMs += matchedGroup.startTime;
     currentGroup = matchedGroup;
     scopeTracks = matchedGroup.tracks;
@@ -2120,7 +2121,7 @@ const collectSelectedExportClips = (
 ): TimelineResourceClip[] => {
   const collected: TimelineResourceClip[] = [];
   for (const track of scopeTracks) {
-    if (!track.visible) continue;
+    if (!isDanmuTrackEffectivelyVisible(scopeTracks, track)) continue;
     for (const clip of track.clips) {
       const startTime = offsetMs + clip.startTime;
       const isSelected = parentSelected || selectedIds.has(clip.id);

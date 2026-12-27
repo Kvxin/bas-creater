@@ -902,14 +902,15 @@ test("toggleTrackSolo enforces single/multi-solo audibility, restores muted stat
   timeline.addClip(audio.audioResources[1]!, "audio_2", 0);
   timeline.addClip(audio.audioResources[2]!, "audio_3", 0);
 
-  // Danmu track cannot be soloed; track-header solo menu item is hidden for non-audio
+  // Danmu track uses visual solo independently from audio solo
   timeline.toggleTrackSolo("danmu_t");
-  assert.equal(timeline.tracks[0]!.solo, undefined);
+  assert.equal(timeline.tracks[0]!.solo, true);
   const soloItem = MENU_REGISTRY["track-header"]!.items.find((item) => item.id === "toggleSolo")!;
   assert.ok(soloItem);
   const isHidden = (id: string) => (typeof soloItem.hidden === "function" ? soloItem.hidden({ id }) : Boolean(soloItem.hidden));
-  assert.equal(isHidden("danmu_t"), true);
+  assert.equal(isHidden("danmu_t"), false);
   assert.equal(isHidden("audio_1"), false);
+  timeline.toggleTrackSolo("danmu_t");
 
   // Default: no solo active -> audio_1 & audio_2 audible, audio_3 muted
   assert.equal(hasSoloAudioTrack(timeline.tracks), false);

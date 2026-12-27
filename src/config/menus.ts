@@ -101,12 +101,6 @@ export interface MenuItem {
 const isTrackOwnLocked = (data: any): boolean =>
   typeof data?.id === "string" && Boolean(findTrackLocation(useTimelineStore().tracks, data.id)?.track.locked);
 
-const isAudioTrackHeader = (data: any): boolean => {
-  if (typeof data?.id !== "string") return false;
-  const location = findTrackLocation(useTimelineStore().tracks, data.id);
-  return Boolean(location && !location.parentTrack && location.track.type === "audio");
-};
-
 const isTrackSoloed = (data: any): boolean =>
   typeof data?.id === "string" && Boolean(findTrackLocation(useTimelineStore().tracks, data.id)?.track.solo);
 
@@ -140,8 +134,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         id: "toggleSolo",
         labelKey: (data) => (isTrackSoloed(data) ? "menus.trackUnsolo" : "menus.trackSolo"),
         action: "track.toggleSolo",
-        hidden: (data) => !isAudioTrackHeader(data)
       },
+      { id: "selectClips", labelKey: "menus.trackSelectClips", action: "track.selectClips" },
+      { id: "duplicate", labelKey: "menus.trackDuplicate", action: "track.duplicate" },
+      { id: "insertAbove", labelKey: "menus.trackInsertAbove", action: "track.insertAbove" },
+      { id: "insertBelow", labelKey: "menus.trackInsertBelow", action: "track.insertBelow" },
+      { id: "clearSolo", labelKey: "menus.trackClearSolo", action: "track.clearSolo" },
       {
         id: "toggleLock",
         labelKey: (data) => (isTrackOwnLocked(data) ? "menus.trackUnlock" : "menus.trackLock"),
@@ -582,6 +580,19 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
       useTimelineStore().toggleTrackSolo(data.id);
     }
   },
+  "track.selectClips": (data) => {
+    if (typeof data?.id === "string") useTimelineStore().selectTrackClips(data.id);
+  },
+  "track.duplicate": (data) => {
+    if (typeof data?.id === "string") useTimelineStore().duplicateTrack(data.id);
+  },
+  "track.insertAbove": (data) => {
+    if (typeof data?.id === "string") useTimelineStore().insertTrackRelative(data.id, "above");
+  },
+  "track.insertBelow": (data) => {
+    if (typeof data?.id === "string") useTimelineStore().insertTrackRelative(data.id, "below");
+  },
+  "track.clearSolo": () => useTimelineStore().clearTrackSolos(),
   "track.moveUp": (data) => {
     if (typeof data?.id === "string") {
       useTimelineStore().moveTrackBy(data.id, -1);
