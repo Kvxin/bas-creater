@@ -56,11 +56,10 @@ test.describe("DanmakuCut Color Gradient Effect Plugin E2E (#93)", () => {
     await expect(fxList.nth(1)).toHaveAttribute("data-effect-active", "true");
     await pauseForVideo();
 
-    // 4. 在右侧「片段特效」切换「色彩渐变」为「往返呼吸 (pingpong)」模式并应用参数
+    // 4. 在右侧「片段特效」切换「色彩渐变」为「往返呼吸 (pingpong)」模式，修改即时生效
     const fxItem = fxList.nth(1);
     await fxItem.locator('button[role="combobox"]').click();
     await page.getByRole("option", { name: "往返呼吸" }).click();
-    await fxItem.getByRole("button", { name: "应用参数" }).click();
 
     // 5. 按 E 打开特效子轨道：必须只单选渲染最后添加的「色彩渐变」（1 条），绝不同时重叠显示「呼吸闪烁」
     await textClip.click();

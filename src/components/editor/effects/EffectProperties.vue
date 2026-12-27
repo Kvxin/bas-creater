@@ -26,20 +26,25 @@ const supportsSpan = computed(() => isDynamicEffect(props.effect));
 const isActive = computed(() => timeline.isClipEffectActive(props.clipId, props.effect.id));
 const isEnabled = computed(() => isEffectEnabled(props.effect));
 const params = ref<EffectParams>({});
+const committedParams = ref<EffectParams>({});
 const errorMessage = ref("");
 const spanStart = ref(props.effect.span[0]);
 const spanDuration = ref(props.effect.span[1] - props.effect.span[0]);
+const committedSpanStart = ref(props.effect.span[0]);
+const committedSpanDuration = ref(props.effect.span[1] - props.effect.span[0]);
 watch(
   () => props.effect,
   effect => {
     params.value = { ...effect.params };
+    committedParams.value = { ...effect.params };
     spanStart.value = effect.span[0];
     spanDuration.value = effect.span[1] - effect.span[0];
+    committedSpanStart.value = effect.span[0];
+    committedSpanDuration.value = effect.span[1] - effect.span[0];
     errorMessage.value = "";
   },
   { immediate: true }
 );
-const changed = computed(() => Object.keys(params.value).some(key => params.value[key] !== props.effect.params[key]));
 function applySpan() {
   const start = Number(spanStart.value);
   const duration = Number(spanDuration.value);
@@ -51,6 +56,8 @@ function applySpan() {
   }
   try {
     timeline.updateEffectSpan(props.clipId, props.effect.id, [start, start + duration]);
+    committedSpanStart.value = start;
+    committedSpanDuration.value = duration;
     errorMessage.value = "";
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error);
@@ -63,6 +70,7 @@ function apply() {
   if (!plugin.value) return;
   try {
     timeline.updateEffect(props.clipId, props.effect.id, plugin.value, params.value);
+    committedParams.value = { ...params.value };
     errorMessage.value = "";
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error);
@@ -73,12 +81,19 @@ function updateParam(key: string, value: string | number) {
   params.value[key] = value;
   apply();
 }
+
+function rollbackDraft() {
+  params.value = { ...committedParams.value };
+  spanStart.value = committedSpanStart.value;
+  spanDuration.value = committedSpanDuration.value;
+  errorMessage.value = "";
+}
 </script>
 
 <template>
   <li
     class="space-y-2 rounded-sm px-2 -mx-2 py-2 transition-colors"
-    :class="isActive ? 'bg-primary/[0.06]' : 'cursor-pointer hover:bg-accent/30'"
+    :class="[isActive ? 'bg-primary/[0.06]' : 'cursor-pointer hover:bg-accent/30', !isEnabled ? 'opacity-60' : '']"
     :data-effect-enabled="isEnabled ? 'true' : 'false'"
     :data-effect-instance="effect.id"
     :data-effect-active="isActive ? 'true' : 'false'"
@@ -98,6 +113,7 @@ function updateParam(key: string, value: string | number) {
         :disabled="locked"
         :title="isEnabled ? t('effects.bypass') : t('effects.enable')"
         :aria-label="isEnabled ? t('effects.bypass') : t('effects.enable')"
+        :aria-pressed="isEnabled"
         @click.stop="timeline.toggleEffectEnabled(clipId, effect.id)"
       >
         <Power />
@@ -155,6 +171,7 @@ function updateParam(key: string, value: string | number) {
           class="h-7 tabular-nums"
           :disabled="locked"
           @change="applySpan"
+          @keydown.esc.prevent="rollbackDraft"
         />
       </div>
       <div class="grid grid-cols-[minmax(0,1fr)_minmax(64px,0.9fr)] items-center gap-2">
@@ -168,9 +185,9 @@ function updateParam(key: string, value: string | number) {
           class="h-7 tabular-nums"
           :disabled="locked"
           @change="applySpan"
+          @keydown.esc.prevent="rollbackDraft"
         />
       </div>
-      <button type="submit" class="ui-button" :disabled="locked">{{ t("effects.applySpan") }}</button>
     </form>
     <p v-else class="text-xs text-muted-foreground">{{ t("effects.staticFullClip") }}</p>
     <form v-if="plugin && Object.keys(plugin.params).length" @submit.prevent="apply">
@@ -209,7 +226,9 @@ function updateParam(key: string, value: string | number) {
             :min="field.min"
             :max="field.max"
             :model-value="params[key]"
-            @update:model-value="value => updateParam(String(key), value === '' ? '' : Number(value))"
+            @update:model-value="value => (params[key] = value === '' ? '' : Number(value))"
+            @change="apply"
+            @keydown.esc.prevent="rollbackDraft"
           />
           <ColorPicker
             v-else-if="field.type === 'color'"
@@ -228,9 +247,9 @@ function updateParam(key: string, value: string | number) {
             :model-value="params[key]"
             @update:model-value="value => (params[key] = String(value))"
             @change="apply"
+            @keydown.esc.prevent="rollbackDraft"
           />
         </div>
-        <button type="submit" class="ui-button" :disabled="locked || !changed">{{ t("effects.apply") }}</button>
       </fieldset>
     </form>
     <p v-else-if="effectCatalog && !plugin" role="status" class="text-xs text-muted-foreground">

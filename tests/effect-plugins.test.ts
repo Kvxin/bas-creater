@@ -222,6 +222,32 @@ test("disabled effects are preserved but excluded from evaluation and BAS output
   assert.notEqual(compile(), original);
 });
 
+test("disabled instances bypass every patch channel and survive schema round-trips", () => {
+  for (const plugin of [fade, outline, colorHighlight, colorGradient, typewriter, slideIn]) {
+    const { timeline, get, compile, disk } = setup();
+    const original = compile();
+    const effectId = timeline.attachEffect("a", plugin);
+    const clip = get("a");
+    const effect = clip.effects?.find(item => item.id === effectId);
+    assert.ok(effect, plugin.id);
+    effect.enabled = false;
+    assert.equal(compile(), original, plugin.id);
+    const roundTripped = normalizeProjectData(disk());
+    const savedClip = roundTripped.tracks[0]!.clips[0];
+    assert.equal(savedClip.kind, "resource");
+    assert.equal(savedClip.effects?.[0]?.enabled, false, plugin.id);
+  }
+});
+
+test("re-enabling a bypassed color effect still checks host-channel conflicts", () => {
+  const { timeline, get } = setup();
+  const effectId = timeline.attachEffect("a", colorGradient);
+  get("a").effects![0]!.enabled = false;
+  get("a").keyframes = [{ id: "color-kf", timeMs: 1000, properties: { color: 0xff0000 } }];
+  assert.throws(() => timeline.toggleEffectEnabled("a", effectId), /color/);
+  assert.equal(get("a").effects![0]!.enabled, false);
+});
+
 test("duplicating an effect creates an independent instance and keeps the source untouched", () => {
   const { timeline, get } = setup();
   const effectId = timeline.attachEffect("a", outline);
