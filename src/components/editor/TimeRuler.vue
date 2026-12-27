@@ -761,8 +761,16 @@ onUnmounted(() => {
   pointer-events: auto;
 }
 
+.ruler-work-area:hover {
+  background: color-mix(in oklab, var(--primary) 18%, transparent);
+  border-top-color: color-mix(in oklab, var(--primary) 75%, transparent);
+}
+
 .ruler-work-area--dragging {
   cursor: grabbing;
+  background: color-mix(in oklab, var(--primary) 25%, transparent);
+  border-top-color: var(--primary);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--primary) 20%, transparent);
 }
 
 .ruler-work-area--active {
@@ -775,14 +783,41 @@ onUnmounted(() => {
   top: 0;
   bottom: 0;
   width: 8px;
-  background: color-mix(in oklab, var(--primary) 70%, transparent);
+  --work-area-edge-color: color-mix(in oklab, var(--primary) 70%, transparent);
+  background: transparent;
   pointer-events: auto;
   cursor: ew-resize;
   transform: translateX(-3px);
 }
 
+.ruler-work-area__edge::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: var(--work-area-edge-color);
+}
+
+.ruler-work-area__edge::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 1px;
+  width: 6px;
+  height: 5px;
+  background: var(--work-area-edge-color);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.ruler-work-area__edge:hover,
+.ruler-work-area--dragging .ruler-work-area__edge {
+  --work-area-edge-color: var(--primary);
+}
+
 .ruler-work-area--active .ruler-work-area__edge {
-  background: var(--primary);
+  --work-area-edge-color: var(--primary);
 }
 
 .ruler-work-area__edge--in {

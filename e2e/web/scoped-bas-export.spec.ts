@@ -74,7 +74,33 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     expect(fullPreview).toContain("InnerTarget");
     expect(() => parseBas(fullPreview)).not.toThrow();
 
-    // 4. 切换到「选中片段 (1)」并验证默认归零（无前导 set {} 等待）与取消归零（保留等待）
+    // 4. 使用现有工作区导出窗口，验证跨边界片段裁剪、In 归零和取消归零。
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      app.config.globalProperties.$pinia._s.get("timeline").setWorkArea(1000, 2000);
+    });
+    await exportDialog.locator('[data-ui="bas-export-scope"]').click();
+    await page.getByRole("option", { name: /工作区/ }).click();
+    await expect(exportDialog.locator('[data-ui="bas-export-rebase-zero"]')).toHaveAttribute("aria-checked", "true");
+    await expect(exportDialog.locator('[data-ui="bas-export-stats"]')).toContainText("1 个对象");
+    const workAreaPreview = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
+    expect(workAreaPreview).toContain("OuterScope");
+    expect(workAreaPreview).not.toContain("InnerTarget");
+    expect(workAreaPreview).toMatch(/duration = 1s/);
+    expect(workAreaPreview).not.toMatch(/set obj_[^\n]+\{\} 1s/);
+    expect(() => parseBas(workAreaPreview)).not.toThrow();
+
+    await exportDialog.locator('[data-ui="bas-export-rebase-zero"]').click();
+    const workAreaKeptPreview = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
+    expect(workAreaKeptPreview).toMatch(/set obj_[^\n]+\{\} 1s/);
+    expect(() => parseBas(workAreaKeptPreview)).not.toThrow();
+    await exportDialog.locator('[data-ui="bas-export-rebase-zero"]').click();
+
+    // 5. 切换到「选中片段 (1)」并验证默认归零（无前导 set {} 等待）与取消归零（保留等待）
     await exportDialog.locator('[data-ui="bas-export-scope"]').click();
     await page.getByRole("option", { name: /选中片段 \(1\)/ }).click();
     const rebaseSwitch = exportDialog.locator('[data-ui="bas-export-rebase-zero"]');
