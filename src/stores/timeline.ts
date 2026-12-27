@@ -1023,7 +1023,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     replacement: string,
     options: TimelineSearchOptions
   ): { changed: boolean; replacementCount: number } => {
-    if (!isTimelineTextMatch(match) || match.locked || effectScopeLocked.value) {
+    if (!isTimelineTextMatch(match) || match.locked) {
       return { changed: false, replacementCount: 0 };
     }
     const clip = findRootClip(match.clipId);

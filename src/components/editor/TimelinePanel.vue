@@ -122,7 +122,9 @@ const openTimelineSearch = (expandReplace = false) => {
   isTimelineSearchOpen.value = true;
   if (expandReplace) isTimelineReplaceOpen.value = true;
   void nextTick(() => {
-    (expandReplace ? timelineReplaceInputRef.value : timelineSearchInputRef.value)?.focus();
+    const input = expandReplace ? timelineReplaceInputRef.value : timelineSearchInputRef.value;
+    input?.focus();
+    input?.select();
   });
 };
 
@@ -138,7 +140,7 @@ const scrollSearchMatchIntoView = (clipId: string) => {
   const target = [...container.querySelectorAll<HTMLElement>("[data-clip-id]")].find(
     (element) => element.dataset.clipId === clipId
   );
-  target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  target?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
 };
 
 const navigateTimelineSearch = (delta: 1 | -1) => {
@@ -148,6 +150,10 @@ const navigateTimelineSearch = (delta: 1 | -1) => {
   const match = matches[timelineSearchIndex.value];
   if (!match) return;
   timelineStore.locateAndSelectClip(match.clipId);
+  if (match.keyframeId) {
+    timelineStore.setSelectedKeyframeChannel("style");
+    timelineStore.setSelectedKeyframe(match.keyframeId);
+  }
   timelineStore.setCurrentTime(Math.max(0, match.globalStartTimeMs - timelineStore.activeGroupOffsetMs));
   void nextTick(() => scrollSearchMatchIntoView(match.clipId));
 };
@@ -162,6 +168,14 @@ const replaceCurrentTimelineSearchMatch = () => {
     { caseSensitive: timelineSearchCaseSensitive.value, wholeWord: timelineSearchWholeWord.value }
   );
   navigateTimelineSearch(1);
+};
+
+const handleTimelineReplaceKeydown = (event: KeyboardEvent) => {
+  if ((event.ctrlKey || event.metaKey) && event.altKey) {
+    replaceAllTimelineSearchMatches();
+    return;
+  }
+  replaceCurrentTimelineSearchMatch();
 };
 
 const replaceAllTimelineSearchMatches = () => {
@@ -1510,12 +1524,6 @@ const handleChannelLaneContextMenu = (
 
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
-  if (
-    isEditableEventTarget(document.activeElement, "[role='slider'], [role='dialog']") ||
-    isEditableEventTarget(e.target, "[role='slider'], [role='dialog']")
-  ) {
-    return;
-  }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyF") {
     e.preventDefault();
     if (!e.repeat) openTimelineSearch(false);
@@ -1529,6 +1537,25 @@ const handleKeyDown = (e: KeyboardEvent) => {
   if (e.key === "Escape" && isTimelineSearchOpen.value) {
     e.preventDefault();
     closeTimelineSearch();
+    return;
+  }
+  if (!e.defaultPrevented && isTimelineSearchOpen.value && e.key === "Enter") {
+    if (e.target === timelineSearchInputRef.value?.el) {
+      e.preventDefault();
+      navigateTimelineSearch(e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (e.target === timelineReplaceInputRef.value?.el) {
+      e.preventDefault();
+      if ((e.ctrlKey || e.metaKey) && e.altKey) replaceAllTimelineSearchMatches();
+      else replaceCurrentTimelineSearchMatch();
+      return;
+    }
+  }
+  if (
+    isEditableEventTarget(document.activeElement, "[role='slider'], [role='dialog']") ||
+    isEditableEventTarget(e.target, "[role='slider'], [role='dialog']")
+  ) {
     return;
   }
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -1915,7 +1942,11 @@ function handleVolumeSelect(clipId: string) {
         >
           <ArrowDown class="size-3.5" />
         </button>
-        <span class="min-w-12 text-center font-mono text-[11px] tabular-nums text-muted-foreground">{{ timelineSearchCountLabel }}</span>
+        <span
+          class="min-w-12 text-center font-mono text-[11px] tabular-nums text-muted-foreground"
+          :class="{ 'text-destructive': timelineSearchQuery.trim() && timelineSearchMatches.length === 0 }"
+          aria-live="polite"
+        >{{ timelineSearchCountLabel }}</span>
         <button
           type="button"
           class="inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -1965,7 +1996,7 @@ function handleVolumeSelect(clipId: string) {
           :placeholder="t('timeline.search.replacePlaceholder')"
           :aria-label="t('timeline.search.replaceLabel')"
           data-ui="timeline-replace-input"
-          @keydown.enter.prevent="replaceCurrentTimelineSearchMatch"
+          @keydown.enter.prevent="handleTimelineReplaceKeydown"
           @keydown.esc.prevent="closeTimelineSearch"
         />
         <Button size="sm" variant="outline" class="h-7 px-2 text-[11px]" :disabled="!activeTimelineSearchMatch?.replaceable" @click="replaceCurrentTimelineSearchMatch">

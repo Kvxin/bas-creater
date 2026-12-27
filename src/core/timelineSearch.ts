@@ -45,6 +45,26 @@ const normalize = (value: string, caseSensitive: boolean) => (caseSensitive ? va
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const wordCharacterPattern = /[\p{L}\p{N}_]/u;
+
+const isWordCharacter = (value: string | undefined) => Boolean(value && wordCharacterPattern.test(value));
+
+const findWholeWordRanges = (value: string, query: string, caseSensitive: boolean): Array<[number, number]> => {
+  if (!query) return [];
+  const pattern = new RegExp(escapeRegExp(query), caseSensitive ? "gu" : "giu");
+  const ranges: Array<[number, number]> = [];
+  for (const match of value.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const startsWithWord = isWordCharacter(query[0]);
+    const endsWithWord = isWordCharacter(query[query.length - 1]);
+    if (startsWithWord && isWordCharacter(value[start - 1])) continue;
+    if (endsWithWord && isWordCharacter(value[end])) continue;
+    ranges.push([start, end]);
+  }
+  return ranges;
+};
+
 const buildMatcher = (query: string, options: TimelineSearchOptions) => {
   const normalizedQuery = normalize(query, Boolean(options.caseSensitive));
   if (!options.wholeWord) {
@@ -67,13 +87,18 @@ const buildMatcher = (query: string, options: TimelineSearchOptions) => {
     };
   }
 
-  const pattern = new RegExp(`\\b${escapeRegExp(query)}\\b`, options.caseSensitive ? "g" : "gi");
   return {
     count(value: string) {
-      return value.match(pattern)?.length ?? 0;
+      return findWholeWordRanges(value, query, Boolean(options.caseSensitive)).length;
     },
     replace(value: string, replacement: string) {
-      return value.replace(pattern, replacement);
+      const ranges = findWholeWordRanges(value, query, Boolean(options.caseSensitive));
+      let nextValue = value;
+      for (let index = ranges.length - 1; index >= 0; index -= 1) {
+        const [start, end] = ranges[index]!;
+        nextValue = `${nextValue.slice(0, start)}${replacement}${nextValue.slice(end)}`;
+      }
+      return nextValue;
     }
   };
 };
@@ -139,10 +164,13 @@ export const searchTimelineMatches = (
   if (!trimmedQuery) return [];
   const resourceById = new Map(resources.map(resource => [resource.id, resource] as const));
   const matches: TimelineSearchMatch[] = [];
+  const clipVisitOrder = new Map<string, number>();
+  let nextClipVisitOrder = 0;
   const scope = options.scope ?? "project";
   const currentGroupPath = options.currentGroupPath ?? [];
   visitSearchEntries(rootTracks, (clip, _track, groupPath, offset, locked) => {
     if (scope === "currentGroup" && !isSamePath(groupPath, currentGroupPath)) return;
+    if (!clipVisitOrder.has(clip.id)) clipVisitOrder.set(clip.id, nextClipVisitOrder++);
 
     const globalStartTimeMs = offset + clip.startTime;
     if (clip.kind === "group") {
@@ -264,13 +292,17 @@ export const searchTimelineMatches = (
     }
   });
 
-  return matches.sort(
-    (left, right) =>
-      left.globalStartTimeMs - right.globalStartTimeMs ||
-      fieldOrder[left.field] - fieldOrder[right.field] ||
-      left.clipId.localeCompare(right.clipId) ||
-      (left.keyframeId ?? "").localeCompare(right.keyframeId ?? "")
-  );
+  return matches
+    .map((match, index) => ({ match, index }))
+    .sort(
+      (left, right) =>
+        left.match.globalStartTimeMs - right.match.globalStartTimeMs ||
+        (clipVisitOrder.get(left.match.clipId) ?? Number.MAX_SAFE_INTEGER) -
+          (clipVisitOrder.get(right.match.clipId) ?? Number.MAX_SAFE_INTEGER) ||
+        fieldOrder[left.match.field] - fieldOrder[right.match.field] ||
+        left.index - right.index
+    )
+    .map(({ match }) => match);
 };
 
 /** Compute one replacement without mutating the source value. */
@@ -291,8 +323,9 @@ export const replaceTimelineTextValue = (
   replacement: string,
   options: TimelineSearchOptions = {}
 ): TimelineTextReplaceResult => {
-  if (!query) return { changed: false, nextValue: value, replacementCount: 0 };
-  const matcher = buildMatcher(query, options);
+  const normalizedQuery = query.trim();
+  if (!normalizedQuery) return { changed: false, nextValue: value, replacementCount: 0 };
+  const matcher = buildMatcher(normalizedQuery, options);
   const replacementCount = matcher.count(value);
   if (replacementCount === 0) return { changed: false, nextValue: value, replacementCount: 0 };
   const nextValue = matcher.replace(value, replacement);
