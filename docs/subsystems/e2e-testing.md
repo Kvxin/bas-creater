@@ -12,7 +12,7 @@
 | **双端公共底座** | `e2e/shared/fixtures.ts`（`buildSeededProjectData`、`createSeededDiskProject`、`readDiskProjectSnapshot`）、`e2e/shared/pacing.ts`（`resolveE2EPacing`、`pauseForVideo`、`holdEndFrame`）、`e2e/shared/recorder.ts`（`buildFfmpegRecordArgs`、`startScreenRecording`、`isFfmpegAvailable`）、`e2e/shared/tauriRunner.ts`（`resolveTauriBinaryPath`、`buildTauriRunnerCommand`） | 复用 `src/core/projectSchema.ts` 构造合法 Schema v7 工程夹具；提供统一的双端录像节拍控制、跨平台 `ffmpeg` 全程录像与无 GUI Linux `xvfb-run` 自动包装 |
 | **Tauri 桌面隔离环境** | `e2e/tauri/helpers/desktopEnv.ts`（`resolveDesktopIsolation`、`prepareDesktopE2EEnv`、`cleanupDesktopE2EEnv`） | 预置临时目录 `.basproj` 与 `recent-projects.json` 绕过原生 OS 文件夹对话框；Linux 隔离 `XDG_*`，Windows 隔离 `WEBVIEW2_USER_DATA_FOLDER` 并原样备份/恢复 `recent-projects.json` |
 | **Tauri E2E 配置与用例** | `e2e/tauri/wdio.conf.ts`、`e2e/tauri/editor.spec.ts` | 管理 `tauri-driver` 进程与用例级 MP4 录像（失败同步截屏），验证真实桌面窗口打开工程、编辑弹幕、`Ctrl+S` 落盘校验真实磁盘 `.basproj`、时间轴 AE 关键帧通道快捷键（`P`/`Shift+S`/`Shift+R`/`U`）与语言切换 |
-| **CI 集成** | `.github/workflows/ci.yml`（Web E2E 常规 PR 必跑并上传录像）、`.github/workflows/e2e-tauri.yml`（Linux + Windows Tauri E2E，支持手动触发与按路径/主干触发并上传录像） | 录像产物目录 `/test-results/` 与 `/playwright-report/` 均列入 `.gitignore` |
+| **CI 集成** | `.github/workflows/ci.yml`（Web E2E 常规 PR 必跑并上传可直接打开的索引、录像、报告与 Web 测试源代码）、`scripts/build-e2e-web-artifact.mjs`（生成当前运行元数据、Issue/PR 引用、开始时间排序和视频链接）、`.github/workflows/e2e-tauri.yml`（Linux + Windows Tauri E2E，支持手动触发与按路径/主干触发并上传录像） | 录像产物目录 `/test-results/`、`/playwright-report/` 与 `/e2e-web-artifact/` 均列入 `.gitignore` |
 
 ---
 
@@ -41,6 +41,12 @@
   - Web 新场景直接放 `e2e/web/*.spec.ts`，通过 `installWebDirectoryPickerBridge` 复用真实目录持久化；
   - Tauri 新场景放 `e2e/tauri/*.spec.ts` 并在 `e2e/tauri/wdio.conf.ts` 的 `specs` 覆盖（或改为 `./*.spec.ts`）。
 
+### 3. Web E2E 产物索引
+
+`.github/workflows/ci.yml` 在 Web E2E 结束后运行 `scripts/build-e2e-web-artifact.mjs`，把产物整理到 `e2e-web-artifact/` 再上传。下载并解压后，根目录的 `index.html` 是中文索引页，默认按测试开始时间从新到旧显示，并支持按状态、测试文件、测试标题和 Issue/PR 编号筛选，也能直接打开对应的 `video.webm`。
+
+索引页同时展示本次 Actions 运行的 PR、分支、提交 SHA、运行链接和测试源位置。`e2e/web/`、`e2e/shared/` 与 `playwright.config.ts` 会随产物保留，`playwright-report/web/index.html` 仍是原始 Playwright 报告，`test-results/web/` 保存原始录像。Playwright JSON reporter 输出的 `test-results/web/results.json` 作为索引数据源，避免被 HTML reporter 清理报告目录时删除。
+
 ---
 
 ## Verification
@@ -49,6 +55,7 @@
 # 1. E2E 公共底座与跨平台录像参数单测 + 全仓守卫
 pnpm test:e2e:unit
 pnpm test:guards
+node --import tsx --test tests/e2e-artifact-index.test.ts
 
 # 2. Web 端 E2E（Windows 本地与无 GUI Linux 均开箱即用，自动产出 WebM 录像）
 pnpm exec playwright install chromium   # 首次运行安装浏览器
