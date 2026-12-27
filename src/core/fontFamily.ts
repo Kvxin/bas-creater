@@ -6,6 +6,17 @@ import { visitTimelineClips } from "@/core/timelineGroups";
 export interface BasFontPreset {
   value: string;
   category: "sans" | "serif" | "mono" | "display";
+  labelKey:
+    | "properties.style.fontPicker.preset.simHei"
+    | "properties.style.fontPicker.preset.microsoftYaHei"
+    | "properties.style.fontPicker.preset.pingFang"
+    | "properties.style.fontPicker.preset.notoSans"
+    | "properties.style.fontPicker.preset.songti"
+    | "properties.style.fontPicker.preset.kaiti"
+    | "properties.style.fontPicker.preset.fangsong"
+    | "properties.style.fontPicker.preset.youYuan"
+    | "properties.style.fontPicker.preset.monospace"
+    | "properties.style.fontPicker.preset.impact";
 }
 
 /** A normalized family and the number of project resources or overrides using it. */
@@ -20,16 +31,36 @@ export interface ProjectFontFamily {
  * without trimming each fallback family before it builds CSS.
  */
 export const BAS_FONT_PRESETS: readonly BasFontPreset[] = [
-  { value: "SimHei", category: "sans" },
-  { value: "Microsoft YaHei", category: "sans" },
-  { value: "PingFang SC,Microsoft YaHei", category: "sans" },
-  { value: "Noto Sans SC,Microsoft YaHei", category: "sans" },
-  { value: "Songti SC,SimSun", category: "serif" },
-  { value: "STKaiti,KaiTi", category: "serif" },
-  { value: "STFangsong,FangSong", category: "serif" },
-  { value: "YouYuan,Hiragino Maru Gothic ProN", category: "sans" },
-  { value: "Consolas,Menlo,monospace", category: "mono" },
-  { value: "Impact,Arial Black", category: "display" }
+  { value: "SimHei", category: "sans", labelKey: "properties.style.fontPicker.preset.simHei" },
+  {
+    value: "Microsoft YaHei",
+    category: "sans",
+    labelKey: "properties.style.fontPicker.preset.microsoftYaHei"
+  },
+  {
+    value: "PingFang SC,Microsoft YaHei",
+    category: "sans",
+    labelKey: "properties.style.fontPicker.preset.pingFang"
+  },
+  {
+    value: "Noto Sans SC,Microsoft YaHei",
+    category: "sans",
+    labelKey: "properties.style.fontPicker.preset.notoSans"
+  },
+  { value: "Songti SC,SimSun", category: "serif", labelKey: "properties.style.fontPicker.preset.songti" },
+  { value: "STKaiti,KaiTi", category: "serif", labelKey: "properties.style.fontPicker.preset.kaiti" },
+  { value: "STFangsong,FangSong", category: "serif", labelKey: "properties.style.fontPicker.preset.fangsong" },
+  {
+    value: "YouYuan,Hiragino Maru Gothic ProN",
+    category: "sans",
+    labelKey: "properties.style.fontPicker.preset.youYuan"
+  },
+  {
+    value: "Consolas,Menlo,monospace",
+    category: "mono",
+    labelKey: "properties.style.fontPicker.preset.monospace"
+  },
+  { value: "Impact,Arial Black", category: "display", labelKey: "properties.style.fontPicker.preset.impact" }
 ] as const;
 
 const BAS_REMOVED_FONT_CHARACTERS = /[&<>"'\\/:;]/g;

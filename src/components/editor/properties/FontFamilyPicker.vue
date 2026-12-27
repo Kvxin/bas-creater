@@ -144,7 +144,8 @@ const requestLocalFonts = async () => {
             >
               <Check v-if="family.value === normalizedValue" class="size-3 shrink-0" />
               <span v-else class="size-3 shrink-0" />
-              <span class="min-w-0 flex-1 truncate">{{ family.value }}</span>
+              <span class="min-w-0 flex-1 truncate">{{ t(family.labelKey) }}</span>
+              <span class="max-w-36 truncate text-[10px] text-muted-foreground">{{ family.value }}</span>
             </Button>
           </section>
 

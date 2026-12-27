@@ -967,6 +967,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :selected-clip="boundSelectedClip"
           :has-canvas-reference-size="Boolean(timelineStore.canvasReferenceSize)"
           :used-font-families="projectFontFamilies"
+          :locked="isSelectedTrackLocked"
           :get-percentage-input-value="getPercentageInputValue"
           :is-percentage-value="isPercentageValue"
           :inert="effectiveSelection.error"

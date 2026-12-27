@@ -27,6 +27,7 @@ const props = defineProps<{
   selectedClip: TimelineClip | null;
   hasCanvasReferenceSize: boolean;
   usedFontFamilies: readonly ProjectFontFamily[];
+  locked?: boolean;
   getPercentageInputValue: (field: PercentageField) => string | number | undefined;
   isPercentageValue: (field: PercentageField) => boolean;
   inert?: boolean;
@@ -137,6 +138,7 @@ const selectedFontFamily = computed(() => {
               data-ui="style-field-fontFamily"
               :model-value="selectedFontFamily"
               :used-families="props.usedFontFamilies"
+              :disabled="Boolean(props.locked || props.inert)"
               @update:model-value="v => emit('update-field', 'fontFamily', v)"
             />
           </div>
