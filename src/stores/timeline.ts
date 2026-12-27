@@ -104,6 +104,7 @@ import {
   canTrackHoldClip,
   computeAlignClipsToPlayhead,
   computeSameTrackRippleDeletePlan,
+  computeRateStretchClipPlan,
   computeStaggerClipStarts,
   computeTrimClipToPlayhead,
   findClipLocation as findClipLocationIn,
@@ -1409,6 +1410,33 @@ export const useTimelineStore = defineStore("timeline", () => {
     updateClip(clipId, patch);
   };
 
+  /** 片段级 Rate Stretch：关键帧与动态特效在同一同步事务中按比例重映射。 */
+  const rateStretchClip = (clipId: string, startTime: number, duration: number): boolean => {
+    if (effectScopeLocked.value) return false;
+    const location = findClipLocation(clipId);
+    if (!location || isTrackLocked(location.track.id) || location.clip.kind === "group") return false;
+    if (location.track.type === "audio") return false;
+    if (duration < getMinClipDurationMs(fps.value)) return false;
+
+    const plan = computeRateStretchClipPlan(location.clip, startTime, duration);
+    if (!plan) return false;
+    const clip = location.clip;
+    clip.startTime = plan.startTime;
+    clip.duration = plan.duration;
+    if (plan.baseKeyframeTimeMs === undefined) delete clip.baseKeyframeTimeMs;
+    else clip.baseKeyframeTimeMs = plan.baseKeyframeTimeMs;
+
+    if (clip.kind === "camera") {
+      if (plan.keyframes) clip.keyframes = plan.keyframes as TimelineCameraClip["keyframes"];
+    } else if (clip.kind === "resource") {
+      if (plan.keyframes) clip.keyframes = plan.keyframes as TimelineResourceClip["keyframes"];
+      if (plan.effects) clip.effects = plan.effects;
+    }
+    location.track.clips.sort((a, b) => a.startTime - b.startTime);
+    recalculateDuration();
+    return true;
+  };
+
   const resolveTrimToPlayheadPlan = (clipId: string, edge: TrimClipEdge, timeMs = currentTime.value) => {
     if (effectScopeLocked.value) return null;
     const location = findClipLocation(clipId);
@@ -2606,6 +2634,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     setClipsEqualDuration,
     staggerClips,
     trimClip,
+    rateStretchClip,
     canTrimClipStartToPlayhead,
     canTrimClipEndToPlayhead,
     canTrimClipsStartToPlayhead,

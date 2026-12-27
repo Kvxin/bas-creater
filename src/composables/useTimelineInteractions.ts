@@ -6,7 +6,7 @@ import {
   type KeyframeChannelSelectionEntry,
   type KeyframeChannelTargetItem
 } from "@/core/keyframeChannels";
-import { isTrackEmpty } from "@/core/timelineTracks";
+import { computeRateStretchClipPlan, isTrackEmpty } from "@/core/timelineTracks";
 import {
   collectTimelineSnapCandidates,
   getMinClipDurationMs,
@@ -109,6 +109,8 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const initialResizeSourceInMs = ref(0);
   const resizeAudioDurationMs = ref<number | null>(null);
   const resizingAudio = ref(false);
+  const isRateStretchingClip = ref(false);
+  const canRateStretchCurrentClip = ref(false);
 
   // ---- Keyframe 拖拽逻辑 ----
   const isDraggingKeyframe = ref(false);
@@ -605,6 +607,8 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
       interactionSnapKind.value = snapped.kind;
     }
 
+    isRateStretchingClip.value = canRateStretchCurrentClip.value && Boolean(e.altKey);
+
     tooltipPosition.x = e.clientX + 15;
     tooltipPosition.y = e.clientY + 15;
   };
@@ -621,6 +625,8 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     isResizingClip.value = false;
     resizingClipId.value = null;
     resizingHandle.value = null;
+    isRateStretchingClip.value = false;
+    canRateStretchCurrentClip.value = false;
     interactionSnapKind.value = null;
     activeSnapCandidates = [];
     if (typeof window !== "undefined") {
@@ -635,7 +641,11 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   const stopResizeClip = () => {
     if (isResizingClip.value && resizingClipId.value) {
       resizeClipCoalescer.flush();
-      timelineStore.trimClip(resizingClipId.value, tempState.startTime, tempState.duration);
+      if (isRateStretchingClip.value) {
+        timelineStore.rateStretchClip(resizingClipId.value, tempState.startTime, tempState.duration);
+      } else {
+        timelineStore.trimClip(resizingClipId.value, tempState.startTime, tempState.duration);
+      }
     }
 
     cancelResizeClip();
@@ -654,6 +664,11 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     initialResizeSourceInMs.value = clip.sourceInMs ?? 0;
     const audio = audioStore.audioResources.find(resource => resource.id === clip.resourceId);
     resizingAudio.value = Boolean(audio);
+    canRateStretchCurrentClip.value =
+      !resizingAudio.value &&
+      (clip.kind !== "resource" || clip.sourceInMs === undefined) &&
+      getClipTimelineType(clip) !== "audio";
+    isRateStretchingClip.value = false;
     resizeAudioDurationMs.value = audio?.duration && audio.duration > 0 ? audio.duration : null;
     resizeStartX.value = e.clientX;
     interactionSnapKind.value = null;
@@ -723,6 +738,12 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
   ) => {
     let timeMs = marker.timeMs;
 
+    if (isRateStretchingClip.value && resizingClipId.value === clip.id) {
+      const plan = computeRateStretchClipPlan(clip, tempState.startTime, tempState.duration);
+      const mapped = plan?.keyframes?.find((keyframe) => keyframe.id === marker.id)?.timeMs;
+      if (mapped !== undefined) timeMs = mapped;
+    }
+
     if (isDraggingKeyframe.value && draggedKeyframeClipId.value === clip.id) {
       if (dragKeyframeEntries.length > 0 && channel) {
         const preview = tempKeyframeTimes.value.get(`${marker.id}::${channel}`);
@@ -750,6 +771,14 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     return {
       left: `${leftPx}px`
     };
+  };
+
+  const getEffectSpanPreview = (clip: TimelineClip, effectId: string, fallback: [number, number]): [number, number] => {
+    if (!isRateStretchingClip.value || resizingClipId.value !== clip.id || clip.kind !== "resource") {
+      return fallback;
+    }
+    const plan = computeRateStretchClipPlan(clip, tempState.startTime, tempState.duration);
+    return plan?.effects?.find((effect) => effect.id === effectId)?.span ?? fallback;
   };
 
   const applyDragKeyframe = (event: MouseEvent) => {
@@ -990,9 +1019,11 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     isBatchDraggingClips,
     draggedClip,
     isResizingClip,
+    isRateStretchingClip,
     resizingClipId,
     resizingHandle,
     initialResizeStartTime,
+    initialResizeDuration,
     isDraggingKeyframe,
     draggedKeyframeChannel,
     draggedKeyframeCount,
@@ -1018,6 +1049,7 @@ export function useTimelineInteractions(params: UseTimelineInteractionsParams) {
     cancelResizeClip,
     selectKeyframeMarker,
     getKeyframeMarkerStyle,
+    getEffectSpanPreview,
     startDragKeyframe,
     stopDragKeyframe,
     cancelDragKeyframe,

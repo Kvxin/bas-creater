@@ -348,9 +348,11 @@ const {
   isAltDragCopy,
   draggedClip,
   isResizingClip,
+  isRateStretchingClip,
   resizingClipId,
   resizingHandle,
   initialResizeStartTime,
+  initialResizeDuration,
   isDraggingKeyframe,
   draggedKeyframeCount,
   isAltStretchingKeyframes,
@@ -371,6 +373,7 @@ const {
   startResizeClip,
   selectKeyframeMarker,
   getKeyframeMarkerStyle,
+  getEffectSpanPreview,
   startDragKeyframe,
   cancelAllInteractions
 } = useTimelineInteractions({
@@ -649,8 +652,8 @@ const getEffectSpan = (effect: EffectInstance): [number, number] =>
 const EFFECT_SPAN_MIN_WIDTH_PX = 18;
 
 const getEffectSpanStyle = (clip: TimelineClip, effect: EffectInstance) => {
-  const [start, end] = getEffectSpan(effect);
-  const safeDuration = Math.max(1, clip.duration);
+  const [start, end] = getEffectSpanPreview(clip, effect.id, getEffectSpan(effect));
+  const safeDuration = Math.max(1, getDisplayClipDurationMs(clip));
   const leftPercent = (start / safeDuration) * 100;
   const widthPercent = ((end - start) / safeDuration) * 100;
   return {
@@ -663,8 +666,9 @@ const getEffectSpanStyle = (clip: TimelineClip, effect: EffectInstance) => {
 
 /** 只在区间足够宽时显示名称，避免短特效里挤出一两个字。 */
 const getEffectSpanLabel = (clip: TimelineClip, effect: EffectInstance) => {
-  const [start, end] = getEffectSpan(effect);
-  const widthPx = ((end - start) / Math.max(1, clip.duration)) * (clip.duration / 1000) * pixelsPerSecond.value;
+  const [start, end] = getEffectSpanPreview(clip, effect.id, getEffectSpan(effect));
+  const displayDuration = getDisplayClipDurationMs(clip);
+  const widthPx = ((end - start) / Math.max(1, displayDuration)) * (displayDuration / 1000) * pixelsPerSecond.value;
   return widthPx >= 48 ? getEffectTitle(effect) : "";
 };
 
@@ -2439,13 +2443,25 @@ function handleVolumeSelect(clipId: string) {
         <template v-else>{{ t("timeline.tooltip.start", { time: formatActiveTime(tempState.startTime) }) }}</template>
       </div>
       <div v-else-if="isResizingClip">
-        {{
-          t("timeline.tooltip.resize", {
-            start: formatActiveTime(tempState.startTime),
-            duration: formatTime(tempState.duration).str,
-            end: formatActiveTime(tempState.startTime + tempState.duration)
-          })
-        }}
+        <template v-if="isRateStretchingClip">
+          {{
+            t("timeline.tooltip.rateStretch", {
+              start: formatActiveTime(tempState.startTime),
+              duration: formatTime(tempState.duration).str,
+              end: formatActiveTime(tempState.startTime + tempState.duration),
+              ratio: Math.round((tempState.duration / Math.max(1, initialResizeDuration)) * 100)
+            })
+          }}
+        </template>
+        <template v-else>
+          {{
+            t("timeline.tooltip.resize", {
+              start: formatActiveTime(tempState.startTime),
+              duration: formatTime(tempState.duration).str,
+              end: formatActiveTime(tempState.startTime + tempState.duration)
+            })
+          }}
+        </template>
       </div>
       <div v-else-if="isDraggingKeyframe">
         <template v-if="isAltStretchingKeyframes">{{
