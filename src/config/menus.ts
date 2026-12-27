@@ -218,6 +218,8 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
+      { id: "copyAttributes", labelKey: "menus.copyAttributes", action: "clip.copyAttributes" },
+      { id: "pasteAttributes", labelKey: "menus.pasteAttributes", action: "clip.pasteAttributes", disabled: () => !useTimelineStore().hasAttributeClipboard() },
       {
         id: "cut",
         labelKey: "common.cut",
@@ -263,6 +265,8 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
+      { id: "copyAttributes", labelKey: "menus.copyAttributes", action: "clip.copyAttributes" },
+      { id: "pasteAttributes", labelKey: "menus.pasteAttributes", action: "clip.pasteAttributes", disabled: () => !useTimelineStore().hasAttributeClipboard() },
       {
         id: "cut",
         labelKey: "common.cut",
@@ -460,6 +464,8 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
       { id: "sepEdit", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
+      { id: "copyAttributes", labelKey: "menus.copyAttributes", action: "clip.copyAttributes" },
+      { id: "pasteAttributes", labelKey: "menus.pasteAttributes", action: "clip.pasteAttributes", disabled: () => !useTimelineStore().hasAttributeClipboard() },
       {
         id: "cut",
         labelKey: "common.cut",
@@ -653,6 +659,10 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
       store.copyClipToClipboard(clip);
     }
   },
+  "clip.copyAttributes": (clip) => {
+    if (typeof clip?.id === "string") useTimelineStore().copyClipAttributes(clip.id);
+  },
+  "clip.pasteAttributes": () => useTimelineStore().requestAttributePaste(),
   "clip.cut": (clip) => {
     const store = useTimelineStore();
     if (clip?.id && store.selectedClipIds.includes(clip.id)) {

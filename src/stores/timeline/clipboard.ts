@@ -9,6 +9,8 @@ import type {
   TimelineTrack,
   TimelineTrackType
 } from "@/types/timeline";
+import type { AnyDanmu, DanmuType } from "@/types/danmu";
+import type { EffectInstance } from "@/types/effects";
 import { BASE_KEYFRAME_ID } from "@/core/keyframes";
 import {
   batchRemoveClipChannelKeyframes,
@@ -22,11 +24,16 @@ import {
 import { getFrameDurationMs, getKeyframeToleranceMs, roundTimelineMs } from "@/core/timeline";
 import {
   applyTrackType,
+  applyClipUpdates,
   cloneClipsWithRemap,
   findTrackLocation,
   isTrackEmpty,
   type TimelineClipLocation
 } from "@/core/timelineTracks";
+import { filterCompatibleBatchOverrides, SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE } from "@/core/batchClipProperties";
+import { resolveDanmuDefaults } from "@/core/danmuDefaults";
+import { createTimelineId } from "@/core/timelineGroups";
+import { validatePatch, sliceEffects, MAX_CLIP_EFFECTS } from "@/core/effects";
 import { useDanmuStore } from "@/stores/danmu";
 import type { TimelineStoreContext } from "./context";
 
@@ -53,6 +60,24 @@ export interface ClipboardKeyframeData {
 }
 
 export type TimelineClipboardKind = "clips" | "keyframe" | null;
+
+export type AttributePasteOptions = {
+  transform?: boolean;
+  style?: boolean;
+  keyframes?: boolean;
+  effects?: boolean;
+};
+
+export interface ClipboardAttributeData {
+  sourceKind: "resource" | "camera";
+  sourceType?: DanmuType;
+  transform: Record<string, unknown>;
+  style: Record<string, unknown>;
+  baseKeyframeTimeMs?: number;
+  keyframes: TimelineKeyframe[] | TimelineCameraKeyframe[];
+  effects: EffectInstance[];
+  camera?: CameraTransformProperties;
+}
 
 export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
   const {
@@ -84,7 +109,9 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
 
   const clipboardClips = ref<ClipboardClipEntry[]>([]);
   const clipboardKeyframe = ref<ClipboardKeyframeData | null>(null);
-  const clipboardKind = ref<TimelineClipboardKind>(null);
+  const clipboardAttributes = ref<ClipboardAttributeData | null>(null);
+  const attributePasteRequest = ref(0);
+  const clipboardKind = ref<TimelineClipboardKind | "attributes">(null);
 
   /** 向后兼容单片段视图（始终指向剪贴板首项）。 */
   const clipboardClip = computed(() => {
@@ -94,6 +121,156 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
 
   const hasClipboardClip = () => clipboardClips.value.length > 0;
   const hasClipboardKeyframe = () => clipboardKeyframe.value !== null;
+  const hasAttributeClipboard = () => clipboardAttributes.value !== null;
+  const requestAttributePaste = () => {
+    if (clipboardAttributes.value) attributePasteRequest.value += 1;
+  };
+
+  const copyClipAttributes = (clipId: string): boolean => {
+    const location = findClipLocation(clipId);
+    if (
+      !location ||
+      location.clip.kind === "group" ||
+      (location.clip.kind === "resource" && location.track.type === "audio")
+    ) {
+      return false;
+    }
+    if (location.clip.kind === "camera") {
+      clipboardAttributes.value = {
+        sourceKind: "camera",
+        transform: {},
+        style: {},
+        camera: JSON.parse(JSON.stringify(location.clip.camera)) as CameraTransformProperties,
+        baseKeyframeTimeMs: location.clip.baseKeyframeTimeMs,
+        keyframes: JSON.parse(JSON.stringify(location.clip.keyframes ?? [])) as TimelineCameraKeyframe[],
+        effects: []
+      };
+    } else {
+      const resource = useDanmuStore().danmus.find((item) => item.id === location.clip.resourceId);
+      if (!resource) return false;
+      const effective = resolveDanmuDefaults({ ...resource, ...(location.clip.overrides ?? {}) } as AnyDanmu);
+      const transformKeys = new Set(["x", "y", "zIndex", "scale", "anchorX", "anchorY", "rotateX", "rotateY", "rotateZ", "opacity"]);
+      const allKeys = SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE[resource.type];
+      const transform = Object.fromEntries(
+        allKeys.filter((key) => transformKeys.has(key) && key in effective).map((key) => [key, effective[key as keyof AnyDanmu]])
+      );
+      if (location.clip.z !== undefined) transform.z = location.clip.z;
+      const style = Object.fromEntries(
+        allKeys.filter((key) => !transformKeys.has(key) && key in effective).map((key) => [key, effective[key as keyof AnyDanmu]])
+      );
+      const keyframes = (location.clip.keyframes ?? []).map((keyframe) => ({
+        ...keyframe,
+        properties: Object.fromEntries(
+          Object.entries(filterCompatibleBatchOverrides(resource.type, keyframe.properties as Record<string, unknown>))
+            .filter(([key]) => !["content", "text", "d", "viewBox", "target"].includes(key))
+        )
+      })) as TimelineKeyframe[];
+      clipboardAttributes.value = {
+        sourceKind: "resource",
+        sourceType: resource.type,
+        transform,
+        style,
+        baseKeyframeTimeMs: location.clip.baseKeyframeTimeMs,
+        keyframes,
+        effects: JSON.parse(JSON.stringify(location.clip.effects ?? [])) as EffectInstance[]
+      };
+    }
+    clipboardKind.value = "attributes";
+    return true;
+  };
+
+  const pasteClipAttributes = (
+    targetIds: readonly string[] = selectedClipIds.value,
+    options: AttributePasteOptions = { transform: true, style: true, keyframes: true, effects: true }
+  ) => {
+    const payload = clipboardAttributes.value;
+    if (!payload) return { updated: 0, locked: 0, skipped: 0 };
+    let updated = 0;
+    let locked = 0;
+    let skipped = 0;
+    for (const clipId of new Set(targetIds)) {
+      const location = findClipLocation(clipId);
+      if (!location || location.clip.kind === "group" || (location.clip.kind === "resource" && location.track.type === "audio")) {
+        skipped += 1;
+        continue;
+      }
+      if (location.track.locked || location.parentTrack?.locked || isTrackLocked(location.track.id)) {
+        locked += 1;
+        continue;
+      }
+      if (payload.sourceKind !== location.clip.kind) {
+        skipped += 1;
+        continue;
+      }
+      if (location.clip.kind === "camera") {
+        let changed = false;
+        if (options.transform && payload.camera) {
+          location.clip.camera = { ...payload.camera };
+          changed = true;
+        }
+        if (options.keyframes) {
+          if (payload.baseKeyframeTimeMs === undefined) delete location.clip.baseKeyframeTimeMs;
+          else location.clip.baseKeyframeTimeMs = payload.baseKeyframeTimeMs;
+          location.clip.keyframes = JSON.parse(JSON.stringify(payload.keyframes)).map((keyframe: TimelineCameraKeyframe) => ({ ...keyframe, id: createTimelineId("ckf") }));
+          changed = true;
+        }
+        if (changed) updated += 1;
+        continue;
+      }
+      const resource = useDanmuStore().danmus.find((item) => item.id === location.clip.resourceId);
+      if (!resource) {
+        skipped += 1;
+        continue;
+      }
+      const nextOverrides = { ...(location.clip.overrides ?? {}) } as Record<string, unknown>;
+      let changed = false;
+      if (options.transform) Object.assign(nextOverrides, filterCompatibleBatchOverrides(resource.type, payload.transform));
+      if (options.style) Object.assign(nextOverrides, filterCompatibleBatchOverrides(resource.type, payload.style));
+      const nextClip = location.clip;
+      if (Object.keys(nextOverrides).length && (options.transform || options.style)) {
+        const filtered = filterCompatibleBatchOverrides(resource.type, nextOverrides);
+        applyClipUpdates(nextClip, { overrides: filtered as Partial<AnyDanmu> });
+        changed = true;
+        if (options.transform && typeof payload.transform.z === "number") nextClip.z = payload.transform.z;
+      }
+      if (options.transform) {
+        if (payload.baseKeyframeTimeMs === undefined) delete nextClip.baseKeyframeTimeMs;
+        else nextClip.baseKeyframeTimeMs = payload.baseKeyframeTimeMs;
+        changed = true;
+      }
+      if (options.keyframes) {
+        nextClip.keyframes = (JSON.parse(JSON.stringify(payload.keyframes)) as TimelineKeyframe[]).map((keyframe) => ({
+          ...keyframe,
+          id: createTimelineId("kf"),
+          properties: Object.fromEntries(
+            Object.entries(filterCompatibleBatchOverrides(resource.type, keyframe.properties as Record<string, unknown>))
+              .filter(([key]) => !["content", "text", "d", "viewBox", "target"].includes(key))
+          )
+        }));
+        changed = true;
+      }
+      if (options.effects) {
+        const copied = payload.effects.flatMap((effect) => {
+          try {
+            validatePatch(effect.patch, resource.type);
+            return [{ ...effect, id: createTimelineId("fx") }];
+          } catch {
+            return [];
+          }
+        });
+        if (copied.length > MAX_CLIP_EFFECTS) {
+          skipped += 1;
+        } else {
+          nextClip.effects = sliceEffects(copied, 0, nextClip.duration);
+          if (nextClip.effects.length === 0) delete nextClip.effects;
+          changed = true;
+        }
+      }
+      if (changed) updated += 1;
+    }
+    recalculateDuration();
+    return { updated, locked, skipped };
+  };
 
   const getOrdinaryTrackIndex = (location: TimelineClipLocation): number => {
     const ownerId = location.parentTrack?.id ?? location.track.id;
@@ -611,10 +788,11 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     return result.keyframes[0] ?? null;
   };
 
-  /** 清空全部剪贴板内容（片段与关键帧）。 */
+  /** 清空全部剪贴板内容（片段、属性与关键帧）。 */
   const clearClipboard = () => {
     clipboardClips.value = [];
     clipboardKeyframe.value = null;
+    clipboardAttributes.value = null;
     clipboardKind.value = null;
   };
 
@@ -622,12 +800,18 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
     clipboardClip,
     clipboardClips,
     clipboardKeyframe,
+    clipboardAttributes,
+    attributePasteRequest,
     clipboardKind,
     hasClipboardClip,
     hasClipboardKeyframe,
     canCutClip,
     copyClipToClipboard,
     copyClipsToClipboard,
+    copyClipAttributes,
+    pasteClipAttributes,
+    hasAttributeClipboard,
+    requestAttributePaste,
     cutClips,
     pasteClipFromClipboard,
     pasteClipsFromClipboard,
