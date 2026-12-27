@@ -164,6 +164,18 @@ test("uses a typed candidate selector instead of a native prompt for multiple pr
   assert.equal(selected, "other.basproj");
 });
 
+test("cancelling the candidate selector aborts without choosing a project", async () => {
+  const fs = directoryFixture(JSON.stringify(project));
+  const handle = await fs.directory.getFileHandle("other.basproj", { create: true });
+  const writer = await handle.createWritable();
+  await writer.write(JSON.stringify({ ...project, id: "project-2", name: "Other" }));
+  await writer.close();
+  await assert.rejects(
+    findBrowserProjectFile(fs.directory, undefined, { selectProjectFile: async () => null }),
+    error => error instanceof DOMException && error.name === "AbortError"
+  );
+});
+
 test("disk removal validates project identity and removes only the project file", async () => {
   const { deleteBrowserProjectFile } = await import("../src/services/storage/browserProjectFile");
   let removed = "";
