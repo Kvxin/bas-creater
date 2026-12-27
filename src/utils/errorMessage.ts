@@ -117,6 +117,9 @@ export const resolveStructuredErrorMessage = (
     case "STORAGE_QUOTA_EXCEEDED":
       return t("errors.storageQuotaExceeded");
 
+    case "STORAGE_DATABASE_BLOCKED":
+      return t("errors.storageDatabaseBlocked");
+
     case "PROJECT_JSON_PARSE_FAILED":
       return t("errors.projectJsonParseFailed");
 

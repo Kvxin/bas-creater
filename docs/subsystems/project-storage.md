@@ -7,9 +7,9 @@
 | 关注域 | 唯一事实源（文件与符号） | 说明 |
 | --- | --- | --- |
 | **工程 Schema 与迁移** | `src/core/projectSchema.ts`（`PROJECT_VERSION = 7`、`normalizeProjectData`、`serializeProjectData`、`validateTracks`、`moveCameraClipsToSubTracks`）、`src/core/coordinates.ts`（`DEFAULT_COORDINATE_REFERENCE`、`CANVAS_MIN_SIZE`、`CANVAS_MAX_SIZE`、`clampCanvasDimension`） | 落盘前剥离 `danmus` 与 `audioMeta`，只写 `assets` 与 `bins`；`canvas` 默认 `800×450` 并经 `clampCanvasDimension` 整数钳制至 `[CANVAS_MIN_SIZE, CANVAS_MAX_SIZE]` |
-| **结构化错误码与译文** | `src/types/error.ts`、`src/core/errors.ts`（`APP_ERROR_CODES`、`AppError`、`toStructuredError`、`toAppError`）、`src/utils/errorMessage.ts`（`resolveStructuredErrorMessage`、`formatErrorMessage`） | 34 个结构化错误码 + `never` 穷尽 `switch` 映射到 `src/i18n/messages/errors.ts` |
+| **结构化错误码与译文** | `src/types/error.ts`、`src/core/errors.ts`（`APP_ERROR_CODES`、`AppError`、`toStructuredError`、`toAppError`）、`src/utils/errorMessage.ts`（`resolveStructuredErrorMessage`、`formatErrorMessage`） | 35 个结构化错误码 + `never` 穷尽 `switch` 映射到 `src/i18n/messages/errors.ts` |
 | **存储协调入口** | `src/services/storage/projectStorage.ts`、`projectAssets.ts`、`projectBundle.ts` | 统一分派 Web / Tauri 实现、处理资产打包与近期项目列表 |
-| **Web 端实现** | `src/services/storage/browserProjectFile.ts`、`browserProjectHandles.ts`、`browserBackups.ts`、`browserMediaFile.ts` | 基于 File System Access API + IndexedDB 目录句柄缓存 + `localStorage` 近期列表 + Web Locks（**未使用 OPFS**） |
+| **Web 端实现** | `src/services/storage/browserProjectFile.ts`、`browserWorkspaceDb.ts`、`browserProjectHandles.ts`、`browserBackups.ts`、`browserMediaFile.ts` | FSA 文件夹会话与 IndexedDB Browser Workspace 并列存在。文件夹会话使用目录句柄缓存，工作区会话使用工程/音频 Blob/备份三类 Object Store，均保留 `localStorage` 近期列表与 Web Locks（**未使用 OPFS**） |
 | **Tauri 桌面端实现** | `src/services/storage/desktopProjectFile.ts`、`src-tauri/src/project_files.rs`、`src-tauri/src/recent_projects.rs` | Rust 原子读写、`PROJECT_IO` / `RECENT_IO` 互斥锁、符号链接拒绝与跨平台原子替换 |
 
 ---
@@ -31,6 +31,7 @@
 - **自动备份与恢复**：双端均以 5 分钟最小间隔、最多 10 份滚动保留备份（Web 命名 `backup-<ms>-<uuid>.basproj`，Rust 命名 `backup-<ms>.basproj` 且兼容读取两者）。原文件缺失恢复走 `restore_missing_disk_project` / `recovered-<uuid>.basproj` 避免覆盖并发重建工程。
 - **资产打包（`projectBundle.ts` 的 `bundleProject`）**：前置校验全部音频在线（任一缺失即抛 `AUDIO_OFFLINE`，不产出残缺工程），以新 `project.id` 将所有音频拷入目标工程 `assets/audio/` 并改写为 `kind: "project"`，不改动原工程。
 - **Web 降级边界与开发沙盒**：浏览器不支持 `showDirectoryPicker` 时无静默草稿降级，直接抛出 `DIRECTORY_PICKER_UNSUPPORTED` 并在 `ProjectsView.vue` 展示提示；IndexedDB 句柄失效时须在用户手势首个 `await` 前触发 `pickProjectDirectory()` 重新授权。仅在开发模式（`import.meta.env.DEV`）下提供纯内存沙盒会话（`createMemorySandboxProject`、`discardMemorySandboxProject`、`hasMemorySandboxSession`，经 `?sandbox=1` 或 `[data-ui="open-sandbox"]` 进入），不写入磁盘、IndexedDB 或近期项目列表。
+- **Browser Workspace 会话契约**：`browserWorkspaceDb.ts` 将 IndexedDB 工程定义为独立的 `BrowserWorkspaceSession`，其位置类型为 `{ kind: "browser-workspace"; projectId }`，工程记录保存 `revision`、SHA-256 `fingerprint`、规范化 `.basproj` JSON 与时间戳。`projects`、`audioBlobs`、`backups` 三个 Object Store 通过 `projectId` 归属音频与备份，删除工程在同一事务内级联清理两类附属记录。创建与保存经 `danmakucut-workspace:<projectId>` Web Lock 串行化，并以 revision/fingerprint 拒绝过期会话静默覆盖；不支持 Web Locks 时仍依赖存储记录的指纹校验。配额耗尽映射为 `STORAGE_QUOTA_EXCEEDED`，数据库升级被阻塞映射为 `STORAGE_DATABASE_BLOCKED`。`.basproj` 导入默认拒绝同 ID 覆盖，可显式使用 `onIdConflict: "clone"` 创建新副本。`migrateBrowserWorkspaceToFolder` 先完整写入 FSA 工程、音频和备份，成功后才由 `projectStorage.ts` 切换会话，源工作区不会被隐式删除。
 
 ### 3. Schema v1 → v7 升级迁移链（`src/core/projectSchema.ts`）
 `normalizeProjectData` 接受版本 `1..PROJECT_VERSION`（缺失视作 `1`，高于 `PROJECT_VERSION` 抛 `UNSUPPORTED_PROJECT_VERSION`）：
@@ -61,3 +62,5 @@ pnpm test:guards        # Schema 1..PROJECT_VERSION 连续兼容与 Rust 错误�
 pnpm type-check
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
+
+Browser Workspace 的 revision/fingerprint、同 ID 导入保护、音频 Blob 级联清理、FSA 转存以及 IndexedDB 配额/阻塞错误由 `tests/browser-workspace.test.ts` 覆盖，并纳入 `pnpm test:storage`。

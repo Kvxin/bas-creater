@@ -38,6 +38,7 @@ const zhCN = {
   unsupportedAudioFile: "不支持该音频文件格式（支持 mp3、wav、ogg、flac、m4a、aac、opus）。",
   audioFileTooLarge: "音频文件超过大小限制（最大支持 512 MB）。",
   storageQuotaExceeded: "磁盘或浏览器存储空间不足，请释放空间后重试。",
+  storageDatabaseBlocked: "浏览器工作区数据库正被其他页面占用，请关闭其他标签页后重试。",
   projectJsonParseFailed: "项目文件格式已损坏（JSON 解析失败），请检查文件或从历史备份恢复。",
   unsupportedProjectVersion: "不支持的项目版本（当前最高支持 v{maxVersion}），请升级软件后打开。",
   unsupportedProjectVersionWithFile:
@@ -96,6 +97,7 @@ const en: typeof zhCN = {
   unsupportedAudioFile: "Unsupported audio format (supported: mp3, wav, ogg, flac, m4a, aac, opus).",
   audioFileTooLarge: "Audio file exceeds the 512 MB size limit.",
   storageQuotaExceeded: "Insufficient disk or browser storage space. Free space and retry.",
+  storageDatabaseBlocked: "The browser workspace database is locked by another page. Close other tabs and retry.",
   projectJsonParseFailed:
     "The project file is corrupted (invalid JSON). Check the file or restore from a backup.",
   unsupportedProjectVersion:
@@ -154,6 +156,7 @@ const ja: typeof zhCN = {
   unsupportedAudioFile: "未対応の音声形式です（対応形式: mp3, wav, ogg, flac, m4a, aac, opus）。",
   audioFileTooLarge: "音声ファイルが上限（512 MB）を超えています。",
   storageQuotaExceeded: "空き容量が不足しています。容量を確保して再試行してください。",
+  storageDatabaseBlocked: "ブラウザーワークスペースのデータベースが別のページでロックされています。他のタブを閉じて再試行してください。",
   projectJsonParseFailed:
     "プロジェクトファイルが破損しています（JSON 解析失敗）。バックアップからの復元をお試しください。",
   unsupportedProjectVersion:
