@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { browserProjectHasChanged, createBrowserProject, openBrowserProject, saveBrowserProject } from "../src/services/storage/browserProjectFile";
+import { browserProjectHasChanged, createBrowserProject, findBrowserProjectFile, openBrowserProject, saveBrowserProject } from "../src/services/storage/browserProjectFile";
 import { ensureBrowserMediaPermission, readBrowserMedia } from "../src/services/storage/browserMediaFile";
 
 const project = { version: 2, id: "project-1", name: "Project", createdAt: 1, updatedAt: 1,
@@ -146,6 +146,22 @@ test("serializes project saves with Web Locks when available", async () => {
     if (original) Object.defineProperty(globalThis, "navigator", original);
     else Reflect.deleteProperty(globalThis, "navigator");
   }
+});
+
+test("uses a typed candidate selector instead of a native prompt for multiple project files", async () => {
+  const fs = directoryFixture(JSON.stringify(project));
+  const handle = await fs.directory.getFileHandle("other.basproj", { create: true });
+  const writer = await handle.createWritable();
+  await writer.write(JSON.stringify({ ...project, id: "project-2", name: "Other", updatedAt: 42 }));
+  await writer.close();
+  const selected = await findBrowserProjectFile(fs.directory, undefined, {
+    selectProjectFile: async candidates => {
+      assert.deepEqual(candidates.map(candidate => candidate.fileName).sort(), ["other.basproj", "project.basproj"]);
+      assert.equal(candidates.find(candidate => candidate.fileName === "other.basproj")?.projectName, "Other");
+      return "other.basproj";
+    }
+  });
+  assert.equal(selected, "other.basproj");
 });
 
 test("disk removal validates project identity and removes only the project file", async () => {

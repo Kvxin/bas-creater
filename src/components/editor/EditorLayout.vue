@@ -58,6 +58,17 @@ const titleBarListeners = useTitleBarDrag(() => windowPreferences.usesCustomTitl
 const openExportDialog = () => {
   isExportDialogOpen.value = true;
 };
+const exportProjectBackup = async () => {
+  if (!(await autoSave.saveNow())) {
+    await appDialog.alert(saveErrorMessage.value);
+    return;
+  }
+  try {
+    await autoSave.exportBackup();
+  } catch (error) {
+    await appDialog.alert(formatErrorMessage(error, { fallbackKey: "projects.exportFailed" }));
+  }
+};
 
 let unlistenClose: (() => void) | undefined;
 let unmounted = false;
@@ -280,6 +291,9 @@ useEventListener("mouseleave", stopResize);
         </button>
         <button type="button" @click="openExportDialog" class="ui-button ui-button-primary">
           {{ t("app.export") }}
+        </button>
+        <button type="button" @click="exportProjectBackup" class="ui-button">
+          {{ t("projects.exportProject") }}
         </button>
         <button
           type="button"

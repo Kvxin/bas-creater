@@ -26,6 +26,12 @@ export type BrowserProjectLocation = {
   fileName: string;
 };
 
+export type BrowserProjectCandidate = {
+  fileName: string;
+  projectName: string;
+  updatedAt: number;
+};
+
 
 /** 文件夹权限可能在页面重启或浏览器重启后失效。申请权限必须由用户操作触发。 */
 export async function ensureDirectoryPermission(directory: FileSystemDirectoryHandle, request = false): Promise<boolean> {
@@ -433,8 +439,13 @@ export async function restoreBrowserProjectFile(location: BrowserProjectLocation
 }
 
 /** Find a project by identity after the user reselects its directory. */
-export async function findBrowserProjectFile(directory: FileSystemDirectoryHandle, expectedId?: string): Promise<string> {
+export async function findBrowserProjectFile(
+  directory: FileSystemDirectoryHandle,
+  expectedId?: string,
+  options?: { selectProjectFile?: (candidates: BrowserProjectCandidate[]) => Promise<string | null> }
+): Promise<string> {
   const names: string[] = [];
+  const candidates: BrowserProjectCandidate[] = [];
   const allEntries: string[] = [];
   const skippedCandidates: Array<{ fileName: string; reason: string; actualId?: unknown; error?: unknown }> = [];
   const iterable = directory as FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> };
@@ -444,17 +455,26 @@ export async function findBrowserProjectFile(directory: FileSystemDirectoryHandl
       if (entry.kind !== "file" || !entry.name.toLowerCase().endsWith(".basproj")) continue;
       if (expectedId) {
         try {
-          const raw = JSON.parse(await (await (await directory.getFileHandle(entry.name)).getFile()).text()) as { id?: unknown };
+          const raw = JSON.parse(await (await (await directory.getFileHandle(entry.name)).getFile()).text()) as { id?: unknown; name?: unknown; updatedAt?: unknown };
           if (raw?.id !== expectedId) {
             skippedCandidates.push({ fileName: entry.name, reason: "id_mismatch", actualId: raw?.id });
             continue;
           }
+          candidates.push({ fileName: entry.name, projectName: typeof raw.name === "string" ? raw.name : entry.name.replace(/\.basproj$/i, ""), updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : 0 });
         } catch (error) {
           skippedCandidates.push({ fileName: entry.name, reason: "read_or_parse_failed", error });
           continue;
         }
       }
       names.push(entry.name);
+      if (!expectedId) {
+        try {
+          const raw = JSON.parse(await (await (await directory.getFileHandle(entry.name)).getFile()).text()) as { name?: unknown; updatedAt?: unknown };
+          candidates.push({ fileName: entry.name, projectName: typeof raw.name === "string" ? raw.name : entry.name.replace(/\.basproj$/i, ""), updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : 0 });
+        } catch {
+          candidates.push({ fileName: entry.name, projectName: entry.name.replace(/\.basproj$/i, ""), updatedAt: 0 });
+        }
+      }
     }
   } catch (error) {
     const appError = toAppError(error, {
@@ -470,7 +490,7 @@ export async function findBrowserProjectFile(directory: FileSystemDirectoryHandl
     throw appError;
   }
   if (!expectedId && names.length > 1) {
-    const selected = window.prompt(`Select a project file:\n${names.join("\n")}`);
+    const selected = options?.selectProjectFile ? await options.selectProjectFile(candidates) : null;
     if (selected === null) throw new DOMException("Cancelled", "AbortError");
     if (names.includes(selected)) return selected;
     console.error("[BrowserProject] Prompt selection did not match any candidate .basproj file", {

@@ -7,7 +7,7 @@ import { AppError, toAppError, toStructuredError } from "@/core/errors";
 import { createDesktopProject, openDesktopProject, saveDesktopProject, readDesktopAudio, deleteDesktopProjectFile, projectFileName, type DesktopProjectSession } from "./desktopProjectFile";
 import { normalizeProjectData, serializeProjectData, PROJECT_VERSION } from "@/core/projectSchema";
 import { isDesktopApp, saveTextFile } from "@/utils/desktop";
-import { browserProjectHasChanged, browserProjectSupportDirectory, createBrowserProject, deleteBrowserProjectFile, findBrowserProjectFile, ensureDirectoryPermission, openBrowserProject, pickProjectDirectory, restoreBrowserProjectFile, saveBrowserProject, type BrowserProjectFile } from "./browserProjectFile";
+import { browserProjectHasChanged, browserProjectSupportDirectory, createBrowserProject, deleteBrowserProjectFile, findBrowserProjectFile, ensureDirectoryPermission, openBrowserProject, pickProjectDirectory, restoreBrowserProjectFile, saveBrowserProject, type BrowserProjectFile, type BrowserProjectCandidate } from "./browserProjectFile";
 import { deleteBrowserProjectHandle, loadBrowserProjectHandles, saveBrowserProjectHandle } from "./browserProjectHandles";
 import {
   browserWorkspaceHasChanged,
@@ -144,7 +144,11 @@ function rememberProject(project: BasProjectData, directory?: string): Promise<v
     id: project.id, name: project.name, createdAt: project.createdAt, updatedAt: project.updatedAt,
     ...(directory === undefined ? {} : { directory }),
     ...(browserSessions.get(project.id)?.fileName ? { fileName: browserSessions.get(project.id)!.fileName } : {}),
-    ...(workspace ? { storage: "browser" as const } : directory || desktopSessions.has(project.id) ? { storage: "folder" as const } : {})
+    ...(workspace
+      ? { storage: "browser" as const }
+      : directory || desktopSessions.has(project.id) || browserSessions.has(project.id)
+        ? { storage: "folder" as const }
+        : {})
   };
   return updateRecentProjects((projects) => [entry, ...projects.filter((item) => item.id !== project.id)]);
 }
@@ -260,7 +264,10 @@ export function discardMemorySandboxProject(id: string): void {
   memorySessions.delete(id);
 }
 
-export async function openSelectedProjectDirectory(directory: string | FileSystemDirectoryHandle): Promise<BasProjectData> {
+export async function openSelectedProjectDirectory(
+  directory: string | FileSystemDirectoryHandle,
+  options?: { selectProjectFile?: (candidates: BrowserProjectCandidate[]) => Promise<string | null> }
+): Promise<BasProjectData> {
   if (typeof directory === "string") {
     const session = await openDesktopProject(directory);
     if (!session.project.id) {
@@ -298,7 +305,7 @@ export async function openSelectedProjectDirectory(directory: string | FileSyste
     });
     throw appError;
   }
-  const fileName = await findBrowserProjectFile(directory);
+  const fileName = await findBrowserProjectFile(directory, undefined, options);
   const session = await openBrowserProject(directory, fileName);
   if (!session.project.id) {
     const appError = new AppError("INVALID_PROJECT_ID", { details: { directoryName: directory.name, fileName } });
