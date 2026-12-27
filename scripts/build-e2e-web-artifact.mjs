@@ -48,7 +48,10 @@ const readSourceFiles = (rootDir) => {
 
 export const extractIssueRefs = (value) => {
   const refs = new Set();
-  for (const match of String(value ?? "").matchAll(/#(\d+)\b/g)) refs.add(Number(match[1]));
+  for (const match of String(value ?? "").matchAll(/#(\d+)\b/g)) {
+    if (match[1].length === 6) continue;
+    refs.add(Number(match[1]));
+  }
   return [...refs].sort((a, b) => a - b);
 };
 

@@ -55,7 +55,7 @@ test("E2E artifact index keeps issue references, source locations, start times, 
     ]
   };
 
-  assert.deepEqual(extractIssueRefs("Issue #112 and (#7), but not #00a1d6"), [7, 112]);
+  assert.deepEqual(extractIssueRefs("Issue #112 and (#7), but not #00a1d6 or numeric color #112233"), [7, 112]);
   const [row] = flattenPlaywrightJsonReport(report, { sourceContents });
   assert.equal(row.file, "e2e/web/example.spec.ts");
   assert.equal(row.line, 19);
