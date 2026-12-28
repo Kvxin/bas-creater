@@ -1,11 +1,13 @@
 import type { AnyDanmu } from "@/types/danmu";
 import type {
   TimelineCameraClip,
+  TimelineClip,
   TimelineKeyframe,
   TimelineKeyframeProperties,
   TimelineResourceClip
 } from "@/types/timeline";
 import { splitCameraClipAnimation } from "@/core/camera";
+import { sliceEffects } from "@/core/effects";
 import { getStepsJumpTimesMs, isValidEasing, parseStepsEasing, splitEasingAtTime } from "@/core/easing";
 import {
   createKeyframeId,
@@ -19,10 +21,75 @@ import {
   roundKeyframeTime
 } from "@/core/keyframes";
 import type { KeyframeReferenceSize } from "@/core/keyframes";
+import { createTimelineId } from "@/core/timelineGroups";
 
 export function splitCameraClip(clip: TimelineCameraClip, offsetMs: number) {
   return splitCameraClipAnimation(clip, offsetMs);
 }
+
+export interface SplitTimelineClipParts {
+  left: TimelineClip;
+  right: TimelineClip;
+}
+
+/** 在不修改源片段的前提下预计算左右两半，供单片段和批量拆分共享。 */
+export const splitTimelineClipParts = (
+  clip: TimelineResourceClip | TimelineCameraClip,
+  resource: AnyDanmu | undefined,
+  offsetMs: number,
+  reference?: KeyframeReferenceSize
+): SplitTimelineClipParts => {
+  const source = JSON.parse(JSON.stringify(clip)) as TimelineResourceClip | TimelineCameraClip;
+  const splitOffset = roundKeyframeTime(offsetMs);
+  const remainingMs = roundKeyframeTime(source.duration - splitOffset);
+  if (source.kind === "camera") {
+    const animation = splitCameraClip(source, splitOffset);
+    const left: TimelineCameraClip = {
+      ...source,
+      duration: splitOffset,
+      keyframes: animation.leftKeyframes
+    };
+    const right: TimelineCameraClip = {
+      ...source,
+      id: createTimelineId("clip"),
+      startTime: roundKeyframeTime(source.startTime + splitOffset),
+      duration: remainingMs,
+      camera: animation.rightCamera,
+      keyframes: animation.rightKeyframes
+    };
+    if (animation.rightBaseKeyframeTimeMs === undefined) delete right.baseKeyframeTimeMs;
+    else right.baseKeyframeTimeMs = animation.rightBaseKeyframeTimeMs;
+    return { left, right };
+  }
+
+  const animation = resource ? splitClipAnimation(source, resource, splitOffset, reference) : null;
+  const left: TimelineResourceClip = {
+    ...source,
+    duration: splitOffset,
+    ...(animation?.leftKeyframes ? { keyframes: animation.leftKeyframes } : {})
+  };
+  const right: TimelineResourceClip = {
+    ...source,
+    id: createTimelineId("clip"),
+    startTime: roundKeyframeTime(source.startTime + splitOffset),
+    duration: remainingMs,
+    sourceInMs: resource ? source.sourceInMs : roundKeyframeTime((source.sourceInMs ?? 0) + splitOffset),
+    overrides: animation ? { ...source.overrides, ...animation.rightProperties } : source.overrides,
+    ...(animation?.rightKeyframes ? { keyframes: animation.rightKeyframes } : {})
+  };
+  if (animation?.rightBaseKeyframeTimeMs === undefined) delete right.baseKeyframeTimeMs;
+  else right.baseKeyframeTimeMs = animation.rightBaseKeyframeTimeMs;
+  if (animation?.rightZ !== undefined) right.z = animation.rightZ;
+  if (source.effects?.length) {
+    const leftEffects = sliceEffects(source.effects, 0, splitOffset);
+    const rightEffects = sliceEffects(source.effects, splitOffset, remainingMs, true);
+    if (leftEffects.length) left.effects = leftEffects;
+    else delete left.effects;
+    if (rightEffects.length) right.effects = rightEffects;
+    else delete right.effects;
+  }
+  return { left, right };
+};
 
 /** Slice keyframe data without changing the resource shared by other clips. */
 export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanmu, offsetMs: number, reference?: KeyframeReferenceSize) {

@@ -1,9 +1,17 @@
 import type { AnyDanmu, TextDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
-import type { TimelineClip, TimelineResourceClip, TimelineTrack, TimelineTrackType } from "@/types/timeline";
-import { normalizeCameraKeyframes, pickCameraTransformProperties } from "@/core/camera";
-import { getActiveEffects, hasTextContentEffect, sliceEffects } from "@/core/effects";
-import { normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
+import type {
+  TimelineCameraClip,
+  TimelineCameraKeyframe,
+  TimelineClip,
+  TimelineKeyframe,
+  TimelineResourceClip,
+  TimelineTrack,
+  TimelineTrackType
+} from "@/types/timeline";
+import { getCameraBaseKeyframeTimeMs, normalizeCameraKeyframes, pickCameraTransformProperties } from "@/core/camera";
+import { getActiveEffects, hasTextContentEffect, isDynamicEffect, sliceEffects, type EffectInstance } from "@/core/effects";
+import { getBaseKeyframeTimeMs, normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
 import { roundTimelineMs } from "@/core/timeline";
 import { createTimelineId } from "@/core/timelineGroups";
 import {
@@ -626,6 +634,114 @@ export const computeStaggerClipStarts = (
 };
 
 export type TrimClipEdge = "start" | "end";
+
+export interface RateStretchClipPlan {
+  startTime: number;
+  duration: number;
+  baseKeyframeTimeMs?: number;
+  keyframes?: Array<TimelineKeyframe | TimelineCameraKeyframe>;
+  effects?: EffectInstance[];
+}
+
+const RATE_STRETCH_EDGE_EPSILON_MS = 0.05;
+const RATE_STRETCH_MIN_EFFECT_SPAN_MS = 0.1;
+
+const mapRateStretchTime = (
+  timeMs: number,
+  oldDuration: number,
+  nextDuration: number,
+  anchor: "start" | "end"
+): number => {
+  const ratio = nextDuration / oldDuration;
+  const mapped = anchor === "start" ? timeMs * ratio : (timeMs - oldDuration) * ratio + nextDuration;
+  return roundKeyframeTime(mapped);
+};
+
+const normalizeRateStretchEffectSpan = (start: number, end: number, duration: number): [number, number] => {
+  const minSpan = Math.min(RATE_STRETCH_MIN_EFFECT_SPAN_MS, duration);
+  let nextStart = Math.max(0, Math.min(duration, roundTimelineMs(start)));
+  let nextEnd = Math.max(0, Math.min(duration, roundTimelineMs(end)));
+  if (nextEnd - nextStart >= minSpan) return [nextStart, nextEnd];
+  if (duration <= minSpan) return [0, duration];
+  nextStart = Math.min(nextStart, duration - minSpan);
+  nextEnd = Math.min(duration, Math.max(nextEnd, nextStart + minSpan));
+  if (nextEnd - nextStart < minSpan) {
+    nextStart = Math.max(0, duration - minSpan);
+    nextEnd = duration;
+  }
+  return [roundTimelineMs(nextStart), roundTimelineMs(nextEnd)];
+};
+
+/**
+ * 计算片段级 Rate Stretch 计划。
+ * 右边缘以局部 0ms 为锚点，左边缘以原片段终点为锚点，关键帧和动态特效按同一比例映射。
+ * 音频和分组片段故意排除，避免把音频源偏移或嵌套分组语义误当成时间重映射。
+ */
+export const computeRateStretchClipPlan = (
+  clip: TimelineClip,
+  nextStartTime: number,
+  nextDuration: number
+): RateStretchClipPlan | null => {
+  if (
+    clip.kind === "group" ||
+    (clip.kind === "resource" && clip.sourceInMs !== undefined) ||
+    !Number.isFinite(nextStartTime) ||
+    !Number.isFinite(nextDuration) ||
+    nextStartTime < 0 ||
+    nextDuration <= 0 ||
+    !Number.isFinite(clip.startTime) ||
+    !Number.isFinite(clip.duration) ||
+    clip.duration <= 0
+  ) {
+    return null;
+  }
+
+  const oldStart = roundTimelineMs(clip.startTime);
+  const oldDuration = roundTimelineMs(clip.duration);
+  const oldEnd = roundTimelineMs(oldStart + oldDuration);
+  const start = roundTimelineMs(nextStartTime);
+  const duration = roundTimelineMs(nextDuration);
+  const rightAnchored = Math.abs(start - oldStart) <= RATE_STRETCH_EDGE_EPSILON_MS;
+  const leftAnchored = Math.abs(start + duration - oldEnd) <= RATE_STRETCH_EDGE_EPSILON_MS;
+  if (!rightAnchored && !leftAnchored) return null;
+
+  const anchor = rightAnchored ? "start" : "end";
+  const mapTime = (timeMs: number) => mapRateStretchTime(timeMs, oldDuration, duration, anchor);
+  const sourceBase = clip.kind === "camera" ? getCameraBaseKeyframeTimeMs(clip) : getBaseKeyframeTimeMs(clip);
+  const hasExplicitBase = clip.baseKeyframeTimeMs !== undefined || sourceBase !== 0;
+  const mappedBase = mapTime(sourceBase);
+  const nextBase = hasExplicitBase && mappedBase !== 0 ? mappedBase : undefined;
+
+  const keyframes = clip.keyframes?.map((keyframe) => ({
+    ...keyframe,
+    timeMs: mapTime(keyframe.timeMs),
+    properties: { ...keyframe.properties }
+  }));
+
+  const effects =
+    clip.kind === "resource" && clip.effects?.length
+      ? clip.effects.map((effect) => {
+          const nextSpan = isDynamicEffect(effect)
+            ? normalizeRateStretchEffectSpan(mapTime(effect.span[0]), mapTime(effect.span[1]), duration)
+            : ([0, duration] as [number, number]);
+          return {
+            ...effect,
+            span: nextSpan,
+            range: [...effect.range] as [number, number],
+            params: { ...effect.params },
+            patch: { ...effect.patch }
+          };
+        })
+      : undefined;
+
+  return {
+    startTime: start,
+    duration,
+    ...(nextBase === undefined ? {} : { baseKeyframeTimeMs: nextBase }),
+    ...(keyframes ? { keyframes } : {}),
+    ...(effects ? { effects } : {})
+  };
+};
 
 export interface TrimClipToPlayheadPlan {
   startTime: number;

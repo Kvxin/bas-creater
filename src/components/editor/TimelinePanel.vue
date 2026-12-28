@@ -13,8 +13,10 @@ import { DEFAULT_COORDINATE_REFERENCE } from "@/core/coordinates";
 import { CLIP_FILMSTRIP_HEADER_HEIGHT, isClipFilmstripExpanded } from "@/core/filmstrip";
 import {
   collectTimelineSnapCandidates,
+  collectRazorSplitClipIds,
   computeFitTimelineZoom,
   findMarqueeHitClipIds,
+  findMarqueeHitKeyframes,
   formatTime,
   formatTimelineTime,
   getKeyframeToleranceMs,
@@ -30,6 +32,7 @@ import {
   roundTimelineMs,
   roundTimelineZoom,
   type TimelineMarqueeClipBox,
+  type TimelineMarqueeKeyframeBox,
   type TimelineMarqueeRect
 } from "@/core/timeline";
 import { getItemName } from "@/utils/resourceUtils";
@@ -474,9 +477,11 @@ const {
   isAltDragCopy,
   draggedClip,
   isResizingClip,
+  isRateStretchingClip,
   resizingClipId,
   resizingHandle,
   initialResizeStartTime,
+  initialResizeDuration,
   isDraggingKeyframe,
   draggedKeyframeCount,
   isAltStretchingKeyframes,
@@ -497,6 +502,7 @@ const {
   startResizeClip,
   selectKeyframeMarker,
   getKeyframeMarkerStyle,
+  getEffectSpanPreview,
   startDragKeyframe,
   cancelAllInteractions
 } = useTimelineInteractions({
@@ -775,8 +781,8 @@ const getEffectSpan = (effect: EffectInstance): [number, number] =>
 const EFFECT_SPAN_MIN_WIDTH_PX = 18;
 
 const getEffectSpanStyle = (clip: TimelineClip, effect: EffectInstance) => {
-  const [start, end] = getEffectSpan(effect);
-  const safeDuration = Math.max(1, clip.duration);
+  const [start, end] = getEffectSpanPreview(clip, effect.id, getEffectSpan(effect));
+  const safeDuration = Math.max(1, getDisplayClipDurationMs(clip));
   const leftPercent = (start / safeDuration) * 100;
   const widthPercent = ((end - start) / safeDuration) * 100;
   return {
@@ -789,8 +795,9 @@ const getEffectSpanStyle = (clip: TimelineClip, effect: EffectInstance) => {
 
 /** 只在区间足够宽时显示名称，避免短特效里挤出一两个字。 */
 const getEffectSpanLabel = (clip: TimelineClip, effect: EffectInstance) => {
-  const [start, end] = getEffectSpan(effect);
-  const widthPx = ((end - start) / Math.max(1, clip.duration)) * (clip.duration / 1000) * pixelsPerSecond.value;
+  const [start, end] = getEffectSpanPreview(clip, effect.id, getEffectSpan(effect));
+  const displayDuration = getDisplayClipDurationMs(clip);
+  const widthPx = ((end - start) / Math.max(1, displayDuration)) * (displayDuration / 1000) * pixelsPerSecond.value;
   return widthPx >= 48 ? getEffectTitle(effect) : "";
 };
 
@@ -1280,7 +1287,7 @@ const cancelTimelineMarquee = () => {
 };
 
 const startTimelineMarquee = (e: MouseEvent) => {
-  if (e.button !== 0 || isDraggingPlayhead.value) return;
+  if (e.button !== 0 || isDraggingPlayhead.value || timelineStore.timelineToolMode === "razor") return;
   const target = e.target instanceof Element ? e.target : null;
   if (
     target?.closest(
@@ -1300,13 +1307,20 @@ const startTimelineMarquee = (e: MouseEvent) => {
   const startContentY = startClientY - containerRect.top + container.scrollTop;
   const additive = e.shiftKey || e.ctrlKey || e.metaKey;
   const baseSelectedIds = [...timelineStore.selectedClipIds];
+  const baseSelectedKeyframes = [...timelineStore.selectedKeyframeKeys];
+  const channelElement = target?.closest<HTMLElement>("[data-timeline-channel]");
+  const marqueeChannel = channelElement?.dataset.timelineChannel ?? null;
+  const keyframeMarquee = Boolean(marqueeChannel && isPropertyKeyframeChannel(marqueeChannel as KeyframeChannelId));
   const prevUserSelect = document.body.style.userSelect;
   let active = false;
   let rafId: number | null = null;
   let pendingClientX = startClientX;
   let pendingClientY = startClientY;
   let clipBoxes: TimelineMarqueeClipBox[] = [];
-  let lastSelectionKey = baseSelectedIds.join("\0");
+  let keyframeBoxes: TimelineMarqueeKeyframeBox[] = [];
+  let lastSelectionKey = keyframeMarquee
+    ? baseSelectedKeyframes.map(item => `${item.clipId}::${item.keyframeId}::${item.channel}`).join("\0")
+    : baseSelectedIds.join("\0");
 
   const snapshotClipBoxes = (): TimelineMarqueeClipBox[] => {
     const curRect = container.getBoundingClientRect();
@@ -1330,12 +1344,49 @@ const startTimelineMarquee = (e: MouseEvent) => {
     return boxes;
   };
 
+  const snapshotKeyframeBoxes = (): TimelineMarqueeKeyframeBox[] => {
+    const curRect = container.getBoundingClientRect();
+    const curScrollLeft = container.scrollLeft;
+    const curScrollTop = container.scrollTop;
+    const elements = container.querySelectorAll<HTMLElement>("[data-keyframe-marker]");
+    const boxes: TimelineMarqueeKeyframeBox[] = [];
+    for (const el of elements) {
+      if (el.dataset.keyframeBase === "true") continue;
+      const clipId = el.dataset.keyframeClipId;
+      const keyframeId = el.dataset.keyframeId;
+      const channel = el.dataset.keyframeChannel;
+      if (!clipId || !keyframeId || !channel || el.closest("[data-track-locked='true']")) continue;
+      const box = el.getBoundingClientRect();
+      boxes.push({
+        clipId,
+        keyframeId,
+        channel: channel as PropertyKeyframeChannelId,
+        left: box.left - curRect.left + curScrollLeft,
+        top: box.top - curRect.top + curScrollTop,
+        right: box.right - curRect.left + curScrollLeft,
+        bottom: box.bottom - curRect.top + curScrollTop
+      });
+    }
+    return boxes;
+  };
+
   const applyMarqueeAt = (clientX: number, clientY: number) => {
     const curRect = container.getBoundingClientRect();
     const endContentX = Math.max(0, clientX - curRect.left + container.scrollLeft);
     const endContentY = Math.max(0, clientY - curRect.top + container.scrollTop);
     const nextRect = normalizeMarqueeRect(startContentX, startContentY, endContentX, endContentY);
     marqueeRect.value = nextRect;
+    if (keyframeMarquee) {
+      const hitKeys = findMarqueeHitKeyframes(nextRect, keyframeBoxes);
+      const nextKeys = additive
+        ? [...baseSelectedKeyframes, ...hitKeys]
+        : hitKeys;
+      const nextKey = nextKeys.map(item => `${item.clipId}::${item.keyframeId}::${item.channel}`).join("\0");
+      if (nextKey === lastSelectionKey) return;
+      lastSelectionKey = nextKey;
+      timelineStore.setSelectedKeyframeKeys(nextKeys);
+      return;
+    }
     const hitIds = findMarqueeHitClipIds(nextRect, clipBoxes);
     const nextIds = additive ? Array.from(new Set([...baseSelectedIds, ...hitIds])) : hitIds;
     const nextKey = nextIds.join("\0");
@@ -1363,7 +1414,8 @@ const startTimelineMarquee = (e: MouseEvent) => {
     if (!active) {
       active = true;
       document.body.style.userSelect = "none";
-      clipBoxes = snapshotClipBoxes();
+      if (keyframeMarquee) keyframeBoxes = snapshotKeyframeBoxes();
+      else clipBoxes = snapshotClipBoxes();
     }
     pendingClientX = moveEvent.clientX;
     pendingClientY = moveEvent.clientY;
@@ -1381,7 +1433,10 @@ const startTimelineMarquee = (e: MouseEvent) => {
     const wasActive = active;
     cancelTimelineMarquee();
     if (wasActive) {
-      if (baseSelectedIds.length > 0) timelineStore.setSelectedClips(baseSelectedIds);
+      if (keyframeMarquee) {
+        timelineStore.setSelectedClips(baseSelectedIds, baseSelectedIds[0] ?? null);
+        timelineStore.setSelectedKeyframeKeys(baseSelectedKeyframes);
+      } else if (baseSelectedIds.length > 0) timelineStore.setSelectedClips(baseSelectedIds);
       else timelineStore.setSelectedClip(null);
     }
   };
@@ -1427,6 +1482,14 @@ const handleTimelineClick = (e: MouseEvent) => {
   }
   if (isDraggingPlayhead.value || consumeSuppressedClipClick()) return;
 
+  if (timelineStore.timelineToolMode === "razor") {
+    // Razor splitting is only initiated by a clip click. Background clicks must
+    // remain inert, including Alt-click, so an empty lane never becomes an
+    // accidental across-track split target.
+    e.preventDefault();
+    return;
+  }
+
   const rect = timelineContentRef.value!.getBoundingClientRect();
   const clickX = e.clientX - rect.left + scrollLeft.value;
   const time = Math.max(0, (clickX / pixelsPerSecond.value) * 1000);
@@ -1435,6 +1498,40 @@ const handleTimelineClick = (e: MouseEvent) => {
 
   timelineStore.setSelectedClip(null);
   danmuStore.select(null);
+};
+
+const handleClipClickOrRazor = (clip: TimelineClip, e: MouseEvent) => {
+  if (timelineStore.timelineToolMode !== "razor") {
+    handleClipClick(clip, e);
+    return;
+  }
+  const rect = timelineContentRef.value?.getBoundingClientRect();
+  if (!rect || clip.kind === "group") return;
+  const rawTime = Math.max(0, ((e.clientX - rect.left + scrollLeft.value) / pixelsPerSecond.value) * 1000);
+  const snapped = resolveTimelineSnap(rawTime, {
+    candidates: markerSnapCandidates.value,
+    pixelsPerSecond: pixelsPerSecond.value,
+    mode: timelineStore.timeDisplayMode,
+    fps: timelineStore.fps,
+    snapEnabled: timelineStore.snapEnabled,
+    disableSnap: e.shiftKey
+  });
+  const clipIds = collectRazorSplitClipIds(
+    (e.altKey ? timelineStore.trackLanes : [{ id: clip.trackId, clips: [clip] }]).flatMap(track =>
+      track.clips.map(item => ({
+        id: item.id,
+        kind: item.kind,
+        startTime: item.startTime,
+        duration: item.duration,
+        trackId: track.id,
+        locked: isTrackLocked(track.id)
+      }))
+    ),
+    snapped.timeMs,
+    e.altKey ? { acrossTracks: true } : { hitClipId: clip.id }
+  );
+  if (clipIds.length > 0) runSplitAction(() => timelineStore.splitClips(clipIds, snapped.timeMs));
+  e.preventDefault();
 };
 
 const handleClipClick = (clip: TimelineClip, e: MouseEvent) => {
@@ -1458,8 +1555,6 @@ const resolveShortcutTargetTrackId = (): string | null => {
 };
 
 const hasSelectedNonBaseKeyframe = (): boolean =>
-  timelineStore.selectedClipIds.length === 1 &&
-  Boolean(timelineStore.selectedClipId) &&
   (timelineStore.selectedKeyframeKeys.length > 0 ||
     (Boolean(timelineStore.selectedKeyframeId) &&
       timelineStore.selectedKeyframeId !== BASE_KEYFRAME_ID));
@@ -1627,9 +1722,9 @@ const handleKeyDown = (e: KeyboardEvent) => {
     }
     // AE 风格拆分片段快捷键：Ctrl/Cmd + Shift + D（释放单键 S 给 AE 缩放关键帧通道）
     if (e.shiftKey && e.code === "KeyD" && !e.repeat) {
-      if (timelineStore.canSplitClip(timelineStore.selectedClipId)) {
+      if (timelineStore.canSplitClips(timelineStore.selectedClipIds)) {
         e.preventDefault();
-        runSplitAction(() => timelineStore.splitClip(timelineStore.selectedClipId));
+        runSplitAction(() => timelineStore.splitClips(timelineStore.selectedClipIds));
       }
       return;
     }
@@ -1745,6 +1840,17 @@ const handleKeyDown = (e: KeyboardEvent) => {
     timelineStore.clearWorkArea();
     return;
   }
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat && e.code === "KeyC") {
+    if (window.getSelection?.()?.toString()) return;
+    e.preventDefault();
+    timelineStore.setTimelineToolMode("razor");
+    return;
+  }
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat && e.code === "KeyV") {
+    e.preventDefault();
+    timelineStore.setTimelineToolMode("select");
+    return;
+  }
   if (e.code === "KeyE" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
     if (timelineStore.canToggleClipsDisabled()) {
       e.preventDefault();
@@ -1782,7 +1888,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
       return;
     }
 
-    if (timelineStore.selectedKeyframeKeys.length > 0 && timelineStore.selectedClipId) {
+    if (timelineStore.selectedKeyframeKeys.length > 0) {
       if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         timelineStore.removeSelectedKeyframes();
@@ -2250,7 +2356,7 @@ function handleVolumeSelect(clipId: string) {
                 @dragover="clipDragOver($event, clip.id)"
                 @dragleave="effectHoverId === clip.id && (effectHoverId = null)"
                 @drop="dropEffect($event, clip.id)"
-                @click.stop="handleClipClick(clip, $event)"
+                @click.stop="handleClipClickOrRazor(clip, $event)"
                 @dblclick.stop="clip.kind === 'group' && timelineStore.enterGroup(clip.id)"
                 @mousedown.stop="startDragClip($event, clip)"
                 @contextmenu.stop="handleContextMenu($event, 'clip', clip)"
@@ -2576,6 +2682,8 @@ function handleVolumeSelect(clipId: string) {
                       ]"
                       :style="getKeyframeMarkerStyle(clip, marker, channel)"
                       :data-keyframe-marker="marker.id"
+                      :data-keyframe-id="marker.id"
+                      :data-keyframe-clip-id="clip.id"
                       :data-keyframe-channel="channel"
                       :data-keyframe-base="marker.isBase ? 'true' : 'false'"
                       :title="getChannelMarkerTooltip(track, channel, marker)"
@@ -2725,13 +2833,25 @@ function handleVolumeSelect(clipId: string) {
         <template v-else>{{ t("timeline.tooltip.start", { time: formatActiveTime(tempState.startTime) }) }}</template>
       </div>
       <div v-else-if="isResizingClip">
-        {{
-          t("timeline.tooltip.resize", {
-            start: formatActiveTime(tempState.startTime),
-            duration: formatTime(tempState.duration).str,
-            end: formatActiveTime(tempState.startTime + tempState.duration)
-          })
-        }}
+        <template v-if="isRateStretchingClip">
+          {{
+            t("timeline.tooltip.rateStretch", {
+              start: formatActiveTime(tempState.startTime),
+              duration: formatTime(tempState.duration).str,
+              end: formatActiveTime(tempState.startTime + tempState.duration),
+              ratio: Math.round((tempState.duration / Math.max(1, initialResizeDuration)) * 100)
+            })
+          }}
+        </template>
+        <template v-else>
+          {{
+            t("timeline.tooltip.resize", {
+              start: formatActiveTime(tempState.startTime),
+              duration: formatTime(tempState.duration).str,
+              end: formatActiveTime(tempState.startTime + tempState.duration)
+            })
+          }}
+        </template>
       </div>
       <div v-else-if="isDraggingKeyframe">
         <template v-if="isAltStretchingKeyframes">{{
