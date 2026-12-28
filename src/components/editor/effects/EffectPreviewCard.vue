@@ -99,14 +99,17 @@ const descriptionText = computed(() =>
 
 const previewTransformStyle = (s: EffectPreviewSample): Record<string, string> => {
   const parts: string[] = [];
+  if (s.rotateX || s.rotateY) {
+    parts.push("perspective(240px)");
+  }
   if (s.dx || s.dy) {
     const tx = Math.max(-36, Math.min(36, (s.dx ?? 0) * 1.1));
     const ty = Math.max(-22, Math.min(22, (s.dy ?? 0) * 0.7));
     parts.push(`translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px)`);
   }
-  if (s.rotateZ) {
-    parts.push(`rotate(${s.rotateZ.toFixed(2)}deg)`);
-  }
+  if (s.rotateX) parts.push(`rotateX(${s.rotateX.toFixed(2)}deg)`);
+  if (s.rotateY) parts.push(`rotateY(${s.rotateY.toFixed(2)}deg)`);
+  if (s.rotateZ) parts.push(`rotateZ(${s.rotateZ.toFixed(2)}deg)`);
   if (s.scaleFactor !== undefined && s.scaleFactor !== 1) {
     parts.push(`scale(${Math.max(0, Math.min(2, s.scaleFactor)).toFixed(3)})`);
   }

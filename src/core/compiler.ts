@@ -1,7 +1,8 @@
 import {
   applyOpacityLimits,
   effectColorSegments,
-  effectTypewriterSegments,
+  effectTextSegments,
+  hasTextContentEffect,
   getActiveEffects,
   hasTransformDelta,
   opacityAt,
@@ -831,6 +832,8 @@ function composeTransformChains(
   const dxCurve = quantizeCurveToTenths(rawCurves.dx);
   const dyCurve = quantizeCurveToTenths(rawCurves.dy);
   const scaleCurve = quantizeCurveToTenths(rawCurves.scaleFactor);
+  const rotateXCurve = quantizeCurveToTenths(rawCurves.rotateX);
+  const rotateYCurve = quantizeCurveToTenths(rawCurves.rotateY);
   const rotateZCurve = quantizeCurveToTenths(rawCurves.rotateZ);
 
   const evalHostAt = (timeMs: number, before: boolean): HostTransformState => {
@@ -885,13 +888,15 @@ function composeTransformChains(
     const dx = dxCurve ? opacityAt(dxCurve, timeMs, before) : 0;
     const dy = dyCurve ? opacityAt(dyCurve, timeMs, before) : 0;
     const sf = scaleCurve ? opacityAt(scaleCurve, timeMs, before) : 1;
+    const drx = rotateXCurve ? opacityAt(rotateXCurve, timeMs, before) : 0;
+    const dry = rotateYCurve ? opacityAt(rotateYCurve, timeMs, before) : 0;
     const drz = rotateZCurve ? opacityAt(rotateZCurve, timeMs, before) : 0;
     return {
       xPct: host.xPct + dx,
       yPct: host.yPct + dy,
       scale: resource.type === "text" ? Math.max(0, host.scale * sf) : host.scale,
-      rotateX: host.rotateX,
-      rotateY: host.rotateY,
+      rotateX: resource.type === "text" ? host.rotateX + drx : host.rotateX,
+      rotateY: resource.type === "text" ? host.rotateY + dry : host.rotateY,
       rotateZ: resource.type === "text" ? host.rotateZ + drz : host.rotateZ
     };
   };
@@ -939,7 +944,7 @@ function composeTransformChains(
   for (const jt of hostZeroJumps.keys()) {
     if (jt >= 0 && jt <= clipEnd) breakpointSet.add(jt);
   }
-  for (const curve of [dxCurve, dyCurve, scaleCurve, rotateZCurve]) {
+  for (const curve of [dxCurve, dyCurve, scaleCurve, rotateXCurve, rotateYCurve, rotateZCurve]) {
     if (!curve) continue;
     for (const point of curve) {
       if (point.at >= 0 && point.at <= clipEnd) breakpointSet.add(point.at);
@@ -955,6 +960,8 @@ function composeTransformChains(
   if (initialFormatted.yPct !== baseFormatted.yPct) initialResource.y = formatPercentValue(initialFormatted.yPct);
   if (resource.type === "text") {
     if (initialFormatted.scale !== baseFormatted.scale) initialResource.scale = initialFormatted.scale;
+    if (initialFormatted.rotateX !== baseFormatted.rotateX) initialResource.rotateX = initialFormatted.rotateX;
+    if (initialFormatted.rotateY !== baseFormatted.rotateY) initialResource.rotateY = initialFormatted.rotateY;
     if (initialFormatted.rotateZ !== baseFormatted.rotateZ) initialResource.rotateZ = initialFormatted.rotateZ;
   }
 
@@ -1009,6 +1016,8 @@ function composeTransformChains(
       curveVaries(dxCurve, t0, t1) ||
       curveVaries(dyCurve, t0, t1) ||
       scaleDeltaVaries ||
+      curveVaries(rotateXCurve, t0, t1) ||
+      curveVaries(rotateYCurve, t0, t1) ||
       curveVaries(rotateZCurve, t0, t1);
     const hostScaleVaries = Boolean(hostSeg && Math.abs(hostSeg.to.scale - hostSeg.from.scale) > 1e-6);
 
@@ -1057,7 +1066,7 @@ const collectTransformDeltaBreakpoints = (
   const curves = resolveTransformDeltaCurves(clip.effects, clip.duration);
   const boundaries = new Set<number>();
   const hardBreaks = new Set<number>();
-  for (const curve of [curves.dx, curves.dy, curves.scaleFactor, curves.rotateZ]) {
+  for (const curve of [curves.dx, curves.dy, curves.scaleFactor, curves.rotateX, curves.rotateY, curves.rotateZ]) {
     if (!curve) continue;
     for (let i = 0; i < curve.length; i += 1) {
       const pt = curve[i]!;
@@ -1267,7 +1276,7 @@ function effectColorChain(clip: TimelineResourceClip, resource: AnyDanmu) {
 // BAS 支持在 set 中通过 0s 瞬时切换 text.content / button.text；打字机特效在独立链输出字符跳变，并经 resolveTransienceSafeChains 保序合流。
 function effectTypewriterChain(clip: TimelineResourceClip, resource: AnyDanmu) {
   const field = resource.type === "button" ? ("text" as const) : resource.type === "text" ? ("content" as const) : null;
-  const hasTypewriter = Boolean(field && getActiveEffects(clip.effects).some(effect => effect.patch.typewriter !== undefined));
+  const hasTypewriter = Boolean(field && hasTextContentEffect(clip.effects));
   if (!field || !hasTypewriter) {
     return {
       field,
@@ -1280,7 +1289,7 @@ function effectTypewriterChain(clip: TimelineResourceClip, resource: AnyDanmu) {
   }
 
   const baseText = (resolveDanmuDefaults(resource) as { content?: string; text?: string })[field] ?? "";
-  const segments = effectTypewriterSegments(clip.effects ?? [], baseText, clip.duration);
+  const segments = effectTextSegments(clip.effects ?? [], baseText, clip.duration);
   const [first, ...changes] = segments;
   const units: BasUnit[] = [];
   let hasAnimatedText = false;
