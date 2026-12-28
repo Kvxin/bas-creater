@@ -47,6 +47,7 @@ import {
   type StepsEasing
 } from "@/core/easing";
 import { findClipLocation } from "@/core/timelineTracks";
+import { hasTextContentEffect } from "@/core/effects";
 import {
   BASE_KEYFRAME_ID,
   clampKeyframeTime,
@@ -341,7 +342,7 @@ export const resourceClipKeyframeAdapter: ClipKeyframeAdapter<
       };
     } else {
       picked = pickChannelPropertiesFromKeys(resolvedEffective, RESOURCE_CHANNEL_KEYS[channel]);
-      if (channel === "style" && getActiveEffects(clip.effects).some((effect) => effect.patch.typewriter !== undefined)) {
+      if (channel === "style" && hasTextContentEffect(clip.effects)) {
         delete picked.content;
         delete picked.text;
       }
