@@ -16,7 +16,11 @@ import type {
   EffectTypewriterPatch,
   TypewriterMode,
   EffectTransformDelta,
-  EffectTransformDeltaKey
+  EffectTransformDeltaKey,
+  EffectTextFrame,
+  EffectTextScramblePatch,
+  EffectTextScrambleCharset,
+  EffectTextScrambleMode
 } from "@/types/effects";
 import { interpolateRgbColor } from "@/core/danmuDefaults";
 import { createTimelineId } from "@/core/timelineGroups";
@@ -38,7 +42,11 @@ export type {
   EffectTypewriterPatch,
   TypewriterMode,
   EffectTransformDelta,
-  EffectTransformDeltaKey
+  EffectTransformDeltaKey,
+  EffectTextFrame,
+  EffectTextScramblePatch,
+  EffectTextScrambleCharset,
+  EffectTextScrambleMode
 };
 
 export type EffectDefStyle = NonNullable<EffectPatch["defStyle"]>;
@@ -69,6 +77,8 @@ export const isDynamicEffect = (effect: Pick<EffectInstance, "patch">): boolean 
   effect.patch.color !== undefined ||
   effect.patch.colorStops !== undefined ||
   effect.patch.typewriter !== undefined ||
+  effect.patch.textFrames !== undefined ||
+  effect.patch.textScramble !== undefined ||
   effect.patch.transformDelta !== undefined;
 
 /** 缺省值保持向后兼容，只有显式 false 才会旁路特效。 */
@@ -140,7 +150,17 @@ export function validateEffectParams(plugin: EffectPlugin, values: EffectParams)
     const value = values[key];
     if (field.type === "color" && isColor(value)) continue;
     if (field.type === "string" && typeof value === "string") continue;
-    if (field.type === "select" && typeof value === "string" && field.options.some(option => option.value === value)) {
+    const compatibleValue =
+      plugin.id === "core.slide-out" && key === "direction" && value === "top"
+        ? "up"
+        : plugin.id === "core.slide-out" && key === "direction" && value === "bottom"
+          ? "down"
+          : value;
+    if (
+      field.type === "select" &&
+      typeof compatibleValue === "string" &&
+      field.options.some(option => option.value === compatibleValue)
+    ) {
       continue;
     }
     if (field.type === "number" && isFiniteNumber(value) && value >= field.min && value <= field.max) {
@@ -223,8 +243,15 @@ export function normalizeEffectPatch(rawPatch: unknown): unknown {
   return next;
 }
 
-const TRANSFORM_DELTA_KEYS: readonly EffectTransformDeltaKey[] = ["dx", "dy", "scaleFactor", "rotateZ"];
-const TEXT_ONLY_TRANSFORM_DELTA_KEYS = new Set<EffectTransformDeltaKey>(["scaleFactor", "rotateZ"]);
+const TRANSFORM_DELTA_KEYS: readonly EffectTransformDeltaKey[] = [
+  "dx",
+  "dy",
+  "scaleFactor",
+  "rotateX",
+  "rotateY",
+  "rotateZ"
+];
+const TEXT_ONLY_TRANSFORM_DELTA_KEYS = new Set<EffectTransformDeltaKey>(["scaleFactor", "rotateX", "rotateY", "rotateZ"]);
 
 function validateCurve(
   points: unknown,
@@ -258,6 +285,8 @@ export function validatePatch(patch: unknown, type: DanmuType): asserts patch is
         key !== "colorStops" &&
         key !== "opacityLimit" &&
         key !== "typewriter" &&
+        key !== "textFrames" &&
+        key !== "textScramble" &&
         key !== "transformDelta"
     )
   )
@@ -346,6 +375,53 @@ export function validatePatch(patch: unknown, type: DanmuType): asserts patch is
       throw new Error("Invalid typewriter effect patch");
     }
   }
+  if (patch.textFrames !== undefined) {
+    if (type !== "text" && type !== "button") throw new Error(`Invalid ${type} effect patch: textFrames`);
+    if (
+      !Array.isArray(patch.textFrames) ||
+      patch.textFrames.length < 2 ||
+      patch.textFrames.length > MAX_CURVE_POINTS ||
+      patch.textFrames[0]?.at !== 0 ||
+      patch.textFrames[patch.textFrames.length - 1]?.at !== 1
+    ) {
+      throw new Error("Invalid text frame sequence");
+    }
+    let last = -1;
+    for (const frame of patch.textFrames) {
+      if (
+        !isRecord(frame) ||
+        Object.keys(frame).some(key => key !== "at" && key !== "text") ||
+        !isUnit(frame.at) ||
+        frame.at <= last ||
+        typeof frame.text !== "string" ||
+        frame.text.length === 0 ||
+        TYPEWRITER_CURSOR_CONTROL_RE.test(frame.text)
+      ) {
+        throw new Error("Invalid text frame");
+      }
+      last = frame.at;
+    }
+  }
+  if (patch.textScramble !== undefined) {
+    if (type !== "text" && type !== "button") throw new Error(`Invalid ${type} effect patch: textScramble`);
+    const scramble = patch.textScramble;
+    const charsets: readonly EffectTextScrambleCharset[] = ["ascii", "digits", "binary", "katakana", "blocks"];
+    if (
+      !isRecord(scramble) ||
+      Object.keys(scramble).some(key => !["mode", "charset", "steps", "seed", "start", "end"].includes(key)) ||
+      !["reveal", "erase", "glitch"].includes(scramble.mode as string) ||
+      !charsets.includes(scramble.charset as EffectTextScrambleCharset) ||
+      !isPositiveInteger(scramble.steps) ||
+      scramble.steps < 2 ||
+      scramble.steps > MAX_CURVE_POINTS ||
+      !Number.isSafeInteger(scramble.seed) ||
+      !isUnit(scramble.start) ||
+      !isUnit(scramble.end) ||
+      scramble.start >= scramble.end
+    ) {
+      throw new Error("Invalid text scramble patch");
+    }
+  }
   const hasDefStyle = Object.keys(patch.defStyle ?? {}).length > 0;
   if (
     !points &&
@@ -353,6 +429,8 @@ export function validatePatch(patch: unknown, type: DanmuType): asserts patch is
     !hasDefStyle &&
     patch.color === undefined &&
     patch.typewriter === undefined &&
+    patch.textFrames === undefined &&
+    patch.textScramble === undefined &&
     !hasTransformDeltaCurves
   )
     throw new Error("Empty host effect patch");
@@ -540,6 +618,8 @@ export interface ResolvedTransformDelta {
   dx: number;
   dy: number;
   scaleFactor: number;
+  rotateX: number;
+  rotateY: number;
   rotateZ: number;
 }
 
@@ -547,6 +627,8 @@ export interface TransformDeltaCurves {
   dx?: EffectPoint[];
   dy?: EffectPoint[];
   scaleFactor?: EffectPoint[];
+  rotateX?: EffectPoint[];
+  rotateY?: EffectPoint[];
   rotateZ?: EffectPoint[];
   hasConcurrentScaleFactors: boolean;
 }
@@ -555,6 +637,8 @@ const TRANSFORM_DELTA_IDENTITY: Record<EffectTransformDeltaKey, number> = {
   dx: 0,
   dy: 0,
   scaleFactor: 1,
+  rotateX: 0,
+  rotateY: 0,
   rotateZ: 0
 };
 
@@ -662,8 +746,10 @@ export function evaluateTransformDeltaAtTime(
   let dx = 0;
   let dy = 0;
   let scaleFactor = 1;
+  let rotateX = 0;
+  let rotateY = 0;
   let rotateZ = 0;
-  if (!effects?.length) return { dx, dy, scaleFactor, rotateZ };
+  if (!effects?.length) return { dx, dy, scaleFactor, rotateX, rotateY, rotateZ };
 
   for (const effect of getActiveEffects(effects)) {
     const td = effect.patch.transformDelta;
@@ -683,10 +769,12 @@ export function evaluateTransformDeltaAtTime(
     if (td.dx) dx += opacityAt(td.dx, u);
     if (td.dy) dy += opacityAt(td.dy, u);
     if (td.scaleFactor) scaleFactor *= opacityAt(td.scaleFactor, u);
+    if (td.rotateX) rotateX += opacityAt(td.rotateX, u);
+    if (td.rotateY) rotateY += opacityAt(td.rotateY, u);
     if (td.rotateZ) rotateZ += opacityAt(td.rotateZ, u);
   }
 
-  return { dx, dy, scaleFactor, rotateZ };
+  return { dx, dy, scaleFactor, rotateX, rotateY, rotateZ };
 }
 
 /** 合并片段上所有特效的 `def` 静态样式，按 `effects[]` 栈顺序后者覆盖前者。 */
@@ -967,6 +1055,168 @@ export const evaluateTypewriterAtProgress = (
   return steps[index]!;
 };
 
+const TEXT_SCRAMBLE_CHARSETS: Record<EffectTextScrambleCharset, string> = {
+  ascii: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!?+-=_",
+  digits: "0123456789",
+  binary: "01",
+  katakana: "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ",
+  blocks: "░▒▓█"
+};
+
+const seededScrambleIndex = (seed: number, graphemeIndex: number, step: number, length: number) => {
+  let value = (seed ^ Math.imul(graphemeIndex + 1, 0x45d9f3b) ^ Math.imul(step + 1, 0x27d4eb2d)) >>> 0;
+  value ^= value >>> 16;
+  value = Math.imul(value, 0x7feb352d) >>> 0;
+  value ^= value >>> 15;
+  return length ? value % length : 0;
+};
+
+const scrambleText = (graphemes: string[], charset: string, seed: number, step: number) =>
+  graphemes
+    .map((grapheme, index) =>
+      /\s/u.test(grapheme)
+        ? grapheme
+        : charset[seededScrambleIndex(seed, index, step, charset.length)] ?? grapheme
+    )
+    .join("");
+
+export const evaluateTextFramesAtProgress = (frames: EffectTextFrame[], progress: number): string => {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  let current = frames[0]!.text;
+  for (const frame of frames) {
+    if (frame.at <= clamped) current = frame.text;
+    else break;
+  }
+  return current;
+};
+
+export const evaluateTextScrambleAtProgress = (
+  baseText: string,
+  patch: EffectTextScramblePatch,
+  progress: number
+): string => {
+  if (!baseText) return baseText;
+  const graphemes = splitGraphemes(baseText);
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  const charset = TEXT_SCRAMBLE_CHARSETS[patch.charset];
+  if (clamped <= patch.start && patch.mode === "erase") return baseText;
+  const local = Math.max(0, Math.min(1, (clamped - patch.start) / (patch.end - patch.start)));
+  const step = Math.min(patch.steps - 1, Math.floor(local * patch.steps));
+  if (patch.mode === "glitch") return scrambleText(graphemes, charset, patch.seed, step);
+  if (patch.mode === "erase") {
+    const remaining = Math.max(0, Math.min(graphemes.length, Math.ceil((1 - local) * graphemes.length)));
+    return graphemes
+      .map((grapheme, index) => (index < remaining ? grapheme : /\s/u.test(grapheme) ? grapheme : ""))
+      .join("") || " ";
+  }
+  const revealed = Math.max(0, Math.min(graphemes.length, Math.floor(local * (graphemes.length + 1))));
+  return graphemes
+    .map((grapheme, index) =>
+      index < revealed || /\s/u.test(grapheme) ? grapheme : charset[seededScrambleIndex(patch.seed, index, step, charset.length)]
+    )
+    .join("");
+};
+
+export const hasTextContentEffect = (effects: readonly EffectInstance[] | undefined) =>
+  Boolean(
+    getActiveEffects(effects).some(
+      effect => effect.patch.typewriter !== undefined || effect.patch.textFrames !== undefined || effect.patch.textScramble !== undefined
+    )
+  );
+
+/** 将打字机、离散文本帧和乱码解密特效合流为同一条文案序列。 */
+export function effectTextSegments(
+  effects: readonly EffectInstance[],
+  baseText: string,
+  duration: number
+): Array<{ at: number; text?: string }> {
+  const typed = effects.filter(
+    effect =>
+      effect.patch.textFrames !== undefined ||
+      (Boolean(baseText) && (effect.patch.typewriter !== undefined || effect.patch.textScramble !== undefined))
+  );
+  if (!typed.length) return [];
+  if (duration <= 0) {
+    const winner = typed[typed.length - 1]!;
+    const patch = winner.patch;
+    const u = winner.range[0];
+    const text = patch.typewriter
+      ? evaluateTypewriterAtProgress(baseText, patch.typewriter, u)
+      : patch.textFrames
+        ? evaluateTextFramesAtProgress(patch.textFrames, u)
+        : evaluateTextScrambleAtProgress(baseText, patch.textScramble!, u);
+    return [{ at: 0, text }];
+  }
+
+  const timeSet = new Set<number>([0]);
+  for (const effect of typed) {
+    const [spanStart, spanEnd] = effect.span;
+    const [from, to] = effect.range;
+    timeSet.add(roundEffectTime(Math.max(0, Math.min(duration, spanStart))));
+    timeSet.add(roundEffectTime(Math.max(0, Math.min(duration, spanEnd))));
+    const thresholds = effect.patch.typewriter
+      ? buildTypewriterSteps(baseText, effect.patch.typewriter.mode, effect.patch.typewriter.cursor ?? "").map(
+          (_, index, steps) => effect.patch.typewriter!.start + (index / steps.length) * (effect.patch.typewriter!.end - effect.patch.typewriter!.start)
+        )
+      : effect.patch.textFrames
+        ? effect.patch.textFrames.map(frame => frame.at)
+        : Array.from({ length: effect.patch.textScramble!.steps }, (_, index) =>
+            effect.patch.textScramble!.start + (index / effect.patch.textScramble!.steps) * (effect.patch.textScramble!.end - effect.patch.textScramble!.start)
+          );
+    const rangeLen = to - from;
+    if (rangeLen > 0) {
+      for (const threshold of thresholds) {
+        if (threshold > from && threshold < to) {
+          timeSet.add(roundEffectTime(Math.max(0, Math.min(duration, spanStart + (spanEnd - spanStart) * ((threshold - from) / rangeLen)))));
+        }
+      }
+    }
+  }
+  const times = [...timeSet].filter(time => time <= duration).sort((a, b) => a - b);
+  if (!times.length) times.push(0);
+  const segments: Array<{ at: number; text?: string }> = [];
+  for (let index = 0; index < times.length; index += 1) {
+    const at = times[index]!;
+    const end = times[index + 1] ?? duration;
+    const mid = at === duration ? duration : (at + end) / 2;
+    let winner: EffectInstance | undefined;
+    for (const effect of typed) {
+      if (mid >= effect.span[0] && mid <= effect.span[1]) winner = effect;
+    }
+    let text: string | undefined;
+    if (winner) {
+      const [spanStart, spanEnd] = winner.span;
+      const [from, to] = winner.range;
+      const progress = spanEnd > spanStart ? from + (to - from) * ((mid - spanStart) / (spanEnd - spanStart)) : from;
+      text = winner.patch.typewriter
+        ? evaluateTypewriterAtProgress(baseText, winner.patch.typewriter, progress)
+        : winner.patch.textFrames
+          ? evaluateTextFramesAtProgress(winner.patch.textFrames, progress)
+          : evaluateTextScrambleAtProgress(baseText, winner.patch.textScramble!, progress);
+    }
+    const previous = segments[segments.length - 1];
+    const previousEffective = previous ? previous.text ?? baseText : undefined;
+    const nextEffective = text ?? baseText;
+    if (!previous || previousEffective !== nextEffective) segments.push({ at, ...(text !== undefined ? { text } : {}) });
+  }
+  if (segments.length && segments[segments.length - 1]!.at < duration) {
+    const at = duration;
+    let winner: EffectInstance | undefined;
+    for (const effect of typed) {
+      if (at >= effect.span[0] && at <= effect.span[1]) winner = effect;
+    }
+    const text = winner
+      ? winner.patch.typewriter
+        ? evaluateTypewriterAtProgress(baseText, winner.patch.typewriter, winner.range[1])
+        : winner.patch.textFrames
+          ? evaluateTextFramesAtProgress(winner.patch.textFrames, winner.range[1])
+          : evaluateTextScrambleAtProgress(baseText, winner.patch.textScramble!, winner.range[1])
+      : undefined;
+    if (winner && text !== undefined) segments.push({ at, text });
+  }
+  return segments;
+}
+
 /**
  * 按打字机特效的区间、切片 `range` 与字符切换时刻把片段切成时间段，供预览求值与 BAS 编译器同源消费。
  * 同一时刻按 `effects[]` 顺序后者生效；区间外恢复宿主原文本（`text: undefined`）。
@@ -1067,6 +1317,24 @@ export function resolveEffectTypewriterAtTime(
   return current?.text;
 }
 
+export function resolveEffectTextAtTime(
+  effects: readonly EffectInstance[] | undefined,
+  baseText: string,
+  localTimeMs: number,
+  clipDuration: number
+): string | undefined {
+  if (!effects?.length || !hasTextContentEffect(effects)) return undefined;
+  const segments = effectTextSegments(effects, baseText, clipDuration);
+  if (!segments.length) return undefined;
+  const targetTime = roundEffectTime(Math.max(0, Math.min(Math.max(0, clipDuration), localTimeMs)));
+  let current: { at: number; text?: string } | undefined;
+  for (const segment of segments) {
+    if (segment.at <= targetTime) current = segment;
+    else break;
+  }
+  return current?.text;
+}
+
 const hexIntToCss = (value: number) => `#${(value & 0xffffff).toString(16).padStart(6, "0")}`;
 
 /** 使用插件真实 `build()` 生成预览中间表示，保证特效卡片与实际渲染同源。 */
@@ -1087,7 +1355,14 @@ export function resolveEffectPreviewPatch(plugin: EffectPlugin): {
   return {
     targetType,
     patch: rawPatch,
-    animated: Boolean(rawPatch.opacityLimit || rawPatch.colorStops || rawPatch.typewriter || rawPatch.transformDelta),
+    animated: Boolean(
+      rawPatch.opacityLimit ||
+        rawPatch.colorStops ||
+        rawPatch.typewriter ||
+        rawPatch.textFrames ||
+        rawPatch.textScramble ||
+        rawPatch.transformDelta
+    ),
     sampleAt: plugin.preview?.sampleAt ?? 0.4
   };
 }
@@ -1103,10 +1378,16 @@ export function sampleEffectPreview(patch: EffectPatch, progress: number, baseTe
     ...(dynamicColor !== undefined ? { color: hexIntToCss(dynamicColor) } : {}),
     ...(patch.typewriter && baseText !== undefined
       ? { text: evaluateTypewriterAtProgress(baseText, patch.typewriter, clamped) }
-      : {}),
+      : patch.textFrames
+        ? { text: evaluateTextFramesAtProgress(patch.textFrames, clamped) }
+        : patch.textScramble && baseText !== undefined
+          ? { text: evaluateTextScrambleAtProgress(baseText, patch.textScramble, clamped) }
+          : {}),
     ...(td?.dx !== undefined ? { dx: opacityAt(td.dx, clamped) } : {}),
     ...(td?.dy !== undefined ? { dy: opacityAt(td.dy, clamped) } : {}),
     ...(td?.scaleFactor !== undefined ? { scaleFactor: opacityAt(td.scaleFactor, clamped) } : {}),
+    ...(td?.rotateX !== undefined ? { rotateX: opacityAt(td.rotateX, clamped) } : {}),
+    ...(td?.rotateY !== undefined ? { rotateY: opacityAt(td.rotateY, clamped) } : {}),
     ...(td?.rotateZ !== undefined ? { rotateZ: opacityAt(td.rotateZ, clamped) } : {}),
     ...(defStyle?.strokeWidth !== undefined ? { strokeWidth: defStyle.strokeWidth } : {}),
     ...(defStyle?.strokeColor !== undefined ? { strokeColor: hexIntToCss(defStyle.strokeColor) } : {}),
