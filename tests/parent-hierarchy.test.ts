@@ -204,6 +204,14 @@ test("Issue #28: diagnoseParentClipLink handles nested group global offsets, anc
   assert.equal(ancestorHidden.parentHidden, true);
   assert.ok(ancestorHidden.issues.includes("parentHidden"));
 
+  const parentDisabled = makeTree(true, true, 1500, 2000);
+  const parentClip = (parentDisabled[0]!.clips[0] as TimelineGroupClip).tracks[0]!.clips[0]! as TimelineResourceClip;
+  parentClip.disabled = true;
+  const disabledDiagnosis = diagnoseParentClipLink(parentDisabled, "c1", danmu.danmus);
+  assert.equal(disabledDiagnosis.status, "error");
+  assert.equal(disabledDiagnosis.parentDisabled, true);
+  assert.ok(disabledDiagnosis.issues.includes("parentDisabled"));
+
   // collectParentClipCandidates 保留当前已绑定但隐藏的父片段，并使用文本内容作为标签回退（即使 clip.name 为默认"文本弹幕"）
   const treeWithDefaultClipName = makeTree(false, true, 1500, 2000);
   const innerGroup = treeWithDefaultClipName[0]!.clips[0] as TimelineGroupClip;
