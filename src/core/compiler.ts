@@ -2319,6 +2319,7 @@ const collectSelectedExportClips = (
   for (const track of scopeTracks) {
     if (!isDanmuTrackEffectivelyVisible(scopeTracks, track)) continue;
     for (const clip of track.clips) {
+      if (clip.disabled) continue;
       const startTime = offsetMs + clip.startTime;
       const isSelected = parentSelected || selectedIds.has(clip.id);
       if (clip.kind === "group") {

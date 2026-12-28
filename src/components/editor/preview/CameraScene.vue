@@ -29,16 +29,21 @@ const monitor = ref<HTMLCanvasElement>();
 const { width, height } = useElementSize(host);
 const reference = computed(() => ({ width: props.canvasWidth, height: props.canvasHeight }));
 const aspect = computed(() => props.canvasHeight / props.canvasWidth);
-const layers = computed(() => sampleSceneLayers(timeline.tracks, danmus.danmus, timeline.currentTime, reference.value));
+const layers = computed(() => timeline.activeScopeDisabled
+  ? []
+  : sampleSceneLayers(timeline.tracks, danmus.danmus, timeline.currentTime, reference.value));
 const editableIds = computed(() =>
-  new Set(timeline.tracks.flatMap(track => track.locked ? [] : track.clips.map(clip => clip.id)))
+  timeline.activeScopeDisabled
+    ? new Set<string>()
+    : new Set(timeline.tracks.flatMap(track => track.locked ? [] : track.clips.map(clip => clip.id)))
 );
 const cameras = computed(() => {
+  if (timeline.activeScopeDisabled) return [];
   const time = timeline.currentTime;
   const visible = timeline.tracks.flatMap(track => track.visible
     ? (track.subTracks ?? []).flatMap(sub => sub.visible ? sub.clips : []) : []);
   return visible.filter((clip): clip is TimelineCameraClip =>
-    clip.kind === "camera" && time >= clip.startTime && time <= clip.startTime + clip.duration
+    clip.kind === "camera" && !clip.disabled && time >= clip.startTime && time <= clip.startTime + clip.duration
   );
 });
 const current = computed(() => {

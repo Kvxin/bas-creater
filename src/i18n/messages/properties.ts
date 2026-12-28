@@ -34,6 +34,7 @@ const zhCN = {
     missingParent: '关联的父片段不存在，请重新选择。',
     invalidParentType: '父片段必须是文本弹幕。',
     parentHidden: '父片段所在轨道已隐藏，当前无法预览或导出。',
+    parentDisabled: '父片段已禁用，当前无法预览或导出。',
     startsBeforeParent: '早于父片段开始，父级显现前子元素可能不可见。',
     endsAfterParent: '晚于父片段结束，父级结束时会一并销毁子元素。',
     outsideParent: '起止时间超出父片段区间，父级结束时会一并销毁子元素。',
@@ -76,6 +77,7 @@ const zhCN = {
     flipVertical: '垂直翻转',
     rotateCw90: '顺时针旋转 90°',
     rotateCcw90: '逆时针旋转 90°',
+    splitText: '拆分文本',
     pathPresets: {
       rect: '矩形',
       circle: '圆形',
@@ -294,6 +296,7 @@ const en: typeof zhCN = {
     missingParent: 'The linked parent clip is missing. Choose another parent.',
     invalidParentType: 'The parent clip must be a text danmaku.',
     parentHidden: 'The parent clip track is hidden; preview and export will fail.',
+    parentDisabled: 'The parent clip is disabled; preview and export will fail.',
     startsBeforeParent: 'Starts before the parent clip; hidden until the parent appears.',
     endsAfterParent: 'Ends after the parent clip; destroyed when the parent ends.',
     outsideParent: 'Extends outside the parent clip lifespan; clipped to the parent.',
@@ -336,6 +339,7 @@ const en: typeof zhCN = {
     flipVertical: 'Flip vertical',
     rotateCw90: 'Rotate 90° clockwise',
     rotateCcw90: 'Rotate 90° counter-clockwise',
+    splitText: 'Split text',
     pathPresets: {
       rect: 'Rectangle',
       circle: 'Circle',
@@ -552,6 +556,7 @@ const ja: typeof zhCN = {
     missingParent: '関連付けられた親クリップが見つかりません。再選択してください。',
     invalidParentType: '親クリップはテキスト弾幕である必要があります。',
     parentHidden: '親クリップのトラックが非表示のため、プレビューと書き出しができません。',
+    parentDisabled: '親クリップが無効になっているため、プレビューと書き出しができません。',
     startsBeforeParent: '親クリップより先に開始するため、親の出現まで非表示になります。',
     endsAfterParent: '親クリップより後に終了するため、親の終了と同時に破棄されます。',
     outsideParent: '開始・終了時刻が親クリップの範囲外です（親の終了時に破棄されます）。',
@@ -594,6 +599,7 @@ const ja: typeof zhCN = {
     flipVertical: '垂直方向に反転',
     rotateCw90: '時計回りに 90° 回転',
     rotateCcw90: '反時計回りに 90° 回転',
+    splitText: 'テキストを分割',
     pathPresets: {
       rect: '四角形',
       circle: '円形',

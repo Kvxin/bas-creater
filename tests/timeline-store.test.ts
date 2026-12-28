@@ -182,6 +182,9 @@ test("preview overlay changes effective params until committed", () => {
   assert.equal(clip.params?.volume, -6);
   timeline.toggleClipMuted("ac");
   assert.equal(timeline.isClipMuted(clip), true);
+  clip.disabled = true;
+  clip.params = { volume: -6, muted: false };
+  assert.equal(timeline.isClipMuted(clip), true);
 });
 
 test("splitClipLeft and splitClipRight keep the requested half selected", () => {

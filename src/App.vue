@@ -4,6 +4,7 @@ import GlobalContextMenu from "@/components/GlobalContextMenu.vue";
 import ClipDetailsDialog from "@/components/dialogs/ClipDetailsDialog.vue";
 import BasImportDialog from "@/components/dialogs/BasImportDialog.vue";
 import SubtitleImportDialog from "@/components/dialogs/SubtitleImportDialog.vue";
+import SplitTextDialog from "@/components/dialogs/SplitTextDialog.vue";
 import AppDialogHost from "@/components/dialogs/AppDialogHost.vue";
 import { onBeforeUnmount } from "vue";
 import { useEventListener } from "@vueuse/core";
@@ -34,6 +35,7 @@ useEventListener(
     <ClipDetailsDialog />
     <BasImportDialog />
     <SubtitleImportDialog />
+    <SplitTextDialog />
     <AppDialogHost />
   </div>
   <AppUpdatePanel

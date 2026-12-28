@@ -99,6 +99,7 @@ export const flattenTimelineClips = (tracks: TimelineTrack[], offsetMs = 0): Tim
   for (const track of tracks) {
     if (!isDanmuTrackEffectivelyVisible(tracks, track)) continue;
     for (const clip of track.clips) {
+      if (clip.disabled) continue;
       const startTime = offsetMs + clip.startTime;
       if (clip.kind === "group") {
         clips.push(...flattenTimelineClips(clip.tracks, startTime));
