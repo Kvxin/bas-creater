@@ -509,6 +509,25 @@ test("useProjectHistory records single undo step for cross-clip batch easing and
       await new Promise((resolve) => setTimeout(resolve, 20));
       const undoneAfterNoop = timeline.tracks[0]!.clips[0] as TimelineResourceClip;
       assert.equal(undoneAfterNoop.keyframes![1]!.interpolation, "step");
+
+      // Redo restores the cross-clip batch easing in the same single history step.
+      dispatchKeyDown({
+        key: "y",
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        keyCode: 89,
+        target: null,
+        preventDefault: () => {}
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const redone1 = timeline.tracks[0]!.clips[0] as TimelineResourceClip;
+      const redone2 = timeline.tracks[1]!.clips[0] as TimelineResourceClip;
+      assert.equal(redone1.keyframes![0]!.easing, "ease-out");
+      assert.equal(redone1.keyframes![1]!.easing, "ease-out");
+      assert.equal(redone2.keyframes![0]!.easing, "ease-out");
     } finally {
       app.unmount();
     }

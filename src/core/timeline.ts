@@ -4,9 +4,11 @@ import { createTimelineId, getTrackLanes } from "@/core/timelineGroups";
 import type {
   PlaybackLoopBounds,
   TimelineDisplayMode,
+  KeyframeSelectionKey,
   TimelineMarker,
   TimelineSnapCandidate,
   TimelineSnapKind,
+  TimelineClip,
   TimelineTrack,
   TimelineWorkArea,
   TimelineWorkAreaRange
@@ -1189,6 +1191,38 @@ export interface TimelineMarqueeClipBox {
   bottom: number;
 }
 
+export interface TimelineMarqueeKeyframeBox extends KeyframeSelectionKey {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  isBase?: boolean;
+  locked?: boolean;
+}
+
+export type TimelineRazorClipCandidate = Pick<TimelineClip, "id" | "kind" | "startTime" | "duration" | "trackId"> & {
+  locked: boolean;
+};
+
+/** Resolve the clip(s) a razor click may split without mutating timeline state. */
+export function collectRazorSplitClipIds(
+  clips: readonly TimelineRazorClipCandidate[],
+  timeMs: number,
+  options: { hitClipId?: string; acrossTracks?: boolean } = {}
+): string[] {
+  if (!Number.isFinite(timeMs)) return [];
+  const splittable = clips.filter(
+    clip =>
+      !clip.locked &&
+      clip.kind !== "group" &&
+      timeMs > clip.startTime &&
+      timeMs < clip.startTime + clip.duration
+  );
+  if (options.acrossTracks) return splittable.map(clip => clip.id);
+  if (!options.hitClipId) return [];
+  return splittable.some(clip => clip.id === options.hitClipId) ? [options.hitClipId] : [];
+}
+
 /** 将任意起止点归一化为 `[left, top, right, bottom]` 框选矩形。 */
 export function normalizeMarqueeRect(
   startX: number,
@@ -1219,6 +1253,30 @@ export function findMarqueeHitClipIds(
     ) {
       hit.push(clip.clipId);
     }
+  }
+  return hit;
+}
+
+/** 返回与时间轴框选矩形相交的属性关键帧身份键，保持 DOM 输入顺序并去重。 */
+export function findMarqueeHitKeyframes(
+  rect: TimelineMarqueeRect,
+  keyframes: readonly TimelineMarqueeKeyframeBox[]
+): KeyframeSelectionKey[] {
+  const hit: KeyframeSelectionKey[] = [];
+  const seen = new Set<string>();
+  for (const keyframe of keyframes) {
+    if (
+      keyframe.isBase ||
+      keyframe.locked ||
+      keyframe.right < rect.left ||
+      keyframe.left > rect.right ||
+      keyframe.bottom < rect.top ||
+      keyframe.top > rect.bottom
+    ) continue;
+    const token = `${keyframe.clipId}::${keyframe.keyframeId}::${keyframe.channel}`;
+    if (seen.has(token)) continue;
+    seen.add(token);
+    hit.push({ clipId: keyframe.clipId, keyframeId: keyframe.keyframeId, channel: keyframe.channel });
   }
   return hit;
 }

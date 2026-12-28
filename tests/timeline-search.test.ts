@@ -104,7 +104,7 @@ test("searchTimelineMatches orders nested text, keyframes, and names by global t
   );
 });
 
-test("replaceAllTimelineMatches deduplicates locked matches by clip", () => {
+test("replaceAllTimelineMatches counts locked text occurrences across fields and groups, excluding names", () => {
   const timeline = setup();
   timeline.loadTimeline([
     track("editable", [
@@ -113,18 +113,20 @@ test("replaceAllTimelineMatches deduplicates locked matches by clip", () => {
       })
     ]),
     track("locked", [clip("locked_clip", "text", "locked", 0, {
-      keyframes: [{ id: "locked_kf", timeMs: 200, properties: { content: "共享文本" } }]
+      name: "共享文本",
+      keyframes: [{ id: "locked_kf", timeMs: 200, properties: { content: "共享文本 / 共享文本" } }]
     })], { locked: true }),
     track("locked_parent", [group("locked_group", "locked_parent", 0, [track("inner", [clip("locked_nested", "text", "inner", 0)])])], { locked: true })
   ]);
   const summary = timeline.replaceAllTimelineMatches("共享文本", "新文本");
   assert.equal(summary.replacedClips, 1);
   assert.equal(summary.replacedOccurrences, 1);
-  assert.equal(summary.skippedLockedCount, 2);
+  assert.equal(summary.skippedLockedCount, 4);
   const editable = timeline.rootTracks[0]!.clips[0] as TimelineResourceClip;
   const locked = timeline.rootTracks[1]!.clips[0] as TimelineResourceClip;
   assert.equal(editable.overrides?.content, "新文本");
   assert.equal(locked.overrides, undefined);
+  assert.equal(locked.keyframes?.[0]?.properties.content, "共享文本 / 共享文本");
 
   const keyframeSummary = timeline.replaceAllTimelineMatches("旧词", "新词");
   assert.equal(keyframeSummary.replacedOccurrences, 1);
@@ -134,14 +136,14 @@ test("replaceAllTimelineMatches deduplicates locked matches by clip", () => {
 test("replaceTimelineMatch reports a locked current match without changing it", () => {
   const timeline = setup();
   const lockedClip = clip("locked_current", "text", "locked", 0, {
-    keyframes: [{ id: "locked_current_kf", timeMs: 100, properties: { content: "共享文本" } }]
+    keyframes: [{ id: "locked_current_kf", timeMs: 100, properties: { content: "共享文本 / 共享文本" } }]
   });
   timeline.loadTimeline([track("locked", [lockedClip], { locked: true })]);
   const match = timeline.searchTimelineMatches("共享文本").find(item => item.keyframeId === "locked_current_kf");
   assert.ok(match);
   const result = timeline.replaceTimelineMatch(match, "共享文本", "新文本");
-  assert.deepEqual(result, { replacedClips: 0, replacedOccurrences: 0, skippedLockedCount: 1 });
-  assert.equal(lockedClip.keyframes?.[0]?.properties.content, "共享文本");
+  assert.deepEqual(result, { replacedClips: 0, replacedOccurrences: 0, skippedLockedCount: 2 });
+  assert.equal(lockedClip.keyframes?.[0]?.properties.content, "共享文本 / 共享文本");
 });
 
 test("timeline search includes resource, group, and camera names and keeps keyboard/highlight contracts semantic", () => {

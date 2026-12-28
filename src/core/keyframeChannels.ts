@@ -714,6 +714,22 @@ export interface KeyframeStretchPlanResult {
   boundaryTimeMs: number;
 }
 
+export interface CrossClipKeyframeTargetItem extends KeyframeChannelTargetItem {
+  clipId: string;
+}
+
+export interface CrossClipKeyframeBatchMovePlanResult {
+  targets: CrossClipKeyframeTargetItem[];
+  deltaMs: number;
+}
+
+export interface CrossClipKeyframeStretchPlanResult {
+  targets: CrossClipKeyframeTargetItem[];
+  anchorTimeMs: number;
+  scaleRatio: number;
+  boundaryTimeMs: number;
+}
+
 export interface BatchChannelKeyframeMoveResult<TKeyframe> {
   keyframes: TKeyframe[];
   selectedEntries: KeyframeChannelSelectionEntry[];
@@ -978,6 +994,116 @@ export function computeKeyframeStretchPlan<
     boundaryTimeMs
   };
 }
+
+type CrossClipKeyframePlanInput = {
+  clipId: string;
+  clip: TimelineClip;
+  entries: ReadonlyArray<KeyframeChannelSelectionEntry>;
+};
+
+type CrossResolvedKeyframe = ResolvedSelectionEntry<AbstractKeyframeEntry<object>, object> & { clipId: string; clip: TimelineClip };
+
+const resolveCrossClipKeyframes = (clips: ReadonlyArray<CrossClipKeyframePlanInput>): CrossResolvedKeyframe[] => {
+  const resolved: CrossResolvedKeyframe[] = [];
+  for (const item of clips) {
+    const adapter = getClipKeyframeAdapter(item.clip);
+    if (!adapter) continue;
+    const entries = resolveSelectionEntries(adapter, item.clip, item.entries);
+    for (const entry of entries) {
+      resolved.push({
+        ...(entry as ResolvedSelectionEntry<AbstractKeyframeEntry<object>, object>),
+        clipId: item.clipId,
+        clip: item.clip
+      });
+    }
+  }
+  return resolved;
+};
+
+/** 在多个片段之间按同一绝对时间增量同步移动关键帧。 */
+export const computeCrossClipKeyframeBatchMovePlan = (
+  clips: ReadonlyArray<CrossClipKeyframePlanInput>,
+  rawDeltaMs: number
+): CrossClipKeyframeBatchMovePlanResult | null => {
+  const resolved = resolveCrossClipKeyframes(clips);
+  if (!resolved.length) return null;
+  const minimumDelta = Math.max(
+    ...resolved.map((item) => {
+      const adapter = getClipKeyframeAdapter(item.clip);
+      return adapter ? resolveKeyframeMinAllowedLocalTime(item.clip.startTime, item.clip.duration, adapter.getBaseTimeMs(item.clip)) - item.sourceTimeMs : 0;
+    })
+  );
+  const deltaMs = Math.max(roundKeyframeTime(Number.isFinite(rawDeltaMs) ? rawDeltaMs : 0), roundKeyframeTime(minimumDelta));
+  const targets = resolved.map((item) => {
+    const adapter = getClipKeyframeAdapter(item.clip)!;
+    return {
+      clipId: item.clipId,
+      keyframeId: item.keyframe.id,
+      channel: item.channel,
+      sourceTimeMs: item.sourceTimeMs,
+      targetTimeMs: resolveSafeMovedTime(
+        item.clip.startTime,
+        item.clip.duration,
+        adapter.getBaseTimeMs(item.clip),
+        item.sourceTimeMs + deltaMs
+      )
+    };
+  });
+  return { targets, deltaMs };
+};
+
+/** 在多个片段之间按绝对时间锚点同步拉伸关键帧窗口。 */
+export const computeCrossClipKeyframeStretchPlan = (
+  clips: ReadonlyArray<CrossClipKeyframePlanInput>,
+  side: "left" | "right",
+  targetBoundaryTimeMs: number
+): CrossClipKeyframeStretchPlanResult | null => {
+  const resolved = resolveCrossClipKeyframes(clips);
+  if (resolved.length < 2) return null;
+  const absoluteTimes = resolved.map((item) => item.clip.startTime + item.sourceTimeMs);
+  const minTimeMs = Math.min(...absoluteTimes);
+  const maxTimeMs = Math.max(...absoluteTimes);
+  const originalSpan = roundKeyframeTime(maxTimeMs - minTimeMs);
+  if (originalSpan <= 0) return null;
+  const minAllowedAbsolute = Math.max(
+    ...resolved.map((item) => {
+      const adapter = getClipKeyframeAdapter(item.clip)!;
+      return item.clip.startTime + resolveKeyframeMinAllowedLocalTime(item.clip.startTime, item.clip.duration, adapter.getBaseTimeMs(item.clip));
+    })
+  );
+  const safeTarget = roundKeyframeTime(Number.isFinite(targetBoundaryTimeMs) ? targetBoundaryTimeMs : (side === "right" ? maxTimeMs : minTimeMs));
+  let anchorTimeMs: number;
+  let boundaryTimeMs: number;
+  let scaleRatio: number;
+  if (side === "right") {
+    anchorTimeMs = minTimeMs;
+    boundaryTimeMs = Math.max(roundKeyframeTime(anchorTimeMs + (originalSpan >= 1 ? 1 : 0.1)), safeTarget);
+    scaleRatio = (boundaryTimeMs - anchorTimeMs) / originalSpan;
+  } else {
+    anchorTimeMs = maxTimeMs;
+    const maxLeft = roundKeyframeTime(anchorTimeMs - (originalSpan >= 1 ? 1 : 0.1));
+    boundaryTimeMs = Math.min(maxLeft, Math.max(minAllowedAbsolute, safeTarget));
+    scaleRatio = (anchorTimeMs - boundaryTimeMs) / originalSpan;
+  }
+  const targets = resolved.map((item) => {
+    const adapter = getClipKeyframeAdapter(item.clip)!;
+    const sourceAbsolute = item.clip.startTime + item.sourceTimeMs;
+    const targetAbsolute = anchorTimeMs + (sourceAbsolute - anchorTimeMs) * scaleRatio;
+    return {
+      clipId: item.clipId,
+      keyframeId: item.keyframe.id,
+      channel: item.channel,
+      sourceTimeMs: item.sourceTimeMs,
+      targetTimeMs: resolveSafeMovedTime(
+        item.clip.startTime,
+        item.clip.duration,
+        adapter.getBaseTimeMs(item.clip),
+        targetAbsolute - item.clip.startTime
+      )
+    };
+  });
+  return { targets, anchorTimeMs, scaleRatio, boundaryTimeMs };
+};
 
 /**
  * 面向任意 `ClipKeyframeAdapter` 的单次事务批量通道关键帧迁移算法：
