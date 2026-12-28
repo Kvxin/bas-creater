@@ -102,6 +102,7 @@ const timelineSearchIndex = ref(0);
 const timelineSearchInputRef = ref<InstanceType<typeof Input> | null>(null);
 const timelineReplaceInputRef = ref<InstanceType<typeof Input> | null>(null);
 const timelineReplaceSummary = ref<{ replacedClips: number; replacedOccurrences: number; skippedLockedCount: number } | null>(null);
+const timelineSearchReturnFocus = ref<HTMLElement | null>(null);
 
 const timelineSearchMatches = computed(() =>
   timelineStore.searchTimelineMatches(timelineSearchQuery.value, {
@@ -119,6 +120,7 @@ const timelineSearchCountLabel = computed(() =>
 const timelineSearchClipIds = computed(() => new Set(timelineSearchMatches.value.map((match) => match.clipId)));
 
 const openTimelineSearch = (expandReplace = false) => {
+  timelineSearchReturnFocus.value = timelineContentRef.value;
   isTimelineSearchOpen.value = true;
   if (expandReplace) isTimelineReplaceOpen.value = true;
   void nextTick(() => {
@@ -132,6 +134,11 @@ const closeTimelineSearch = () => {
   isTimelineSearchOpen.value = false;
   isTimelineReplaceOpen.value = false;
   timelineReplaceSummary.value = null;
+  const returnFocus = timelineSearchReturnFocus.value;
+  timelineSearchReturnFocus.value = null;
+  if (!isUnmounted && returnFocus?.isConnected) {
+    returnFocus.focus({ preventScroll: true });
+  }
 };
 
 const scrollSearchMatchIntoView = (clipId: string) => {
@@ -160,7 +167,7 @@ const navigateTimelineSearch = (delta: 1 | -1) => {
 
 const replaceCurrentTimelineSearchMatch = () => {
   const match = activeTimelineSearchMatch.value;
-  if (!match) return;
+  if (!match || !match.replaceable || match.locked) return;
   timelineReplaceSummary.value = timelineStore.replaceTimelineMatch(
     match,
     timelineSearchQuery.value,
@@ -1999,13 +2006,27 @@ function handleVolumeSelect(clipId: string) {
           @keydown.enter.prevent="handleTimelineReplaceKeydown"
           @keydown.esc.prevent="closeTimelineSearch"
         />
-        <Button size="sm" variant="outline" class="h-7 px-2 text-[11px]" :disabled="!activeTimelineSearchMatch?.replaceable" @click="replaceCurrentTimelineSearchMatch">
+        <Button
+          size="sm"
+          variant="outline"
+          class="h-7 px-2 text-[11px]"
+          :disabled="!activeTimelineSearchMatch?.replaceable || activeTimelineSearchMatch.locked"
+          :title="activeTimelineSearchMatch?.locked && activeTimelineSearchMatch.replaceable ? t('timeline.search.lockedMatch') : undefined"
+          @click="replaceCurrentTimelineSearchMatch"
+        >
           {{ t("timeline.search.replaceCurrent") }}
         </Button>
         <Button size="sm" class="h-7 px-2 text-[11px]" :disabled="timelineSearchMatches.length === 0" @click="replaceAllTimelineSearchMatches">
           {{ t("timeline.search.replaceAll") }}
         </Button>
       </div>
+      <p
+        v-if="activeTimelineSearchMatch?.locked && activeTimelineSearchMatch.replaceable"
+        class="mt-1 text-[11px] text-caution"
+        data-ui="timeline-search-locked-status"
+      >
+        {{ t("timeline.search.lockedMatch") }}
+      </p>
       <p v-if="timelineReplaceSummary" class="mt-1 text-[11px] text-muted-foreground">
         {{
           t("timeline.search.replaceSummary", {
@@ -2100,6 +2121,7 @@ function handleVolumeSelect(clipId: string) {
       <div
         class="flex-1 overflow-auto relative bg-timeline [overflow-anchor:none]"
         ref="timelineContentRef"
+        tabindex="-1"
         data-ui="timeline-tracks"
         @scroll="handleScroll"
         @wheel="handleTimelineWheel"
@@ -2168,8 +2190,8 @@ function handleVolumeSelect(clipId: string) {
                     'outline outline-2 outline-destructive z-20':
                       dragTargetGroupId === clip.id && !canDropDraggedClipIntoGroup(clip.id),
                     'opacity-35': isDraggedClipLeavingTrack(clip),
-                    'ring-1 ring-primary/60': timelineSearchClipIds.has(clip.id),
-                    'ring-2 ring-primary': activeTimelineSearchMatch?.clipId === clip.id
+                    'ring-1 ring-caution/60': timelineSearchClipIds.has(clip.id),
+                    'ring-2 ring-active': activeTimelineSearchMatch?.clipId === clip.id
                   }
                 ]"
                 :style="{ ...getClipStyle(clip), ...getClipThemeStyle(clip) }"

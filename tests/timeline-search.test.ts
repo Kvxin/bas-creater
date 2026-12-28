@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createPinia, setActivePinia } from "pinia";
 import { createRenderer, defineComponent, h, ref } from "vue";
 import type { TimelineClip, TimelineGroupClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
@@ -103,7 +104,7 @@ test("searchTimelineMatches orders nested text, keyframes, and names by global t
   );
 });
 
-test("replaceAllTimelineMatches writes clip overrides and keyframes while skipping locked tracks", () => {
+test("replaceAllTimelineMatches deduplicates locked matches by clip", () => {
   const timeline = setup();
   timeline.loadTimeline([
     track("editable", [
@@ -111,7 +112,9 @@ test("replaceAllTimelineMatches writes clip overrides and keyframes while skippi
         keyframes: [{ id: "kf", timeMs: 250, properties: { content: "旧词" } }]
       })
     ]),
-    track("locked", [clip("locked_clip", "text", "locked", 0)], { locked: true }),
+    track("locked", [clip("locked_clip", "text", "locked", 0, {
+      keyframes: [{ id: "locked_kf", timeMs: 200, properties: { content: "共享文本" } }]
+    })], { locked: true }),
     track("locked_parent", [group("locked_group", "locked_parent", 0, [track("inner", [clip("locked_nested", "text", "inner", 0)])])], { locked: true })
   ]);
   const summary = timeline.replaceAllTimelineMatches("共享文本", "新文本");
@@ -126,6 +129,53 @@ test("replaceAllTimelineMatches writes clip overrides and keyframes while skippi
   const keyframeSummary = timeline.replaceAllTimelineMatches("旧词", "新词");
   assert.equal(keyframeSummary.replacedOccurrences, 1);
   assert.equal(editable.keyframes?.[0]?.properties.content, "新词");
+});
+
+test("replaceTimelineMatch reports a locked current match without changing it", () => {
+  const timeline = setup();
+  const lockedClip = clip("locked_current", "text", "locked", 0, {
+    keyframes: [{ id: "locked_current_kf", timeMs: 100, properties: { content: "共享文本" } }]
+  });
+  timeline.loadTimeline([track("locked", [lockedClip], { locked: true })]);
+  const match = timeline.searchTimelineMatches("共享文本").find(item => item.keyframeId === "locked_current_kf");
+  assert.ok(match);
+  const result = timeline.replaceTimelineMatch(match, "共享文本", "新文本");
+  assert.deepEqual(result, { replacedClips: 0, replacedOccurrences: 0, skippedLockedCount: 1 });
+  assert.equal(lockedClip.keyframes?.[0]?.properties.content, "共享文本");
+});
+
+test("timeline search includes resource, group, and camera names and keeps keyboard/highlight contracts semantic", () => {
+  const timeline = setup();
+  const camera = {
+    id: "camera",
+    kind: "camera" as const,
+    name: "Camera Search Name",
+    trackId: "camera-track",
+    startTime: 1000,
+    duration: 500,
+    camera: {}
+  };
+  timeline.loadTimeline([
+    track("root", [
+      clip("named_clip", "text", "root", 0, { name: "Clip Search Name" }),
+      { ...group("named_group", "root", 500, [track("inner", [])]), name: "Group Search Name" },
+      camera
+    ])
+  ]);
+  const find = (query: string) => timeline.searchTimelineMatches(query).map(item => [item.clipId, item.field]);
+  assert.deepEqual(find("Clip Search"), [["named_clip", "clipName"]]);
+  assert.deepEqual(find("字幕资源"), [["named_clip", "resourceName"]]);
+  assert.deepEqual(find("Group Search"), [["named_group", "clipName"]]);
+  assert.deepEqual(find("Camera Search"), [["camera", "clipName"]]);
+
+  const panel = readFileSync(new URL("../src/components/editor/TimelinePanel.vue", import.meta.url), "utf8");
+  assert.match(panel, /navigateTimelineSearch\(\$event\.shiftKey \? -1 : 1\)/);
+  assert.match(panel, /timelineSearchClipIds\.has\(clip\.id\)/);
+  assert.match(panel, /text-caution/);
+  assert.match(panel, /ring-caution/);
+  assert.match(panel, /:disabled="!activeTimelineSearchMatch\?\.replaceable \|\| activeTimelineSearchMatch\.locked"/);
+  assert.match(panel, /data-ui="timeline-search-locked-status"/);
+  assert.match(panel, /returnFocus\.focus\(\{ preventScroll: true \}\)/);
 });
 
 test("timeline search supports buttons, case sensitivity, Unicode whole words, and multiline text", () => {
