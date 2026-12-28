@@ -4,7 +4,7 @@ import { useClipDetailsStore } from "@/stores/clipDetails";
 import { useBasImportStore } from "@/stores/basImport";
 import { useSplitTextStore } from "@/stores/splitText";
 import type { KeyframeEasingPatch } from "@/core/keyframeChannels";
-import { findTrackLocation } from "@/core/timelineTracks";
+import { findTrackLocation, isTrackEmpty } from "@/core/timelineTracks";
 import type { KeyframeSelectionKey } from "@/types/timeline";
 import { runSplitAction } from "@/utils/splitAction";
 
@@ -102,12 +102,6 @@ export interface MenuItem {
 const isTrackOwnLocked = (data: any): boolean =>
   typeof data?.id === "string" && Boolean(findTrackLocation(useTimelineStore().tracks, data.id)?.track.locked);
 
-const isAudioTrackHeader = (data: any): boolean => {
-  if (typeof data?.id !== "string") return false;
-  const location = findTrackLocation(useTimelineStore().tracks, data.id);
-  return Boolean(location && !location.parentTrack && location.track.type === "audio");
-};
-
 const isTrackSoloed = (data: any): boolean =>
   typeof data?.id === "string" && Boolean(findTrackLocation(useTimelineStore().tracks, data.id)?.track.solo);
 
@@ -173,8 +167,20 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         id: "toggleSolo",
         labelKey: (data) => (isTrackSoloed(data) ? "menus.trackUnsolo" : "menus.trackSolo"),
         action: "track.toggleSolo",
-        hidden: (data) => !isAudioTrackHeader(data)
       },
+      {
+        id: "selectClips",
+        labelKey: "menus.trackSelectClips",
+        action: "track.selectClips",
+        disabled: (data) => {
+          const location = typeof data?.id === "string" ? findTrackLocation(useTimelineStore().tracks, data.id) : null;
+          return !location || isTrackEmpty(location.track);
+        }
+      },
+      { id: "duplicate", labelKey: "menus.trackDuplicate", action: "track.duplicate" },
+      { id: "insertAbove", labelKey: "menus.trackInsertAbove", action: "track.insertAbove" },
+      { id: "insertBelow", labelKey: "menus.trackInsertBelow", action: "track.insertBelow" },
+      { id: "clearSolo", labelKey: "menus.trackClearSolo", action: "track.clearSolo" },
       {
         id: "toggleLock",
         labelKey: (data) => (isTrackOwnLocked(data) ? "menus.trackUnlock" : "menus.trackLock"),
@@ -266,6 +272,8 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
+      { id: "copyAttributes", labelKey: "menus.copyAttributes", action: "clip.copyAttributes" },
+      { id: "pasteAttributes", labelKey: "menus.pasteAttributes", action: "clip.pasteAttributes", disabled: () => !useTimelineStore().hasAttributeClipboard() },
       {
         id: "cut",
         labelKey: "common.cut",
@@ -317,6 +325,8 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
       { id: "sep0", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
+      { id: "copyAttributes", labelKey: "menus.copyAttributes", action: "clip.copyAttributes" },
+      { id: "pasteAttributes", labelKey: "menus.pasteAttributes", action: "clip.pasteAttributes", disabled: () => !useTimelineStore().hasAttributeClipboard() },
       {
         id: "cut",
         labelKey: "common.cut",
@@ -532,6 +542,8 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       },
       { id: "sepEdit", separator: true, labelKey: "" },
       { id: "copy", labelKey: "common.copy", action: "clip.copy" },
+      { id: "copyAttributes", labelKey: "menus.copyAttributes", action: "clip.copyAttributes" },
+      { id: "pasteAttributes", labelKey: "menus.pasteAttributes", action: "clip.pasteAttributes", disabled: () => !useTimelineStore().hasAttributeClipboard() },
       {
         id: "cut",
         labelKey: "common.cut",
@@ -658,6 +670,23 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
       useTimelineStore().toggleTrackSolo(data.id);
     }
   },
+  "track.selectClips": (data) => {
+    if (typeof data?.id === "string") useTimelineStore().selectTrackClips(data.id);
+  },
+  "track.duplicate": (data) => {
+    if (typeof data?.id === "string") useTimelineStore().duplicateTrack(data.id);
+  },
+  "track.insertAbove": (data) => {
+    if (typeof data?.id === "string") useTimelineStore().insertTrackRelative(data.id, "above");
+  },
+  "track.insertBelow": (data) => {
+    if (typeof data?.id === "string") useTimelineStore().insertTrackRelative(data.id, "below");
+  },
+  "track.clearSolo": (data) => {
+    const store = useTimelineStore();
+    const location = typeof data?.id === "string" ? findTrackLocation(store.tracks, data.id) : null;
+    store.clearTrackSolos(location?.track.type === "audio" ? "audio" : "danmu");
+  },
   "track.moveUp": (data) => {
     if (typeof data?.id === "string") {
       useTimelineStore().moveTrackBy(data.id, -1);
@@ -729,6 +758,10 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
       store.copyClipToClipboard(clip);
     }
   },
+  "clip.copyAttributes": (clip) => {
+    if (typeof clip?.id === "string") useTimelineStore().copyClipAttributes(clip.id);
+  },
+  "clip.pasteAttributes": () => useTimelineStore().requestAttributePaste(),
   "clip.cut": (clip) => {
     const store = useTimelineStore();
     if (clip?.id && store.selectedClipIds.includes(clip.id)) {

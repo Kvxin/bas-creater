@@ -28,7 +28,7 @@ import type {
 } from "@/types/timeline";
 import { isPropertyKeyframeChannel } from "@/core/keyframeChannels";
 import { getChannelDiamondClass, getChannelDotClass, getTrackChannelLabel } from "@/utils/keyframeChannelUi";
-import { areSubTracksExpanded, hasSoloAudioTrack } from "@/core/timelineTracks";
+import { areSubTracksExpanded, hasSoloAudioTrack, isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import TimelineTrackResizeHandle from "./TimelineTrackResizeHandle.vue";
 
@@ -54,7 +54,7 @@ const emit = defineEmits<{
   (e: "toggle-expand", trackId: string): void;
   (e: "toggle-visibility", trackId: string): void;
   (e: "toggle-mute", trackId: string): void;
-  (e: "toggle-solo", trackId: string): void;
+  (e: "toggle-solo", trackId: string, exclusive: boolean): void;
   (e: "toggle-lock", trackId: string): void;
   (e: "move-track", trackId: string, targetIndex: number): void;
   (e: "remove-track", trackId: string): void;
@@ -137,6 +137,8 @@ const isTrackAudibleInList = (track: TimelineTrack): boolean => {
   if (track.type !== "audio") return track.visible;
   return hasSoloAudio.value ? Boolean(track.solo) : true;
 };
+
+const isTrackVisibleInList = (track: TimelineTrack): boolean => isDanmuTrackEffectivelyVisible(props.tracks, track);
 
 const draggingTrackId = ref<string | null>(null);
 const dropInsertSlot = ref<number | null>(null);
@@ -316,10 +318,10 @@ onBeforeUnmount(() => {
         data-ui="track-drop-indicator"
       ></div>
         <div
-          class="relative grid grid-cols-[1rem_minmax(0,1fr)_1.25rem_1.25rem_1.25rem_1.25rem_1.25rem] items-center gap-0.5 px-2 text-xs group border-b border-divider hover:bg-accent/50 transition-colors shrink-0"
+          class="relative grid grid-cols-[1rem_minmax(0,1fr)_1.25rem_1.25rem_1.25rem_1.25rem_1.25rem_1.25rem] items-center gap-0.5 px-2 text-xs group border-b border-divider hover:bg-accent/50 transition-colors shrink-0"
           :class="{
             'text-muted-foreground/55':
-              !track.visible || (props.getTrackType(track) === 'audio' && !isTrackAudibleInList(track)),
+              !isTrackVisibleInList(track) || (props.getTrackType(track) === 'audio' && !isTrackAudibleInList(track)),
             'bg-caution/[0.06]': track.locked && props.selectedTrackId !== track.id,
             'bg-secondary': props.selectedTrackId === track.id
           }"
@@ -393,7 +395,6 @@ onBeforeUnmount(() => {
             <component :is="track.locked ? Lock : Unlock" class="size-3" />
           </button>
           <button
-            v-if="props.getTrackType(track) === 'audio'"
             type="button"
             data-track-header-action
             data-ui="track-solo-toggle"
@@ -407,12 +408,12 @@ onBeforeUnmount(() => {
             :title="track.solo ? t('timeline.track.unsolo') : t('timeline.track.solo')"
             :aria-pressed="Boolean(track.solo)"
             @mousedown.stop
-            @click.stop="emit('toggle-solo', track.id)"
+            @click.stop="emit('toggle-solo', track.id, $event.altKey)"
           >
             <span aria-hidden="true">S</span>
           </button>
           <button
-            v-else
+            v-if="props.getTrackType(track) !== 'audio'"
             type="button"
             data-track-header-action
             class="size-5 inline-flex items-center justify-center gap-px rounded-sm border text-[9px] font-semibold tracking-tight transition-colors"
@@ -434,6 +435,7 @@ onBeforeUnmount(() => {
               props.getTrackEffectCount(track)
             }}</span>
           </button>
+          <span v-else class="size-5" aria-hidden="true"></span>
           <span
             class="size-5 inline-flex items-center justify-center rounded-sm border border-border/70 bg-background/80 text-muted-foreground"
             :aria-label="t('timeline.track.typeLockedAria', { type: getTrackTypeLabel(track) })"
