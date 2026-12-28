@@ -23,7 +23,7 @@
         "zIndex": 0,
         "scale": 1
       },
-      "durationMs": 4000,
+      "durationMs": 0,
       "keyframes": []
     },
     {
@@ -53,6 +53,6 @@
       "keyframes": []
     }
   ],
-  "durationMs": 4000,
+  "durationMs": 1000,
   "warnings": []
 }

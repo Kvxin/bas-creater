@@ -46,7 +46,7 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     await secondContentInput.fill("InnerTarget");
     await secondContentInput.blur();
 
-    // 2. 将第二条片段拖到约 5s 处（zoom=50px/s -> 250px）
+    // 2. 将第二条片段拖到约 7.5s 处，和第一条片段之间留下可验证的空档。
     const clips = page.locator('[data-ui="timeline-tracks"] [data-clip-kind="resource"]');
     await expect(clips).toHaveCount(2);
     const secondClip = clips.nth(1);
@@ -54,7 +54,7 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     expect(boxBefore).toBeTruthy();
     await page.mouse.move(boxBefore!.x + boxBefore!.width / 2, boxBefore!.y + boxBefore!.height / 2);
     await page.mouse.down();
-    await page.mouse.move(boxBefore!.x + boxBefore!.width / 2 + 250, boxBefore!.y + boxBefore!.height / 2, {
+    await page.mouse.move(boxBefore!.x + boxBefore!.width / 2 + 750, boxBefore!.y + boxBefore!.height / 2, {
       steps: 6
     });
     await page.mouse.up();
@@ -102,7 +102,7 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
           __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
         }
       ).__vue_app__;
-      app.config.globalProperties.$pinia._s.get("timeline").setWorkArea(4100, 4900);
+      app.config.globalProperties.$pinia._s.get("timeline").setWorkArea(5500, 6500);
     });
     await expect(exportDialog.locator('[data-ui="bas-export-empty"]')).toBeVisible();
     await expect(exportDialog.locator('[data-ui="bas-export-empty"]')).toContainText("当前导出范围内没有可见弹幕片段");

@@ -51,6 +51,12 @@ import {
   type KeyframeRepeatInspection,
   type KeyframeRepeatMode
 } from "@/core/keyframeChannels";
+import {
+  buildMarkerBeatKeyframes,
+  computeQuantizeKeyframesToMarkers,
+  type MarkerBeatKeyframeOptions,
+  type MarkerBeatProperty
+} from "@/core/markerChoreography";
 import { getKeyframeToleranceMs } from "@/core/timeline";
 import { useDanmuStore } from "@/stores/danmu";
 import type { TimelineStoreContext } from "./context";
@@ -58,6 +64,7 @@ import type { TimelineStoreContext } from "./context";
 export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
   const {
     tracks,
+    markers,
     fps,
     currentTime,
     canvasReferenceSize,
@@ -110,6 +117,73 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
 
   const clearSelectedKeyframes = () => {
     selectedKeyframeKeys.value = [];
+  };
+
+  const quantizeKeyframesToMarkers = (options: {
+    clipId?: string | null;
+    toleranceMs?: number;
+    keyframeIds?: ReadonlySet<string>;
+    markerFilter?: "all" | "beat" | "manual";
+  } = {}): number => {
+    const clipId = options.clipId ?? selectedClipId.value;
+    if (!clipId) return 0;
+    const location = findClipLocation(clipId);
+    if (!location || location.clip.kind === "group" || isTrackLocked(location.track.id) || isScopeLocked?.()) return 0;
+    const selectedIds = options.keyframeIds ?? new Set(
+      selectedKeyframeKeys.value.filter((entry) => entry.clipId === clipId).map((entry) => entry.keyframeId)
+    );
+    const plan = computeQuantizeKeyframesToMarkers(location.clip, markers.value, {
+      toleranceMs: options.toleranceMs,
+      keyframeIds: selectedIds.size > 0 ? selectedIds : undefined,
+      markerFilter: options.markerFilter
+    });
+    let updatedCount = 0;
+    for (const update of plan) {
+      updateClipKeyframe(clipId, update.keyframeId, { timeMs: update.timeMs });
+      updatedCount += 1;
+    }
+    return updatedCount;
+  };
+
+  const generateMarkerBeatKeyframes = (
+    clipId: string,
+    options: MarkerBeatKeyframeOptions
+  ): number => {
+    const location = findClipLocation(clipId);
+    if (!location || location.clip.kind === "group" || isTrackLocked(location.track.id) || isScopeLocked?.()) return 0;
+    const property = options.property as MarkerBeatProperty;
+    const channel: PropertyKeyframeChannelId =
+      property === "scale" || property === "fov"
+        ? "scale"
+        : property === "opacity"
+          ? "opacity"
+          : property === "rotateX" || property === "rotateY" || property === "rotateZ"
+            ? "rotation"
+            : property === "content" || property === "text" || property === "fontSize" || property === "color"
+              ? "style"
+              : "position";
+    const baseTime = location.clip.kind === "camera" ? getCameraBaseKeyframeTimeMs(location.clip) : getBaseKeyframeTimeMs(location.clip);
+    const resource = location.clip.kind === "resource"
+      ? useDanmuStore().danmus.find((item) => item.id === location.clip.resourceId)
+      : undefined;
+    const snapshot = snapshotChannelPropertiesAtTime(location.clip, channel, baseTime, {
+      resource,
+      reference: canvasReferenceSize.value ?? undefined
+    });
+    const generated = buildMarkerBeatKeyframes(location.clip, markers.value, {
+      ...options,
+      baseValue: options.baseValue ?? (snapshot as Partial<Record<MarkerBeatProperty, number | string>>)[property]
+    });
+    let updatedCount = 0;
+    for (const keyframe of generated) {
+      const created = upsertClipKeyframeAtTime(clipId, keyframe.timeMs, keyframe.properties, {
+        select: false,
+        interpolation: keyframe.interpolation,
+        easing: keyframe.easing
+      });
+      if (created) updatedCount += 1;
+    }
+    return updatedCount;
   };
 
   const selectChannelKeyframe = (
@@ -1002,6 +1076,8 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     canRepeatKeyframes,
     repeatKeyframesWithDetail,
     repeatSelectedKeyframes,
+    quantizeKeyframesToMarkers,
+    generateMarkerBeatKeyframes,
     toggleChannelKeyframeAtTime,
     seekAdjacentChannelKeyframe
   };

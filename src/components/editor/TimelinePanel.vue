@@ -56,7 +56,7 @@ import {
   isAudioTrackAudible
 } from "@/core/timelineTracks";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
-import { effectText, isDynamicEffect, matchesEffect, type EffectInstance } from "@/core/effects";
+import { effectText, isDynamicEffect, isEffectEnabled, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
 import { isEditableEventTarget } from "@/utils/keyboard";
 import type {
@@ -692,13 +692,21 @@ const handleEffectMouseDown = (e: MouseEvent, track: TimelineTrack, clip: Timeli
 };
 
 const getTrackEffectCount = (track: TimelineTrack) =>
-  getTrackEffectClips(track).reduce((count, clip) => count + (clip.effects?.length ?? 0), 0);
+  getTrackEffectClips(track).reduce(
+    (count, clip) => count + (clip.effects?.filter(effect => isEffectEnabled(effect)).length ?? 0),
+    0
+  );
+
+const getEnabledClipEffects = (clip: TimelineClip): EffectInstance[] =>
+  clip.kind === "resource" ? (clip.effects ?? []).filter(effect => isEffectEnabled(effect)) : [];
 
 const isActiveTrackEffect = (track: TimelineTrack, clip: TimelineClip, effect: EffectInstance) =>
   timelineStore.isActiveTrackEffect(track, clip, effect);
 
 const getVisibleClipEffects = (track: TimelineTrack, clip: TimelineClip): EffectInstance[] =>
   timelineStore.getVisibleClipEffects(track, clip);
+const getDisabledClipEffects = (clip: TimelineClip): EffectInstance[] =>
+  clip.kind === "resource" ? (clip.effects ?? []).filter(effect => !isEffectEnabled(effect)) : [];
 
 const hasAnyTrackEffects = computed(() =>
   timelineStore.trackLanes.some(track => getTrackEffectCount(track) > 0)
@@ -2054,10 +2062,18 @@ function handleVolumeSelect(clipId: string) {
                   />
 
                   <div
-                    v-if="getVisibleClipEffects(track, clip).length"
+                    v-if="getVisibleClipEffects(track, clip).length || getDisabledClipEffects(clip).length"
                     class="pointer-events-none absolute inset-0 z-30"
                     data-effect-rail
                   >
+                    <div
+                      v-for="effect in getDisabledClipEffects(clip)"
+                      :key="`disabled-span-${effect.id}`"
+                      class="pointer-events-none absolute inset-y-1 rounded-[2px] border border-dashed border-muted-foreground/45 bg-muted/10 opacity-45"
+                      :style="getEffectSpanStyle(clip, effect)"
+                      :data-effect-span-disabled="effect.id"
+                      :title="t('effects.spanLabel', { name: getEffectTitle(effect) })"
+                    ></div>
                     <div
                       v-for="effect in getVisibleClipEffects(track, clip)"
                       :key="`span-${effect.id}`"
@@ -2261,6 +2277,14 @@ function handleVolumeSelect(clipId: string) {
                   :style="{ left: getClipStyle(clip).left, width: getClipStyle(clip).width }"
                 >
                   <div
+                    v-for="effect in getDisabledClipEffects(clip)"
+                    :key="`lane-disabled-fx-${effect.id}`"
+                    class="pointer-events-none absolute top-1 bottom-1 rounded-[2px] border border-dashed border-muted-foreground/45 bg-muted/10 opacity-45"
+                    :style="getEffectSpanStyle(clip, effect)"
+                    :data-effect-channel-span-disabled="effect.id"
+                    :title="t('effects.spanLabel', { name: getEffectTitle(effect) })"
+                  ></div>
+                  <div
                     v-if="!clip.effects?.length"
                     class="absolute inset-x-1 top-1/2 border-b border-dashed border-border/45"
                     :title="t('timeline.channels.noEffects')"
@@ -2433,7 +2457,7 @@ function handleVolumeSelect(clipId: string) {
             <span class="shrink-0 font-mono tabular-nums">{{ formatTime(clip.startTime).str }}</span>
           </p>
           <button
-            v-for="effect in clip.effects ?? []"
+            v-for="effect in getEnabledClipEffects(clip)"
             :key="effect.id"
             type="button"
             role="menuitemradio"

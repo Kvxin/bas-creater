@@ -27,7 +27,7 @@ import {
   solveCubicBezierUForX,
   splitEasingAtTime
 } from "@/core/easing";
-import { isDynamicEffect } from "@/core/effects";
+import { getActiveEffects, isDynamicEffect } from "@/core/effects";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 
 export const DEFAULT_CAMERA_FOV = 55;
@@ -1609,7 +1609,7 @@ export const bakeClipWithCamera = (params: {
       }
       // 与动态透明度/颜色特效或宿主渐变重叠时保留线性抽稀，避免并行缓动冲突或重导入拉长颜色跳变。
       const first = segmentSamples[0]!;
-      const allowEasing = !clip.effects?.some(effect =>
+      const allowEasing = !getActiveEffects(clip.effects).some(effect =>
         isDynamicEffect(effect) && effect.span[1] > effect.span[0] && effect.span[0] < tA && effect.span[1] > tPrev
       ) && segmentSamples.every(point =>
         point.visibility === 1 && point.opacity === first.opacity && point.color === first.color
