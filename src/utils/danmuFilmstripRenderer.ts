@@ -1,5 +1,6 @@
 import type { AnyDanmu, ButtonDanmu, PathDanmu, TextDanmu } from "@/types/danmu";
 import { BAS_DEFAULT_TEXT } from "@/core/danmuDefaults";
+import { normalizeBasFontFamily } from "@/core/fontFamily";
 import type { FilmstripDanmuItem, FilmstripLayout } from "@/core/filmstrip";
 
 const FILMSTRIP_FRAME_BG = "#0b0b0f";
@@ -72,7 +73,8 @@ const resolveLength = (value: number | string | undefined, referenceSize: number
 };
 
 const buildTextFont = (fontSize: number, bold: boolean, fontFamily: string): string => {
-  const families = fontFamily
+  const normalizedFontFamily = normalizeBasFontFamily(fontFamily);
+  const families = (normalizedFontFamily ?? "")
     .split(",")
     .map(part => part.trim().replace(/^["']|["']$/g, ""))
     .filter(Boolean)
