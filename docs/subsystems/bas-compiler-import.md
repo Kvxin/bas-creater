@@ -52,7 +52,7 @@
 
 - **严禁修改 `public/bas.js`**：所有兼容工作（如 `VirtualClock` 解决暂停恢复弹幕消失、`noRefresh: true` 解决拖拽播放双绘制、通道合流规避 `setsIntervals` 冲突）必须在应用层或编译器完成。
 - **对象名碰撞防护**：`basNameForClip` 对合法标识符且不以 `encoded_` 开头的 ID 输出 `obj_<id>`，其余编码为 `obj_encoded_<hex>`，防止不同 clip ID 碰撞。
-- **瞬时属性独立段与 `transience` 时序对齐**：`content`/`text`/`fontSize` 在 `bas.js` 中为段首瞬间切换，编译器将其拆分为独立 `0s` `then set`；由于 `public/bas.js` `animationCallback` 共享单一 `endProgress[name]` 计数器并在任意 CSS `animationend` 时按 `def2set` 顺序读取 `transience`，含瞬时属性的并发链必须经 `resolveTransienceSafeChains` 合并或重排以保证 `isTransienceScheduleSafe` 成立，防止 `alpha`/`color` 短动画提前触发后续文本/字号切换。`encodeBasString` 除 `\n`/`\t` 外拒绝控制字符。
+- **compact 名称与字面量约束**：compact 模式使用稳定短对象名、单行 `def` 与最短合法字面量，保留字符串转义、父子映射、支架命名与行定位；默认 readable 输出行为保持不变。`n- **瞬时属性独立段与 `transience` 时序对齐**：`content`/`text`/`fontSize` 在 `bas.js` 中为段首瞬间切换，编译器将其拆分为独立 `0s` `then set`；由于 `public/bas.js` `animationCallback` 共享单一 `endProgress[name]` 计数器并在任意 CSS `animationend` 时按 `def2set` 顺序读取 `transience`，含瞬时属性的并发链必须经 `resolveTransienceSafeChains` 合并或重排以保证 `isTransienceScheduleSafe` 成立，防止 `alpha`/`color` 短动画提前触发后续文本/字号切换。`encodeBasString` 除 `\n`/`\t` 外拒绝控制字符。
 - **混合单位插值保护**：`interpolateValue` 遇到 `x`/`y` 混用百分比与像素值且未提供 `KeyframeReferenceSize` 时显式抛错，不静默猜测。
 - **单片段编译限制**：`compileClipToBas` 显式拒绝 `group`、`camera` 及带 `parentClipId` 的片段，这类片段必须走 `compileTimelineToBas`。
 - **Golden 快照双向闭环**：`tests/compiler-golden.test.ts` 不仅比对 `.bas` 快照，还会把编译产物喂给真实 `parseBas` → `convertParsedBas` → 比对 `.import.json` 快照，防止“编得出来但解析报错或往返漂移”。
