@@ -31,6 +31,7 @@ export default defineConfig({
   },
   reporter: [
     ["list"],
+    ["json", { outputFile: "test-results/web/results.json" }],
     ["html", { outputFolder: "playwright-report/web", open: "never" }]
   ],
   use: {

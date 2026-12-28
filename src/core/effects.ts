@@ -81,8 +81,25 @@ export const isDynamicEffect = (effect: Pick<EffectInstance, "patch">): boolean 
   effect.patch.textScramble !== undefined ||
   effect.patch.transformDelta !== undefined;
 
+/** 缺省值保持向后兼容，只有显式 false 才会旁路特效。 */
+export const isEffectEnabled = (effect: Pick<EffectInstance, "enabled">): boolean => effect.enabled !== false;
+
+export const getActiveEffects = <T extends Pick<EffectInstance, "enabled">>(effects: readonly T[] | undefined): T[] =>
+  effects?.filter(isEffectEnabled) ?? [];
+
+/** 判断激活特效是否会驱动 text/content 文案通道。 */
+export const hasTextContentEffect = (effects: readonly EffectInstance[] | undefined): boolean =>
+  Boolean(
+    getActiveEffects(effects).some(
+      effect =>
+        effect.patch.typewriter !== undefined ||
+        effect.patch.textFrames !== undefined ||
+        effect.patch.textScramble !== undefined
+    )
+  );
+
 export const hasTransformDelta = (effects: readonly EffectInstance[] | undefined): boolean =>
-  Boolean(effects?.some(effect => effect.patch.transformDelta !== undefined));
+  Boolean(getActiveEffects(effects).some(effect => effect.patch.transformDelta !== undefined));
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -458,7 +475,8 @@ export function validateInstance(
     !isFiniteNumber(effect.span[1]) ||
     effect.span[0] < 0 ||
     effect.span[0] > effect.span[1] ||
-    effect.span[1] > clipDuration
+    effect.span[1] > clipDuration ||
+    (effect.enabled !== undefined && typeof effect.enabled !== "boolean")
   )
     throw new Error("Invalid attached effect");
   effect.patch = normalizeEffectPatch(effect.patch) as EffectPatch;
@@ -475,7 +493,7 @@ export function buildInstance(
   plugin: EffectPlugin,
   targetType: DanmuType,
   params: EffectParams,
-  previous: Pick<EffectInstance, "span"> & Partial<Pick<EffectInstance, "id" | "range">>,
+  previous: Pick<EffectInstance, "span"> & Partial<Pick<EffectInstance, "id" | "range" | "enabled">>,
   clipDuration?: number
 ): EffectInstance {
   validateEffectParams(plugin, params);
@@ -490,6 +508,7 @@ export function buildInstance(
     apiVersion: plugin.apiVersion,
     params: { ...params },
     patch: JSON.parse(JSON.stringify(rawPatch)),
+    enabled: previous.enabled,
     range: previous.range ?? [0, 1],
     span
   };
@@ -580,7 +599,7 @@ export function applyOpacityLimits(host: EffectPoint[], effects: EffectInstance[
     patch,
     range: [from, to],
     span: [start, end]
-  } of effects) {
+  } of getActiveEffects(effects)) {
     if (!patch.opacityLimit) continue;
     const curve = patch.opacityLimit;
     if (duration === 0) {
@@ -706,7 +725,7 @@ export function resolveTransformDeltaCurves(
   for (const key of TRANSFORM_DELTA_KEYS) {
     const identity = TRANSFORM_DELTA_IDENTITY[key];
     let combined: EffectPoint[] | null = null;
-    for (const effect of effects) {
+    for (const effect of getActiveEffects(effects)) {
       const curve = effect.patch.transformDelta?.[key];
       if (!curve) continue;
       const mapped = mapEffectCurveToSpan(curve, effect.range, effect.span, duration, identity);
@@ -743,7 +762,7 @@ export function evaluateTransformDeltaAtTime(
   let rotateZ = 0;
   if (!effects?.length) return { dx, dy, scaleFactor, rotateX, rotateY, rotateZ };
 
-  for (const effect of effects) {
+  for (const effect of getActiveEffects(effects)) {
     const td = effect.patch.transformDelta;
     if (!td) continue;
     const [start, end] = effect.span;
@@ -772,7 +791,7 @@ export function evaluateTransformDeltaAtTime(
 /** 合并片段上所有特效的 `def` 静态样式，按 `effects[]` 栈顺序后者覆盖前者。 */
 export function resolveEffectDefStyle(effects: EffectInstance[] | undefined): EffectDefStyle {
   if (!effects?.length) return {};
-  return Object.assign({}, ...effects.map(effect => effect.patch.defStyle));
+  return Object.assign({}, ...getActiveEffects(effects).map(effect => effect.patch.defStyle));
 }
 
 export interface EffectColorSegment {
@@ -846,7 +865,9 @@ const isEffectActiveOnInterval = (
  * 返回每段起止时间与起止颜色；同一时刻按 `effects[]` 顺序后者覆盖前者。
  */
 export function effectColorSegments(effects: EffectInstance[], duration: number): EffectColorSegment[] {
-  const colored = effects.filter(effect => effect.patch.color !== undefined || effect.patch.colorStops !== undefined);
+  const colored = getActiveEffects(effects).filter(
+    effect => effect.patch.color !== undefined || effect.patch.colorStops !== undefined
+  );
   if (!colored.length) return [];
 
   if (duration === 0) {
@@ -952,7 +973,7 @@ export function resolveEffectColorAtTime(
 ): number | undefined {
   if (!effects?.length) return undefined;
   let result: number | undefined;
-  for (const effect of effects) {
+  for (const effect of getActiveEffects(effects)) {
     if (effect.patch.color === undefined && !effect.patch.colorStops) continue;
     const [start, end] = effect.span;
     const inSpan =
@@ -1213,7 +1234,7 @@ export function effectTypewriterSegments(
   duration: number
 ): Array<{ at: number; text?: string }> {
   if (!baseText) return [];
-  const typed = effects.filter(effect => effect.patch.typewriter !== undefined);
+  const typed = getActiveEffects(effects).filter(effect => effect.patch.typewriter !== undefined);
   if (!typed.length) return [];
 
   if (duration <= 0) {

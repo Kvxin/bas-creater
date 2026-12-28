@@ -104,16 +104,18 @@ jobs:
       - name: Run Web E2E tests with video recording
         run: pnpm test:e2e:web
 
-      - name: Upload Web E2E videos and report
+      - name: Prepare Web E2E artifact index
+        if: always()
+        run: node scripts/build-e2e-web-artifact.mjs
+
+      - name: Upload Web E2E report, videos, sources, and index
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-web-artifacts
-          path: |
-            test-results/web
-            playwright-report/web
+          path: e2e-web-artifact/
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   backend:
     name: Backend Checks (${{ matrix.os }})

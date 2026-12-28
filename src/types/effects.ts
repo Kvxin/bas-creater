@@ -139,6 +139,8 @@ export interface EffectInstance {
   apiVersion: number;
   params: EffectParams;
   patch: EffectPatch;
+  /** Whether this effect participates in preview, compilation, and evaluation. Omitted means enabled. */
+  enabled?: boolean;
   range: [number, number];
   // 相对片段起点的毫秒区间，始终位于 [0, 片段时长] 内；range 描述该区间采样插件曲线的哪一段。
   span: [number, number];

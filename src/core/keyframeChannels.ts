@@ -1,4 +1,5 @@
 import type { AnyDanmu, DanmuType } from "@/types/danmu";
+import { getActiveEffects } from "@/core/effects";
 import type {
   CameraTransformProperties,
   KeyframeChannelId,
@@ -352,7 +353,7 @@ export const resourceClipKeyframeAdapter: ClipKeyframeAdapter<
     return pickKeyframePropertiesForResource(resource, picked);
   },
   getActiveNonPropertyChannels(clip) {
-    return (clip.effects?.length ?? 0) > 0 ? ["effects"] : [];
+    return getActiveEffects(clip.effects).length > 0 ? ["effects"] : [];
   },
   getDefaultExpandedChannels() {
     return DEFAULT_EXPANDED_DANMU_CHANNELS;

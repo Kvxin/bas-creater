@@ -32,6 +32,7 @@ import {
 } from "@/core/previewReference";
 import { isSafeSeekParsedTarget } from "@/core/buttonTarget";
 import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
+import { getActiveEffects } from "@/core/effects";
 import {
   basNameForClip,
   compileTimelineToBas,
@@ -191,7 +192,7 @@ const previewEntryMeta = computed(() => {
       const danmu = (clip.overrides ? { ...resource, ...clip.overrides } : resource) as AnyDanmu;
       const isTimeVarying =
         Boolean(clip.keyframes?.length) ||
-        Boolean(clip.effects?.length) ||
+        getActiveEffects(clip.effects).length > 0 ||
         Boolean(cameraEnabled && clip.threeD && !clip.parentClipId);
       let staticEffectiveDanmu: AnyDanmu | null = null;
       if (!isTimeVarying) {

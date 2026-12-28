@@ -3,6 +3,7 @@ import {
   effectColorSegments,
   effectTextSegments,
   hasTextContentEffect,
+  getActiveEffects,
   hasTransformDelta,
   opacityAt,
   resolveEffectDefStyle,
@@ -65,7 +66,40 @@ import { flattenTimelineClips, visitTimelineClips } from "@/core/timelineGroups"
 import { isValidBvid } from "@/core/buttonTarget";
 import { normalizeViewBoxString } from "@/core/svgPath";
 
-const formatTargetValue = (value: unknown): string => {
+export type BasExportFormat = "readable" | "compact";
+type BasFormatOption = BasExportFormat | { format?: BasExportFormat };
+
+const resolveBasExportFormat = (option?: BasFormatOption): BasExportFormat =>
+  typeof option === "string" ? option : option?.format ?? "readable";
+
+const formatCompactNumber = (value: number): string => {
+  if (!Number.isFinite(value)) return String(value);
+  const text = String(value);
+  return text.replace(/^(-?)0\./, "$1.");
+};
+
+const formatCompactNumericLiteral = (value: string): string => {
+  const match = value.match(/^([+-]?)(\d+)(\.\d+)?(%?)$/);
+  if (!match) return value;
+  const suffix = match[4] ?? "";
+  const numericText = suffix ? value.slice(0, -suffix.length) : value;
+  const numericValue = Number(numericText);
+  return Number.isFinite(numericValue) ? `${formatCompactNumber(numericValue)}${suffix}` : value;
+};
+
+const formatCompactTime = (milliseconds: number): string => {
+  const seconds = Number((Math.max(0, milliseconds) / 1000).toFixed(4));
+  if (seconds === 0) return "0s";
+  const candidates = [`${formatCompactNumber(seconds)}s`];
+  if (Number.isInteger(seconds) && seconds >= 60 && seconds % 60 === 0) {
+    candidates.push(`${seconds / 60}m`);
+  }
+  const wholeMs = Math.round(seconds * 1000);
+  if (Math.abs(wholeMs / 1000 - seconds) < 1e-9 && wholeMs > 0) candidates.push(`${wholeMs}ms`);
+  return candidates.sort((a, b) => a.length - b.length)[0]!;
+};
+
+const formatTargetValue = (value: unknown, format: BasExportFormat = "readable"): string => {
   if (!value || typeof value !== "object") return "";
 
   const target = value as Record<string, unknown>;
@@ -81,6 +115,7 @@ const formatTargetValue = (value: unknown): string => {
     // public/bas.js 解析 target 时把 0s 当 falsy 丢弃导致点击触发 seek(NaN)，<=0 统一输出 0.001s (1ms) 规避。
     const roundedSec = Number((Math.max(0, rawTimeMs) / 1000).toFixed(4));
     const safeSec = roundedSec > 0 ? roundedSec : 0.001;
+    if (format === "compact") return `seek{time=${safeSec === 0.001 ? "1ms" : formatCompactTime(rawTimeMs)}}`;
     return `seek {\n        time = ${safeSec}s\n    }`;
   }
 
@@ -103,29 +138,50 @@ const formatTargetValue = (value: unknown): string => {
     const av = readPositiveNumber(raw.av);
     if (bvid === undefined && av === undefined) return "";
 
-    const lines: string[] = [];
-    if (bvid !== undefined) lines.push(`        bvid = ${bvid}`);
-    if (av !== undefined) lines.push(`        av = ${av}`);
+    const compactLines: string[] = [];
+    const readableLines: string[] = [];
+    if (bvid !== undefined) {
+      compactLines.push(`bvid=${bvid}`);
+      readableLines.push(`        bvid = ${bvid}`);
+    }
+    if (av !== undefined) {
+      compactLines.push(`av=${av}`);
+      readableLines.push(`        av = ${av}`);
+    }
     const page = typeof raw.page === "number" && Number.isFinite(raw.page) && raw.page >= 1 ? raw.page : undefined;
     if (av === undefined) {
       // 无有效 av 时必须显式输出 page，避免 public/bas.js 把仅含 bvid 的 target 误归一化为 objType = "seek"。
-      lines.push(`        page = ${page ?? 1}`);
+      compactLines.push(`page=${page ?? 1}`);
+      readableLines.push(`        page = ${page ?? 1}`);
     } else if (page !== undefined && page !== 1) {
-      lines.push(`        page = ${page}`);
+      compactLines.push(`page=${page}`);
+      readableLines.push(`        page = ${page}`);
     }
     const timeLine = formatTargetTime(raw.timeMs);
-    if (timeLine) lines.push(timeLine);
-    return `av {\n${lines.join("\n")}\n    }`;
+    if (timeLine) {
+      compactLines.push(`time=${formatCompactTime(raw.timeMs as number)}`);
+      readableLines.push(timeLine);
+    }
+    if (format === "compact") return `av{${compactLines.join(" ")}}`;
+    return `av {\n${readableLines.join("\n")}\n    }`;
   }
 
   const seasonId = readPositiveNumber(raw.seasonId);
   if (seasonId === undefined) return "";
-  const lines = [`        seasonId = ${seasonId}`];
+  const compactLines = [`seasonId=${seasonId}`];
+  const readableLines = [`        seasonId = ${seasonId}`];
   const episodeId = readPositiveNumber(raw.episodeId);
-  if (episodeId !== undefined) lines.push(`        episodeId = ${episodeId}`);
+  if (episodeId !== undefined) {
+    compactLines.push(`episodeId=${episodeId}`);
+    readableLines.push(`        episodeId = ${episodeId}`);
+  }
   const timeLine = formatTargetTime(raw.timeMs);
-  if (timeLine) lines.push(timeLine);
-  return `bangumi {\n${lines.join("\n")}\n    }`;
+  if (timeLine) {
+    compactLines.push(`time=${formatCompactTime(raw.timeMs as number)}`);
+    readableLines.push(timeLine);
+  }
+  if (format === "compact") return `bangumi{${compactLines.join(" ")}}`;
+  return `bangumi {\n${readableLines.join("\n")}\n    }`;
 };
 
 const encodeBasString = (key: string, value: string): string => {
@@ -139,18 +195,19 @@ const encodeBasString = (key: string, value: string): string => {
   return `"${normalized.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t")}"`;
 };
 
-const formatValue = (key: string, value: unknown): string => {
+const formatValue = (key: string, value: unknown, format: BasExportFormat = "readable"): string => {
   if (value === undefined || value === null) return "";
 
   const normalizedKey = toEditorPropertyKey(key);
-  if (normalizedKey === "target") return formatTargetValue(value);
+  if (normalizedKey === "target") return formatTargetValue(value, format);
   if (normalizedKey === "viewBox" && typeof value === "string") {
     const normalizedVb = normalizeViewBoxString(value);
     return encodeBasString(key, normalizedVb ?? value);
   }
 
   if (COLOR_PROPERTY_KEYS.has(normalizedKey) && typeof value === "number") {
-    return "0x" + value.toString(16).padStart(6, "0");
+    const hex = value.toString(16).padStart(6, "0");
+    return format === "compact" ? `0x${hex.replace(/^0+(?=\w)/, "")}` : `0x${hex}`;
   }
 
   if (typeof value === "boolean") return value ? "1" : "0";
@@ -160,13 +217,19 @@ const formatValue = (key: string, value: unknown): string => {
     if (COLOR_PROPERTY_KEYS.has(normalizedKey)) {
       const shortHex = trimmed.match(/^#([\da-f]{3})$/i)?.[1];
       if (shortHex) {
-        return `0x${shortHex
+        const hex = shortHex
           .split("")
           .map((character) => character.repeat(2))
-          .join("")}`;
+          .join("");
+        return format === "compact" ? `0x${hex.replace(/^0+(?=\w)/, "")}` : `0x${hex}`;
       }
-      if (/^#[\da-f]{6}$/i.test(trimmed)) return `0x${trimmed.slice(1)}`;
-      if (/^0x[\da-f]+$/i.test(trimmed)) return trimmed;
+      if (/^#[\da-f]{6}$/i.test(trimmed)) {
+        const hex = trimmed.slice(1);
+        return format === "compact" ? `0x${hex.replace(/^0+(?=\w)/, "")}` : `0x${hex}`;
+      }
+      if (/^0x[\da-f]+$/i.test(trimmed)) {
+        return format === "compact" ? `0x${trimmed.slice(2).replace(/^0+(?=\w)/, "")}` : trimmed;
+      }
       if (/^\d+$/.test(trimmed)) return trimmed;
     }
     if (
@@ -175,11 +238,12 @@ const formatValue = (key: string, value: unknown): string => {
         (PERCENTAGE_PROPERTY_KEYS.has(normalizedKey) &&
           /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?%$/i.test(trimmed)))
     ) {
-      return trimmed;
+      return format === "compact" ? formatCompactNumericLiteral(trimmed) : trimmed;
     }
     return encodeBasString(key, value);
   }
 
+  if (typeof value === "number") return format === "compact" ? formatCompactNumber(value) : String(value);
   return String(value);
 };
 
@@ -189,14 +253,18 @@ const formatSeconds = (milliseconds: number) =>
 const toBasKey = toBasPropertyKey;
 
 const formatInlineProperties = (
-  properties: Partial<AnyDanmu> | TimelineKeyframeProperties
+  properties: Partial<AnyDanmu> | TimelineKeyframeProperties,
+  format: BasExportFormat = "readable"
 ) => {
   let propsStr = "";
 
   Object.entries(properties).forEach(([key, value]) => {
-    const formatted = formatValue(key, value);
+    const formatted = formatValue(key, value, format);
     if (!formatted) return;
-    propsStr += ` ${toBasKey(key)} = ${formatted}`;
+    propsStr +=
+      format === "compact"
+        ? `${propsStr ? " " : ""}${toBasKey(key)}=${formatted}`
+        : ` ${toBasKey(key)} = ${formatted}`;
   });
 
   return propsStr;
@@ -207,9 +275,17 @@ const formatSetStatement = (
   varName: string,
   properties: Partial<AnyDanmu> | TimelineKeyframeProperties,
   durationMs: number,
-  easing?: string
+  easing?: string,
+  format: BasExportFormat = "readable"
 ) => {
-  const propsStr = formatInlineProperties(properties);
+  const propsStr = formatInlineProperties(properties, format);
+  if (format === "compact") {
+    const body = propsStr ? `{${propsStr}}` : "{}";
+    const canonical =
+      propsStr && durationMs > 0 && !isDefaultLinearEasing(easing) ? canonicalizeEasing(easing) : null;
+    const easingSuffix = canonical && canonical !== "linear" ? `,"${canonical.replace(/,\s+/g, ",")}"` : "";
+    return `${command} ${varName}${body}${formatCompactTime(durationMs)}${easingSuffix}`;
+  }
   const body = propsStr ? `{${propsStr} }` : "{}";
   const canonical =
     propsStr && durationMs > 0 && !isDefaultLinearEasing(easing) ? canonicalizeEasing(easing) : null;
@@ -243,8 +319,10 @@ export const compileDanmuDefinition = (
   resource: AnyDanmu,
   varName: string,
   durationMs: number,
-  startTimeMs = 0
+  startTimeMs = 0,
+  formatOption?: BasFormatOption
 ) => {
+  const format = resolveBasExportFormat(formatOption);
   const startSec = startTimeMs / 1000;
   const totalDurationSec = (startTimeMs + durationMs) / 1000;
   const rawResource = resource as unknown as Record<string, unknown>;
@@ -257,6 +335,29 @@ export const compileDanmuDefinition = (
         ? Number(rawStrokeWidth.trim())
         : 0;
   const hasVisibleTextStroke = resource.type === "text" && Number.isFinite(strokeWidth) && strokeWidth > 0;
+
+  if (format === "compact") {
+    const resolved = resolveDanmuDefaults(resource);
+    const raw = resolved as unknown as Record<string, unknown>;
+    const entries: string[] = [];
+    const identityKey = resource.type === "text" ? "content" : resource.type === "button" ? "text" : "d";
+    if (raw[identityKey] !== undefined) {
+      entries.push(`${toBasKey(identityKey)}=${formatValue(identityKey, raw[identityKey], format)}`);
+    }
+    DEFINITION_FIELDS_BY_TYPE[resource.type].forEach(key => {
+      const rawValue = raw[key];
+      if (rawValue === undefined || rawValue === null) return;
+      if (startSec > 0 && key === "opacity") return;
+      const value =
+        hasVisibleTextStroke && key === "strokeColor" && normalizeColor(rawValue) === 0 ? 0x000001 : rawValue;
+      if (isDanmuFieldBasDefault(resource, key, value)) return;
+      const formatted = formatValue(key, value, format);
+      if (formatted) entries.push(`${toBasKey(key)}=${formatted}`);
+    });
+    entries.push(`duration=${formatCompactTime(startTimeMs + durationMs)}`);
+    if (startSec > 0) entries.push("alpha=0");
+    return `def ${getDefType(resource)} ${varName}{${entries.join(" ")}}\n`;
+  }
 
   let basCode = `def ${getDefType(resource)} ${varName} {\n`;
   basCode += appendResourceIdentity(resolveDanmuDefaults(resource));
@@ -531,6 +632,56 @@ export const basNameForClip = (id: string) => {
   }
   // 保留编码前缀，避免特殊字符 ID 与普通 ID 生成同名对象。
   return `obj_encoded_${Array.from(id, character => character.codePointAt(0)!.toString(16)).join("_") || "empty"}`;
+};
+
+const COMPACT_RESERVED_NAMES = new Set([
+  "set",
+  "def",
+  "let",
+  "then",
+  "apply",
+  "clone",
+  "text",
+  "button",
+  "path",
+  "av",
+  "seek",
+  "bangumi",
+  "ms",
+  "s",
+  "m",
+  "h"
+]);
+
+const compactNameAt = (index: number): string => {
+  if (index < 26) return String.fromCharCode(97 + index);
+  const shifted = index - 26;
+  if (shifted < 260) return `${String.fromCharCode(97 + (shifted % 26))}${Math.floor(shifted / 26)}`;
+  let value = shifted - 260;
+  let suffix = "";
+  do {
+    suffix = String.fromCharCode(97 + (value % 26)) + suffix;
+    value = Math.floor(value / 26) - 1;
+  } while (value >= 0);
+  return `a${suffix}`;
+};
+
+export const createCompactNameAllocator = (ids: readonly string[]): Map<string, string> => {
+  const names = new Map<string, string>();
+  const used = new Set(COMPACT_RESERVED_NAMES);
+  let index = 0;
+  for (const id of ids) {
+    if (names.has(id)) continue;
+    let candidate = compactNameAt(index++);
+    while (used.has(candidate) || used.has(`${candidate}_scale`) || used.has(`${candidate}_cam`)) {
+      candidate = compactNameAt(index++);
+    }
+    names.set(id, candidate);
+    used.add(candidate);
+    used.add(`${candidate}_scale`);
+    used.add(`${candidate}_cam`);
+  }
+  return names;
 };
 
 export const buttonScaleRigNameForClip = (id: string) => `${basNameForClip(id)}${BUTTON_SCALE_RIG_SUFFIX}`;
@@ -1260,8 +1411,9 @@ const compileTransformRig = (
   baked: AnyDanmu,
   rigName: string,
   keys: readonly string[],
-  options: { textShadow?: number } = {}
+  options: { textShadow?: number; format?: BasExportFormat } = {}
 ): string => {
+  const format = options.format ?? "readable";
   const rig: AnyDanmu = {
     id: `${baked.id}__rig`,
     type: "text",
@@ -1283,10 +1435,14 @@ const compileTransformRig = (
   const chain = [...lead, ...units].map((unit, index) => ({ ...unit, command: index ? "then set" : "set" }) as BasUnit);
   const lifetime = clip.startTime + clip.duration;
   const used = chain.reduce((sum, unit) => sum + unit.duration, 0);
-  if (lifetime - used > 0.5) chain.push({ command: chain.length ? "then set" : "set", properties: {}, duration: lifetime - used });
+  if (lifetime - used > 0.5) {
+    chain.push({ command: chain.length ? "then set" : "set", properties: {}, duration: lifetime - used });
+  }
+  const serialized = chain
+    .map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration, unit.easing, format))
+    .join(format === "compact" ? " " : "");
   return (
-    compileDanmuDefinition(rig, rigName, lifetime, 0) +
-    chain.map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration, unit.easing)).join("")
+    compileDanmuDefinition(rig, rigName, lifetime, 0, format) + serialized + (format === "compact" ? "\n" : "")
   );
 };
 
@@ -1295,8 +1451,9 @@ const compileTransformRigFromUnits = (
   resource: AnyDanmu,
   rigName: string,
   localUnits: BasUnit[],
-  options: { textShadow?: number } = {}
+  options: { textShadow?: number; format?: BasExportFormat } = {}
 ): string => {
+  const format = options.format ?? "readable";
   const rig: AnyDanmu = {
     id: `${resource.id}__rig`,
     type: "text",
@@ -1318,17 +1475,27 @@ const compileTransformRigFromUnits = (
   if (lifetime - used > 0.5) {
     chain.push({ command: chain.length ? "then set" : "set", properties: {}, duration: lifetime - used });
   }
+  const serialized = chain
+    .map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration, unit.easing, format))
+    .join(format === "compact" ? " " : "");
   return (
-    compileDanmuDefinition(rig, rigName, lifetime, 0) +
-    chain.map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration, unit.easing)).join("")
+    compileDanmuDefinition(rig, rigName, lifetime, 0, format) + serialized + (format === "compact" ? "\n" : "")
   );
 };
 
-const compileCameraRig = (clip: TimelineResourceClip, baked: AnyDanmu, rigName: string): string =>
-  compileTransformRig(clip, baked, rigName, CAMERA_RIG_KEYS);
+const compileCameraRig = (
+  clip: TimelineResourceClip,
+  baked: AnyDanmu,
+  rigName: string,
+  format: BasExportFormat = "readable"
+): string => compileTransformRig(clip, baked, rigName, CAMERA_RIG_KEYS, { format });
 
-const compileButtonScaleRig = (clip: TimelineResourceClip, resource: AnyDanmu, rigName: string): string =>
-  compileTransformRig(clip, resource, rigName, BUTTON_SCALE_RIG_KEYS, { textShadow: 0 });
+const compileButtonScaleRig = (
+  clip: TimelineResourceClip,
+  resource: AnyDanmu,
+  rigName: string,
+  format: BasExportFormat = "readable"
+): string => compileTransformRig(clip, resource, rigName, BUTTON_SCALE_RIG_KEYS, { textShadow: 0, format });
 
 const quantizeBasSeconds = (milliseconds: number): number =>
   Number((Math.max(0, milliseconds) / 1000).toFixed(4));
@@ -1802,7 +1969,8 @@ const compileResolvedClip = (
   reference?: KeyframeReferenceSize,
   cameraScene?: CameraSceneContext,
   warningContext?: TransienceWarningContext,
-  outputStartTimeMs?: number
+  outputStartTimeMs?: number,
+  format: BasExportFormat = "readable"
 ): string => {
   const originalClip = clip;
   const originalResource = resource;
@@ -1857,7 +2025,7 @@ const compileResolvedClip = (
       const rigName = `${varName}_cam`;
       const bakedRigClip =
         outputStartTimeMs !== undefined ? { ...baked.clip, startTime: outputStartTimeMs } : baked.clip;
-      rigCode = compileCameraRig(bakedRigClip, baked.resource, rigName);
+      rigCode = compileCameraRig(bakedRigClip, baked.resource, rigName, format);
       usedCameraRig = true;
       const rigKeys: readonly string[] = CAMERA_RIG_KEYS;
       clip = { ...baked.clip, keyframes: filterKeyframeKeys(baked.clip.keyframes, key => !rigKeys.includes(key)) };
@@ -1891,7 +2059,7 @@ const compileResolvedClip = (
       });
     } else {
       const rigName = `${varName}${BUTTON_SCALE_RIG_SUFFIX}`;
-      rigCode = compileButtonScaleRig(clip, resource, rigName);
+      rigCode = compileButtonScaleRig(clip, resource, rigName, format);
       const rigKeys: readonly string[] = BUTTON_SCALE_RIG_KEYS;
       clip = { ...clip, keyframes: filterKeyframeKeys(clip.keyframes, key => !rigKeys.includes(key)) };
       const { zIndex: _zIndex, ...child } = resource;
@@ -1909,7 +2077,7 @@ const compileResolvedClip = (
     resource = { ...resource, color: colorChain.initialColor } as AnyDanmu;
   }
   const hasCameraVisibility = cameraVisibilityPoints.some(point => point.value < 1);
-  const usesOpacity = Boolean(clip.effects?.some(effect => effect.patch.opacityLimit) || hasCameraVisibility);
+  const usesOpacity = Boolean(getActiveEffects(clip.effects).some(effect => effect.patch.opacityLimit) || hasCameraVisibility);
   const rawHost = hostSets(usesOpacity || usesTransform ? { ...clip, startTime: 0 } : clip, resource);
   if (colorChain.hasAnimatedColor && hasHostAnimatedColor(rawHost)) {
     throw new Error(`Effect timing conflicts with animated color on clip ${clip.id}`);
@@ -1950,7 +2118,10 @@ const compileResolvedClip = (
         });
       } else {
         const rigName = `${varName}${BUTTON_SCALE_RIG_SUFFIX}`;
-        rigCode = compileTransformRigFromUnits(clip, resource, rigName, transformUnits, { textShadow: 0 });
+        rigCode = compileTransformRigFromUnits(clip, resource, rigName, transformUnits, {
+          textShadow: 0,
+          format
+        });
         transformUnits = [];
         const { zIndex: _zIndex, ...child } = resource;
         resource = { ...child, x: "0%", y: "0%", scale: 1, parentId: rigName } as AnyDanmu;
@@ -1999,14 +2170,20 @@ const compileResolvedClip = (
   if (warningContext) {
     collectTransienceWarnings(finalChains, resource, reference, warningContext);
   }
-  const definition = compileDanmuDefinition(resource, varName, clip.duration, clip.startTime);
+  const definition = compileDanmuDefinition(resource, varName, clip.duration, clip.startTime, format);
+  const serializedChains = finalChains
+    .map(chain =>
+      chain
+        .map(unit => formatSetStatement(unit.command, varName, unit.properties, unit.duration, unit.easing, format))
+        .join(format === "compact" ? " " : "")
+    )
+    .filter(Boolean)
+    .join(format === "compact" ? "\n" : "");
   return (
     rigCode +
     definition +
-    finalChains
-      .flat()
-      .map(unit => formatSetStatement(unit.command, varName, unit.properties, unit.duration, unit.easing))
-      .join("")
+    serializedChains +
+    (format === "compact" && serializedChains ? "\n" : "")
   );
 };
 
@@ -2014,8 +2191,10 @@ export const compileClipToBas = (
   clip: TimelineClip,
   resource: AnyDanmu,
   reference?: KeyframeReferenceSize,
-  cameraScene?: CameraSceneContext
+  cameraScene?: CameraSceneContext,
+  formatOption?: BasFormatOption
 ): string => {
+  const format = resolveBasExportFormat(formatOption);
   if (clip.kind === "group") throw new Error("Cannot compile a group as a single clip");
   if (clip.kind === "camera") throw new Error("Cannot compile a camera as a single clip");
   if (clip.parentClipId || resource.parentId || clip.overrides?.parentId) {
@@ -2024,9 +2203,12 @@ export const compileClipToBas = (
   return compileResolvedClip(
     clip,
     { ...resource, ...clip.overrides, id: resource.id, type: resource.type } as AnyDanmu,
-    basNameForClip(clip.id),
+    format === "compact" ? createCompactNameAllocator([clip.id]).get(clip.id)! : basNameForClip(clip.id),
     reference,
-    cameraScene
+    cameraScene,
+    undefined,
+    undefined,
+    format
   );
 };
 
@@ -2225,11 +2407,13 @@ export const compileTimelineToBas = (
     activeGroupPath?: readonly string[];
     selectedClipIds?: readonly string[];
     rebaseToZero?: boolean;
+    format?: BasExportFormat;
     onError?: (message: string, clipId?: string) => void;
     onDiagnostic?: (diagnostic: BasDiagnostic) => void;
     onRange?: (clipId: string, startLine: number, endLine: number) => void;
   } = {}
 ): string => {
+  const format = options.format ?? "readable";
   const reportError = (message: string, clipId?: string) => {
     if (!options.onError && !options.onDiagnostic) throw new Error(message);
     options.onError?.(message, clipId);
@@ -2261,7 +2445,10 @@ export const compileTimelineToBas = (
     reportError("Duplicate timeline clip ID");
     return "";
   }
-  const names = new Map(clips.map(clip => [clip.id, basNameForClip(clip.id)]));
+  const names =
+    format === "compact"
+      ? createCompactNameAllocator(clips.map(clip => clip.id))
+      : new Map(clips.map(clip => [clip.id, basNameForClip(clip.id)]));
   const parentClipIds = new Set(
     clips.map(clip => clip.parentClipId).filter((id): id is string => Boolean(id))
   );
@@ -2306,9 +2493,11 @@ export const compileTimelineToBas = (
                 onWarning: options.onDiagnostic
               }
             : undefined,
-          outputStartTimeMs
+          outputStartTimeMs,
+          format
         );
-        const lineCount = code.split("\n").length;
+        const lineCount =
+          code.split("\n").length - (format === "compact" && code.endsWith("\n") ? 1 : 0);
         options.onRange?.(clip.id, line, line + lineCount - 1);
         line += lineCount;
         return code;
@@ -2319,7 +2508,7 @@ export const compileTimelineToBas = (
       }
     })
     .filter(Boolean)
-    .join("\n");
+    .join(format === "compact" ? "" : "\n");
 };
 
 export const resolveBasParseError = (

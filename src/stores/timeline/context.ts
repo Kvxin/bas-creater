@@ -8,6 +8,7 @@ import type {
   TimelineClip,
   TimelineKeyframe,
   TimelineKeyframeProperties,
+  TimelineMarker,
   TimelineTrack,
   TimelineTrackType
 } from "@/types/timeline";
@@ -18,6 +19,7 @@ export interface TimelineStoreContext {
   rootTracks: Ref<TimelineTrack[]>;
   /** 当前编辑层（根时间轴或进入的分组）的轨道。 */
   tracks: ComputedRef<TimelineTrack[]>;
+  markers: ComputedRef<TimelineMarker[]>;
   activeGroupPath: Ref<string[]>;
   fps: Ref<number>;
   currentTime: Ref<number>;
