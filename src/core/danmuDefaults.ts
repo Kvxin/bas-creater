@@ -1,5 +1,6 @@
 import type { AnyDanmu, DanmuType } from "@/types/danmu";
 import { COLOR_PROPERTY_KEYS, toEditorPropertyKey } from "@/core/danmuProperties";
+import { normalizeBasFontFamily } from "@/core/fontFamily";
 
 export const BAS_COMMON_DEFAULTS = {
   x: "0%",
@@ -162,6 +163,10 @@ const areEquivalentValues = (
   rawValue: unknown,
   defaultValue: unknown
 ) => {
+  if (key === "fontFamily") {
+    return normalizeBasFontFamily(rawValue) === normalizeBasFontFamily(defaultValue);
+  }
+
   if (COLOR_PROPERTY_KEYS.has(key)) {
     const rawColor = normalizeColor(rawValue);
     const defaultColor = normalizeColor(defaultValue);

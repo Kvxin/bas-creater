@@ -53,6 +53,7 @@ import {
 import { getFrameDurationMs, getKeyframeToleranceMs, getPlaybackLoopEpsilonMs } from "@/core/timeline";
 import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
+import { normalizeBasFontFamily } from "@/core/fontFamily";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip } from "@/types/timeline";
 import {
@@ -131,7 +132,12 @@ const refreshParentReferenceSizes = () => {
       let width = numeric(attrs.width, canvas.offsetWidth);
       let height = numeric(attrs.height, canvas.offsetHeight);
       if (!width || !height) {
-        context.font = `${numeric(attrs.bold, canvas.offsetWidth) ? "bold " : ""} ${fontSize}px ${attrs.fontFamily}`;
+        const normalizedFontFamily = normalizeBasFontFamily(attrs.fontFamily) ?? "SimHei";
+        const fontStack = normalizedFontFamily
+          .split(",")
+          .map(family => `"${family}"`)
+          .join(", ");
+        context.font = `${numeric(attrs.bold, canvas.offsetWidth) ? "bold " : ""}${fontSize}px ${fontStack}, sans-serif`;
         width = context.measureText(String(attrs.content)).width;
         height = fontSize;
       }
