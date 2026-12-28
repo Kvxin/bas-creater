@@ -144,7 +144,17 @@ export function validateEffectParams(plugin: EffectPlugin, values: EffectParams)
     const value = values[key];
     if (field.type === "color" && isColor(value)) continue;
     if (field.type === "string" && typeof value === "string") continue;
-    if (field.type === "select" && typeof value === "string" && field.options.some(option => option.value === value)) {
+    const compatibleValue =
+      plugin.id === "core.slide-out" && key === "direction" && value === "top"
+        ? "up"
+        : plugin.id === "core.slide-out" && key === "direction" && value === "bottom"
+          ? "down"
+          : value;
+    if (
+      field.type === "select" &&
+      typeof compatibleValue === "string" &&
+      field.options.some(option => option.value === compatibleValue)
+    ) {
       continue;
     }
     if (field.type === "number" && isFiniteNumber(value) && value >= field.min && value <= field.max) {
@@ -1106,8 +1116,11 @@ export function effectTextSegments(
   baseText: string,
   duration: number
 ): Array<{ at: number; text?: string }> {
-  if (!baseText) return [];
-  const typed = effects.filter(effect => effect.patch.typewriter || effect.patch.textFrames || effect.patch.textScramble);
+  const typed = effects.filter(
+    effect =>
+      effect.patch.textFrames !== undefined ||
+      (Boolean(baseText) && (effect.patch.typewriter !== undefined || effect.patch.textScramble !== undefined))
+  );
   if (!typed.length) return [];
   if (duration <= 0) {
     const winner = typed[typed.length - 1]!;
@@ -1145,13 +1158,13 @@ export function effectTextSegments(
       }
     }
   }
-  const times = [...timeSet].filter(time => time < duration).sort((a, b) => a - b);
+  const times = [...timeSet].filter(time => time <= duration).sort((a, b) => a - b);
   if (!times.length) times.push(0);
   const segments: Array<{ at: number; text?: string }> = [];
   for (let index = 0; index < times.length; index += 1) {
     const at = times[index]!;
     const end = times[index + 1] ?? duration;
-    const mid = (at + end) / 2;
+    const mid = at === duration ? duration : (at + end) / 2;
     let winner: EffectInstance | undefined;
     for (const effect of typed) {
       if (mid >= effect.span[0] && mid <= effect.span[1]) winner = effect;
@@ -1171,6 +1184,21 @@ export function effectTextSegments(
     const previousEffective = previous ? previous.text ?? baseText : undefined;
     const nextEffective = text ?? baseText;
     if (!previous || previousEffective !== nextEffective) segments.push({ at, ...(text !== undefined ? { text } : {}) });
+  }
+  if (segments.length && segments[segments.length - 1]!.at < duration) {
+    const at = duration;
+    let winner: EffectInstance | undefined;
+    for (const effect of typed) {
+      if (at >= effect.span[0] && at <= effect.span[1]) winner = effect;
+    }
+    const text = winner
+      ? winner.patch.typewriter
+        ? evaluateTypewriterAtProgress(baseText, winner.patch.typewriter, winner.range[1])
+        : winner.patch.textFrames
+          ? evaluateTextFramesAtProgress(winner.patch.textFrames, winner.range[1])
+          : evaluateTextScrambleAtProgress(baseText, winner.patch.textScramble!, winner.range[1])
+      : undefined;
+    if (winner && text !== undefined) segments.push({ at, text });
   }
   return segments;
 }
@@ -1281,7 +1309,7 @@ export function resolveEffectTextAtTime(
   localTimeMs: number,
   clipDuration: number
 ): string | undefined {
-  if (!effects?.length || !baseText || !hasTextContentEffect(effects)) return undefined;
+  if (!effects?.length || !hasTextContentEffect(effects)) return undefined;
   const segments = effectTextSegments(effects, baseText, clipDuration);
   if (!segments.length) return undefined;
   const targetTime = roundEffectTime(Math.max(0, Math.min(Math.max(0, clipDuration), localTimeMs)));

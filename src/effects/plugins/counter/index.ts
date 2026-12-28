@@ -3,6 +3,9 @@ import { defineEffect, type EffectTextFrame } from "@/core/effects";
 const roundValue = (value: number) => Number(value.toFixed(6));
 
 const formatNumber = (value: number, format: string, decimals: number) => {
+  if (format === "percent") {
+    return `${(value * 100).toFixed(decimals)}%`;
+  }
   const fixed = value.toFixed(format === "mmss" ? 0 : decimals);
   if (format === "mmss") {
     const seconds = Math.max(0, Math.round(value));
@@ -115,7 +118,7 @@ export default defineEffect({
       const progress = index / steps;
       const value = params.from + (params.to - params.from) * ease(progress);
       const number = formatNumber(value, params.format, Math.round(params.decimals));
-      const text = `${params.prefix}${params.format === "percent" ? number : number}${params.suffix}`;
+      const text = `${params.prefix}${number}${params.suffix}`;
       if (text !== previous || index === steps) {
         frames.push({ at: roundValue(progress), text: text || "0" });
         previous = text;

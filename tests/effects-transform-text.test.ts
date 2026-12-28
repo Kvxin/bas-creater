@@ -10,6 +10,7 @@ import {
   resolveEffectTextAtTime,
   sampleEffectPreview,
   sliceEffects,
+  validateEffectParams,
   validatePatch,
   type EffectInstance
 } from "../src/core/effects";
@@ -78,6 +79,19 @@ test("new transform plugins expose valid patches for their supported targets", a
   assert.ok(preview.rotateX !== undefined || preview.rotateY !== undefined);
 });
 
+test("slide-out follows the Issue direction contract and accepts legacy vertical values", async () => {
+  const { default: slideOut } = await import("../src/effects/plugins/slide-out/index");
+  const direction = slideOut.params.direction;
+  assert.deepEqual(direction.options.map(option => option.value), ["left", "right", "up", "down"]);
+
+  const params = Object.fromEntries(Object.entries(slideOut.params).map(([key, field]) => [key, field.default]));
+  validateEffectParams(slideOut, { ...params, direction: "up" });
+  validateEffectParams(slideOut, { ...params, direction: "top" });
+  const upPatch = slideOut.build({ targetType: "text", params: { ...params, direction: "up" } });
+  const legacyTopPatch = slideOut.build({ targetType: "text", params: { ...params, direction: "top" } });
+  assert.deepEqual(legacyTopPatch, upPatch);
+});
+
 test("dynamic text plugins build deterministic text patches", async () => {
   const [{ default: counter }, { default: textScramble }] = await Promise.all([
     import("../src/effects/plugins/counter/index"),
@@ -89,6 +103,21 @@ test("dynamic text plugins build deterministic text patches", async () => {
   });
   validatePatch(counterPatch, "text");
   assert.ok(counterPatch.textFrames && counterPatch.textFrames.length >= 2);
+
+  const percentPatch = counter.build({
+    targetType: "text",
+    params: {
+      ...defaultEffectParams(counter),
+      from: 0,
+      to: 1,
+      format: "percent",
+      decimals: 1,
+      steps: 2,
+      easing: "linear"
+    }
+  });
+  assert.equal(percentPatch.textFrames?.[0]?.text, "0.0%");
+  assert.equal(percentPatch.textFrames?.at(-1)?.text, "100.0%");
 
   const scrambleParams = Object.fromEntries(
     Object.entries(textScramble.params).map(([key, field]) => [key, field.default])
@@ -114,7 +143,40 @@ test("dynamic text plugins build deterministic text patches", async () => {
   assert.equal(sliced[0]!.range[0], 0.25);
   const segments = effectTextSegments([effect], "0", 1000);
   assert.ok(segments.length >= 2);
-  assert.equal(resolveEffectTextAtTime([effect], "0", 999, 1000), segments.at(-1)!.text);
+  assert.equal(segments.at(-1)?.at, 1000);
+  assert.equal(resolveEffectTextAtTime([effect], "0", 1000, 1000), segments.at(-1)!.text);
+
+  const emptyHostEffect = instance({
+    textFrames: [
+      { at: 0, text: "0" },
+      { at: 1, text: "100" }
+    ]
+  });
+  const emptyHostSegments = effectTextSegments([emptyHostEffect], "", 1000);
+  assert.deepEqual(emptyHostSegments.at(0), { at: 0, text: "0" });
+  assert.deepEqual(emptyHostSegments.at(-1), { at: 1000, text: "100" });
+  assert.equal(resolveEffectTextAtTime([emptyHostEffect], "", 1000, 1000), "100");
+
+  const emptyCounterEffect = buildInstance(counter, "text", defaultEffectParams(counter), {
+    span: [0, 1000],
+    range: [0, 1]
+  }, 1000);
+  const emptyCounterCode = compileClipToBas(
+    {
+      kind: "resource",
+      id: "empty-counter-boundary",
+      trackId: "track",
+      resourceId: "empty-counter",
+      startTime: 0,
+      duration: 1000,
+      keyframes: [],
+      effects: [emptyCounterEffect]
+    },
+    { id: "empty-counter", type: "text", content: "" }
+  );
+  parseBas(emptyCounterCode);
+  assert.match(emptyCounterCode, /content = "0"/);
+  assert.match(emptyCounterCode, /content = "100"/);
   const scramble = textScramble.build({ targetType: "text", params: scrambleParams });
   const first = evaluateTextScrambleAtProgress("DANMAKU", scramble.textScramble!, 0.35);
   const second = evaluateTextScrambleAtProgress("DANMAKU", scramble.textScramble!, 0.35);

@@ -23,8 +23,8 @@ export default defineEffect({
       options: [
         { value: "left", label: { "zh-CN": "向左", en: "To left", ja: "左へ" } },
         { value: "right", label: { "zh-CN": "向右", en: "To right", ja: "右へ" } },
-        { value: "top", label: { "zh-CN": "向上", en: "To top", ja: "上へ" } },
-        { value: "bottom", label: { "zh-CN": "向下", en: "To bottom", ja: "下へ" } }
+        { value: "up", label: { "zh-CN": "向上", en: "Up", ja: "上へ" } },
+        { value: "down", label: { "zh-CN": "向下", en: "Down", ja: "下へ" } }
       ]
     },
     distance: {
@@ -55,9 +55,10 @@ export default defineEffect({
   },
   preview: { sampleAt: 0.84 },
   build({ params }) {
+    const direction = params.direction === "top" ? "up" : params.direction === "bottom" ? "down" : params.direction;
     const start = 1 - params.percent / 100;
-    const isHorizontal = params.direction === "left" || params.direction === "right";
-    const sign = params.direction === "left" || params.direction === "top" ? -1 : 1;
+    const isHorizontal = direction === "left" || direction === "right";
+    const sign = direction === "left" || direction === "up" ? -1 : 1;
     const points: EffectPoint[] = [{ at: 0, value: 0 }];
     if (start > 0) points.push({ at: roundValue(start), value: 0 });
     for (let step = 1; step <= STEPS; step += 1) {
