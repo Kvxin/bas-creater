@@ -71,6 +71,7 @@ export const resolveStructuredErrorMessage = (
         : t("errors.projectFileMissingInFolder");
 
     case "PROJECT_ALREADY_EXISTS":
+      if (details?.projectId) return t("errors.projectIdAlreadyExists");
       return details?.fileName
         ? t("errors.projectAlreadyExistsWithName", { name: details.fileName })
         : t("errors.projectAlreadyExists");

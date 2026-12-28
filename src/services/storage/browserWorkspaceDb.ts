@@ -129,18 +129,22 @@ async function readRecord<T>(storeName: WorkspaceStoreName, key: IDBValidKey | I
   }
 }
 
-async function writeRecord<T>(storeName: WorkspaceStoreName, record: T, key?: IDBValidKey): Promise<void> {
+async function writeRecord(storeName: typeof PROJECTS_STORE | typeof AUDIO_STORE, record: ProjectRecord | AudioRecord): Promise<void> {
   const database = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
       const transaction = database.transaction(storeName, "readwrite");
-      const request = key === undefined
-        ? transaction.objectStore(storeName).put(record)
-        : transaction.objectStore(storeName).put(record, key);
+      const store = transaction.objectStore(storeName);
+      // New projects must never replace an existing record, even without Web Locks.
+      const request = storeName === PROJECTS_STORE ? store.add(record) : store.put(record);
       let failure: unknown;
-      request.onerror = () => { failure = request.error; };
+      request.onerror = () => {
+        failure = request.error?.name === "ConstraintError" && "id" in record
+          ? new AppError("PROJECT_ALREADY_EXISTS", { details: { projectId: record.id } })
+          : request.error;
+      };
       transaction.oncomplete = () => failure ? reject(workspaceError(failure, { reason: `Failed to write ${storeName}` })) : resolve();
-      transaction.onerror = () => reject(workspaceError(transaction.error, { reason: `Failed to write ${storeName}` }));
+      transaction.onerror = () => reject(workspaceError(failure ?? transaction.error, { reason: `Failed to write ${storeName}` }));
       transaction.onabort = () => reject(workspaceError(failure ?? transaction.error, { reason: `Failed to write ${storeName}` }));
     });
   } catch (error) {
@@ -222,18 +226,17 @@ export async function createBrowserWorkspaceProject(project: BasProjectData): Pr
   const { project: normalized, contents } = serialize(project);
   const fingerprint = await digest(contents);
   return withWorkspaceLock(normalized.id, async () => {
-    const existing = await getBrowserWorkspaceRecord(normalized.id);
-    if (existing) throw new AppError("PROJECT_ALREADY_EXISTS", { details: { projectId: normalized.id } });
     const now = Date.now();
-    await writeRecord(PROJECTS_STORE, {
+    const record: ProjectRecord = {
       id: normalized.id,
       contents,
       fingerprint,
       revision: 1,
       createdAt: normalized.createdAt || now,
       updatedAt: normalized.updatedAt || now
-    } satisfies ProjectRecord);
-    return toSession({ id: normalized.id, contents, fingerprint, revision: 1, createdAt: normalized.createdAt || now, updatedAt: normalized.updatedAt || now });
+    };
+    await writeRecord(PROJECTS_STORE, record);
+    return toSession(record);
   });
 }
 
@@ -371,7 +374,7 @@ async function saveWorkspaceRecordAtomically(
   }
 }
 
-export async function deleteBrowserWorkspaceProject(id: string): Promise<void> {
+export async function deleteBrowserWorkspaceProject(id: string, expected?: BrowserWorkspaceSession): Promise<void> {
   await withWorkspaceLock(id, async () => {
     const database = await openDatabase();
     try {
@@ -380,11 +383,22 @@ export async function deleteBrowserWorkspaceProject(id: string): Promise<void> {
         const projects = transaction.objectStore(PROJECTS_STORE);
         const audio = transaction.objectStore(AUDIO_STORE);
         const backups = transaction.objectStore(BACKUPS_STORE);
-        const audioKeys = audio.index("byProject").getAllKeys(id);
-        const backupKeys = backups.index("byProject").getAllKeys(id);
-        projects.delete(id);
-        audioKeys.onsuccess = () => audioKeys.result.forEach(key => audio.delete(key));
-        backupKeys.onsuccess = () => backupKeys.result.forEach(key => backups.delete(key));
+        // A different tab can save while the destination files are being written.
+        // Compare and remove in the same transaction, even without Web Locks.
+        const request = projects.get(id) as IDBRequest<ProjectRecord | undefined>;
+        request.onsuccess = () => {
+          const current = request.result;
+          if (expected && (!current || current.id !== expected.projectId || current.revision !== expected.revision ||
+            current.fingerprint !== expected.fingerprint)) {
+            reject(new AppError("PROJECT_MODIFIED_EXTERNALLY", { details: { projectId: id } }));
+            return;
+          }
+          const audioKeys = audio.index("byProject").getAllKeys(id);
+          const backupKeys = backups.index("byProject").getAllKeys(id);
+          projects.delete(id);
+          audioKeys.onsuccess = () => audioKeys.result.forEach(key => audio.delete(key));
+          backupKeys.onsuccess = () => backupKeys.result.forEach(key => backups.delete(key));
+        };
         transaction.oncomplete = () => resolve();
         transaction.onerror = () => reject(workspaceError(transaction.error, { projectId: id, reason: "Failed to delete browser workspace project" }));
         transaction.onabort = () => reject(workspaceError(transaction.error, { projectId: id, reason: "Failed to delete browser workspace project" }));
@@ -465,7 +479,18 @@ export async function migrateBrowserWorkspaceToFolder(
   if (!(await ensureDirectoryPermission(directory, true))) {
     throw new AppError("DIRECTORY_PERMISSION_REQUIRED", { details: { directoryName: directory.name } });
   }
-  const opened = await createBrowserProject(directory, projectFileName(session.project.name), session.project);
+  if (await browserWorkspaceHasChanged(session)) {
+    throw new AppError("PROJECT_MODIFIED_EXTERNALLY", { details: { projectId: session.projectId } });
+  }
+  const fileName = projectFileName(session.project.name);
+  const supportName = `.${fileName}.danmakucut`;
+  try {
+    await directory.getDirectoryHandle(supportName);
+    throw new AppError("SUPPORT_DIRECTORY_CONFLICT", { details: { directoryName: directory.name, fileName } });
+  } catch (error) {
+    if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
+  }
+  const opened = await createBrowserProject(directory, fileName, session.project);
   try {
     const audioDirectory = await (await opened.assetDirectory.getDirectoryHandle("assets", { create: true })).getDirectoryHandle("audio", { create: true });
     for (const audio of await listRecords<AudioRecord>(AUDIO_STORE, "byProject", session.projectId)) {
@@ -484,11 +509,11 @@ export async function migrateBrowserWorkspaceToFolder(
         catch (error) { await writer.abort().catch(() => {}); throw error; }
       }
     }
-    await deleteBrowserWorkspaceProject(session.projectId);
+    await deleteBrowserWorkspaceProject(session.projectId, session);
     return opened;
   } catch (error) {
     await directory.removeEntry(opened.fileName).catch(() => {});
-    await directory.removeEntry(`.${opened.fileName}.danmakucut`, { recursive: true }).catch(() => {});
+    await directory.removeEntry(supportName, { recursive: true }).catch(() => {});
     throw workspaceError(error, { projectId: session.projectId, directoryName: directory.name });
   }
 }

@@ -8,9 +8,11 @@ import {
   createBrowserWorkspaceProject,
   deleteBrowserWorkspaceProject,
   importBrowserWorkspaceProject,
+  listBrowserWorkspaceBackups,
   migrateBrowserWorkspaceToFolder,
   openBrowserWorkspaceProject,
   readBrowserWorkspaceAudio,
+  restoreBrowserWorkspaceBackup,
   saveBrowserWorkspaceProject,
   writeBrowserWorkspaceAudio
 } from "../src/services/storage/browserWorkspaceDb";
@@ -21,8 +23,10 @@ import {
   clearProjectSessions,
   deleteProject,
   hasBrowserWorkspaceSession,
+  importBasprojToBrowserWorkspace,
   listProjects,
   loadProjectDraft,
+  openSelectedProjectDirectory,
   projectSessionDirectory,
   saveProjectDraft
 } from "../src/services/storage/projectStorage";
@@ -86,6 +90,15 @@ function recordKey(store: FakeStore, value: unknown, explicit?: IDBValidKey): st
 class FakeObjectStore {
   constructor(private readonly transaction: FakeTransaction, private readonly store: FakeStore) {}
   get(key: IDBValidKey): FakeRequest<unknown> { return this.request(this.store.records.get(JSON.stringify(key))); }
+  add(value: unknown): FakeRequest<IDBValidKey> {
+    if (this.store.records.has(recordKey(this.store, value))) {
+      const request = {} as FakeRequest<IDBValidKey>;
+      request.error = new DOMException("Duplicate key", "ConstraintError");
+      queueMicrotask(() => { request.onerror?.(new Event("error")); this.transaction.fail(request.error!); });
+      return request;
+    }
+    return this.put(value);
+  }
   put(value: unknown, key?: IDBValidKey): FakeRequest<IDBValidKey> {
     if (this.transaction.database.failQuota) {
       this.transaction.database.failQuota = false;
@@ -228,7 +241,7 @@ function directoryHandle(path: string): FileSystemDirectoryHandle {
         }
       };
     },
-    removeEntry: async (name: string, options?: { recursive?: boolean }) => rm(join(path, name), { recursive: options?.recursive })
+    removeEntry: async (name: string, options?: { recursive?: boolean }) => rm(join(path, name), { recursive: options?.recursive ?? false })
   } as unknown as FileSystemDirectoryHandle;
 }
 
@@ -247,6 +260,28 @@ test("browser workspace keeps revision/fingerprint boundaries and rejects same-I
     const clone = await importBrowserWorkspaceProject(project(), { onIdConflict: "clone" });
     assert.notEqual(clone.projectId, created.projectId);
   } finally {
+    await clearBrowserWorkspaceDatabaseForTests();
+    restore();
+  }
+});
+
+test("a competing create between lookup and insert cannot overwrite the winning workspace", async t => {
+  const { restore } = installIndexedDb();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  try {
+    const initial = await createBrowserWorkspaceProject(project("simultaneous"));
+    // Both tabs saw an empty result before the first transaction committed.
+    const read = FakeObjectStore.prototype.get;
+    const stale = t.mock.method(FakeObjectStore.prototype, "get", function (this: FakeObjectStore) {
+      return read.call(this, "missing");
+    });
+    await assert.rejects(createBrowserWorkspaceProject({ ...initial.project, name: "Other" }), /PROJECT_ALREADY_EXISTS/);
+    stale.mock.restore();
+    assert.equal((await openBrowserWorkspaceProject(initial.projectId)).project.name, "Workspace");
+  } finally {
+    if (original) Object.defineProperty(globalThis, "navigator", original);
+    else Reflect.deleteProperty(globalThis, "navigator");
     await clearBrowserWorkspaceDatabaseForTests();
     restore();
   }
@@ -299,11 +334,79 @@ test("audio blobs belong to a workspace project and are removed with it", async 
   }
 });
 
+test("workspace backups throttle for five minutes, retain ten and protect the pre-restore version", async t => {
+  const { restore } = installIndexedDb();
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  try {
+    let session = await createBrowserWorkspaceProject(project());
+    for (let i = 1; i <= 11; i++) {
+      session = await saveBrowserWorkspaceProject(session, { ...session.project, name: `Version ${i}` });
+      now += 299999;
+      session = await saveBrowserWorkspaceProject(session, session.project);
+      assert.equal((await listBrowserWorkspaceBackups(session.projectId)).length, Math.min(i, 10));
+      now++;
+    }
+    const backups = await listBrowserWorkspaceBackups(session.projectId);
+    const recovered = await restoreBrowserWorkspaceBackup(session, backups[9]!.name);
+    assert.equal(recovered.project.name, "Version 1");
+    const after = await listBrowserWorkspaceBackups(session.projectId);
+    assert.equal(after.length, 10);
+    assert.equal(JSON.parse(after[0]!.contents).name, "Version 11");
+  } finally {
+    await clearBrowserWorkspaceDatabaseForTests();
+    restore();
+  }
+});
+
+test("a stale migration cannot delete newer workspace edits or reuse an existing support folder", async () => {
+  const { restore } = installIndexedDb();
+  const path = await mkdtemp(join(tmpdir(), "workspace-conflict-"));
+  try {
+    const session = await createBrowserWorkspaceProject(project());
+    const saved = await saveBrowserWorkspaceProject(session, { ...session.project, name: "Updated" });
+    await assert.rejects(migrateBrowserWorkspaceToFolder(session, directoryHandle(path)), /PROJECT_MODIFIED_EXTERNALLY/);
+    assert.deepEqual(await readdir(path), []);
+    const support = join(path, ".Updated.basproj.danmakucut");
+    await mkdir(support);
+    await writeFile(join(support, "keep"), "existing");
+    await assert.rejects(migrateBrowserWorkspaceToFolder(saved, directoryHandle(path)), /SUPPORT_DIRECTORY_CONFLICT/);
+    assert.equal(await readFile(join(support, "keep"), "utf8"), "existing");
+    assert.equal((await openBrowserWorkspaceProject(saved.projectId)).project.name, "Updated");
+  } finally {
+    await clearBrowserWorkspaceDatabaseForTests();
+    restore();
+    await rm(path, { recursive: true, force: true });
+  }
+});
+
+test("a save during a folder migration keeps the newer workspace and rolls back the copy", async () => {
+  const { restore } = installIndexedDb();
+  const path = await mkdtemp(join(tmpdir(), "workspace-mid-copy-"));
+  try {
+    const session = await createBrowserWorkspaceProject(project());
+    const target = directoryHandle(path);
+    const getFile = target.getFileHandle.bind(target);
+    target.getFileHandle = async (name, options) => {
+      if (options?.create) await saveBrowserWorkspaceProject(session, { ...session.project, name: "New edit" });
+      return getFile(name, options);
+    };
+    await assert.rejects(migrateBrowserWorkspaceToFolder(session, target), /PROJECT_MODIFIED_EXTERNALLY/);
+    assert.equal((await openBrowserWorkspaceProject(session.projectId)).project.name, "New edit");
+    assert.deepEqual(await readdir(path), []);
+  } finally {
+    await clearBrowserWorkspaceDatabaseForTests();
+    restore();
+    await rm(path, { recursive: true, force: true });
+  }
+});
+
 test("workspace projects migrate to an FSA folder and delete the completed IndexedDB source", async () => {
   const { restore } = installIndexedDb();
   const path = await mkdtemp(join(tmpdir(), "danmakucut-workspace-migration-"));
   try {
-    const session = await createBrowserWorkspaceProject(project("migration-project"));
+    const initial = await createBrowserWorkspaceProject(project("migration-project"));
+    const session = await saveBrowserWorkspaceProject(initial, { ...initial.project, name: "Migrated" });
     await writeBrowserWorkspaceAudio(session.projectId, "audio-1.audio", new File(["audio"], "audio-1.audio", { type: "audio/wav" }));
     const opened = await migrateBrowserWorkspaceToFolder(session, directoryHandle(path));
     assert.equal(opened.project.id, session.projectId);
@@ -311,6 +414,9 @@ test("workspace projects migrate to an FSA folder and delete the completed Index
     await assert.rejects(openBrowserWorkspaceProject(session.projectId), /PROJECT_NOT_FOUND/);
     const audioPath = join(path, `.${opened.fileName}.danmakucut`, "assets", "audio", "audio-1.audio");
     assert.equal(await readFile(audioPath, "utf8"), "audio");
+    const backupPath = join(path, `.${opened.fileName}.danmakucut`, ".danmakucut-backups");
+    const [backup] = await readdir(backupPath);
+    assert.equal(JSON.parse(await readFile(join(backupPath, backup!), "utf8")).name, "Workspace");
     assert.ok((await readdir(path)).includes(opened.fileName));
   } finally {
     await clearBrowserWorkspaceDatabaseForTests();
@@ -356,11 +462,61 @@ test("projectStorage routes browser workspace autosave and refresh reopen to Ind
     assert.equal(recent?.storage, "browser");
     await saveProjectDraft({ ...created, name: "Auto-saved" });
     assert.equal((await loadProjectDraft(created.id))?.project.name, "Auto-saved");
+    await clearProjectSessions(created.id);
     await deleteProject(created.id, false);
     assert.equal((await listProjects()).length, 0);
     await assert.rejects(openBrowserWorkspaceProject(created.id), /PROJECT_NOT_FOUND/);
   } finally {
     if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+    await clearBrowserWorkspaceDatabaseForTests();
+    restore();
+  }
+});
+
+test("opening a folder with a matching ID preserves the workspace, attachments and recent entry", async t => {
+  const { restore } = installIndexedDb();
+  const path = await mkdtemp(join(tmpdir(), "workspace-same-id-"));
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  let value: string | null = null;
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: () => value, setItem: (_key: string, data: string) => { value = data; }
+  } });
+  t.after(async () => {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+    await clearBrowserWorkspaceDatabaseForTests();
+    restore();
+    await rm(path, { recursive: true, force: true });
+  });
+  const created = await createStorageWorkspaceProject("Original", "Track");
+  t.after(() => clearProjectSessions(created.id));
+  await writeBrowserWorkspaceAudio(created.id, "keep.audio", new File(["keep"], "keep.audio"));
+  await clearProjectSessions(created.id);
+  await writeFile(join(path, "copy.basproj"), JSON.stringify({ ...created, name: "Copy" }));
+  await assert.rejects(openSelectedProjectDirectory(directoryHandle(path)), /PROJECT_ALREADY_EXISTS/);
+  assert.equal((await openBrowserWorkspaceProject(created.id)).project.name, "Original");
+  assert.equal(await (await readBrowserWorkspaceAudio(created.id, "keep.audio")).text(), "keep");
+  assert.equal((await listProjects())[0]?.storage, "browser");
+});
+
+test("import as copy preserves a legacy folder recent entry with the same ID", async () => {
+  const { restore } = installIndexedDb();
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const legacy = { id: "legacy-folder", name: "Folder", createdAt: 1, updatedAt: 1 };
+  let value = JSON.stringify([legacy]);
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: () => value, setItem: (_key: string, data: string) => { value = data; }
+  } });
+  try {
+    const file = new File([JSON.stringify(project(legacy.id))], "folder.basproj");
+    const copy = await importBasprojToBrowserWorkspace(file, { onIdConflict: "clone" });
+    await clearProjectSessions(copy.id);
+    assert.notEqual(copy.id, legacy.id);
+    assert.deepEqual((await listProjects())[1], legacy);
+    await assert.rejects(importBasprojToBrowserWorkspace(file), /PROJECT_ALREADY_EXISTS/);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
     else Reflect.deleteProperty(globalThis, "localStorage");
     await clearBrowserWorkspaceDatabaseForTests();
     restore();

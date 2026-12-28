@@ -1,5 +1,11 @@
 import type { Page } from "@playwright/test";
 
+export async function selectProjectFolder(page: Page): Promise<void> {
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("radio", { name: /本地项目/ }).click();
+  await dialog.getByRole("button", { name: "选择文件夹" }).click();
+}
+
 /**
  * 为 Web 端 E2E 零侵入挂接 `window.showDirectoryPicker`。
  *

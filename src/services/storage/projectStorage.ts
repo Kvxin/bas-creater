@@ -187,9 +187,8 @@ export function hasMemorySandboxSession(id: string): boolean { return memorySess
  * This prevents a stale autosave caller from selecting a different backend by
  * map iteration order after a project has moved between storage locations.
  */
-export async function clearProjectSessions(id: string, options: { deleteWorkspace?: boolean } = {}): Promise<void> {
+export async function clearProjectSessions(id: string): Promise<void> {
   await withSessionLock(id, async () => {
-    if (options.deleteWorkspace && typeof indexedDB !== "undefined") await clearBrowserWorkspaceProject(id);
     desktopSessions.delete(id);
     browserSessions.delete(id);
     workspaceSessions.delete(id);
@@ -244,7 +243,7 @@ function newProject(name: string, trackName: string): BasProjectData {
 export async function createFolderProject(name: string, trackName: string, directory: FileSystemDirectoryHandle): Promise<BasProjectData> {
   const project = newProject(name, trackName);
   const opened = await createBrowserProject(directory, projectFileName(name), project);
-  await clearProjectSessions(project.id, { deleteWorkspace: true });
+  await clearProjectSessions(project.id);
   browserSessions.set(project.id, opened);
   await rememberBrowserDirectory(project.id, directory);
   await rememberProject(project);
@@ -264,7 +263,16 @@ export async function createBrowserWorkspaceProject(name: string, trackName: str
 /** 将 .basproj 导入浏览器工作区，默认拒绝同 ID 覆盖，可显式创建新副本。 */
 export async function importBasprojToBrowserWorkspace(file: File, options?: { onIdConflict?: "reject" | "clone" }): Promise<BasProjectData> {
   const project = await parseProjectFile(file);
-  const session = await importBrowserWorkspaceProject(project, options);
+  // Folder projects (including legacy entries) share the recent list's ID namespace.
+  const recent = await recentProject(project.id);
+  if (recent && options?.onIdConflict !== "clone") {
+    throw new AppError("PROJECT_ALREADY_EXISTS", { details: { projectId: project.id } });
+  }
+  const now = Date.now();
+  const session = await importBrowserWorkspaceProject(
+    recent ? { ...project, id: crypto.randomUUID(), createdAt: now, updatedAt: now } : project,
+    options
+  );
   await clearProjectSessions(session.projectId);
   workspaceSessions.set(session.projectId, session);
   await rememberProject(session.project);
@@ -274,7 +282,7 @@ export async function importBasprojToBrowserWorkspace(file: File, options?: { on
 export async function migrateBrowserWorkspaceProject(id: string, directory: FileSystemDirectoryHandle): Promise<BasProjectData> {
   const session = workspaceSessions.get(id) ?? await openBrowserWorkspaceProject(id);
   const opened = await migrateBrowserWorkspaceToFolder(session, directory);
-  await clearProjectSessions(id, { deleteWorkspace: true });
+  await clearProjectSessions(id);
   browserSessions.set(id, opened);
   await rememberBrowserDirectory(id, directory);
   await rememberProject(opened.project);
@@ -284,7 +292,7 @@ export async function migrateBrowserWorkspaceProject(id: string, directory: File
 export async function createDesktopFolderProject(name: string, trackName: string, directory: string): Promise<BasProjectData> {
   const project = newProject(name, trackName);
   const session = await createDesktopProject(directory, project);
-  await clearProjectSessions(project.id, { deleteWorkspace: true });
+  await clearProjectSessions(project.id);
   desktopSessions.set(project.id, session);
   await rememberProject(project, session.directory);
   return project;
@@ -294,7 +302,7 @@ export async function createDesktopFolderProject(name: string, trackName: string
 export async function importBasprojToDesktopFolder(file: File, directory: string): Promise<BasProjectData> {
   const project = await parseProjectFile(file);
   const session = await createDesktopProject(directory, project);
-  await clearProjectSessions(project.id, { deleteWorkspace: true });
+  await clearProjectSessions(project.id);
   desktopSessions.set(project.id, session);
   await rememberProject(project, session.directory);
   return project;
@@ -327,7 +335,7 @@ export async function openSelectedProjectDirectory(
       });
       throw appError;
     }
-    await clearProjectSessions(session.project.id, { deleteWorkspace: true });
+    await clearProjectSessions(session.project.id);
     desktopSessions.set(session.project.id, session);
     try {
       await rememberProject(session.project, session.directory);
@@ -363,7 +371,10 @@ export async function openSelectedProjectDirectory(
     });
     throw appError;
   }
-  await clearProjectSessions(session.project.id, { deleteWorkspace: true });
+  if (workspaceSessions.has(session.project.id) || (await recentProject(session.project.id))?.storage === "browser") {
+    throw new AppError("PROJECT_ALREADY_EXISTS", { details: { projectId: session.project.id, fileName } });
+  }
+  await clearProjectSessions(session.project.id);
   browserSessions.set(session.project.id, session);
   await rememberBrowserDirectory(session.project.id, directory);
   browserRecoveryDirectories.delete(session.project.id);
@@ -404,7 +415,7 @@ export async function prepareProjectOpen(id: string): Promise<void> {
     return;
   }
   if (recent.directory) {
-    await clearProjectSessions(id, { deleteWorkspace: true });
+    await clearProjectSessions(id);
     const session = await openDesktopProject(recent.directory, id);
     desktopSessions.set(id, session);
     try {
@@ -473,7 +484,7 @@ export async function getProjectLocationLabel(id: string): Promise<string | null
 
 export async function deleteProject(id: string, deleteFile = false): Promise<void> {
   if (memorySessions.delete(id)) return;
-  if (workspaceSessions.has(id)) {
+  if (workspaceSessions.has(id) || (!isDesktopApp() && (await recentProject(id))?.storage === "browser")) {
     await clearBrowserWorkspaceProject(id);
     await updateRecentProjects((projects) => projects.filter((item) => item.id !== id));
     await clearProjectSessions(id);
@@ -543,19 +554,22 @@ export async function restoreProjectAudio(id: string, asset: Extract<ProjectAsse
   }
 }
 
-export async function loadProjectDraft(id: string): Promise<{
-  project: BasProjectData;
-  audioResources: AudioResource[];
-} | null> {
+export async function loadProjectData(id: string): Promise<BasProjectData | null> {
   const desktop = desktopSessions.get(id);
   const browser = browserSessions.get(id);
   const workspace = workspaceSessions.get(id);
   const memory = memorySessions.get(id);
   const project = desktop?.project ?? browser?.project ?? workspace?.project ?? (memory ? structuredClone(memory) : undefined);
-  if (!project) {
-    if (await recentProject(id)) throw new AppError("PROJECT_NOT_OPEN", { details: { projectId: id } });
-    return null;
-  }
+  if (!project && await recentProject(id)) throw new AppError("PROJECT_NOT_OPEN", { details: { projectId: id } });
+  return project ?? null;
+}
+
+export async function loadProjectDraft(id: string): Promise<{
+  project: BasProjectData;
+  audioResources: AudioResource[];
+} | null> {
+  const project = await loadProjectData(id);
+  if (!project) return null;
   const audioResources: AudioResource[] = [];
   for (const asset of project.assets) {
     if (asset.type !== "audio-file") continue;

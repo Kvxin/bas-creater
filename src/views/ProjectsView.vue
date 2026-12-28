@@ -32,7 +32,7 @@ import {
   openSelectedProjectDirectory,
   importBasprojToBrowserWorkspace,
   importBasprojToDesktopFolder,
-  loadProjectDraft,
+  loadProjectData,
   exportProjectFile,
   migrateBrowserWorkspaceProject,
   listProjects,
@@ -230,8 +230,8 @@ const create = async () => {
 const exportProject = async (id: string) => {
   try {
     await prepareProjectOpen(id);
-    const draft = await loadProjectDraft(id);
-    if (draft) await exportProjectFile(draft.project);
+    const project = await loadProjectData(id);
+    if (project) await exportProjectFile(project);
   } catch (cause) {
     await appDialog.alert(formatErrorMessage(cause, { fallbackKey: "projects.exportFailed" }));
   }

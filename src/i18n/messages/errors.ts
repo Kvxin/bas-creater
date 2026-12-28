@@ -24,6 +24,7 @@ const zhCN = {
   projectFileAmbiguous: "所选文件夹中存在多个匹配的项目文件（{count} 个），无法唯一确定要打开的项目。",
   projectAlreadyExists: "目标文件夹中已存在同名项目文件或附属目录，请更换名称或目录。",
   projectAlreadyExistsWithName: "目标文件夹中已存在同名项目“{name}”，请更换名称或目录。",
+  projectIdAlreadyExists: "已有项目使用相同的 ID。请使用“导入 .basproj”创建副本。",
   projectIdMismatch: "磁盘上的项目文件与当前记录不是同一个项目（ID 不匹配）。",
   projectModifiedExternally: "项目文件已被外部程序修改，请返回项目列表重新打开。",
   projectNotOpen: "当前项目尚未打开或会话已失效，请返回项目列表重新打开。",
@@ -83,6 +84,7 @@ const en: typeof zhCN = {
     "A project file or support folder with the same name already exists in the destination.",
   projectAlreadyExistsWithName:
     'A project named "{name}" already exists in the destination folder.',
+  projectIdAlreadyExists: "Another project uses this ID. Use Import .basproj to create a copy.",
   projectIdMismatch: "The project file on disk belongs to a different project (ID mismatch).",
   projectModifiedExternally: "Project changed externally. Return to the project list and reopen it.",
   projectNotOpen: "The project is not open or its session expired. Reopen it from the project list.",
@@ -142,6 +144,7 @@ const ja: typeof zhCN = {
     "選択したフォルダー内に一致するプロジェクトファイルが複数（{count} 件）あります。",
   projectAlreadyExists: "保存先に同名のプロジェクトファイルまたは関連フォルダーが既に存在します。",
   projectAlreadyExistsWithName: "保存先に同名のプロジェクト「{name}」が既に存在します。",
+  projectIdAlreadyExists: "同じ ID のプロジェクトが存在します。.basproj をインポートしてコピーを作成してください。",
   projectIdMismatch: "ディスク上のプロジェクトファイルは別のプロジェクトです（ID 不一致）。",
   projectModifiedExternally: "プロジェクトが外部で変更されました。一覧から開き直してください。",
   projectNotOpen: "プロジェクトが開かれていないかセッションが無効です。一覧から開き直してください。",
