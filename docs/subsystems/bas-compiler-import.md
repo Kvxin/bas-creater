@@ -26,7 +26,7 @@
 ## 主运行路径
 
 ### 1. 编译链路（时间轴 → BAS DSL）
-1. `compileTimelineToBas` 收集音频资源 ID，经 `buildCameraSceneContext` 基于完整工程轨道构建摄像机上下文，并按 `scope`（`"project"` / `"currentGroup"` / `"selection"` / `"workArea"`，其中 `"selection"` 自动展开选中的分组并过滤音频与摄像机片段，`"workArea"` 按当前分组偏移映射 `[In, Out)` 全局窗口）筛选出待导出片段。工作区导出对相交资源片段建立编译副本，按窗口裁剪 `startTime`/`duration`，左裁时同步平移 `baseKeyframeTimeMs` 与关键帧时间，并通过 `sliceEffects` 裁切特效区间。若启用 `rebaseToZero`（仅对非 `"project"` 局部范围生效），工作区严格以 `In` 点作为 `rebaseOffsetMs`，其他范围记录范围内最早片段起点，同时绝不修改原始轨道与片段数据。
+1. `compileTimelineToBas` 收集音频资源 ID，经 `buildCameraSceneContext` 基于完整工程轨道构建摄像机上下文，并按 `scope`（`"project"` / `"currentGroup"` / `"selection"` / `"workArea"`，其中 `"selection"` 自动展开选中的分组并过滤音频与摄像机片段，`"workArea"` 按当前分组偏移映射 `[In, Out)` 全局窗口）筛选出待导出片段。工作区导出对相交资源片段建立编译副本，按窗口裁剪 `startTime`/`duration`，左裁时同步平移 `baseKeyframeTimeMs` 与关键帧时间；缺少显式 `baseKeyframeTimeMs` 时按隐式 `0ms` 基准生成同样的有符号偏移，以保持跨 In 动画的初始姿态，并通过 `sliceEffects` 裁切特效区间。若启用 `rebaseToZero`（仅对非 `"project"` 局部范围生效），工作区严格以 `In` 点作为 `rebaseOffsetMs`，其他范围记录范围内最早片段起点，同时绝不修改原始轨道与片段数据。
 2. 过滤音频片段并校验片段 ID 唯一；校验 `parentClipId` 指向同批次可见的 `text` 片段且无环（局部导出仅选中子片段而未包含父文本时沿用该诊断报错并支持定位），将 `parentId` 映射为 `basNameForClip(parentClipId)`。
 3. 对每个片段执行 `compileResolvedClip`：
    - **动画窗口投影**：`validateKeyframesForCompile` 通过 `isValidEasing` 校验缓动并拦截不支持属性；存在窗口外关键帧或 `baseKeyframeTimeMs !== 0` 时，无损投影到 `[0, clip.duration]`（在 `0` 处覆盖初值、在 `duration` 处按需插值生成 `__trim_end__`，对被裁断的三次贝塞尔缓动段执行 De Casteljau `sliceEasingRange` 细分，对被窗口裁断的 `steps(...)` 段按 `getStepsJumpTimesMs` 展开可见区间内的离散 `step` 跳变帧以避免退化为平滑线性插值）。

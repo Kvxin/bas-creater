@@ -100,10 +100,17 @@ const stats = computed(() => computeBasCodeStats(compiledCode.value));
 const errorDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity !== "warning"));
 const warningDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity === "warning"));
 const isEmptyTimeline = computed(
-  () => !validating.value && errorDiagnostics.value.length === 0 && !compiledCode.value.trim()
+  () =>
+    !validating.value &&
+    errorDiagnostics.value.length === 0 &&
+    (!compiledCode.value.trim() || (exportScope.value === "workArea" && workAreaClipCount.value === 0))
 );
 const canExport = computed(
-  () => !validating.value && errorDiagnostics.value.length === 0 && Boolean(compiledCode.value.trim())
+  () =>
+    !validating.value &&
+    errorDiagnostics.value.length === 0 &&
+    Boolean(compiledCode.value.trim()) &&
+    !(exportScope.value === "workArea" && workAreaClipCount.value === 0)
 );
 
 const runCompileAndValidate = async () => {
@@ -164,6 +171,13 @@ watch(
       compileRevision += 1;
       clearCopyTimer();
     }
+  }
+);
+
+watch(
+  () => [timelineStore.workArea?.startMs ?? null, timelineStore.workArea?.endMs ?? null],
+  () => {
+    if (props.open && exportScope.value === "workArea") void runCompileAndValidate();
   }
 );
 

@@ -373,6 +373,54 @@ test("Issue #123: work-area export clips both boundaries, keeps source data inta
   assert.equal(left.keyframes?.[0]?.timeMs, 1000);
 });
 
+test("Issue #227: work-area left crop shifts an implicit base time across In", () => {
+  const resources: AnyDanmu[] = [{ id: "r_implicit", type: "text", content: "Implicit", x: "0%", y: "20%" }];
+  const clip = makeResourceClip("c_implicit", "t1", "r_implicit", {
+    startTime: 0,
+    duration: 2000,
+    keyframes: [{ id: "kf_move", timeMs: 1000, properties: { x: "100%" } }]
+  });
+  const tracks = [makeTrack("t1", [clip])];
+
+  const bas = compileTimelineToBas(tracks, resources, {
+    reference: REF,
+    scope: "workArea",
+    workArea: { startMs: 500, endMs: 1500 },
+    rebaseToZero: true
+  });
+
+  assert.doesNotThrow(() => parseBas(bas));
+  // At In=500ms the original animation is halfway to 100%, and that pose must
+  // remain the exported initial value after the keyframe is shifted to 500ms.
+  assert.match(bas, /def text obj_c_implicit[\s\S]*x = 50%/);
+  assert.match(bas, /set obj_c_implicit \{ x = 100% \} 0\.5s/);
+  assert.equal(clip.baseKeyframeTimeMs, undefined);
+  assert.equal(clip.keyframes?.[0]?.timeMs, 1000);
+});
+
+test("Issue #227: work-area left crop preserves an explicit base time and its cross-In interpolation", () => {
+  const resources: AnyDanmu[] = [{ id: "r_explicit", type: "text", content: "Explicit", x: "0%", y: "20%" }];
+  const clip = makeResourceClip("c_explicit", "t1", "r_explicit", {
+    startTime: 0,
+    duration: 2000,
+    baseKeyframeTimeMs: 500,
+    keyframes: [{ id: "kf_move", timeMs: 1500, properties: { x: "100%" } }]
+  });
+
+  const bas = compileTimelineToBas([makeTrack("t1", [clip])], resources, {
+    reference: REF,
+    scope: "workArea",
+    workArea: { startMs: 1000, endMs: 2000 },
+    rebaseToZero: true
+  });
+
+  assert.doesNotThrow(() => parseBas(bas));
+  assert.match(bas, /def text obj_c_explicit[\s\S]*x = 50%/);
+  assert.match(bas, /set obj_c_explicit \{ x = 100% \} 0\.5s/);
+  assert.equal(clip.baseKeyframeTimeMs, 500);
+  assert.equal(clip.keyframes?.[0]?.timeMs, 1500);
+});
+
 test("Issue #123: work-area export honors left-closed right-open zero-duration clips and nested group offsets", () => {
   const resources: AnyDanmu[] = [
     { id: "r_at_in", type: "text", content: "AtIn", x: "10%", y: "10%" },

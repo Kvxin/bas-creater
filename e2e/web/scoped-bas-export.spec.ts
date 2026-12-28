@@ -94,6 +94,31 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     expect(workAreaPreview).not.toMatch(/set obj_[^\n]+\{\} 1s/);
     expect(() => parseBas(workAreaPreview)).not.toThrow();
 
+    // A work area containing only a gap must show an explicit empty state and
+    // keep both export actions unavailable.
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      app.config.globalProperties.$pinia._s.get("timeline").setWorkArea(4100, 4900);
+    });
+    await expect(exportDialog.locator('[data-ui="bas-export-empty"]')).toBeVisible();
+    await expect(exportDialog.locator('[data-ui="bas-export-empty"]')).toContainText("当前导出范围内没有可见弹幕片段");
+    await expect(exportDialog.locator('[data-ui="bas-export-save"]')).toBeDisabled();
+    await expect(exportDialog.locator('[data-ui="bas-export-copy"]')).toBeDisabled();
+
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      app.config.globalProperties.$pinia._s.get("timeline").setWorkArea(1000, 2000);
+    });
+    await expect(exportDialog.locator('[data-ui="bas-export-preview"]')).toBeVisible();
+
     await exportDialog.locator('[data-ui="bas-export-rebase-zero"]').click();
     const workAreaKeptPreview = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
     expect(workAreaKeptPreview).toMatch(/set obj_[^\n]+\{\} 1s/);

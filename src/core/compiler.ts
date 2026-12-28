@@ -2171,8 +2171,11 @@ const clipResourceClipToWindow = (
     ...clip,
     startTime: windowStart,
     duration,
-    ...(deltaStart > 0 && clip.baseKeyframeTimeMs !== undefined
-      ? { baseKeyframeTimeMs: roundKeyframeTime(clip.baseKeyframeTimeMs - deltaStart) }
+    // A missing base time means the resource pose is the base at local 0ms.
+    // After a left crop that pose is before the exported window, so preserve it
+    // as a signed base time instead of silently resetting the animation at In.
+    ...(deltaStart > 0
+      ? { baseKeyframeTimeMs: roundKeyframeTime((clip.baseKeyframeTimeMs ?? 0) - deltaStart) }
       : {}),
     ...(deltaStart > 0 && clip.keyframes
       ? {

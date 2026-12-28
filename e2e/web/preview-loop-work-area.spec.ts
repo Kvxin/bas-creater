@@ -3,7 +3,7 @@ import { holdEndFrame, pauseForVideo } from "../shared/pacing";
 import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Preview Loop & Work Area E2E (#65)", () => {
-  test("sets In/Out work area (I/O), loops playback within [in, out), clips audio schedule, continues unclipped on loop disable, and clears with Alt+X", async ({
+  test("sets In/Out work area (I/O), loops playback within [in, out), clips audio schedule, continues unclipped on loop disable, and clears with double-click", async ({
     page
   }, testInfo) => {
     test.setTimeout(120_000);
@@ -157,13 +157,30 @@ test.describe("DanmakuCut Preview Loop & Work Area E2E (#65)", () => {
     const initialWorkArea = await readWorkArea();
     expect(initialWorkArea).toEqual({ startMs: 1000, endMs: 3000 });
 
+    // 普通点击标尺空白处仍应直接定位播放头，而不是被工作区层吞掉。
+    const rulerBox = await page.locator(".time-ruler").boundingBox();
+    expect(rulerBox).toBeTruthy();
+    await page.mouse.click(rulerBox!.x + 190, rulerBox!.y + rulerBox!.height / 2);
+    const clickedOutsideWorkArea = await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      return app.config.globalProperties.$pinia._s.get("timeline").currentTime as number;
+    });
+    expect(clickedOutsideWorkArea).toBeGreaterThan(0);
+    expect(clickedOutsideWorkArea).not.toBe(0);
+
     // 工作区入点手柄拖动 1s，范围应实时更新且保持出点不动。
     const inHandleBox = await page.locator('[data-ui="timeline-work-area-in"]').boundingBox();
     expect(inHandleBox).toBeTruthy();
+    expect(inHandleBox!.width).toBe(8);
     await page.mouse.move(inHandleBox!.x + inHandleBox!.width / 2, inHandleBox!.y + inHandleBox!.height / 2);
     await page.mouse.down();
     await page.waitForTimeout(50);
     await page.mouse.move(inHandleBox!.x + inHandleBox!.width / 2 + 120, inHandleBox!.y + inHandleBox!.height / 2, { steps: 8 });
+    await expect(page.locator('[data-ui="timeline-work-area-drag-tooltip"]')).toBeVisible();
     await page.mouse.up();
     const resizedWorkArea = await readWorkArea();
     expect(resizedWorkArea?.endMs).toBe(3000);
@@ -178,6 +195,7 @@ test.describe("DanmakuCut Preview Loop & Work Area E2E (#65)", () => {
     await page.waitForTimeout(50);
     await page.mouse.move(outHandleBox!.x + outHandleBox!.width / 2 + 120, outHandleBox!.y + outHandleBox!.height / 2, { steps: 8 });
     await page.keyboard.press("Escape");
+    await expect(page.locator('[data-ui="timeline-work-area-drag-tooltip"]')).toHaveCount(0);
     await page.mouse.up();
     await expect.poll(readWorkArea).toEqual(resizedWorkArea);
 
@@ -349,9 +367,9 @@ test.describe("DanmakuCut Preview Loop & Work Area E2E (#65)", () => {
     );
     expect(unclippedStarts.some((entry) => entry.duration > 3)).toBe(true);
 
-    // 停止播放后按 Alt+X 清除工作区
+    // 停止播放后双击工作区范围条清除工作区。
     await page.locator(".preview-play-button").click();
-    await page.keyboard.press("Alt+KeyX");
+    await workAreaBar.dblclick();
     await expect(workAreaBar).toHaveCount(0);
 
     await holdEndFrame();
