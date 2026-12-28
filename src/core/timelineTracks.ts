@@ -14,6 +14,19 @@ import { getActiveEffects, hasTextContentEffect, isDynamicEffect, sliceEffects, 
 import { getBaseKeyframeTimeMs, normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
 import { roundTimelineMs } from "@/core/timeline";
 import { createTimelineId } from "@/core/timelineGroups";
+import {
+  hasSoloAudioTrack,
+  hasSoloDanmuTrack,
+  isAudioTrackAudible,
+  isDanmuTrackEffectivelyVisible
+} from "@/core/timelineVisibility";
+
+export {
+  hasSoloAudioTrack,
+  hasSoloDanmuTrack,
+  isAudioTrackAudible,
+  isDanmuTrackEffectivelyVisible
+} from "@/core/timelineVisibility";
 
 export type TimelineClipLocation = {
   track: TimelineTrack;
@@ -49,22 +62,6 @@ export const clearTrackTypeIfEmpty = (track: TimelineTrack) => {
   }
 };
 
-/** 判断当前轨道列表是否存在激活独奏（Solo）的音频轨道。 */
-export const hasSoloAudioTrack = (tracks: ReadonlyArray<TimelineTrack>): boolean =>
-  tracks.some((track) => track.type === "audio" && Boolean(track.solo));
-
-/**
- * 统一轨道有效可听性判断：
- * - `muted` 轨道始终静音；
- * - 音频轨道在当前层级存在任意 `solo` 音轨时，仅 `solo && !muted` 出声；
- * - 非音频轨道沿用 `visible` 控制内嵌音/可见性。
- */
-export const isAudioTrackAudible = (tracks: ReadonlyArray<TimelineTrack>, track: TimelineTrack): boolean => {
-  if (track.muted) return false;
-  if (track.type !== "audio") return track.visible;
-  if (hasSoloAudioTrack(tracks)) return Boolean(track.solo);
-  return true;
-};
 
 /** 判断普通轨道能否移动到当前层级的目标索引位置（子轨道不可独立移动）。 */
 export const canMoveTrackInList = (
@@ -86,6 +83,65 @@ export const moveTrackInList = (tracks: TimelineTrack[], trackId: string, target
   if (!moved) return false;
   tracks.splice(targetIndex, 0, moved);
   return true;
+};
+
+/** 在当前层级相对目标轨道插入一条新的普通轨道。 */
+export const insertTrackRelativeInList = (
+  tracks: TimelineTrack[],
+  targetTrackId: string,
+  position: "above" | "below",
+  newTrack: TimelineTrack
+): boolean => {
+  const index = tracks.findIndex((track) => track.id === targetTrackId);
+  if (index < 0) return false;
+  tracks.splice(index + (position === "below" ? 1 : 0), 0, newTrack);
+  return true;
+};
+
+/** 深拷贝整条普通轨道，并重映射轨道内片段、父子关系和摄像机引用。 */
+export const duplicateTrackInList = (
+  tracks: TimelineTrack[],
+  trackId: string,
+  formatCopyName: (name: string) => string = (name) => `${name} Copy`
+): TimelineTrack | null => {
+  const source = tracks.find((track) => track.id === trackId);
+  if (!source || source.kind === "camera") return null;
+
+  const cloned = JSON.parse(JSON.stringify(source)) as TimelineTrack;
+  const sourceLanes = [source, ...(source.subTracks ?? [])];
+  const clonedLanes = [cloned, ...(cloned.subTracks ?? [])];
+  const trackIdMap = new Map<string, string>();
+  sourceLanes.forEach((lane, index) => {
+    const clonedLane = clonedLanes[index]!;
+    const nextId = createTimelineId("track");
+    trackIdMap.set(lane.id, nextId);
+    clonedLane.id = nextId;
+    clonedLane.locked = false;
+    delete clonedLane.solo;
+  });
+  cloned.name = formatCopyName(source.name);
+  cloned.locked = false;
+  delete cloned.solo;
+
+  const entries = sourceLanes.flatMap((lane, index) =>
+    lane.clips.map((clip) => ({ clip, trackId: clonedLanes[index]!.id }))
+  );
+  const clonedClips = cloneClipsWithRemap(entries);
+  let cursor = 0;
+  sourceLanes.forEach((lane, index) => {
+    const clonedLane = clonedLanes[index]!;
+    const count = lane.clips.length;
+    clonedLane.clips = clonedClips.slice(cursor, cursor + count);
+    cursor += count;
+  });
+  for (const clip of clonedClips) {
+    if (clip.kind !== "camera" || !clip.inheritedTargets) continue;
+    clip.inheritedTargets = {
+      ...clip.inheritedTargets,
+      trackId: trackIdMap.get(clip.inheritedTargets.trackId) ?? clip.inheritedTargets.trackId
+    };
+  }
+  return cloned;
 };
 
 export const findClipLocation = (tracks: TimelineTrack[], clipId: string): TimelineClipLocation | null => {

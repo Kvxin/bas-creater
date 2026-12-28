@@ -121,9 +121,13 @@ import {
   findTrackLocation,
   getResourceTrackType,
   hasSoloAudioTrack,
+  hasSoloDanmuTrack,
   isAudioTrackAudible,
+  isDanmuTrackEffectivelyVisible,
+  insertTrackRelativeInList,
   isTrackEmpty,
   moveTrackInList,
+  duplicateTrackInList,
   resolveActiveTrackEffect,
   resolveVisibleClipEffects,
   type ActiveTrackEffectSelection,
@@ -2928,6 +2932,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const hasSoloAudio = computed(() => hasSoloAudioTrack(tracks.value));
+  const hasSoloDanmu = computed(() => hasSoloDanmuTrack(tracks.value));
 
   const isTrackAudible = (trackId: string): boolean => {
     const location = findTrackLocation(tracks.value, trackId);
@@ -2936,11 +2941,79 @@ export const useTimelineStore = defineStore("timeline", () => {
     return isAudioTrackAudible(tracks.value, location.track);
   };
 
-  const toggleTrackSolo = (trackId: string) => {
-    const track = tracks.value.find((t) => t.id === trackId);
-    if (track && track.type === "audio") {
-      track.solo = !track.solo;
+  const isTrackEffectivelyVisible = (trackId: string): boolean => {
+    const location = findTrackLocation(tracks.value, trackId);
+    if (!location) return false;
+    if (location.parentTrack && !location.parentTrack.visible) return false;
+    return isDanmuTrackEffectivelyVisible(tracks.value, location.track);
+  };
+
+  const clearTrackSolos = (domain: "danmu" | "audio" | "all" = "all") => {
+    for (const track of tracks.value) {
+      const isAudio = track.type === "audio";
+      const isDanmu = track.type === "danmu";
+      if (domain === "all" || (domain === "audio" && isAudio) || (domain === "danmu" && isDanmu)) {
+        delete track.solo;
+      }
     }
+  };
+
+  const toggleTrackSolo = (trackId: string, options: { exclusive?: boolean } = {}) => {
+    const track = tracks.value.find((t) => t.id === trackId);
+    if (!track || track.kind === "camera" || (track.type !== "danmu" && track.type !== "audio")) return;
+    if (options.exclusive) {
+      const wasOnlySolo = Boolean(track.solo) && tracks.value.every((item) =>
+        item === track || item.type !== track.type || !item.solo
+      );
+      for (const item of tracks.value) {
+        if (item.type === track.type) delete item.solo;
+      }
+      if (!wasOnlySolo) track.solo = true;
+      return;
+    }
+    track.solo = !track.solo;
+    if (!track.solo) delete track.solo;
+  };
+
+  const selectTrackClips = (trackId: string): number => {
+    const location = findTrackLocation(tracks.value, trackId);
+    if (!location) return 0;
+    const tracksToSelect = location.parentTrack ? [location.track] : [location.track, ...(location.track.subTracks ?? [])];
+    const ids = tracksToSelect.flatMap((track) => track.clips.map((clip) => clip.id));
+    if (!ids.length) return 0;
+    setSelectedClips(ids, ids[0]!);
+    return ids.length;
+  };
+
+  const insertTrackRelative = (trackId: string, position: "above" | "below"): string | null => {
+    const location = findTrackLocation(tracks.value, trackId);
+    if (!location || location.parentTrack) return null;
+    const created: TimelineTrack = {
+      id: createTimelineId("track"),
+      name: i18n.global.t("timeline.defaultTrackName", { n: tracks.value.length + 1 }),
+      clips: [],
+      visible: true,
+      muted: false,
+      locked: false
+    };
+    if (!insertTrackRelativeInList(tracks.value, trackId, position, created)) return null;
+    selectedTrackId.value = created.id;
+    return created.id;
+  };
+
+  const duplicateTrack = (trackId: string): string | null => {
+    const location = findTrackLocation(tracks.value, trackId);
+    if (!location || location.parentTrack) return null;
+    const copy = duplicateTrackInList(tracks.value, trackId, (name) =>
+      i18n.global.t("timeline.track.copyName", { name })
+    );
+    if (!copy) return null;
+    const index = tracks.value.findIndex((track) => track.id === trackId);
+    tracks.value.splice(index + 1, 0, copy);
+    selectedTrackId.value = copy.id;
+    setSelectedClips(copy.clips.map((clip) => clip.id), copy.clips[0]?.id ?? null);
+    recalculateDuration();
+    return copy.id;
   };
 
   const canMoveTrack = (trackId: string | null | undefined, delta: number): boolean => {
@@ -3177,8 +3250,14 @@ export const useTimelineStore = defineStore("timeline", () => {
     toggleTrackVisibility,
     toggleTrackMute,
     hasSoloAudio,
+    hasSoloDanmu,
     isTrackAudible,
+    isTrackEffectivelyVisible,
+    clearTrackSolos,
     toggleTrackSolo,
+    selectTrackClips,
+    insertTrackRelative,
+    duplicateTrack,
     canMoveTrack,
     moveTrack,
     moveTrackBy,
