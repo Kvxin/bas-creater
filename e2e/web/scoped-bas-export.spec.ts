@@ -74,6 +74,18 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     expect(fullPreview).toContain("InnerTarget");
     expect(() => parseBas(fullPreview)).not.toThrow();
 
+    // 开启 compact 输出，验证短名、单行 def、字符节省统计与真实解析。
+    const compactSwitch = exportDialog.locator('[data-ui="bas-export-compact"]');
+    await compactSwitch.click();
+    await expect(compactSwitch).toHaveAttribute("aria-checked", "true");
+    await expect(exportDialog.locator('[data-ui="bas-export-stats"]')).toContainText("已精简");
+    const compactPreview = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
+    expect(compactPreview.length).toBeLessThan(fullPreview.length);
+    expect(compactPreview.split("\n").filter((line) => line.startsWith("def ")).every((line) => line.endsWith("}"))).toBe(true);
+    expect(() => parseBas(compactPreview)).not.toThrow();
+    await compactSwitch.click();
+    await expect(compactSwitch).toHaveAttribute("aria-checked", "false");
+
     // 4. 使用现有工作区导出窗口，验证跨边界片段裁剪、In 归零和取消归零。
     await page.evaluate(() => {
       const app = (
@@ -126,10 +138,6 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     await exportDialog.locator('[data-ui="bas-export-rebase-zero"]').click();
 
     // 5. 切换到「选中片段 (1)」并验证默认归零（无前导 set {} 等待）与取消归零（保留等待）
-
-    // 3b. 开启 compact 输出，验证短名、单行 def、字符节省统计与真实解析。
-    const compactSwitch = exportDialog.locator('[data-ui="bas-export-compact"]');
-    await compactSwitch.click();
     await exportDialog.locator('[data-ui="bas-export-scope"]').click();
     await page.getByRole("option", { name: /选中片段 \(1\)/ }).click();
     const rebaseSwitch = exportDialog.locator('[data-ui="bas-export-rebase-zero"]');
