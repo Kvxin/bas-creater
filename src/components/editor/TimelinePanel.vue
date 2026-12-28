@@ -2,7 +2,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { useElementSize } from "@vueuse/core";
-import { Camera, FolderOpen, Link2, Lock, Sparkles } from "lucide-vue-next";
+import { ArrowDown, ArrowUp, Camera, FolderOpen, Link2, Lock, Search, Sparkles, X } from "lucide-vue-next";
 import TimeRuler from "./TimeRuler.vue";
 import TimelineToolbar from "./timeline/TimelineToolbar.vue";
 import TimelineTrackHeaders from "./timeline/TimelineTrackHeaders.vue";
@@ -90,6 +90,117 @@ const timelineStore = useTimelineStore();
 const danmuStore = useDanmuStore();
 const audioStore = useAudioStore();
 const contextMenu = useContextMenuStore();
+
+const isTimelineSearchOpen = ref(false);
+const isTimelineReplaceOpen = ref(false);
+const timelineSearchQuery = ref("");
+const timelineReplaceText = ref("");
+const timelineSearchCaseSensitive = ref(false);
+const timelineSearchWholeWord = ref(false);
+const timelineSearchScope = ref<"project" | "currentGroup">("project");
+const timelineSearchIndex = ref(0);
+const timelineSearchInputRef = ref<InstanceType<typeof Input> | null>(null);
+const timelineReplaceInputRef = ref<InstanceType<typeof Input> | null>(null);
+const timelineReplaceSummary = ref<{ replacedClips: number; replacedOccurrences: number; skippedLockedCount: number } | null>(null);
+const timelineSearchReturnFocus = ref<HTMLElement | null>(null);
+
+const timelineSearchMatches = computed(() =>
+  timelineStore.searchTimelineMatches(timelineSearchQuery.value, {
+    caseSensitive: timelineSearchCaseSensitive.value,
+    wholeWord: timelineSearchWholeWord.value,
+    scope: timelineSearchScope.value
+  })
+);
+const activeTimelineSearchMatch = computed(() => timelineSearchMatches.value[timelineSearchIndex.value] ?? null);
+const timelineSearchCountLabel = computed(() =>
+  timelineSearchMatches.value.length > 0
+    ? `${timelineSearchIndex.value + 1} / ${timelineSearchMatches.value.length}`
+    : "0 / 0"
+);
+const timelineSearchClipIds = computed(() => new Set(timelineSearchMatches.value.map((match) => match.clipId)));
+
+const openTimelineSearch = (expandReplace = false) => {
+  timelineSearchReturnFocus.value = timelineContentRef.value;
+  isTimelineSearchOpen.value = true;
+  if (expandReplace) isTimelineReplaceOpen.value = true;
+  void nextTick(() => {
+    const input = expandReplace ? timelineReplaceInputRef.value : timelineSearchInputRef.value;
+    input?.focus();
+    input?.select();
+  });
+};
+
+const closeTimelineSearch = () => {
+  isTimelineSearchOpen.value = false;
+  isTimelineReplaceOpen.value = false;
+  timelineReplaceSummary.value = null;
+  const returnFocus = timelineSearchReturnFocus.value;
+  timelineSearchReturnFocus.value = null;
+  if (!isUnmounted && returnFocus?.isConnected) {
+    returnFocus.focus({ preventScroll: true });
+  }
+};
+
+const scrollSearchMatchIntoView = (clipId: string) => {
+  const container = timelineContentRef.value;
+  if (!container) return;
+  const target = [...container.querySelectorAll<HTMLElement>("[data-clip-id]")].find(
+    (element) => element.dataset.clipId === clipId
+  );
+  target?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+};
+
+const navigateTimelineSearch = (delta: 1 | -1) => {
+  const matches = timelineSearchMatches.value;
+  if (matches.length === 0) return;
+  timelineSearchIndex.value = (timelineSearchIndex.value + delta + matches.length) % matches.length;
+  const match = matches[timelineSearchIndex.value];
+  if (!match) return;
+  timelineStore.locateAndSelectClip(match.clipId);
+  if (match.keyframeId) {
+    timelineStore.setSelectedKeyframeChannel("style");
+    timelineStore.setSelectedKeyframe(match.keyframeId);
+  }
+  timelineStore.setCurrentTime(Math.max(0, match.globalStartTimeMs - timelineStore.activeGroupOffsetMs));
+  void nextTick(() => scrollSearchMatchIntoView(match.clipId));
+};
+
+const replaceCurrentTimelineSearchMatch = () => {
+  const match = activeTimelineSearchMatch.value;
+  if (!match || !match.replaceable || match.locked) return;
+  timelineReplaceSummary.value = timelineStore.replaceTimelineMatch(
+    match,
+    timelineSearchQuery.value,
+    timelineReplaceText.value,
+    { caseSensitive: timelineSearchCaseSensitive.value, wholeWord: timelineSearchWholeWord.value }
+  );
+  navigateTimelineSearch(1);
+};
+
+const handleTimelineReplaceKeydown = (event: KeyboardEvent) => {
+  if ((event.ctrlKey || event.metaKey) && event.altKey) {
+    replaceAllTimelineSearchMatches();
+    return;
+  }
+  replaceCurrentTimelineSearchMatch();
+};
+
+const replaceAllTimelineSearchMatches = () => {
+  timelineReplaceSummary.value = timelineStore.replaceAllTimelineMatches(
+    timelineSearchQuery.value,
+    timelineReplaceText.value,
+    {
+      caseSensitive: timelineSearchCaseSensitive.value,
+      wholeWord: timelineSearchWholeWord.value,
+      scope: timelineSearchScope.value
+    }
+  );
+  timelineSearchIndex.value = 0;
+};
+
+watch(timelineSearchMatches, (matches) => {
+  if (timelineSearchIndex.value >= matches.length) timelineSearchIndex.value = Math.max(0, matches.length - 1);
+});
 
 const editingGroupId = ref<string | null>(null);
 const editingGroupName = ref("");
@@ -1428,6 +1539,34 @@ const handleChannelLaneContextMenu = (
 
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyF") {
+    e.preventDefault();
+    if (!e.repeat) openTimelineSearch(false);
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyH") {
+    e.preventDefault();
+    if (!e.repeat) openTimelineSearch(true);
+    return;
+  }
+  if (e.key === "Escape" && isTimelineSearchOpen.value) {
+    e.preventDefault();
+    closeTimelineSearch();
+    return;
+  }
+  if (!e.defaultPrevented && isTimelineSearchOpen.value && e.key === "Enter") {
+    if (e.target === timelineSearchInputRef.value?.el) {
+      e.preventDefault();
+      navigateTimelineSearch(e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (e.target === timelineReplaceInputRef.value?.el) {
+      e.preventDefault();
+      if ((e.ctrlKey || e.metaKey) && e.altKey) replaceAllTimelineSearchMatches();
+      else replaceCurrentTimelineSearchMatch();
+      return;
+    }
+  }
   if (
     isEditableEventTarget(document.activeElement, "[role='slider'], [role='dialog']") ||
     isEditableEventTarget(e.target, "[role='slider'], [role='dialog']")
@@ -1762,7 +1901,7 @@ function handleVolumeSelect(clipId: string) {
 </script>
 
 <template>
-  <div class="panel workbench-panel h-full w-full overflow-hidden flex flex-col select-none" data-ui="timeline-panel">
+  <div class="panel workbench-panel h-full w-full overflow-hidden flex flex-col select-none relative" data-ui="timeline-panel">
     <p v-if="effectDropError" role="alert" class="px-3 py-1 text-xs text-destructive">{{ effectDropError }}</p>
     <TimelineToolbar
       :current-time-display="currentTimeDisplay"
@@ -1770,7 +1909,142 @@ function handleVolumeSelect(clipId: string) {
       @zoom-out="zoomOut"
       @zoom-fit="zoomToFit"
       @edit-marker="beginMarkerEdit"
+      @search="openTimelineSearch(false)"
     />
+
+    <div
+      v-if="isTimelineSearchOpen"
+      class="absolute right-2 top-10 z-40 w-[min(34rem,calc(100%-1rem))] rounded-md border border-border bg-popover p-2 text-popover-foreground shadow-lg"
+      data-ui="timeline-search"
+    >
+      <div class="flex items-center gap-1.5">
+        <Search class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <Input
+          ref="timelineSearchInputRef"
+          v-model="timelineSearchQuery"
+          class="h-7 min-w-0 flex-1 text-xs"
+          :placeholder="t('timeline.search.findPlaceholder')"
+          :aria-label="t('timeline.search.findLabel')"
+          data-ui="timeline-search-input"
+          @keydown.enter.prevent="navigateTimelineSearch($event.shiftKey ? -1 : 1)"
+          @keydown.esc.prevent="closeTimelineSearch"
+        />
+        <button
+          type="button"
+          class="inline-flex h-7 items-center rounded-sm border border-transparent px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          :class="{ 'border-secondary-border bg-secondary text-secondary-foreground': timelineSearchCaseSensitive }"
+          :aria-pressed="timelineSearchCaseSensitive"
+          :title="t('timeline.search.caseSensitive')"
+          @click="timelineSearchCaseSensitive = !timelineSearchCaseSensitive"
+        >
+          Aa
+        </button>
+        <button
+          type="button"
+          class="inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          :title="t('timeline.search.previous')"
+          :aria-label="t('timeline.search.previous')"
+          @click="navigateTimelineSearch(-1)"
+        >
+          <ArrowUp class="size-3.5" />
+        </button>
+        <button
+          type="button"
+          class="inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          :title="t('timeline.search.next')"
+          :aria-label="t('timeline.search.next')"
+          @click="navigateTimelineSearch(1)"
+        >
+          <ArrowDown class="size-3.5" />
+        </button>
+        <span
+          class="min-w-12 text-center font-mono text-[11px] tabular-nums text-muted-foreground"
+          :class="{ 'text-destructive': timelineSearchQuery.trim() && timelineSearchMatches.length === 0 }"
+          aria-live="polite"
+        >{{ timelineSearchCountLabel }}</span>
+        <button
+          type="button"
+          class="inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+          :title="t('timeline.search.close')"
+          :aria-label="t('timeline.search.close')"
+          @click="closeTimelineSearch"
+        >
+          <X class="size-3.5" />
+        </button>
+      </div>
+
+      <div class="mt-1.5 flex items-center gap-1.5">
+        <button
+          type="button"
+          class="h-6 rounded-sm px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          :class="{ 'bg-secondary text-secondary-foreground': timelineSearchWholeWord }"
+          :aria-pressed="timelineSearchWholeWord"
+          :title="t('timeline.search.wholeWord')"
+          @click="timelineSearchWholeWord = !timelineSearchWholeWord"
+        >
+          {{ t("timeline.search.wholeWord") }}
+        </button>
+        <button
+          v-if="timelineStore.activeGroupPath.length"
+          type="button"
+          class="h-6 rounded-sm px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          :class="{ 'bg-secondary text-secondary-foreground': timelineSearchScope === 'currentGroup' }"
+          :aria-pressed="timelineSearchScope === 'currentGroup'"
+          @click="timelineSearchScope = timelineSearchScope === 'project' ? 'currentGroup' : 'project'"
+        >
+          {{ timelineSearchScope === "project" ? t("timeline.search.projectScope") : t("timeline.search.currentGroupScope") }}
+        </button>
+        <button
+          type="button"
+          class="ml-auto h-6 rounded-sm px-1.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          @click="isTimelineReplaceOpen = !isTimelineReplaceOpen"
+        >
+          {{ t("timeline.search.replace") }}
+        </button>
+      </div>
+
+      <div v-if="isTimelineReplaceOpen" class="mt-1.5 flex items-center gap-1.5">
+        <Input
+          ref="timelineReplaceInputRef"
+          v-model="timelineReplaceText"
+          class="h-7 min-w-0 flex-1 text-xs"
+          :placeholder="t('timeline.search.replacePlaceholder')"
+          :aria-label="t('timeline.search.replaceLabel')"
+          data-ui="timeline-replace-input"
+          @keydown.enter.prevent="handleTimelineReplaceKeydown"
+          @keydown.esc.prevent="closeTimelineSearch"
+        />
+        <Button
+          size="sm"
+          variant="outline"
+          class="h-7 px-2 text-[11px]"
+          :disabled="!activeTimelineSearchMatch?.replaceable || activeTimelineSearchMatch.locked"
+          :title="activeTimelineSearchMatch?.locked && activeTimelineSearchMatch.replaceable ? t('timeline.search.lockedMatch') : undefined"
+          @click="replaceCurrentTimelineSearchMatch"
+        >
+          {{ t("timeline.search.replaceCurrent") }}
+        </Button>
+        <Button size="sm" class="h-7 px-2 text-[11px]" :disabled="timelineSearchMatches.length === 0" @click="replaceAllTimelineSearchMatches">
+          {{ t("timeline.search.replaceAll") }}
+        </Button>
+      </div>
+      <p
+        v-if="activeTimelineSearchMatch?.locked && activeTimelineSearchMatch.replaceable"
+        class="mt-1 text-[11px] text-caution"
+        data-ui="timeline-search-locked-status"
+      >
+        {{ t("timeline.search.lockedMatch") }}
+      </p>
+      <p v-if="timelineReplaceSummary" class="mt-1 text-[11px] text-muted-foreground">
+        {{
+          t("timeline.search.replaceSummary", {
+            clips: timelineReplaceSummary.replacedClips,
+            occurrences: timelineReplaceSummary.replacedOccurrences,
+            skipped: timelineReplaceSummary.skippedLockedCount
+          })
+        }}
+      </p>
+    </div>
 
     <!-- 头部区域 (Header Row) -->
     <div class="flex h-8 shrink-0 bg-track-header border-b border-divider">
@@ -1855,6 +2129,7 @@ function handleVolumeSelect(clipId: string) {
       <div
         class="flex-1 overflow-auto relative bg-timeline [overflow-anchor:none]"
         ref="timelineContentRef"
+        tabindex="-1"
         data-ui="timeline-tracks"
         @scroll="handleScroll"
         @wheel="handleTimelineWheel"
@@ -1922,7 +2197,9 @@ function handleVolumeSelect(clipId: string) {
                       (dragTargetGroupId === clip.id && canDropDraggedClipIntoGroup(clip.id)),
                     'outline outline-2 outline-destructive z-20':
                       dragTargetGroupId === clip.id && !canDropDraggedClipIntoGroup(clip.id),
-                    'opacity-35': isDraggedClipLeavingTrack(clip)
+                    'opacity-35': isDraggedClipLeavingTrack(clip),
+                    'ring-1 ring-caution/60': timelineSearchClipIds.has(clip.id),
+                    'ring-2 ring-active': activeTimelineSearchMatch?.clipId === clip.id
                   }
                 ]"
                 :style="{ ...getClipStyle(clip), ...getClipThemeStyle(clip) }"
