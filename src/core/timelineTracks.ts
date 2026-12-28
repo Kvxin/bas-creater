@@ -10,9 +10,8 @@ import type {
   TimelineTrackType
 } from "@/types/timeline";
 import { getCameraBaseKeyframeTimeMs, normalizeCameraKeyframes, pickCameraTransformProperties } from "@/core/camera";
-import { isDynamicEffect, sliceEffects, type EffectInstance } from "@/core/effects";
+import { getActiveEffects, hasTextContentEffect, isDynamicEffect, sliceEffects, type EffectInstance } from "@/core/effects";
 import { getBaseKeyframeTimeMs, normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
-import { getActiveEffects } from "@/core/effects";
 import { roundTimelineMs } from "@/core/timeline";
 import { createTimelineId } from "@/core/timelineGroups";
 
@@ -209,7 +208,7 @@ export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineCl
     "overrides" in updates &&
     !("keyframes" in updates) &&
     clip.keyframes?.length &&
-    getActiveEffects(clip.effects).some((effect) => effect.patch.typewriter !== undefined)
+    hasTextContentEffect(clip.effects)
   ) {
     const stripContent = Boolean(updates.overrides && "content" in updates.overrides);
     const stripText = Boolean(updates.overrides && "text" in updates.overrides);

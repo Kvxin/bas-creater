@@ -39,6 +39,23 @@ export interface EffectTypewriterPatch {
   cursor?: string;
 }
 
+export interface EffectTextFrame {
+  at: number;
+  text: string;
+}
+
+export type EffectTextScrambleMode = "reveal" | "erase" | "glitch";
+export type EffectTextScrambleCharset = "ascii" | "digits" | "binary" | "katakana" | "blocks";
+
+export interface EffectTextScramblePatch {
+  mode: EffectTextScrambleMode;
+  charset: EffectTextScrambleCharset;
+  steps: number;
+  seed: number;
+  start: number;
+  end: number;
+}
+
 export interface EffectTransformDelta {
   /** 画布宽度百分比增量（叠加到目标基准 `x` 上）。 */
   dx?: EffectPoint[];
@@ -48,6 +65,10 @@ export interface EffectTransformDelta {
   scaleFactor?: EffectPoint[];
   /** Z 轴旋转角度增量（单位 `deg`，基准为 `0`，仅 `text` 支持）。 */
   rotateZ?: EffectPoint[];
+  /** X 轴旋转角度增量（单位 `deg`，基准为 `0`，仅 `text` 支持）。 */
+  rotateX?: EffectPoint[];
+  /** Y 轴旋转角度增量（单位 `deg`，基准为 `0`，仅 `text` 支持）。 */
+  rotateY?: EffectPoint[];
 }
 
 export type EffectTransformDeltaKey = keyof EffectTransformDelta;
@@ -67,6 +88,8 @@ export interface EffectPatch {
   colorStops?: EffectColorStop[];
   opacityLimit?: EffectPoint[];
   typewriter?: EffectTypewriterPatch;
+  textFrames?: EffectTextFrame[];
+  textScramble?: EffectTextScramblePatch;
   transformDelta?: EffectTransformDelta;
 }
 
@@ -87,6 +110,8 @@ export interface EffectPreviewSample {
   dy?: number;
   scaleFactor?: number;
   rotateZ?: number;
+  rotateX?: number;
+  rotateY?: number;
   strokeWidth?: number;
   strokeColor?: string;
   fillColor?: string;
