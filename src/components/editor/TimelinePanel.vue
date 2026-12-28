@@ -1830,8 +1830,6 @@ const handleKeyDown = (e: KeyboardEvent) => {
     }
     return;
   }
-    return;
-  }
   // AE 风格单属性通道快捷键：P(位置) / S(缩放) / R(旋转) / T(不透明度) / E(特效)，按住 Shift 叠加；U 展开全部已设动画通道
   if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
     const channel = SHORTCUT_CODE_TO_CHANNEL[e.code];
