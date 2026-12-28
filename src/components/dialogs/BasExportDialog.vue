@@ -21,6 +21,7 @@ import {
   countScopedExportClips,
   resolveBasParseError,
   type BasDiagnostic,
+  type BasCodeStats,
   type BasExportScope,
   type BasWarningCode
 } from "@/core/compiler";
@@ -48,7 +49,9 @@ const exportFileName = ref("bas-creater-timeline");
 const exportExt = ref<ExportExtension>("txt");
 const exportScope = ref<BasExportScope>("project");
 const rebaseToZero = ref(true);
+const compact = ref(false);
 const compiledCode = ref("");
+const readableStats = ref<BasCodeStats | null>(null);
 const diagnostics = ref<BasDiagnostic[]>([]);
 const validating = ref(false);
 const actionError = ref("");
@@ -76,6 +79,10 @@ const selectedExportableCount = computed(() =>
   })
 );
 const stats = computed(() => computeBasCodeStats(compiledCode.value));
+const compactSavingsPercent = computed(() => {
+  if (!compact.value || !readableStats.value || readableStats.value.charCount <= stats.value.charCount) return null;
+  return Math.round((1 - stats.value.charCount / readableStats.value.charCount) * 100);
+});
 const errorDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity !== "warning"));
 const warningDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity === "warning"));
 const isEmptyTimeline = computed(
@@ -104,16 +111,33 @@ const runCompileAndValidate = async () => {
 
   const nextDiagnostics: BasDiagnostic[] = [];
   const ranges: Array<{ clipId: string; startLine: number; endLine: number }> = [];
-  const code = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus, {
+  const compileOptions = {
     audioResourceIds: props.audioResourceIds,
     reference: timelineStore.canvasReferenceSize ?? undefined,
     scope: effectiveScope,
     activeGroupPath: timelineStore.activeGroupPath,
     selectedClipIds: timelineStore.selectedClipIds,
     rebaseToZero: effectiveScope !== "project" && rebaseToZero.value,
-    onDiagnostic: diag => nextDiagnostics.push(diag),
-    onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
-  });
+    onDiagnostic: (diag: BasDiagnostic) => nextDiagnostics.push(diag),
+    onRange: (clipId: string, startLine: number, endLine: number) => ranges.push({ clipId, startLine, endLine }),
+    format: compact.value ? ("compact" as const) : ("readable" as const)
+  };
+  const code = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus, compileOptions);
+  if (compact.value && !nextDiagnostics.some(diag => diag.severity !== "warning")) {
+    try {
+      const readableCode = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus, {
+        ...compileOptions,
+        format: "readable",
+        onDiagnostic: undefined,
+        onRange: undefined
+      });
+      readableStats.value = computeBasCodeStats(readableCode);
+    } catch {
+      readableStats.value = null;
+    }
+  } else {
+    readableStats.value = null;
+  }
 
   if (!nextDiagnostics.some(diag => diag.severity !== "warning") && code.trim()) {
     try {
@@ -135,6 +159,8 @@ watch(
     if (open) {
       exportScope.value = "project";
       rebaseToZero.value = true;
+      compact.value = false;
+      readableStats.value = null;
       void runCompileAndValidate();
     } else {
       compileRevision += 1;
@@ -162,6 +188,13 @@ const onRebaseToZeroChange = (val: boolean) => {
   const next = Boolean(val);
   if (rebaseToZero.value === next) return;
   rebaseToZero.value = next;
+  void runCompileAndValidate();
+};
+
+const onCompactChange = (val: boolean) => {
+  const next = Boolean(val);
+  if (compact.value === next) return;
+  compact.value = next;
   void runCompileAndValidate();
 };
 
@@ -278,19 +311,33 @@ const handleLocateDiagnostic = (clipId: string | undefined) => {
               </SelectContent>
             </Select>
           </div>
-          <label
-            v-if="exportScope !== 'project'"
-            for="export-rebase-zero"
-            class="flex h-8 cursor-pointer items-center gap-2 rounded-sm border border-border bg-surface px-2.5 text-xs text-foreground select-none"
-          >
-            <Switch
-              id="export-rebase-zero"
-              data-ui="bas-export-rebase-zero"
-              :model-value="rebaseToZero"
-              @update:model-value="onRebaseToZeroChange"
-            />
-            <span class="truncate">{{ t("dialogs.basExport.rebaseToZero") }}</span>
-          </label>
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <label
+              for="export-compact"
+              class="flex h-8 cursor-pointer items-center gap-2 rounded-sm border border-border bg-surface px-2.5 text-xs text-foreground select-none"
+            >
+              <Switch
+                id="export-compact"
+                data-ui="bas-export-compact"
+                :model-value="compact"
+                @update:model-value="onCompactChange"
+              />
+              <span class="truncate">{{ t("dialogs.basExport.compact") }}</span>
+            </label>
+            <label
+              v-if="exportScope !== 'project'"
+              for="export-rebase-zero"
+              class="flex h-8 cursor-pointer items-center gap-2 rounded-sm border border-border bg-surface px-2.5 text-xs text-foreground select-none"
+            >
+              <Switch
+                id="export-rebase-zero"
+                data-ui="bas-export-rebase-zero"
+                :model-value="rebaseToZero"
+                @update:model-value="onRebaseToZeroChange"
+              />
+              <span class="truncate">{{ t("dialogs.basExport.rebaseToZero") }}</span>
+            </label>
+          </div>
         </div>
 
         <div v-if="validating" class="rounded-sm border border-border bg-surface p-3 text-xs text-muted-foreground">
@@ -376,6 +423,9 @@ const handleLocateDiagnostic = (clipId: string | undefined) => {
                     chars: stats.charCount
                   })
                 }}
+                <template v-if="compactSavingsPercent !== null">
+                  · {{ t("dialogs.basExport.compactSavings", { percent: compactSavingsPercent }) }}
+                </template>
               </span>
             </div>
             <Textarea
