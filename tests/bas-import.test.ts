@@ -180,6 +180,50 @@ set t { x = 50% } 5s
   assert.equal(explicit.objects[0]!.keyframes.at(-1)!.properties.x, "20%");
 });
 
+test("bas import: zero-duration sets establish a zero lifecycle, including visibility changes", () => {
+  const emptySet = convertParsedBas(
+    parseBas(`
+def text t {
+    content = "x"
+}
+set t {} 0s
+`)
+  );
+  assert.equal(emptySet.objects[0]!.durationMs, 0);
+  assert.equal(emptySet.durationMs, 0);
+  assert.deepEqual(emptySet.objects[0]!.keyframes, []);
+
+  const hiddenSet = convertParsedBas(
+    parseBas(`
+def text t {
+    content = "x"
+    alpha = 0
+}
+set t { alpha = 1 } 0s
+`)
+  );
+  assert.equal(hiddenSet.objects[0]!.durationMs, 0);
+  assert.equal(hiddenSet.durationMs, 0);
+  assert.equal(hiddenSet.objects[0]!.resource.opacity, 0);
+  assert.deepEqual(hiddenSet.objects[0]!.keyframes.map(keyframe => keyframe.timeMs), [0]);
+  assert.equal(hiddenSet.objects[0]!.keyframes[0]!.properties.opacity, 1);
+
+  const visibleSet = convertParsedBas(
+    parseBas(`
+def text t {
+    content = "x"
+    alpha = 1
+}
+set t { alpha = 0 } 0s
+`)
+  );
+  assert.equal(visibleSet.objects[0]!.durationMs, 0);
+  assert.equal(visibleSet.durationMs, 0);
+  assert.equal(visibleSet.objects[0]!.resource.opacity, 1);
+  assert.deepEqual(visibleSet.objects[0]!.keyframes.map(keyframe => keyframe.timeMs), [0]);
+  assert.equal(visibleSet.objects[0]!.keyframes[0]!.properties.opacity, 0);
+});
+
 test("bas import: mixed pixel and percent fontSize uses the reference canvas", () => {
   const result = convertParsedBas(
     parseBas(`

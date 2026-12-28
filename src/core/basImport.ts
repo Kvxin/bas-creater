@@ -32,7 +32,7 @@ import { createKeyframeId, roundKeyframeTime } from "@/core/keyframes";
  *
  * 关键约定（与 docs/bas-import.md 一致）：
  * - 所有时间相对这条 BAS 弹幕的起点，单位毫秒；
- * - `def.duration` 缺省时，存在动画段则使用该对象最后有效段的结束时刻，否则回退 4000ms；
+ * - `def.duration` 缺省时，存在有效 set 则使用该对象最后有效段的结束时刻（包括 0ms），否则回退 4000ms；
  * - 关键帧时间相对片段起点，导入时不需要按 `startTimeMs` 平移。
  */
 
@@ -1074,7 +1074,7 @@ export const convertParsedBas = (
           rawDeclaredDuration > 0 ? roundKeyframeTime(rawDeclaredDuration) : 0,
           rawRigDuration > 0 ? roundKeyframeTime(rawRigDuration) : 0
         )
-      : animatedObjectEndMs > 0
+      : targetSegments.length > 0
         ? roundKeyframeTime(animatedObjectEndMs)
         : BAS_DEFAULT_DURATION_MS;
     const allowedKeys = new Set<string>(ANIMATABLE_KEYS_BY_TYPE[type]);
