@@ -87,17 +87,6 @@ export const isEffectEnabled = (effect: Pick<EffectInstance, "enabled">): boolea
 export const getActiveEffects = <T extends Pick<EffectInstance, "enabled">>(effects: readonly T[] | undefined): T[] =>
   effects?.filter(isEffectEnabled) ?? [];
 
-/** 判断激活特效是否会驱动 text/content 文案通道。 */
-export const hasTextContentEffect = (effects: readonly EffectInstance[] | undefined): boolean =>
-  Boolean(
-    getActiveEffects(effects).some(
-      effect =>
-        effect.patch.typewriter !== undefined ||
-        effect.patch.textFrames !== undefined ||
-        effect.patch.textScramble !== undefined
-    )
-  );
-
 export const hasTransformDelta = (effects: readonly EffectInstance[] | undefined): boolean =>
   Boolean(getActiveEffects(effects).some(effect => effect.patch.transformDelta !== undefined));
 
@@ -1129,7 +1118,11 @@ export const evaluateTextScrambleAtProgress = (
 };
 
 export const hasTextContentEffect = (effects: readonly EffectInstance[] | undefined) =>
-  Boolean(effects?.some(effect => effect.patch.typewriter || effect.patch.textFrames || effect.patch.textScramble));
+  Boolean(
+    getActiveEffects(effects).some(
+      effect => effect.patch.typewriter !== undefined || effect.patch.textFrames !== undefined || effect.patch.textScramble !== undefined
+    )
+  );
 
 /** 将打字机、离散文本帧和乱码解密特效合流为同一条文案序列。 */
 export function effectTextSegments(

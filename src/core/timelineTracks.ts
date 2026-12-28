@@ -2,7 +2,7 @@ import type { AnyDanmu, TextDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import type { TimelineClip, TimelineResourceClip, TimelineTrack, TimelineTrackType } from "@/types/timeline";
 import { normalizeCameraKeyframes, pickCameraTransformProperties } from "@/core/camera";
-import { hasTextContentEffect, sliceEffects } from "@/core/effects";
+import { getActiveEffects, hasTextContentEffect, sliceEffects } from "@/core/effects";
 import { normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
 import { roundTimelineMs } from "@/core/timeline";
 import { createTimelineId } from "@/core/timelineGroups";
