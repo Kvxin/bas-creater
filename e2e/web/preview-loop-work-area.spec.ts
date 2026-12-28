@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Preview Loop & Work Area E2E (#65)", () => {
   test("sets In/Out work area (I/O), loops playback within [in, out), clips audio schedule, continues unclipped on loop disable, and clears with double-click", async ({
@@ -32,7 +32,7 @@ test.describe("DanmakuCut Preview Loop & Work Area E2E (#65)", () => {
     // 1. 新建项目进入编辑器
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("循环工作区演示");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();

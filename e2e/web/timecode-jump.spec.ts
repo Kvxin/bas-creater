@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Editable Timecode Jump (#42) E2E", () => {
   test("jumps via preview inline timecode and timeline timebase popover across frames and milliseconds modes", async ({
@@ -18,7 +18,7 @@ test.describe("DanmakuCut Editable Timecode Jump (#42) E2E", () => {
 
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("时间码跳转测试");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
 

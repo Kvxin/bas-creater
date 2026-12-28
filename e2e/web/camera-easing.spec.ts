@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 const jumpPlayheadTo = async (page: import("@playwright/test").Page, timecode: string) => {
   await page.locator('[data-ui="preview-timecode-edit"]').click();
@@ -27,7 +27,7 @@ test("Issue #98: camera keyframes support presets, cubic-bezier overshoot, steps
 
   await page.getByRole("button", { name: "新建项目" }).first().click();
   await page.locator("#project-name").fill("摄像机缓动");
-  await page.getByRole("button", { name: "选择文件夹" }).click();
+  await selectProjectFolder(page);
   await expect(page.getByText(workspace)).toBeVisible();
   await page.getByRole("button", { name: "创建项目" }).click();
 
@@ -98,7 +98,7 @@ test("Issue #98: camera keyframes support presets, cubic-bezier overshoot, steps
   await page.getByRole("option", { name: /steps/ }).click();
   await expect(camProps.locator('[data-ui="keyframe-easing-badge"]').first()).toHaveText("steps");
 
-  await editor.getByRole("button", { name: "导出" }).click();
+  await editor.getByRole("button", { name: "导出", exact: true }).click();
   const downloadPromise = page.waitForEvent("download");
   await page.locator('[data-ui="bas-export-save"]').click();
   const downloadedPath = await (await downloadPromise).path();

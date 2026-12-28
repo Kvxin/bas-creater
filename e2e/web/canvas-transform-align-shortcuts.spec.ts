@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { BASE_KEYFRAME_ID } from "../../src/core/keyframes";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 const createFreshProject = async (page: Page, workspaceName: string, projectName: string) => {
   await installWebDirectoryPickerBridge(page, workspaceName);
@@ -12,7 +12,7 @@ const createFreshProject = async (page: Page, workspaceName: string, projectName
 
   await page.getByRole("button", { name: "新建项目" }).first().click();
   await page.locator("#project-name").fill(projectName);
-  await page.getByRole("button", { name: "选择文件夹" }).click();
+  await selectProjectFolder(page);
   await expect(page.getByText(workspaceName)).toBeVisible();
   await page.getByRole("button", { name: "创建项目" }).click();
 
@@ -23,7 +23,7 @@ const createFreshProject = async (page: Page, workspaceName: string, projectName
 
 const exportBasFromEditor = async (page: Page, filename: string): Promise<string> => {
   const editorShell = page.locator('[data-ui="editor-shell"]');
-  await editorShell.getByRole("button", { name: "导出" }).click();
+  await editorShell.getByRole("button", { name: "导出", exact: true }).click();
   const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
   await expect(exportDialog).toBeVisible();
   await exportDialog.locator("#export-file-name").fill(filename);

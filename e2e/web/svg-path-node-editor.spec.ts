@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 const createFreshProject = async (page: Page, workspaceName: string, projectName: string) => {
   await installWebDirectoryPickerBridge(page, workspaceName);
@@ -10,7 +10,7 @@ const createFreshProject = async (page: Page, workspaceName: string, projectName
 
   await page.getByRole("button", { name: "新建项目" }).first().click();
   await page.locator("#project-name").fill(projectName);
-  await page.getByRole("button", { name: "选择文件夹" }).click();
+  await selectProjectFolder(page);
   await expect(page.getByText(workspaceName)).toBeVisible();
   await page.getByRole("button", { name: "创建项目" }).click();
 
@@ -209,7 +209,7 @@ test.describe("Canvas SVG Path Node & Bezier Control Point Editor (#60)", () => 
     await expect(pathDInput).toHaveValue("M0 0 C16.667 0 33.333 0 50 0 L100 0 V100 H0 Z");
 
     // 8. 导出 BAS 并通过真实 public/bas.js 解析校验
-    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出" }).click();
+    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
     const previewBas = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
     const parsed = parseBas(previewBas);

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Timeline Zoom to Fit & Playhead Auto-Follow E2E (#61)", () => {
   test("fits a 600s project ending with a 1s group inside 900px viewport, preserves decimal zoom on reopen, and auto-follows playhead with user scroll yield", async ({
@@ -19,7 +19,7 @@ test.describe("DanmakuCut Timeline Zoom to Fit & Playhead Auto-Follow E2E (#61)"
     await page.getByRole("button", { name: "新建项目" }).first().click();
     const projectName = "适配全长与播放跟随";
     await page.locator("#project-name").fill(projectName);
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
 

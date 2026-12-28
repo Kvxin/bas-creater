@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Batch Effect Attachment E2E (#66)", () => {
   test("attaches independent effect instances to multi-selected subtitle clips, skips locked tracks, exports valid BAS, and undoes in one step", async ({
@@ -19,7 +19,7 @@ test.describe("DanmakuCut Batch Effect Attachment E2E (#66)", () => {
 
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("批量挂载特效演示");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     const editorShell = page.locator('[data-ui="editor-shell"]');
@@ -100,7 +100,7 @@ test.describe("DanmakuCut Batch Effect Attachment E2E (#66)", () => {
     await expect(page.locator("#properties-tab-effects [data-effect-instance]")).toHaveCount(0);
 
     // 6. 验证 BAS 导出能通过真实 public/bas.js 解析
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
     await expect(exportDialog).toBeVisible();
     const basCode = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();

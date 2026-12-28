@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Batch Clip Properties & Shared Resource Context Isolation E2E (#71)", () => {
   test("isolates resource selection from unrelated timeline clips, batch-edits subtitle clips while preserving content & lock protection, and supports single-step undo", async ({
@@ -19,7 +19,7 @@ test.describe("DanmakuCut Batch Clip Properties & Shared Resource Context Isolat
 
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("批量属性与上下文隔离");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
 
@@ -105,7 +105,7 @@ test.describe("DanmakuCut Batch Clip Properties & Shared Resource Context Isolat
     await pauseForVideo();
 
     // 5. 导出 BAS 并经真实 public/bas.js 校验：3 条字幕各自保留原文案且均应用 4%、80%、描边 2
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
     const previewBas = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
     expect(previewBas).toContain("第一句台词");

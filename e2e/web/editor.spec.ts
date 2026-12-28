@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Web E2E", () => {
   test("creates a project, edits danmaku on timeline, exports valid BAS, and persists across reload", async ({
@@ -21,7 +21,7 @@ test.describe("DanmakuCut Web E2E", () => {
     await page.getByRole("button", { name: "新建项目" }).first().click();
     const projectName = "E2E 演示工程";
     await page.locator("#project-name").fill(projectName);
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
 
@@ -48,11 +48,11 @@ test.describe("DanmakuCut Web E2E", () => {
     await pauseForVideo();
 
     // 5. 导出 BAS 文本并用真实 public/bas.js 解析器校验输出合法性
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.getByRole("dialog");
     await exportDialog.locator("#export-file-name").fill("e2e-export-check");
     const downloadPromise = page.waitForEvent("download");
-    await exportDialog.getByRole("button", { name: "导出" }).click();
+    await exportDialog.getByRole("button", { name: "导出文件", exact: true }).click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe("e2e-export-check.txt");
 

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Typewriter Effect Plugin E2E (#88)", () => {
   test("drags typewriter effect from Effects library onto timeline clip, edits span and params, preserves full source text, and exports valid BAS", async ({
@@ -21,7 +21,7 @@ test.describe("DanmakuCut Typewriter Effect Plugin E2E (#88)", () => {
     // 1. 新建项目进入编辑器
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("打字机特效演示");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     const editorShell = page.locator('[data-ui="editor-shell"]');
@@ -96,11 +96,11 @@ test.describe("DanmakuCut Typewriter Effect Plugin E2E (#88)", () => {
     await pauseForVideo();
 
     // 6. 导出 BAS 并用真实 public/bas.js 解析校验零空串与完整打字序列
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.getByRole("dialog");
     await exportDialog.locator("#export-file-name").fill("typewriter-effect-check");
     const downloadPromise = page.waitForEvent("download");
-    await exportDialog.getByRole("button", { name: "导出" }).click();
+    await exportDialog.getByRole("button", { name: "导出文件", exact: true }).click();
     const download = await downloadPromise;
     const downloadedPath = await download.path();
     expect(downloadedPath).toBeTruthy();

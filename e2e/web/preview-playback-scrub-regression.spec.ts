@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Preview Playback, Scrub Flicker & Locked Canvas Gesture Regressions", () => {
   test("preserves BAS playback under prefers-reduced-motion, pauses cleanly on playhead scrub without t=0 flash, and blocks locked-track canvas gestures", async ({
@@ -19,7 +19,7 @@ test.describe("DanmakuCut Preview Playback, Scrub Flicker & Locked Canvas Gestur
 
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("预览播放与拖拽回归");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
