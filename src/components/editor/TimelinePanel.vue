@@ -54,7 +54,8 @@ import {
   buildParentClipLabelMap,
   getTrackEffectClips,
   getVisibleTrackLanes,
-  isAudioTrackAudible
+  isAudioTrackAudible,
+  isDanmuTrackEffectivelyVisible
 } from "@/core/timelineTracks";
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, isEffectEnabled, matchesEffect, type EffectInstance } from "@/core/effects";
@@ -75,6 +76,7 @@ import { dBToLinear } from "@/utils/audio/audio-math";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import {
   Dialog,
   DialogContent,
@@ -209,6 +211,17 @@ const renameTrackId = ref<string | null>(null);
 const renameTrackName = ref("");
 const renameTrackError = ref("");
 const renameTrackInputRef = ref<InstanceType<typeof Input> | null>(null);
+const isAttributePasteDialogOpen = ref(false);
+const attributePasteOptions = reactive({ transform: true, style: true, keyframes: true, effects: true });
+const openAttributePasteDialog = () => {
+  if (!timelineStore.hasAttributeClipboard()) return;
+  isAttributePasteDialogOpen.value = true;
+};
+const confirmAttributePaste = () => {
+  timelineStore.pasteClipAttributes(timelineStore.selectedClipIds, { ...attributePasteOptions });
+  isAttributePasteDialogOpen.value = false;
+};
+watch(() => timelineStore.attributePasteRequest, openAttributePasteDialog);
 const editingMarkerId = ref<string | null>(null);
 const editingMarkerLabel = ref("");
 const editingMarkerTime = ref("");
@@ -319,7 +332,8 @@ const laneParents = computed(
 );
 /** 右侧行与左侧轨道头保持相同顺序：普通轨道后紧跟其未折叠的子轨道。 */
 const visibleLanes = computed(() => getVisibleTrackLanes(timelineStore.tracks));
-const isLaneVisible = (track: TimelineTrack) => track.visible && laneParents.value.get(track.id)?.visible !== false;
+const isLaneVisible = (track: TimelineTrack) =>
+  isDanmuTrackEffectivelyVisible(timelineStore.tracks, track) && laneParents.value.get(track.id)?.visible !== false;
 
 const danmuById = computed(() => new Map(danmuStore.danmus.map(item => [item.id, item])));
 const audioById = computed(() => new Map(audioStore.audioResources.map(resource => [resource.id, resource])));
@@ -1575,6 +1589,20 @@ const handleKeyDown = (e: KeyboardEvent) => {
     return;
   }
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    if (e.shiftKey && e.code === "KeyC" && !e.repeat) {
+      if (timelineStore.selectedClipId) {
+        e.preventDefault();
+        timelineStore.copyClipAttributes(timelineStore.selectedClipId);
+      }
+      return;
+    }
+    if (e.shiftKey && e.code === "KeyV" && !e.repeat) {
+      if (timelineStore.hasAttributeClipboard()) {
+        e.preventDefault();
+        timelineStore.requestAttributePaste();
+      }
+      return;
+    }
     // 全选当前作用域全部片段：Ctrl/Cmd+A（输入框与弹窗焦点已在入口豁免）
     if (!e.shiftKey && e.code === "KeyA") {
       e.preventDefault();
@@ -2120,7 +2148,7 @@ function handleVolumeSelect(clipId: string) {
         @toggle-expand="timelineStore.toggleTrackExpand"
         @toggle-visibility="timelineStore.toggleTrackVisibility"
         @toggle-mute="timelineStore.toggleTrackMute"
-        @toggle-solo="timelineStore.toggleTrackSolo"
+        @toggle-solo="(trackId, exclusive) => timelineStore.toggleTrackSolo(trackId, { exclusive })"
         @toggle-lock="timelineStore.toggleTrackLock"
         @move-track="(trackId, targetIndex) => timelineStore.moveTrack(trackId, targetIndex)"
         @remove-track="timelineStore.removeTrack"
@@ -2800,6 +2828,37 @@ function handleVolumeSelect(clipId: string) {
             <Button type="submit">
               {{ t("timeline.track.renameConfirm") }}
             </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="isAttributePasteDialogOpen">
+      <DialogContent class="sm:max-w-[420px]" data-ui="attribute-paste-dialog">
+        <DialogHeader>
+          <DialogTitle>{{ t("timeline.attributes.pasteTitle") }}</DialogTitle>
+          <DialogDescription>{{ t("timeline.attributes.pasteDescription") }}</DialogDescription>
+        </DialogHeader>
+        <form class="grid gap-3" @submit.prevent="confirmAttributePaste">
+          <label class="flex items-center justify-between gap-3 rounded-sm border border-border px-3 py-2 text-sm">
+            <span>{{ t("timeline.attributes.transform") }}</span>
+            <Switch v-model:checked="attributePasteOptions.transform" />
+          </label>
+          <label class="flex items-center justify-between gap-3 rounded-sm border border-border px-3 py-2 text-sm">
+            <span>{{ t("timeline.attributes.style") }}</span>
+            <Switch v-model:checked="attributePasteOptions.style" />
+          </label>
+          <label class="flex items-center justify-between gap-3 rounded-sm border border-border px-3 py-2 text-sm">
+            <span>{{ t("timeline.attributes.keyframes") }}</span>
+            <Switch v-model:checked="attributePasteOptions.keyframes" />
+          </label>
+          <label class="flex items-center justify-between gap-3 rounded-sm border border-border px-3 py-2 text-sm">
+            <span>{{ t("timeline.attributes.effects") }}</span>
+            <Switch v-model:checked="attributePasteOptions.effects" />
+          </label>
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="isAttributePasteDialogOpen = false">{{ t("app.cancel") }}</Button>
+            <Button type="submit">{{ t("timeline.attributes.pasteConfirm") }}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
