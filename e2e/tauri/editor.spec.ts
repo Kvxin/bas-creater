@@ -188,6 +188,23 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // 4c. 在原生 WebView 内确认预览倍速同时作用于延时与活动动画。
+    await waitForVisible('[data-ui="preview-rate-trigger"]');
+    await browser.execute(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "Comma", key: "<", shiftKey: true }));
+      document.querySelector<HTMLButtonElement>(".preview-play-button")!.click();
+    });
+    await browser.waitUntil(() => browser.execute(() => {
+      const stage = document.querySelector("#danmaku .bas-danmaku:not(.bas-danmaku-pause)");
+      const animations = stage?.getAnimations({ subtree: true }) ?? [];
+      return animations.length > 0 && animations.every(a => a.playbackRate === 0.75);
+    }), { timeout: 5000, timeoutMsg: "Expected BAS animations running at 0.75×" });
+    await browser.execute(() => {
+      document.querySelector<HTMLButtonElement>(".preview-play-button")!.click();
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "Period", key: ">", shiftKey: true }));
+    });
+    assert.equal(await (await $('[data-ui="preview-rate-trigger"]')).getText(), "1×");
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

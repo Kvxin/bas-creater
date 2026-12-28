@@ -29,6 +29,19 @@ export const DEFAULT_PLAYHEAD_FOLLOW_LEAD_PX = 48;
 export const DEFAULT_PLAYHEAD_FOLLOW_RIGHT_MARGIN_PX = 24;
 export const MIN_WORK_AREA_DURATION_MS = 100;
 
+export const PREVIEW_PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.5, 2] as const;
+export const DEFAULT_PREVIEW_PLAYBACK_RATE = 1;
+
+export function normalizePlaybackRate(value?: number) {
+  return PREVIEW_PLAYBACK_RATES.find(rate => rate === value) ?? DEFAULT_PREVIEW_PLAYBACK_RATE;
+}
+
+export function stepPlaybackRate(current: number, delta: number) {
+  const index = PREVIEW_PLAYBACK_RATES.indexOf(normalizePlaybackRate(current));
+  const steps = Number.isFinite(delta) ? Math.trunc(delta) : 0;
+  return PREVIEW_PLAYBACK_RATES[Math.max(0, Math.min(index + steps, PREVIEW_PLAYBACK_RATES.length - 1))]!;
+}
+
 /**
  * 将时间量化到 0.1ms（与 BAS 编译器 `toFixed(4)` 秒的最小精度对齐），消除浮点累积尾差。
  */

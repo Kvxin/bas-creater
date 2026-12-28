@@ -1,3 +1,5 @@
+import { normalizePlaybackRate } from "@/core/timeline";
+
 export interface AudioClipScheduleInput {
   clipStartMs: number;
   clipDurationMs: number;
@@ -5,6 +7,7 @@ export interface AudioClipScheduleInput {
   bufferDurationSec: number;
   playbackTimeMs: number;
   audioContextTimeSec: number;
+  playbackRate?: number;
   windowEndMs?: number | null;
 }
 
@@ -59,7 +62,9 @@ export function computeAudioClipSchedule(input: AudioClipScheduleInput): AudioCl
     return null;
   }
 
-  const whenSec = audioContextTimeSec + Math.max(0, effectiveStartMs - playbackTimeMs) / 1000;
+  // start(when, offset, duration) 只有 when 使用 AudioContext 墙钟，后两项均为源音频秒数。
+  const rate = normalizePlaybackRate(input.playbackRate);
+  const whenSec = audioContextTimeSec + (effectiveStartMs - playbackTimeMs) / (1000 * rate);
   return {
     whenSec,
     offsetSec,

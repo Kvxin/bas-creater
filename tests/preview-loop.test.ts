@@ -4,13 +4,17 @@ import { createPinia, setActivePinia } from "pinia";
 import { createRenderer, defineComponent, h, nextTick, ref } from "vue";
 
 import {
+  DEFAULT_PREVIEW_PLAYBACK_RATE,
   isTimeWithinPlaybackLoop,
   MIN_WORK_AREA_DURATION_MS,
+  normalizePlaybackRate,
   normalizeWorkArea,
+  PREVIEW_PLAYBACK_RATES,
   resolvePlaybackLoopBounds,
   resolveWorkAreaRange,
   setWorkAreaInPoint,
-  setWorkAreaOutPoint
+  setWorkAreaOutPoint,
+  stepPlaybackRate
 } from "../src/core/timeline";
 import { computeAudioClipSchedule } from "../src/core/audioSchedule";
 import { useAssetsStore } from "../src/stores/assets";
@@ -64,6 +68,7 @@ function installAudioContextEnv(bufferDurationsByUrl: Record<string, number>) {
     gain: number;
   }> = [];
   const stoppedUrls: string[] = [];
+  const sourceRates: number[] = [];
 
   class MockAudioContext {
     state: AudioContextState = "running";
@@ -90,6 +95,7 @@ function installAudioContextEnv(bufferDurationsByUrl: Record<string, number>) {
         connect: () => {},
         disconnect: () => {},
         start: (when = 0, offset = 0, duration = 0) => {
+          sourceRates.push(node.playbackRate.value);
           scheduledStarts.push({
             url: node.buffer?._url ?? this.lastFetchedUrl,
             when,
@@ -154,6 +160,7 @@ function installAudioContextEnv(bufferDurationsByUrl: Record<string, number>) {
   return {
     scheduledStarts,
     stoppedUrls,
+    sourceRates,
     restore() {
       globalThis.fetch = prevFetch;
       if (prevAudioContext === undefined) delete (globalThis as { AudioContext?: unknown }).AudioContext;
@@ -161,6 +168,81 @@ function installAudioContextEnv(bufferDurationsByUrl: Record<string, number>) {
     }
   };
 }
+
+test("preview rate presets clamp stepping at both ends and reject invalid rates", () => {
+  assert.deepEqual(PREVIEW_PLAYBACK_RATES, [0.25, 0.5, 0.75, 1, 1.5, 2]);
+  assert.equal(DEFAULT_PREVIEW_PLAYBACK_RATE, 1);
+  for (const rate of PREVIEW_PLAYBACK_RATES) assert.equal(normalizePlaybackRate(rate), rate);
+  for (const rate of [undefined, NaN, Infinity, -1, 0, 1.2, 3]) assert.equal(normalizePlaybackRate(rate), 1);
+  assert.equal(stepPlaybackRate(0.25, -1), 0.25);
+  assert.equal(stepPlaybackRate(2, 1), 2);
+  assert.equal(stepPlaybackRate(1, -1), 0.75);
+  assert.equal(stepPlaybackRate(NaN, 1), 1.5);
+  assert.equal(stepPlaybackRate(0.5, 0), 0.5);
+});
+
+test("only the scheduled wall-clock delay scales; offsets and the loop cut remain in buffer seconds", () => {
+  for (const playbackRate of [0.25, 0.5, 0.75, 1, 1.5, 2, NaN]) {
+    const input = {
+      clipStartMs: 3000, clipDurationMs: 5000, sourceInMs: 500, bufferDurationSec: 6,
+      playbackTimeMs: 1000, audioContextTimeSec: 10, windowEndMs: 5000, playbackRate
+    };
+    assert.deepEqual(computeAudioClipSchedule(input), {
+      whenSec: 10 + 2 / (playbackRate || 1), offsetSec: 0.5, durationSec: 2
+    });
+    assert.deepEqual(computeAudioClipSchedule({ ...input, playbackTimeMs: 4000 }), {
+      whenSec: 10, offsetSec: 1.5, durationSec: 1
+    });
+    assert.deepEqual(computeAudioClipSchedule({ ...input, playbackTimeMs: 4000, bufferDurationSec: 2 }), {
+      whenSec: 10, offsetSec: 1.5, durationSec: 0.5
+    });
+    assert.equal(computeAudioClipSchedule({ ...input, playbackTimeMs: 5000 }), null);
+  }
+});
+
+test("silent previews stop old sources without initializing an AudioContext on the first frame", async t => {
+  const env = installAudioContextEnv({});
+  const audioEngine = new AudioEngine();
+  const stop = t.mock.method(audioEngine, "stopAll");
+  try {
+    await scheduleAudioPlayback({
+      audioEngine, tracks: [], audioResources: [], startTimeMs: 0, playbackRate: 0.5,
+      getCurrentTimeMs: () => 0, isStillActive: () => true, isClipMuted: () => false, getEffectiveVolume: () => 0
+    });
+    assert.equal(stop.mock.callCount(), 1);
+    assert.equal(audioEngine.getState(), "closed");
+  } finally {
+    audioEngine.dispose();
+    env.restore();
+  }
+});
+
+test("scheduleAudioPlayback replaces delayed Web Audio sources at the selected speed", async () => {
+  const env = installAudioContextEnv({ "blob:clip": 8 });
+  const audioEngine = new AudioEngine();
+  try {
+    for (const playbackRate of [0.5, 2, 0]) {
+      await scheduleAudioPlayback({
+        audioEngine, playbackRate, startTimeMs: 1000, windowEndMs: 5000,
+        getCurrentTimeMs: () => 1000, isStillActive: () => true, isClipMuted: () => false, getEffectiveVolume: () => 0,
+        audioResources: [{
+          id: "a", name: "a.wav", type: "audio-file", url: "blob:clip", duration: 8000, file: new File([], "a.wav")
+        }],
+        tracks: [{
+          id: "t", type: "audio", name: "t", visible: true, muted: false, locked: false,
+          clips: [{ kind: "resource", id: "c", trackId: "t", resourceId: "a", startTime: 3000, duration: 4000, sourceInMs: 500 }]
+        }]
+      });
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(env.sourceRates, [0.5, 2, 1]);
+    assert.deepEqual(env.scheduledStarts.map(s => [s.when, s.offset, s.duration]), [[14, 0.5, 2], [11, 0.5, 2], [12, 0.5, 2]]);
+    assert.deepEqual(env.stoppedUrls, ["blob:clip", "blob:clip"]);
+  } finally {
+    audioEngine.dispose();
+    env.restore();
+  }
+});
 
 test("resolvePlaybackLoopBounds & normalizeWorkArea handle empty, reverse, zero-duration, and ultra-short bounds", () => {
   assert.equal(resolvePlaybackLoopBounds({ inMs: null, outMs: null, durationMs: 0, fps: 30 }), null);
@@ -331,6 +413,9 @@ test("useTimelineStore loop & work area stay pure runtime (no history pollution)
     timeline.setCurrentTime(3000);
     timeline.setWorkAreaOut();
     timeline.toggleLoop();
+    assert.equal(timeline.playbackRate, 1);
+    timeline.setPlaybackRate(2);
+    assert.equal("playbackRate" in timeline.getTimelineSettings(), false);
 
     assert.equal(timeline.loopEnabled, true);
     assert.deepEqual(timeline.workArea, { startMs: 1000, endMs: 3000 });
@@ -359,6 +444,7 @@ test("useTimelineStore loop & work area stay pure runtime (no history pollution)
 
     // Entering a group clears work area to avoid cross-level out-of-bounds, keeping loopEnabled
     timeline.enterGroup("group_1");
+    assert.equal(timeline.playbackRate, 2, "undo and group navigation retain session speed");
     assert.equal(timeline.workArea, null);
     assert.equal(timeline.loopEnabled, true);
     assert.deepEqual(timeline.playbackLoopBounds, {
@@ -376,6 +462,7 @@ test("useTimelineStore loop & work area stay pure runtime (no history pollution)
     // Loading a new timeline resets both work area and loopEnabled
     timeline.setWorkArea(1000, 3000);
     timeline.loadTimeline([]);
+    assert.equal(timeline.playbackRate, 1);
     assert.equal(timeline.workArea, null);
     assert.equal(timeline.loopEnabled, false);
     assert.equal(timeline.playbackLoopBounds, null);

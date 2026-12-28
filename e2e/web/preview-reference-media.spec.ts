@@ -136,6 +136,9 @@ test.describe("Preview Backdrop & Local Reference Media (#77)", () => {
     expect(stacking.pointerEvents).toBe("none");
     expect(stacking.refZ).toBeLessThan(stacking.basZ);
     await expect(refPopover.locator('[data-ui="reference-opacity-value"]')).toHaveText("100%");
+    await refPopover.getByRole("slider").focus();
+    await page.keyboard.press("Shift+Comma");
+    await expect(page.locator('[data-ui="preview-rate-trigger"]')).toHaveText("1×");
     await pauseForVideo();
 
     // 4. 替换为本地参考视频（> 8s），验证默认静音且不自动循环
@@ -218,6 +221,10 @@ test.describe("Preview Backdrop & Local Reference Media (#77)", () => {
 
     await page.locator(".preview-play-button").click();
     await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
+    await page.keyboard.press("Shift+Period");
+    await expect(refVideo).toHaveJSProperty("playbackRate", 1.5);
+    await page.keyboard.press("Shift+Comma");
+    await expect(refVideo).toHaveJSProperty("playbackRate", 1);
     await page.locator(".preview-play-button").click();
     await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
 

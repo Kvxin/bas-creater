@@ -24,6 +24,7 @@ export type BasDanmakuObj = {
 };
 
 import type { BasParseResult } from "@/core/basImport";
+import { DEFAULT_PREVIEW_PLAYBACK_RATE, normalizePlaybackRate } from "@/core/timeline";
 
 export type { BasParseResult };
 
@@ -31,11 +32,25 @@ class VirtualClock {
   private baseMs = 0;
   private startPerf = 0;
   private running = false;
+  private rate: number = DEFAULT_PREVIEW_PLAYBACK_RATE;
 
   nowMs() {
     return this.running
-      ? this.baseMs + (performance.now() - this.startPerf)
+      ? this.baseMs + (performance.now() - this.startPerf) * this.rate
       : this.baseMs;
+  }
+  get playbackRate() {
+    return this.rate;
+  }
+  setRate(value: number) {
+    const next = normalizePlaybackRate(value);
+    if (this.rate === next) return;
+    if (this.running) {
+      const now = performance.now();
+      this.baseMs += (now - this.startPerf) * this.rate;
+      this.startPerf = now;
+    }
+    this.rate = next;
   }
   play() {
     if (!this.running) {
@@ -63,6 +78,38 @@ class BasService {
   private clock = new VirtualClock();
   private lastOpts: BasInitOptions | null = null;
   private readonly seekEpsilonSec = 0.000001;
+  private animationObserver: MutationObserver | null = null;
+
+  private syncAnimationRates(force = false) {
+    const rate = this.clock.playbackRate;
+    if (!force && rate === DEFAULT_PREVIEW_PLAYBACK_RATE) return;
+    const wrap: HTMLElement | undefined = this.bas?.wrap;
+    if (!wrap?.getAnimations) return;
+    for (const animation of wrap.getAnimations({ subtree: true })) {
+      if (animation.playbackRate !== rate) animation.playbackRate = rate;
+    }
+    // 已同步当前帧所有节点，避免同一轮 seek 再触发观察回调。
+    this.animationObserver?.takeRecords();
+  }
+
+  private disconnectObserver() {
+    this.animationObserver?.disconnect();
+    this.animationObserver = null;
+  }
+
+  setPlaybackRate(value: number) {
+    this.clock.setRate(value);
+    const wrap: HTMLElement | undefined = this.bas?.wrap;
+    if (this.clock.playbackRate === DEFAULT_PREVIEW_PLAYBACK_RATE) {
+      this.disconnectObserver();
+    } else if (wrap && !this.animationObserver && typeof MutationObserver !== "undefined") {
+      this.animationObserver = new MutationObserver(changes => {
+        if (changes.some(change => change.addedNodes.length > 0)) this.syncAnimationRates();
+      });
+      this.animationObserver.observe(wrap, { childList: true });
+    }
+    this.syncAnimationRates(true);
+  }
 
   private refreshPausedFrame() {
     if (!this.bas?.paused) return;
@@ -70,6 +117,8 @@ class BasService {
   }
 
   init(opts: BasInitOptions) {
+    if (this.bas) this.dispose();
+    this.clock = new VirtualClock();
     this.lastOpts = opts; // Save options for reset
     const BasDanmaku = (window as any).BasDanmaku;
     if (!BasDanmaku)
@@ -77,16 +126,21 @@ class BasService {
         "BasDanmaku not found. Ensure bas.js is included in index.html"
       );
 
-    this.clock.pause();
-    this.clock.seek(0);
-
     this.bas = new BasDanmaku(
       {
         container: opts.container,
         easing: opts.easing ?? "linear",
         visible: opts.visible ?? true,
         fontFamily: opts.fontFamily ?? "",
-        timeSyncFunc: () => this.clock.nowMs(),
+        timeSyncFunc: () => {
+          const time = this.clock.nowMs();
+          // updateTime 按墙钟推算后才检查漂移。对齐其基准，保留 pTime 给入场区间判断。
+          if (this.clock.isRunning() && this.bas) {
+            this.bas.cTime = this.bas.time0 = time;
+            this.bas.startTime = Date.now();
+          }
+          return time;
+        },
       },
       opts.player
     );
@@ -95,11 +149,12 @@ class BasService {
     this.bas.pause();
   }
 
-  // 完全重置实例（用于编辑器重新编译运行）
-  // 不再使用destroy方法，在bas.js(大概1035行)中destroy是一个空的方法，调用这个方法没有效果
+  // 外部引擎的 destroy 为空实现，手动释放观察器并清空数据。
   reset() {
-    if (!this.lastOpts) return;
+    this.disconnectObserver();
+    this.clock.setRate(DEFAULT_PREVIEW_PLAYBACK_RATE);
     this.pause();
+    this.clock.seek(0);
 
     if (this.bas) {
       try {
@@ -110,12 +165,19 @@ class BasService {
         console.warn("Clear BAS failed", e);
       }
 
-      this.clock.seek(0);
       return;
     }
 
     // 重新初始化（首次或异常状态）
-    this.init(this.lastOpts);
+    if (this.lastOpts) this.init(this.lastOpts);
+  }
+
+  dispose() {
+    this.lastOpts = null;
+    this.reset();
+    // 外部引擎的 visibilitychange 回调仍可能访问上一个实例。
+    if (this.bas?.options) this.bas.options.timeSyncFunc = null;
+    this.bas = null;
   }
 
   isReady() {
@@ -127,6 +189,7 @@ class BasService {
     this.bas?.play?.();
     this.bas?.seek?.(timeSec + this.seekEpsilonSec, true);
     this.clock.play();
+    this.syncAnimationRates();
   }
   pause() {
     if (!this.clock.isRunning()) return;
@@ -138,14 +201,17 @@ class BasService {
   }
   visible(show: boolean) {
     this.bas?.visible?.(show);
+    if (show) this.syncAnimationRates();
   }
   resize(width: number, height: number) {
     this.bas?.resize?.(width, height);
+    this.syncAnimationRates();
   }
   seek(sec: number, refresh = true) {
     const safeSec = Number.isFinite(sec) ? Math.max(0, sec) : 0;
     this.clock.seek(safeSec * 1000);
     this.bas?.seek?.(safeSec + (refresh ? this.seekEpsilonSec : 0), refresh);
+    if (refresh) this.syncAnimationRates();
   }
   
   getCurrentTime() {

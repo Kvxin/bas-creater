@@ -1,4 +1,5 @@
 import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from "vue";
+import { normalizePlaybackRate } from "@/core/timeline";
 import {
   PREVIEW_REFERENCE_DEFAULT_OPACITY,
   clampPreviewReferenceOpacity,
@@ -13,6 +14,7 @@ export interface PreviewReferenceVideoElement {
   readyState: number;
   duration: number;
   currentTime: number;
+  playbackRate: number;
   paused: boolean;
   muted: boolean;
   play(): Promise<void> | void;
@@ -23,6 +25,7 @@ export interface PreviewReferenceTimelineLike {
   readonly currentTime: number;
   readonly activeGroupOffsetMs: number;
   readonly isPlaying: boolean;
+  readonly playbackRate: number;
 }
 
 export interface UsePreviewReferenceOptions {
@@ -63,6 +66,8 @@ export function usePreviewReference(options: UsePreviewReferenceOptions) {
     if (!media || media.kind !== "video" || !video) return;
 
     video.muted = referenceMuted.value;
+    const rate = normalizePlaybackRate(options.timelineStore.playbackRate);
+    if (video.playbackRate !== rate) video.playbackRate = rate;
     const rootTimeMs = options.timelineStore.activeGroupOffsetMs + options.timelineStore.currentTime;
     const isPlaying = options.timelineStore.isPlaying;
     const inSceneMode = options.sceneMode.value;
@@ -169,11 +174,8 @@ export function usePreviewReference(options: UsePreviewReferenceOptions) {
   );
 
   watch(
-    () => options.timelineStore.isPlaying,
-    () => {
-      lastObservedRootWithOffsetMs = rootReferenceTimeMs.value;
-      applyVideoSync({ forceSeek: true, publishingClock: false });
-    },
+    [() => options.timelineStore.isPlaying, () => options.timelineStore.playbackRate],
+    () => syncReferenceVideoNow(true),
     { flush: "sync" }
   );
 

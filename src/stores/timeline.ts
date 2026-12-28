@@ -79,6 +79,7 @@ import {
 import {
   clampTimelineFps,
   BEAT_MARKER_LABEL,
+  DEFAULT_PREVIEW_PLAYBACK_RATE,
   DEFAULT_TIMELINE_FPS,
   generateBeatMarkerTimes,
   getKeyframeToleranceMs,
@@ -87,6 +88,7 @@ import {
   MAX_TIMELINE_ZOOM,
   mergeBeatMarkers,
   MIN_TIMELINE_ZOOM,
+  normalizePlaybackRate,
   normalizeWorkArea,
   parseTimelineJumpInput,
   removeBeatMarkers,
@@ -226,6 +228,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     return canvasAlignHandler ? canvasAlignHandler(action, target) : false;
   };
   const isPlaying = ref(false);
+  const playbackRate = ref<number>(DEFAULT_PREVIEW_PLAYBACK_RATE);
+  const setPlaybackRate = (rate: number) => {
+    playbackRate.value = normalizePlaybackRate(rate);
+  };
   // 纯运行时预览循环与入/出点工作区状态，不写入 .basproj Schema，也不进入撤销栈。
   const loopEnabled = ref(false);
   const workAreaInMs = ref<number | null>(null);
@@ -2543,6 +2549,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   ) => {
     clearEditingState();
     loopEnabled.value = false;
+    playbackRate.value = DEFAULT_PREVIEW_PLAYBACK_RATE;
     expandedTrackChannels.value = {};
     activeTrackEffects.value = {};
     activeClipEffects.value = {};
@@ -3131,6 +3138,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     registerCanvasAlignHandler,
     alignCanvasSelection,
     isPlaying,
+    playbackRate,
+    setPlaybackRate,
     loopEnabled,
     workAreaInMs,
     workAreaOutMs,

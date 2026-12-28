@@ -1,4 +1,5 @@
 import { computeAudioClipSchedule } from "@/core/audioSchedule";
+import { normalizePlaybackRate } from "@/core/timeline";
 import { isAudioTrackAudible } from "@/core/timelineTracks";
 import type { AudioResource } from "@/types/resource";
 import type { TimelineClip, TimelineTrack } from "@/types/timeline";
@@ -9,6 +10,7 @@ export interface ScheduleAudioPlaybackOptions {
   tracks: TimelineTrack[];
   audioResources: AudioResource[];
   startTimeMs: number;
+  playbackRate?: number;
   windowEndMs?: number | null;
   isStillActive: () => boolean;
   isClipMuted: (clip: TimelineClip) => boolean;
@@ -34,7 +36,9 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
     onLoadError
   } = options;
 
+  const playbackRate = normalizePlaybackRate(options.playbackRate);
   audioEngine.stopAll();
+  if (!audioResources.length) return;
   await audioEngine.ensureResumed();
 
   if (!isStillActive()) return;
@@ -70,6 +74,7 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
               bufferDurationSec: buffer.duration,
               playbackTimeMs: getCurrentTimeMs(),
               audioContextTimeSec: audioEngine.getCurrentTime(),
+              playbackRate,
               windowEndMs
             });
             if (!schedule) return;
@@ -79,7 +84,8 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
               schedule.whenSec,
               schedule.offsetSec,
               schedule.durationSec,
-              volumeDb
+              volumeDb,
+              playbackRate
             );
           })
           .catch((error) => {
