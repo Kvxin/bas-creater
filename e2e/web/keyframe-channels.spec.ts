@@ -362,7 +362,6 @@ test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () 
     const firstFx = fxList.first();
     await firstFx.locator('input[id$="-inPercent"]').fill("60");
     await firstFx.locator('input[id$="-outPercent"]').fill("60");
-    await firstFx.getByRole("button", { name: "应用参数" }).click();
     await expect(firstFx.locator('[role="alert"]')).toHaveCount(0);
 
     await fadeOutCard.hover();

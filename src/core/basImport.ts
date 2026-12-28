@@ -32,7 +32,7 @@ import { createKeyframeId, roundKeyframeTime } from "@/core/keyframes";
  *
  * 关键约定（与 docs/bas-import.md 一致）：
  * - 所有时间相对这条 BAS 弹幕的起点，单位毫秒；
- * - `def.duration` 缺省 4000ms（BAS 对 falsy duration 的默认行为）；
+ * - `def.duration` 缺省时，存在有效 set 则使用该对象最后有效段的结束时刻（包括 0ms），否则回退 4000ms；
  * - 关键帧时间相对片段起点，导入时不需要按 `startTimeMs` 平移。
  */
 
@@ -60,6 +60,7 @@ const FALLBACK_INITIAL_VALUES: Record<string, number | string> = {
   anchorX: BAS_TEXT_DEFAULTS.anchorX,
   anchorY: BAS_TEXT_DEFAULTS.anchorY,
   fontSize: BAS_TEXT_DEFAULTS.fontSize,
+  color: BAS_TEXT_DEFAULTS.color,
   content: "",
   text: ""
 };
@@ -82,6 +83,9 @@ export type BasImportOptions = {
 export type BasImportWarningCode =
   | "easingApproximated"
   | "unsupportedAnimation"
+  | "unsupportedPropertyEasing"
+  | "unsupportedNestedParallel"
+  | "channelConflictDropped"
   | "unsupportedTarget"
   | "unknownObject"
   | "unknownNode"
@@ -141,6 +145,8 @@ export type BasSegment = {
   endMs: number;
   easing?: string;
   attrs: Record<string, unknown>;
+  /** 顶层 set 语句组序号，用于复刻 bas.js 的并发通道冲突裁决。 */
+  groupIndex?: number;
 };
 
 type ResolvedSegment = {
@@ -318,11 +324,17 @@ const readSegmentEasing = (node: RawBasSet): string | undefined => {
  * - `Serial`：子项依次排列；
  * - `Unit`：产出一个动画段。
  */
+const containsParallelNode = (node: RawBasSet): boolean => {
+  if (node.type === "Parallel") return true;
+  return (node.items ?? []).some(item => containsParallelNode(item));
+};
+
 const expandSetNode = (
   node: RawBasSet,
   startMs: number,
   segments: BasSegment[],
-  warnings: BasImportWarning[]
+  warnings: BasImportWarning[],
+  groupIndex?: number
 ): number => {
   if (!node || typeof node !== "object") {
     warnings.push({ code: "unknownNode" });
@@ -332,15 +344,18 @@ const expandSetNode = (
   if (node.type === "Parallel") {
     let endMs = startMs;
     for (const item of node.items ?? []) {
-      endMs = Math.max(endMs, expandSetNode(item, startMs, segments, warnings));
+      endMs = Math.max(endMs, expandSetNode(item, startMs, segments, warnings, groupIndex));
     }
     return endMs;
   }
 
   if (node.type === "Serial") {
+    if ((node.items ?? []).some(item => item.type === "Parallel" || containsParallelNode(item))) {
+      warnings.push({ code: "unsupportedNestedParallel" });
+    }
     let cursor = startMs;
     for (const item of node.items ?? []) {
-      cursor = expandSetNode(item, cursor, segments, warnings);
+      cursor = expandSetNode(item, cursor, segments, warnings, groupIndex);
     }
     return cursor;
   }
@@ -359,7 +374,8 @@ const expandSetNode = (
       startMs: roundKeyframeTime(startMs),
       endMs: roundKeyframeTime(endMs),
       easing: readSegmentEasing(node),
-      attrs: node.attrs ?? {}
+      attrs: node.attrs ?? {},
+      ...(groupIndex === undefined ? {} : { groupIndex })
     });
     return endMs;
   }
@@ -375,10 +391,86 @@ const roundNumber = (value: number) => Number(value.toFixed(3));
 const isPercentValue = (value: unknown) =>
   typeof value === "string" && value.trim().endsWith("%");
 
+const percentReferenceForKey = (key: string, reference: CoordinateReferenceSize) => {
+  if (key === "height") return reference.height;
+  if (key === "fontSize" || key === "width") return reference.width;
+  return undefined;
+};
+
 /** 把数值统一成百分比表示（编辑器约定百分比用字符串）。 */
-const toPercentValue = (value: unknown) => {
+const toPercentValue = (value: unknown, key: string, reference: CoordinateReferenceSize) => {
   const numeric = readBasNumericValue(value);
-  return numeric ? `${roundNumber(numeric.value)}%` : value;
+  if (!numeric) return value;
+  if (numeric.percent) return `${roundNumber(numeric.value)}%`;
+  const referenceSize = percentReferenceForKey(key, reference);
+  return referenceSize ? `${roundNumber((numeric.value / referenceSize) * 100)}%` : `${roundNumber(numeric.value)}%`;
+};
+
+const basChannelForKey = (basKey: string): string => {
+  const key = toObjectKey(basKey);
+  if (key === "x" || key === "y" || key === "scale" || key === "rotateX" || key === "rotateY" || key === "rotateZ") {
+    return "transform";
+  }
+  if (key === "opacity") return "alpha";
+  if (key === "color") return "color";
+  return `other:${key}`;
+};
+
+/** 复刻 bas.js 的 setsIntervals 通道冲突，后出现的顶层 group 覆盖早出现的 group。 */
+const dropConflictingSegmentGroups = (segments: BasSegment[], warnings: BasImportWarning[]) => {
+  const droppedByTarget = new Map<string, Set<number>>();
+  const warned = new Set<string>();
+  const targets = new Set(segments.map(segment => segment.targetName));
+
+  for (const targetName of targets) {
+    const targetSegments = segments.filter(
+      segment => segment.targetName === targetName && segment.groupIndex !== undefined
+    );
+    const groups = new Map<number, BasSegment[]>();
+    for (const segment of targetSegments) {
+      const groupIndex = segment.groupIndex!;
+      const group = groups.get(groupIndex) ?? [];
+      group.push(segment);
+      groups.set(groupIndex, group);
+    }
+    const orderedGroups = [...groups.entries()].sort(([left], [right]) => left - right);
+    for (let leftIndex = 0; leftIndex < orderedGroups.length; leftIndex += 1) {
+      const [leftGroupIndex, leftGroup] = orderedGroups[leftIndex]!;
+      for (let rightIndex = leftIndex + 1; rightIndex < orderedGroups.length; rightIndex += 1) {
+        const [rightGroupIndex, rightGroup] = orderedGroups[rightIndex]!;
+        const channels = new Set<string>();
+        for (const leftSegment of leftGroup) {
+          for (const rightSegment of rightGroup) {
+            if (leftSegment.endMs <= leftSegment.startMs || rightSegment.endMs <= rightSegment.startMs) continue;
+            if (leftSegment.endMs <= rightSegment.startMs || rightSegment.endMs <= leftSegment.startMs) continue;
+            for (const leftKey of Object.keys(leftSegment.attrs)) {
+              if (RESERVED_ATTRIBUTES.has(leftKey)) continue;
+              for (const rightKey of Object.keys(rightSegment.attrs)) {
+                if (RESERVED_ATTRIBUTES.has(rightKey)) continue;
+                const channel = basChannelForKey(leftKey);
+                if (channel === basChannelForKey(rightKey)) channels.add(channel);
+              }
+            }
+          }
+        }
+        if (channels.size === 0) continue;
+        const dropped = droppedByTarget.get(targetName) ?? new Set<number>();
+        dropped.add(leftGroupIndex);
+        droppedByTarget.set(targetName, dropped);
+        for (const channel of channels) {
+          const warningKey = `${targetName}:${channel}`;
+          if (warned.has(warningKey)) continue;
+          warned.add(warningKey);
+          warnings.push({ code: "channelConflictDropped", params: { object: targetName, channel } });
+        }
+      }
+    }
+  }
+
+  return segments.filter(segment => {
+    if (segment.groupIndex === undefined) return true;
+    return !(droppedByTarget.get(segment.targetName)?.has(segment.groupIndex) ?? false);
+  });
 };
 
 const interpolatePropertyValue = (
@@ -601,6 +693,8 @@ export type BuildKeyframesParams = {
   unifyPercentUnits?: boolean;
   /** 超出该时刻的关键帧会被截掉，并在该时刻补一帧采样值。 */
   untilMs?: number;
+  /** 混合 px/% 尺寸属性归一化时使用的参考画布。 */
+  referenceSize?: CoordinateReferenceSize;
 };
 
 /**
@@ -610,15 +704,27 @@ export type BuildKeyframesParams = {
 export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
   const { name, resource, segments, allowedKeys, warnings } = params;
   const readAttribute = params.readAttribute ?? readBasAttribute;
+  const referenceSize = params.referenceSize ?? DEFAULT_COORDINATE_REFERENCE;
   const ordered = [...segments].sort((left, right) => left.startMs - right.startMs);
   const initialValue = (key: string) => resource[key] ?? FALLBACK_INITIAL_VALUES[key] ?? 0;
+  const reportedUnsupportedPropertyEasing = new Set<string>();
+  const readSupportedAttribute = (basKey: string, rawValue: unknown) => {
+    if (Array.isArray(rawValue)) {
+      if (!reportedUnsupportedPropertyEasing.has(basKey)) {
+        reportedUnsupportedPropertyEasing.add(basKey);
+        warnings.push({ code: "unsupportedPropertyEasing", params: { object: name, property: basKey } });
+      }
+      return null;
+    }
+    return readAttribute(basKey, rawValue);
+  };
 
   // 每个属性出现次数与首次起点：仅出现一次且从 0 开始时，不可动画属性可并入初始值。
   const counts = new Map<string, number>();
   const firstStarts = new Map<string, number>();
   for (const segment of ordered) {
     for (const [basKey, rawValue] of Object.entries(segment.attrs)) {
-      const attribute = readAttribute(basKey, rawValue);
+      const attribute = readSupportedAttribute(basKey, rawValue);
       if (!attribute) continue;
       const { key } = attribute;
       counts.set(key, (counts.get(key) ?? 0) + 1);
@@ -632,7 +738,7 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
 
   for (const segment of ordered) {
     for (const [basKey, rawValue] of Object.entries(segment.attrs)) {
-      const attribute = readAttribute(basKey, rawValue);
+      const attribute = readSupportedAttribute(basKey, rawValue);
       if (!attribute || attribute.value === null) continue;
       const { key, value } = attribute;
 
@@ -681,7 +787,7 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
   }
   for (const key of percentKeys) {
     const initial = readBasNumericValue(resource[key]);
-    if (initial && !initial.percent) resource[key] = `${roundNumber(initial.value)}%`;
+    if (initial && !initial.percent) resource[key] = toPercentValue(initial, key, referenceSize);
   }
 
   const { sampleTimes, losslessEasingByEndTime, approximatedSegments } = planKeyframeSamplingAndEasings(
@@ -705,7 +811,9 @@ export const buildKeyframesFromSegments = (params: BuildKeyframesParams) => {
     const properties: TimelineKeyframeProperties = {};
     for (const [key, list] of grouped) {
       const value = resolvePropertyValue(list, key, timeMs, initialValue(key));
-      (properties as Record<string, unknown>)[key] = percentKeys.has(key) ? toPercentValue(value) : value;
+      (properties as Record<string, unknown>)[key] = percentKeys.has(key)
+        ? toPercentValue(value, key, referenceSize)
+        : value;
     }
     const step = isStepBoundary(timeMs, flat);
     const easing = step ? undefined : losslessEasingByEndTime.get(timeMs);
@@ -839,7 +947,10 @@ export const convertParsedBas = (
   const objects: BasImportObject[] = [];
   const segments: BasSegment[] = [];
 
-  for (const node of parsed.sets ?? []) expandSetNode(node as RawBasSet, 0, segments, warnings);
+  for (const [groupIndex, node] of (parsed.sets ?? []).entries()) {
+    expandSetNode(node as RawBasSet, 0, segments, warnings, groupIndex);
+  }
+  const resolvedSegments = dropConflictingSegmentGroups(segments, warnings);
 
   type ValidDefEntry = {
     type: "text" | "button" | "path";
@@ -880,7 +991,7 @@ export const convertParsedBas = (
   };
   const segmentKeysForTarget = (targetName: string) => {
     const keys = new Set<string>();
-    for (const segment of segments) {
+    for (const segment of resolvedSegments) {
       if (segment.targetName !== targetName) continue;
       for (const basKey of Object.keys(segment.attrs)) {
         if (RESERVED_ATTRIBUTES.has(basKey)) continue;
@@ -954,13 +1065,20 @@ export const convertParsedBas = (
 
     const rawDeclaredDuration = readSegmentDuration(attrs.duration);
     const rawRigDuration = foldedRig ? readSegmentDuration(foldedRig.attrs.duration) : 0;
-    const declaredDuration = Math.max(
-      rawDeclaredDuration > 0 ? roundKeyframeTime(rawDeclaredDuration) : BAS_DEFAULT_DURATION_MS,
-      rawRigDuration > 0 ? roundKeyframeTime(rawRigDuration) : 0
-    );
-    const allowedKeys = new Set<string>(ANIMATABLE_KEYS_BY_TYPE[type]);
+    const hasExplicitDuration = rawDeclaredDuration > 0 || rawRigDuration > 0;
     const targetNames = foldedRig ? new Set([name, foldedRig.name]) : new Set([name]);
-    const objectSegments = segments.filter(segment => targetNames.has(segment.targetName));
+    const targetSegments = resolvedSegments.filter(segment => targetNames.has(segment.targetName));
+    const animatedObjectEndMs = targetSegments.reduce((end, segment) => Math.max(end, segment.endMs), 0);
+    const declaredDuration = hasExplicitDuration
+      ? Math.max(
+          rawDeclaredDuration > 0 ? roundKeyframeTime(rawDeclaredDuration) : 0,
+          rawRigDuration > 0 ? roundKeyframeTime(rawRigDuration) : 0
+        )
+      : targetSegments.length > 0
+        ? roundKeyframeTime(animatedObjectEndMs)
+        : BAS_DEFAULT_DURATION_MS;
+    const allowedKeys = new Set<string>(ANIMATABLE_KEYS_BY_TYPE[type]);
+    const objectSegments = targetSegments;
     const delayedReveal = resolveDelayedReveal(name, attrs, objectSegments, declaredDuration);
     if (delayedReveal.revealedOpacity !== undefined) {
       resource.opacity = delayedReveal.revealedOpacity;
@@ -977,7 +1095,9 @@ export const convertParsedBas = (
       allowedKeys,
       warnings,
       roundSampleTime: roundKeyframeTime,
-      readAttribute
+      readAttribute,
+      referenceSize: reference,
+      ...(hasExplicitDuration || delayedReveal.offsetMs > 0 ? { untilMs: effectiveDeclaredDuration } : {})
     });
 
     const parentName = foldedRig ? null : entry.parentName;
@@ -985,7 +1105,7 @@ export const convertParsedBas = (
     objects.push({
       name,
       resource: resource as BasImportResource,
-      durationMs: Math.max(effectiveDeclaredDuration, animatedEndMs),
+      durationMs: hasExplicitDuration ? effectiveDeclaredDuration : Math.max(effectiveDeclaredDuration, animatedEndMs),
       keyframes,
       ...(delayedReveal.offsetMs > 0 ? { startTimeOffsetMs: delayedReveal.offsetMs } : {}),
       ...(parentName ? { parentName } : {})

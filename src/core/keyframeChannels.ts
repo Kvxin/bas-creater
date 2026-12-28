@@ -1,4 +1,5 @@
 import type { AnyDanmu, DanmuType } from "@/types/danmu";
+import { getActiveEffects } from "@/core/effects";
 import type {
   CameraTransformProperties,
   KeyframeChannelId,
@@ -340,7 +341,7 @@ export const resourceClipKeyframeAdapter: ClipKeyframeAdapter<
       };
     } else {
       picked = pickChannelPropertiesFromKeys(resolvedEffective, RESOURCE_CHANNEL_KEYS[channel]);
-      if (channel === "style" && clip.effects?.some((effect) => effect.patch.typewriter !== undefined)) {
+      if (channel === "style" && getActiveEffects(clip.effects).some((effect) => effect.patch.typewriter !== undefined)) {
         delete picked.content;
         delete picked.text;
       }
@@ -351,7 +352,7 @@ export const resourceClipKeyframeAdapter: ClipKeyframeAdapter<
     return pickKeyframePropertiesForResource(resource, picked);
   },
   getActiveNonPropertyChannels(clip) {
-    return (clip.effects?.length ?? 0) > 0 ? ["effects"] : [];
+    return getActiveEffects(clip.effects).length > 0 ? ["effects"] : [];
   },
   getDefaultExpandedChannels() {
     return DEFAULT_EXPANDED_DANMU_CHANNELS;

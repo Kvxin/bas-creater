@@ -32,6 +32,7 @@ import {
 } from "@/core/previewReference";
 import { isSafeSeekParsedTarget } from "@/core/buttonTarget";
 import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
+import { getActiveEffects } from "@/core/effects";
 import {
   basNameForClip,
   compileTimelineToBas,
@@ -191,7 +192,7 @@ const previewEntryMeta = computed(() => {
       const danmu = (clip.overrides ? { ...resource, ...clip.overrides } : resource) as AnyDanmu;
       const isTimeVarying =
         Boolean(clip.keyframes?.length) ||
-        Boolean(clip.effects?.length) ||
+        getActiveEffects(clip.effects).length > 0 ||
         Boolean(cameraEnabled && clip.threeD && !clip.parentClipId);
       let staticEffectiveDanmu: AnyDanmu | null = null;
       if (!isTimeVarying) {
@@ -242,7 +243,7 @@ const previewTransformItems = computed(() => {
     }
 
     const activeAtPlayhead = isClipActiveAtPlayhead(clip, currentTime);
-    const hasTypewriter = Boolean(clip.effects?.some(effect => effect.patch.typewriter !== undefined));
+    const hasTypewriter = getActiveEffects(clip.effects).some(effect => effect.patch.typewriter !== undefined);
     const editableText =
       hasTypewriter && (danmu.type === "text" || danmu.type === "button")
         ? danmu.type === "text"
@@ -390,7 +391,7 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
       }
     }
     const keyframeProperties = pickKeyframePropertiesForResource(resource, resolvedChanges);
-    if (clip.effects?.some(effect => effect.patch.typewriter !== undefined)) {
+    if (getActiveEffects(clip.effects).some(effect => effect.patch.typewriter !== undefined)) {
       if (resource.type === "text") delete keyframeProperties.content;
       else if (resource.type === "button") delete keyframeProperties.text;
     }
