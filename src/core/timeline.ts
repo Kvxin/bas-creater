@@ -8,6 +8,7 @@ import type {
   TimelineMarker,
   TimelineSnapCandidate,
   TimelineSnapKind,
+  TimelineClip,
   TimelineTrack,
   TimelineWorkArea,
   TimelineWorkAreaRange
@@ -1138,6 +1139,31 @@ export interface TimelineMarqueeKeyframeBox extends KeyframeSelectionKey {
   top: number;
   right: number;
   bottom: number;
+  isBase?: boolean;
+  locked?: boolean;
+}
+
+export type TimelineRazorClipCandidate = Pick<TimelineClip, "id" | "kind" | "startTime" | "duration" | "trackId"> & {
+  locked: boolean;
+};
+
+/** Resolve the clip(s) a razor click may split without mutating timeline state. */
+export function collectRazorSplitClipIds(
+  clips: readonly TimelineRazorClipCandidate[],
+  timeMs: number,
+  options: { hitClipId?: string; acrossTracks?: boolean } = {}
+): string[] {
+  if (!Number.isFinite(timeMs)) return [];
+  const splittable = clips.filter(
+    clip =>
+      !clip.locked &&
+      clip.kind !== "group" &&
+      timeMs > clip.startTime &&
+      timeMs < clip.startTime + clip.duration
+  );
+  if (options.acrossTracks) return splittable.map(clip => clip.id);
+  if (!options.hitClipId) return [];
+  return splittable.some(clip => clip.id === options.hitClipId) ? [options.hitClipId] : [];
 }
 
 /** 将任意起止点归一化为 `[left, top, right, bottom]` 框选矩形。 */
@@ -1183,6 +1209,8 @@ export function findMarqueeHitKeyframes(
   const seen = new Set<string>();
   for (const keyframe of keyframes) {
     if (
+      keyframe.isBase ||
+      keyframe.locked ||
       keyframe.right < rect.left ||
       keyframe.left > rect.right ||
       keyframe.bottom < rect.top ||

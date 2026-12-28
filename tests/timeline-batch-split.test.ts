@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createRenderer, defineComponent, h, nextTick, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import type { TimelineCameraClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import { DEFAULT_CAMERA_TRANSFORM } from "../src/core/camera";
 import { useAssetsStore } from "../src/stores/assets";
+import { useProjectHistory } from "../src/composables/useProjectHistory";
+import { i18n } from "../src/i18n";
 import { useTimelineStore } from "../src/stores/timeline";
 
 const makeTextClip = (
@@ -43,6 +46,62 @@ const setup = () => {
     danmu: { id: "text", type: "text", content: "batch", x: "0%", y: "0%", duration: 6000 }
   });
   return useTimelineStore();
+};
+
+const mountHistory = (isHydrating: ReturnType<typeof ref>) => {
+  const previousWindow = (globalThis as { window?: unknown }).window;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const previousHTMLElement = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  (globalThis as { window?: unknown }).window = {
+    addEventListener(type: string, listener: (event: unknown) => void) {
+      const bucket = listeners.get(type) ?? new Set<(event: unknown) => void>();
+      bucket.add(listener);
+      listeners.set(type, bucket);
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void) {
+      listeners.get(type)?.delete(listener);
+    }
+  };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform: "Win32" } });
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class {} });
+  const dispatchKeyDown = (event: Record<string, unknown>) => {
+    for (const listener of [...(listeners.get("keydown") ?? [])]) listener(event);
+  };
+  const noop = () => {};
+  const { createApp } = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+    patchProp: noop,
+    insert: noop,
+    remove: noop,
+    createElement: () => ({}),
+    createText: () => ({}),
+    createComment: () => ({}),
+    setText: noop,
+    setElementText: noop,
+    parentNode: () => null,
+    nextSibling: () => null
+  });
+  const Root = defineComponent({
+    setup() {
+      useProjectHistory(isHydrating, "proj_batch_split_history");
+      return () => h("root");
+    }
+  });
+  const app = createApp(Root);
+  app.use(i18n);
+  app.mount({});
+  return {
+    dispatchKeyDown,
+    unmount: () => {
+      app.unmount();
+      if (previousWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = previousWindow;
+      if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+      else delete (globalThis as { navigator?: unknown }).navigator;
+      if (previousHTMLElement) Object.defineProperty(globalThis, "HTMLElement", previousHTMLElement);
+      else delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
+    }
+  };
 };
 
 test("batch split creates aligned right halves and remaps parent and camera references", () => {
@@ -114,4 +173,62 @@ test("batch split left and right variants keep the requested half", () => {
   assert.equal(timeline.splitClipsRight(["first", "second"], 1000), 2);
   assert.equal(timeline.tracks[0]!.clips.length, 2);
   assert.ok(timeline.tracks[0]!.clips.every((clip) => clip.startTime === 0 && clip.duration === 1000));
+});
+
+test("batch split is one undo step and redo restores the split", async () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  assets.upsertAsset({
+    id: "text",
+    type: "text",
+    binId: null,
+    danmu: { id: "text", type: "text", content: "history", x: "0%", y: "0%", duration: 6000 }
+  });
+  const timeline = useTimelineStore();
+  timeline.loadTimeline([makeTrack("track", [makeTextClip("split-history", "track", 0, 3000)])]);
+  const isHydrating = ref(true);
+  const history = mountHistory(isHydrating);
+  try {
+    isHydrating.value = false;
+    await nextTick();
+    assert.equal(timeline.splitClips(["split-history"], 1000).count, 1);
+    await nextTick();
+    assert.equal(timeline.tracks[0]!.clips.length, 2);
+
+    history.dispatchKeyDown({
+      key: "z",
+      ctrlKey: true,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 90,
+      target: null,
+      preventDefault: () => {}
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(timeline.tracks[0]!.clips.map(clip => [clip.id, clip.startTime, clip.duration]), [
+      ["split-history", 0, 3000]
+    ]);
+
+    history.dispatchKeyDown({
+      key: "y",
+      ctrlKey: true,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 89,
+      target: null,
+      preventDefault: () => {}
+    });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(timeline.tracks[0]!.clips.length, 2);
+    assert.deepEqual(timeline.tracks[0]!.clips.map(clip => [clip.startTime, clip.duration]), [
+      [0, 1000],
+      [1000, 2000]
+    ]);
+  } finally {
+    history.unmount();
+  }
 });

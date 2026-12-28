@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createRenderer, defineComponent, h, nextTick, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { effectScope, ref } from "vue";
 import type { TimelineCameraClip, TimelineResourceClip } from "../src/types/timeline";
@@ -11,11 +12,15 @@ import { useTimelineStore } from "../src/stores/timeline";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useAudioStore } from "../src/stores/audio";
 import { useTimelineInteractions } from "../src/composables/useTimelineInteractions";
+import { useProjectHistory } from "../src/composables/useProjectHistory";
+import { i18n } from "../src/i18n";
 
 const withDomStubs = async (fn: (dispatch: (type: string, event: Record<string, unknown>) => void) => void | Promise<void>) => {
   const listeners = new Map<string, Set<(event: unknown) => void>>();
   const prevWindow = (globalThis as { window?: unknown }).window;
   const prevDocument = (globalThis as { document?: unknown }).document;
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const prevHTMLElement = Object.getOwnPropertyDescriptor(globalThis, "HTMLElement");
   (globalThis as { window?: unknown }).window = {
     addEventListener(type: string, callback: (event: unknown) => void) {
       const bucket = listeners.get(type) ?? new Set<(event: unknown) => void>();
@@ -27,6 +32,8 @@ const withDomStubs = async (fn: (dispatch: (type: string, event: Record<string, 
     }
   };
   (globalThis as { document?: unknown }).document = { body: { style: { cursor: "" } } };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { platform: "Win32" } });
+  Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: class {} });
   try {
     await fn((type, event) => {
       for (const callback of [...(listeners.get(type) ?? [])]) callback(event);
@@ -36,6 +43,10 @@ const withDomStubs = async (fn: (dispatch: (type: string, event: Record<string, 
     else (globalThis as { window?: unknown }).window = prevWindow;
     if (prevDocument === undefined) delete (globalThis as { document?: unknown }).document;
     else (globalThis as { document?: unknown }).document = prevDocument;
+    if (prevNavigator) Object.defineProperty(globalThis, "navigator", prevNavigator);
+    else delete (globalThis as { navigator?: unknown }).navigator;
+    if (prevHTMLElement) Object.defineProperty(globalThis, "HTMLElement", prevHTMLElement);
+    else delete (globalThis as { HTMLElement?: unknown }).HTMLElement;
   }
 };
 
@@ -207,6 +218,89 @@ test("Alt edge dragging previews rate stretch and commits only on mouseup", asyn
       assert.deepEqual(clip.keyframes?.map((keyframe) => keyframe.timeMs), [1000, 2400, 4000]);
     } finally {
       scope.stop();
+    }
+  });
+});
+
+test("rate stretch is one undo step and redo restores the remapped timing", async () => {
+  await withDomStubs(async dispatch => {
+    setActivePinia(createPinia());
+    const assets = useAssetsStore();
+    assets.upsertAsset({
+      id: "text",
+      type: "text",
+      binId: null,
+      danmu: { id: "text", type: "text", content: "stretch history", x: "0%", y: "0%", duration: 6000 }
+    });
+    const timeline = useTimelineStore();
+    const clip = makeResourceClip();
+    timeline.loadTimeline([{ id: "track", name: "Track", type: "danmu", clips: [clip], visible: true, locked: false }]);
+    const isHydrating = ref(true);
+    const noop = () => {};
+    const { createApp } = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+      patchProp: noop,
+      insert: noop,
+      remove: noop,
+      createElement: () => ({}),
+      createText: () => ({}),
+      createComment: () => ({}),
+      setText: noop,
+      setElementText: noop,
+      parentNode: () => null,
+      nextSibling: () => null
+    });
+    const app = createApp(defineComponent({
+      setup() {
+        useProjectHistory(isHydrating, "proj_rate_stretch_history");
+        return () => h("root");
+      }
+    }));
+    app.use(i18n);
+    app.mount({});
+    try {
+      isHydrating.value = false;
+      await nextTick();
+      const getLiveClip = () => timeline.tracks[0]!.clips[0] as TimelineResourceClip;
+      // `useProjectHistory.apply()` replaces rootTracks with the restored snapshot;
+      // assertions after undo/redo must therefore read the live Store object.
+      assert.deepEqual([getLiveClip().startTime, getLiveClip().duration], [1000, 2000]);
+      assert.equal(timeline.rateStretchClip(clip.id, 1000, 4000), true);
+      await nextTick();
+      assert.deepEqual([getLiveClip().startTime, getLiveClip().duration], [1000, 4000]);
+
+      await dispatch("keydown", {
+        key: "z",
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        keyCode: 90,
+        target: null,
+        preventDefault: () => {}
+      });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      let liveClip = getLiveClip();
+      assert.deepEqual([liveClip.startTime, liveClip.duration], [1000, 2000]);
+      assert.deepEqual(liveClip.keyframes?.map(keyframe => keyframe.timeMs), [500, 1200, 2000]);
+
+      await dispatch("keydown", {
+        key: "y",
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        keyCode: 89,
+        target: null,
+        preventDefault: () => {}
+      });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      liveClip = getLiveClip();
+      assert.deepEqual([liveClip.startTime, liveClip.duration], [1000, 4000]);
+      assert.deepEqual(liveClip.keyframes?.map(keyframe => keyframe.timeMs), [1000, 2400, 4000]);
+    } finally {
+      app.unmount();
     }
   });
 });

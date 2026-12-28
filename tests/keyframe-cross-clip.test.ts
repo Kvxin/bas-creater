@@ -74,8 +74,31 @@ test("keyframe marquee returns deduplicated channel identities", () => {
     [
       { clipId: "a", keyframeId: "k", channel: "position", left: 1, top: 1, right: 4, bottom: 4 },
       { clipId: "a", keyframeId: "k", channel: "position", left: 1, top: 1, right: 4, bottom: 4 },
+      { clipId: "a", keyframeId: "k", channel: "scale", left: 1, top: 1, right: 4, bottom: 4 },
+      { clipId: "locked", keyframeId: "locked-k", channel: "opacity", left: 1, top: 1, right: 4, bottom: 4, locked: true },
+      { clipId: "base", keyframeId: "base", channel: "position", left: 1, top: 1, right: 4, bottom: 4, isBase: true },
       { clipId: "b", keyframeId: "k2", channel: "opacity", left: 30, top: 30, right: 40, bottom: 40 }
     ]
   );
-  assert.deepEqual(hit, [{ clipId: "a", keyframeId: "k", channel: "position" }]);
+  assert.deepEqual(hit, [
+    { clipId: "a", keyframeId: "k", channel: "position" },
+    { clipId: "a", keyframeId: "k", channel: "scale" }
+  ]);
+});
+
+test("razor split candidates only include the hit clip unless Alt requests across-track splitting", async () => {
+  const { collectRazorSplitClipIds } = await import("../src/core/timeline");
+  const clips = [
+    { id: "hit", kind: "resource" as const, trackId: "a", startTime: 0, duration: 3000, locked: false },
+    { id: "other", kind: "resource" as const, trackId: "b", startTime: 0, duration: 3000, locked: false },
+    { id: "locked", kind: "resource" as const, trackId: "c", startTime: 0, duration: 3000, locked: true },
+    { id: "group", kind: "group" as const, trackId: "d", startTime: 0, duration: 3000, locked: false },
+    { id: "outside", kind: "resource" as const, trackId: "e", startTime: 3000, duration: 1000, locked: false }
+  ];
+
+  assert.deepEqual(collectRazorSplitClipIds(clips, 1000, { hitClipId: "hit" }), ["hit"]);
+  assert.deepEqual(collectRazorSplitClipIds(clips, 1000, { hitClipId: "other" }), ["other"]);
+  assert.deepEqual(collectRazorSplitClipIds(clips, 1000, { acrossTracks: true }), ["hit", "other"]);
+  assert.deepEqual(collectRazorSplitClipIds(clips, 1000, { acrossTracks: false }), []);
+  assert.deepEqual(collectRazorSplitClipIds(clips, 1000), []);
 });

@@ -48,7 +48,11 @@ import {
   getEffectiveDanmuAtTime,
   pickKeyframePropertiesForResource
 } from "@/core/keyframes";
-import { resolveBatchEasingTargets, type KeyframeEasingPatch } from "@/core/keyframeChannels";
+import {
+  resolveBatchEasingTargets,
+  summarizeBatchKeyframeEasing,
+  type KeyframeEasingPatch
+} from "@/core/keyframeChannels";
 import AudioClipProperties from "./properties/AudioClipProperties.vue";
 import BatchClipProperties from "./properties/BatchClipProperties.vue";
 import CameraClipProperties from "./properties/CameraClipProperties.vue";
@@ -56,6 +60,7 @@ import PropertiesAnimationTab from "./properties/PropertiesAnimationTab.vue";
 import PropertiesIdentityTab from "./properties/PropertiesIdentityTab.vue";
 import PropertiesStyleTab from "./properties/PropertiesStyleTab.vue";
 import PropertiesTransformTab from "./properties/PropertiesTransformTab.vue";
+import KeyframeEasingControls from "./properties/KeyframeEasingControls.vue";
 import {
   CANVAS_ALIGN_BUTTONS,
   CANVAS_ALIGN_TARGET_OPTIONS,
@@ -427,6 +432,18 @@ const batchEditableKeyframeCount = computed(
     }).editable.length
 );
 
+const batchKeyframeEasingResolution = computed(() =>
+  resolveBatchEasingTargets(timelineStore.tracks, timelineStore.selectedKeyframeKeys, {
+    scopeLocked: timelineStore.effectScopeLocked
+  })
+);
+const batchKeyframeEasingSummary = computed(() =>
+  summarizeBatchKeyframeEasing(batchKeyframeEasingResolution.value.editable)
+);
+const batchKeyframeClipCount = computed(
+  () => new Set(timelineStore.selectedKeyframeKeys.map(item => item.clipId)).size
+);
+
 watch(batchEditableKeyframeCount, (count, previous = 0) => {
   if (count > 1 && previous <= 1 && boundSelectedClip.value) {
     activeTab.value = "animation";
@@ -654,7 +671,12 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
       >
         <div class="flex items-center justify-between gap-2">
           <Label class="text-xs font-medium text-muted-foreground">
-            {{ t("properties.animation.batchSelectedCount", { count: timelineStore.selectedKeyframeKeys.length }) }}
+            {{
+              t("properties.animation.batchSelectedSummary", {
+                count: batchKeyframeEasingSummary.editableCount,
+                clips: batchKeyframeClipCount
+              })
+            }}
           </Label>
           <Button
             type="button"
@@ -668,14 +690,45 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
             {{ t("common.delete") }}
           </Button>
         </div>
-        <div class="grid grid-cols-2 gap-1">
-          <Button type="button" variant="outline" size="sm" class="h-7 text-[11px]" @click="handleBatchUpdateEasing({ interpolation: 'linear', easing: 'linear' })">
-            {{ t("menus.setEasingLinear") }}
-          </Button>
-          <Button type="button" variant="outline" size="sm" class="h-7 text-[11px]" @click="handleBatchUpdateEasing({ interpolation: 'step' })">
-            {{ t("menus.setEasingStep") }}
-          </Button>
-        </div>
+        <p
+          v-if="batchKeyframeEasingResolution.lockedCount > 0 || batchKeyframeEasingResolution.skippedBaseCount > 0"
+          class="text-[11px] text-muted-foreground"
+          data-ui="batch-keyframe-skip-summary"
+        >
+          {{
+            t("properties.animation.batchSkipSummary", {
+              locked: batchKeyframeEasingResolution.lockedCount,
+              base: batchKeyframeEasingResolution.skippedBaseCount
+            })
+          }}
+        </p>
+        <KeyframeEasingControls
+          v-if="batchKeyframeEasingSummary.editableCount > 0"
+          :interpolation="
+            batchKeyframeEasingSummary.isMixed
+              ? undefined
+              : batchKeyframeEasingSummary.mode === 'step'
+                ? 'step'
+                : 'linear'
+          "
+          :easing="
+            batchKeyframeEasingSummary.isMixed ||
+            batchKeyframeEasingSummary.mode === 'step' ||
+            batchKeyframeEasingSummary.mode === 'linear'
+              ? undefined
+              : (batchKeyframeEasingSummary.canonicalEasing ?? undefined)
+          "
+          :is-mixed="batchKeyframeEasingSummary.isMixed"
+          :mixed-placeholder="t('properties.batch.mixed')"
+          :cubic-bezier="batchKeyframeEasingSummary.cubicBezier"
+          :steps="batchKeyframeEasingSummary.steps"
+          :quick-curve-id="batchKeyframeEasingSummary.quickCurveId"
+          select-id="batch-keyframe-easing-select"
+          @update="handleBatchUpdateEasing"
+        />
+        <p v-else class="text-xs text-muted-foreground" data-ui="batch-keyframe-no-editable">
+          {{ t("properties.animation.batchNoEditable") }}
+        </p>
       </div>
 
       <div class="space-y-2 border-t border-border/70 pt-3" data-ui="canvas-align-controls">

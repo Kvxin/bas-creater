@@ -12,6 +12,7 @@ import { DEFAULT_COORDINATE_REFERENCE } from "@/core/coordinates";
 import { CLIP_FILMSTRIP_HEADER_HEIGHT, isClipFilmstripExpanded } from "@/core/filmstrip";
 import {
   collectTimelineSnapCandidates,
+  collectRazorSplitClipIds,
   computeFitTimelineZoom,
   findMarqueeHitClipIds,
   findMarqueeHitKeyframes,
@@ -1216,7 +1217,7 @@ const startTimelineMarquee = (e: MouseEvent) => {
     const elements = container.querySelectorAll<HTMLElement>("[data-keyframe-marker]");
     const boxes: TimelineMarqueeKeyframeBox[] = [];
     for (const el of elements) {
-      if (el.dataset.keyframeBase === "true" || el.dataset.keyframeChannel !== marqueeChannel) continue;
+      if (el.dataset.keyframeBase === "true") continue;
       const clipId = el.dataset.keyframeClipId;
       const keyframeId = el.dataset.keyframeId;
       const channel = el.dataset.keyframeChannel;
@@ -1348,27 +1349,9 @@ const handleTimelineClick = (e: MouseEvent) => {
   if (isDraggingPlayhead.value || consumeSuppressedClipClick()) return;
 
   if (timelineStore.timelineToolMode === "razor") {
-    const rect = timelineContentRef.value?.getBoundingClientRect();
-    if (!rect) return;
-    const clickX = e.clientX - rect.left + scrollLeft.value;
-    const rawTime = Math.max(0, (clickX / pixelsPerSecond.value) * 1000);
-    const snapped = resolveTimelineSnap(rawTime, {
-      candidates: markerSnapCandidates.value,
-      pixelsPerSecond: pixelsPerSecond.value,
-      mode: timelineStore.timeDisplayMode,
-      fps: timelineStore.fps,
-      snapEnabled: timelineStore.snapEnabled,
-      disableSnap: e.shiftKey
-    });
-    runSplitAction(() => timelineStore.splitClips(
-      timelineStore.trackLanes.flatMap(track =>
-        track.clips
-          .filter(clip => clip.kind !== "group" && !isTrackLocked(track.id))
-          .filter(clip => snapped.timeMs > clip.startTime && snapped.timeMs < clip.startTime + clip.duration)
-          .map(clip => clip.id)
-      ),
-      snapped.timeMs
-    ));
+    // Razor splitting is only initiated by a clip click. Background clicks must
+    // remain inert, including Alt-click, so an empty lane never becomes an
+    // accidental across-track split target.
     e.preventDefault();
     return;
   }
@@ -1389,7 +1372,7 @@ const handleClipClickOrRazor = (clip: TimelineClip, e: MouseEvent) => {
     return;
   }
   const rect = timelineContentRef.value?.getBoundingClientRect();
-  if (!rect || clip.kind === "group" || isTrackLocked(clip.trackId)) return;
+  if (!rect || clip.kind === "group") return;
   const rawTime = Math.max(0, ((e.clientX - rect.left + scrollLeft.value) / pixelsPerSecond.value) * 1000);
   const snapped = resolveTimelineSnap(rawTime, {
     candidates: markerSnapCandidates.value,
@@ -1399,9 +1382,21 @@ const handleClipClickOrRazor = (clip: TimelineClip, e: MouseEvent) => {
     snapEnabled: timelineStore.snapEnabled,
     disableSnap: e.shiftKey
   });
-  if (snapped.timeMs > clip.startTime && snapped.timeMs < clip.startTime + clip.duration) {
-    runSplitAction(() => timelineStore.splitClips([clip.id], snapped.timeMs));
-  }
+  const clipIds = collectRazorSplitClipIds(
+    (e.altKey ? timelineStore.trackLanes : [{ id: clip.trackId, clips: [clip] }]).flatMap(track =>
+      track.clips.map(item => ({
+        id: item.id,
+        kind: item.kind,
+        startTime: item.startTime,
+        duration: item.duration,
+        trackId: track.id,
+        locked: isTrackLocked(track.id)
+      }))
+    ),
+    snapped.timeMs,
+    e.altKey ? { acrossTracks: true } : { hitClipId: clip.id }
+  );
+  if (clipIds.length > 0) runSplitAction(() => timelineStore.splitClips(clipIds, snapped.timeMs));
   e.preventDefault();
 };
 
