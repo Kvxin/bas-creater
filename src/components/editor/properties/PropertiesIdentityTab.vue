@@ -17,6 +17,7 @@ import {
   RotateCcw
 } from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
@@ -65,6 +66,7 @@ const emit = defineEmits<{
   (e: "update-parent-clip", parentClipId: string | undefined): void;
   (e: "locate-parent"): void;
   (e: "toggle-path-node-edit"): void;
+  (e: "open-split-text"): void;
 }>();
 
 const { t } = useI18n();
@@ -81,6 +83,7 @@ const parentWarningMessage = computed<string | null>(() => {
   if (!diag || diag.issues.length === 0) return null;
   if (diag.issues.includes("missingParent")) return t("properties.parentWarnings.missingParent");
   if (diag.issues.includes("invalidParentType")) return t("properties.parentWarnings.invalidParentType");
+  if (diag.issues.includes("parentDisabled")) return t("properties.parentWarnings.parentDisabled");
   if (diag.issues.includes("parentHidden")) return t("properties.parentWarnings.parentHidden");
   const early = diag.issues.includes("startsBeforeParent");
   const late = diag.issues.includes("endsAfterParent");
@@ -474,7 +477,21 @@ const updateTextField = (key: "content" | "text", value: unknown) => {
 
       <!-- 文本特有：内容 -->
       <div v-if="props.selected.type === 'text'" class="space-y-1">
-        <span class="text-xs text-muted-foreground font-medium">{{ t("properties.identity.content") }}</span>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs text-muted-foreground font-medium">{{ t("properties.identity.content") }}</span>
+          <Button
+            v-if="props.selectedClip?.kind === 'resource' && !props.selectedClip.parentClipId"
+            type="button"
+            variant="outline"
+            size="sm"
+            class="h-6 px-2 text-[11px]"
+            :disabled="props.locked || props.selectedClip.disabled"
+            :title="t('properties.identity.splitText')"
+            @click="emit('open-split-text')"
+          >
+            {{ t("properties.identity.splitText") }}
+          </Button>
+        </div>
         <Textarea
           :model-value="editableTextContent"
           @update:model-value="v => updateTextField('content', v)"

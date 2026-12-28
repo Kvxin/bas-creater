@@ -73,6 +73,8 @@ export interface TimelineClipParams {
 export interface TimelineClipBase {
   id: string;
   name?: string;      // 显示名称，默认跟随资源
+  /** 非破坏性禁用。字段缺省表示启用，true 时不参与预览、编译或音频调度。 */
+  disabled?: boolean;
   startTime: number;  // 在时间轴上的开始时间 (ms)
   duration: number;   // 持续时间 (ms)，默认跟随资源的 durationMs
   trackId: string;    // 所属轨道 ID

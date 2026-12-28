@@ -171,10 +171,13 @@ const syncCanvasReferenceSize = (): boolean => {
 };
 
 const previewCameraScene = computed(() =>
-  buildCameraSceneContext(timelineStore.tracks, { disabled: !timelineStore.cameraPreviewEnabled })
+  buildCameraSceneContext(timelineStore.tracks, {
+    disabled: !timelineStore.cameraPreviewEnabled || timelineStore.activeScopeDisabled
+  })
 );
 
 const previewEntryMeta = computed(() => {
+  if (timelineStore.activeScopeDisabled) return [];
   const reference = timelineStore.canvasReferenceSize ?? undefined;
   const cameraScene = previewCameraScene.value;
   const resources = danmuById.value;
@@ -192,7 +195,7 @@ const previewEntryMeta = computed(() => {
     if (!track.visible) continue;
     const trackLocked = timelineStore.isTrackLocked(track.id);
     for (const clip of track.clips) {
-      if (clip.kind !== "resource") continue;
+      if (clip.disabled || clip.kind !== "resource") continue;
       const resource = resources.get(clip.resourceId);
       if (!resource) continue;
       const danmu = (clip.overrides ? { ...resource, ...clip.overrides } : resource) as AnyDanmu;
@@ -587,6 +590,7 @@ const isAtTimelineEnd = (timeMs = timelineStore.currentTime) => {
 };
 
 async function startAudioPlayback(startTimeMs: number) {
+  if (timelineStore.activeScopeDisabled) return;
   const requestId = ++audioPlaybackRequestId;
   const loopBounds = activeLoopBounds.value;
   await scheduleAudioPlayback({
@@ -729,13 +733,17 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
   const ranges: Array<{ clipId: string; startLine: number; endLine: number }> = [];
   try {
     const compileStart = measurement ? performance.now() : 0;
-    const code = compileTimelineToBas(timelineStore.tracks, danmuStore.danmus, {
-      audioResourceIds: audioStore.audioResources.map(resource => resource.id),
-      reference: timelineStore.canvasReferenceSize ?? undefined,
-      disableCamera: !timelineStore.cameraPreviewEnabled,
-      onDiagnostic: diag => diagnostics.push(diag),
-      onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
-    });
+    const code = compileTimelineToBas(
+      timelineStore.activeScopeDisabled ? [] : timelineStore.tracks,
+      danmuStore.danmus,
+      {
+        audioResourceIds: audioStore.audioResources.map(resource => resource.id),
+        reference: timelineStore.canvasReferenceSize ?? undefined,
+        disableCamera: !timelineStore.cameraPreviewEnabled,
+        onDiagnostic: diag => diagnostics.push(diag),
+        onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
+      }
+    );
     if (measurement) measurement.compileMs = performance.now() - compileStart;
     const blockingDiagnostics = diagnostics.filter(diag => diag.severity !== "warning");
     if (blockingDiagnostics.length) {
@@ -826,7 +834,7 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
 };
 
 watch(
-  () => timelineStore.activeGroupPath.join("/"),
+  () => [timelineStore.activeGroupPath.join("/"), timelineStore.activeScopeDisabled] as const,
   () => {
     stopPlayback(timelineStore.currentTime);
     ++previewRevision;
@@ -847,7 +855,7 @@ watch(
 );
 
 watch(
-  [() => timelineStore.tracks, () => audioStore.audioResources, activeLoopBounds],
+  [() => timelineStore.tracks, () => audioStore.audioResources, activeLoopBounds, () => timelineStore.activeScopeDisabled],
   ([, , loopBounds]) => {
     if (!timelineStore.isPlaying) return;
     const currentMs = basService.getCurrentTime();

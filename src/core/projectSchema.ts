@@ -366,7 +366,8 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
           clip.trackId !== track.id ||
           !isTime(clip.startTime) ||
           !isTime(clip.duration) ||
-          (clip.name !== undefined && typeof clip.name !== "string")
+          (clip.name !== undefined && typeof clip.name !== "string") ||
+          (clip.disabled !== undefined && typeof clip.disabled !== "boolean")
         ) {
           throw new Error("Invalid timeline clip");
         }
