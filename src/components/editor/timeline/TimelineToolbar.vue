@@ -21,6 +21,7 @@ import {
   Scan,
   Scissors,
   ScissorsLineDashed,
+  Search,
   Trash2,
   Ungroup,
   X,
@@ -59,6 +60,7 @@ const emit = defineEmits<{
   (e: "zoom-out"): void;
   (e: "zoom-fit"): void;
   (e: "edit-marker", marker: TimelineMarker): void;
+  (e: "search"): void;
 }>();
 
 const { t } = useI18n();
@@ -522,6 +524,17 @@ const cancelJumpTimeInput = () => {
         @click="toggleBeatPopover"
       >
         <Music class="size-3.5" />
+      </button>
+
+      <button
+        type="button"
+        class="ui-icon-button border border-transparent"
+        :title="t('timeline.search.openHint')"
+        :aria-label="t('timeline.search.openHint')"
+        data-ui="timeline-search-trigger"
+        @click="emit('search')"
+      >
+        <Search class="size-3.5" />
       </button>
 
       <div
