@@ -3,7 +3,7 @@ import { useDanmuStore } from "@/stores/danmu";
 import { useClipDetailsStore } from "@/stores/clipDetails";
 import { useBasImportStore } from "@/stores/basImport";
 import type { KeyframeEasingPatch } from "@/core/keyframeChannels";
-import { findTrackLocation } from "@/core/timelineTracks";
+import { findTrackLocation, isTrackEmpty } from "@/core/timelineTracks";
 import type { KeyframeSelectionKey } from "@/types/timeline";
 import { runSplitAction } from "@/utils/splitAction";
 
@@ -135,7 +135,15 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
         labelKey: (data) => (isTrackSoloed(data) ? "menus.trackUnsolo" : "menus.trackSolo"),
         action: "track.toggleSolo",
       },
-      { id: "selectClips", labelKey: "menus.trackSelectClips", action: "track.selectClips" },
+      {
+        id: "selectClips",
+        labelKey: "menus.trackSelectClips",
+        action: "track.selectClips",
+        disabled: (data) => {
+          const location = typeof data?.id === "string" ? findTrackLocation(useTimelineStore().tracks, data.id) : null;
+          return !location || isTrackEmpty(location.track);
+        }
+      },
       { id: "duplicate", labelKey: "menus.trackDuplicate", action: "track.duplicate" },
       { id: "insertAbove", labelKey: "menus.trackInsertAbove", action: "track.insertAbove" },
       { id: "insertBelow", labelKey: "menus.trackInsertBelow", action: "track.insertBelow" },
@@ -598,7 +606,11 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   "track.insertBelow": (data) => {
     if (typeof data?.id === "string") useTimelineStore().insertTrackRelative(data.id, "below");
   },
-  "track.clearSolo": () => useTimelineStore().clearTrackSolos(),
+  "track.clearSolo": (data) => {
+    const store = useTimelineStore();
+    const location = typeof data?.id === "string" ? findTrackLocation(store.tracks, data.id) : null;
+    store.clearTrackSolos(location?.track.type === "audio" ? "audio" : "danmu");
+  },
   "track.moveUp": (data) => {
     if (typeof data?.id === "string") {
       useTimelineStore().moveTrackBy(data.id, -1);

@@ -34,6 +34,7 @@ import { filterCompatibleBatchOverrides, SYNCABLE_STYLE_TRANSFORM_FIELDS_BY_TYPE
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { createTimelineId } from "@/core/timelineGroups";
 import { validatePatch, sliceEffects, MAX_CLIP_EFFECTS } from "@/core/effects";
+import { findEffectTimingConflict } from "@/core/compiler";
 import { useDanmuStore } from "@/stores/danmu";
 import type { TimelineStoreContext } from "./context";
 
@@ -233,12 +234,9 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
         changed = true;
         if (options.transform && typeof payload.transform.z === "number") nextClip.z = payload.transform.z;
       }
-      if (options.transform) {
+      if (options.keyframes) {
         if (payload.baseKeyframeTimeMs === undefined) delete nextClip.baseKeyframeTimeMs;
         else nextClip.baseKeyframeTimeMs = payload.baseKeyframeTimeMs;
-        changed = true;
-      }
-      if (options.keyframes) {
         nextClip.keyframes = (JSON.parse(JSON.stringify(payload.keyframes)) as TimelineKeyframe[]).map((keyframe) => ({
           ...keyframe,
           id: createTimelineId("kf"),
@@ -261,9 +259,21 @@ export const createTimelineClipboard = (ctx: TimelineStoreContext) => {
         if (copied.length > MAX_CLIP_EFFECTS) {
           skipped += 1;
         } else {
-          nextClip.effects = sliceEffects(copied, 0, nextClip.duration);
-          if (nextClip.effects.length === 0) delete nextClip.effects;
-          changed = true;
+          const nextEffects = sliceEffects(copied, 0, nextClip.duration);
+          const effectiveResource = {
+            ...resource,
+            ...(nextClip.overrides ?? {}),
+            id: resource.id,
+            type: resource.type
+          } as AnyDanmu;
+          const conflict = findEffectTimingConflict({ ...nextClip, effects: nextEffects }, effectiveResource);
+          if (conflict) {
+            skipped += 1;
+          } else {
+            nextClip.effects = nextEffects;
+            if (nextClip.effects.length === 0) delete nextClip.effects;
+            changed = true;
+          }
         }
       }
       if (changed) updated += 1;

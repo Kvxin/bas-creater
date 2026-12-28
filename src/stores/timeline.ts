@@ -2410,8 +2410,8 @@ export const useTimelineStore = defineStore("timeline", () => {
   const selectTrackClips = (trackId: string): number => {
     const location = findTrackLocation(tracks.value, trackId);
     if (!location) return 0;
-    const owner = location.parentTrack ?? location.track;
-    const ids = [owner, ...(owner.subTracks ?? [])].flatMap((track) => track.clips.map((clip) => clip.id));
+    const tracksToSelect = location.parentTrack ? [location.track] : [location.track, ...(location.track.subTracks ?? [])];
+    const ids = tracksToSelect.flatMap((track) => track.clips.map((clip) => clip.id));
     if (!ids.length) return 0;
     setSelectedClips(ids, ids[0]!);
     return ids.length;

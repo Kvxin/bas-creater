@@ -11,15 +11,24 @@ import { flattenTimelineClips } from "../src/core/timelineGroups";
 import type { TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import { useAssetsStore } from "../src/stores/assets";
 import { useTimelineStore } from "../src/stores/timeline";
+import { GLOBAL_COMMANDS, MENU_REGISTRY } from "../src/config/menus";
+import colorHighlightPlugin from "../src/effects/plugins/color-highlight";
+import { findEffectTimingConflict } from "../src/core/compiler";
 
-const makeClip = (id: string, trackId: string, resourceId = "text"): TimelineResourceClip => ({
+const makeClip = (
+  id: string,
+  trackId: string,
+  resourceId = "text",
+  extra: Partial<TimelineResourceClip> = {}
+): TimelineResourceClip => ({
   kind: "resource",
   id,
   resourceId,
   trackId,
   startTime: 0,
   duration: 1000,
-  keyframes: []
+  keyframes: [],
+  ...extra
 });
 
 const makeTrack = (id: string, clips: TimelineResourceClip[] = [], extra: Partial<TimelineTrack> = {}): TimelineTrack => ({
@@ -61,6 +70,54 @@ test("timeline store supports exclusive visual solo and whole-track selection", 
   assert.equal(timeline.tracks[1]!.solo, undefined);
   assert.equal(timeline.selectTrackClips("a"), 1);
   assert.deepEqual(timeline.selectedClipIds, ["a1"]);
+});
+
+test("selectTrackClips on a camera sub-track selects only that sub-track", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const parentClip = makeClip("parent_clip", "parent");
+  const siblingClip = { ...makeClip("sibling_clip", "sibling"), kind: "camera" as const };
+  const selectedClip = { ...makeClip("selected_clip", "selected"), kind: "camera" as const };
+  timeline.loadTimeline([
+    makeTrack("parent", [parentClip], {
+      subTracks: [
+        { id: "sibling", kind: "camera", name: "sibling", type: "danmu", clips: [siblingClip], visible: true, locked: false },
+        { id: "selected", kind: "camera", name: "selected", type: "danmu", clips: [selectedClip], visible: true, locked: false }
+      ]
+    })
+  ]);
+
+  assert.equal(timeline.selectTrackClips("selected"), 1);
+  assert.deepEqual(timeline.selectedClipIds, ["selected_clip"]);
+});
+
+test("track.clearSolo clears only the visual or audio solo domain", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  timeline.loadTimeline([
+    makeTrack("visual", [makeClip("visual_clip", "visual")], { solo: true }),
+    makeTrack("audio", [], { type: "audio", solo: true }),
+    makeTrack("visual_2", [makeClip("visual_clip_2", "visual_2")], { solo: true })
+  ]);
+
+  GLOBAL_COMMANDS["track.clearSolo"]!({ id: "audio" });
+  assert.equal(timeline.tracks.find((track) => track.id === "audio")!.solo, undefined);
+  assert.equal(timeline.tracks.find((track) => track.id === "visual")!.solo, true);
+  assert.equal(timeline.tracks.find((track) => track.id === "visual_2")!.solo, true);
+
+  GLOBAL_COMMANDS["track.clearSolo"]!({ id: "visual" });
+  assert.equal(timeline.tracks.find((track) => track.id === "visual")!.solo, undefined);
+  assert.equal(timeline.tracks.find((track) => track.id === "visual_2")!.solo, undefined);
+});
+
+test("empty track disables selectClips menu item", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  timeline.loadTimeline([makeTrack("empty"), makeTrack("filled", [makeClip("filled_clip", "filled")])]);
+  const item = MENU_REGISTRY["track-header"]!.items.find((entry) => entry.id === "selectClips")!;
+  assert.equal(typeof item.disabled, "function");
+  assert.equal(item.disabled!({ id: "empty" }), true);
+  assert.equal(item.disabled!({ id: "filled" }), false);
 });
 
 test("duplicateTrackInList remaps clip, camera and nested track ids", () => {
@@ -125,4 +182,70 @@ test("attribute clipboard keeps identity fields while applying style, keyframes 
   const buttonTarget = timeline.tracks[2]!.clips[0] as TimelineResourceClip;
   assert.equal(buttonTarget.keyframes?.[0]?.properties.x, "20%");
   assert.equal(buttonTarget.keyframes?.[0]?.properties.content, undefined);
+});
+
+test("attribute style paste leaves baseKeyframeTimeMs unchanged, while keyframe paste copies it", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  assets.upsertAsset({ id: "source", type: "text", binId: null, danmu: { id: "source", type: "text", content: "source", color: 0xffffff } });
+  assets.upsertAsset({ id: "target", type: "text", binId: null, danmu: { id: "target", type: "text", content: "target", color: 0xffffff } });
+  const timeline = useTimelineStore();
+  timeline.loadTimeline([
+    makeTrack("source_track", [
+      { ...makeClip("source_clip", "source_track", "source"), baseKeyframeTimeMs: 900, overrides: { fontSize: 42 }, keyframes: [{ id: "source_kf", timeMs: 400, properties: { x: "25%" } }] }
+    ]),
+    makeTrack("target_track", [
+      { ...makeClip("target_clip", "target_track", "target"), baseKeyframeTimeMs: 100, overrides: { fontSize: 12 }, keyframes: [] }
+    ])
+  ]);
+
+  assert.equal(timeline.copyClipAttributes("source_clip"), true);
+  assert.deepEqual(timeline.pasteClipAttributes(["target_clip"], { style: true, transform: false, keyframes: false, effects: false }), {
+    updated: 1,
+    locked: 0,
+    skipped: 0
+  });
+  const target = timeline.tracks[1]!.clips[0] as TimelineResourceClip;
+  assert.equal(target.baseKeyframeTimeMs, 100);
+  assert.equal(target.overrides?.fontSize, 42);
+
+  assert.deepEqual(timeline.pasteClipAttributes(["target_clip"], { style: false, transform: false, keyframes: true, effects: false }), {
+    updated: 1,
+    locked: 0,
+    skipped: 0
+  });
+  assert.equal(target.baseKeyframeTimeMs, 900);
+  assert.equal(target.keyframes?.[0]?.properties.x, "25%");
+});
+
+test("attribute effect paste skips a host color keyframe conflict", () => {
+  setActivePinia(createPinia());
+  const assets = useAssetsStore();
+  assets.upsertAsset({ id: "source", type: "text", binId: null, danmu: { id: "source", type: "text", content: "source", color: 0xffffff } });
+  assets.upsertAsset({ id: "target", type: "text", binId: null, danmu: { id: "target", type: "text", content: "target", color: 0xffffff } });
+  const timeline = useTimelineStore();
+  timeline.loadTimeline([
+    makeTrack("source_track", [makeClip("source_clip", "source_track", "source", { duration: 1000 })]),
+    makeTrack("target_track", [
+      makeClip("target_clip", "target_track", "target", {
+        duration: 2000,
+        keyframes: [{ id: "color_kf", timeMs: 500, properties: { color: 0x00ff00 } }]
+      })
+    ])
+  ]);
+  assert.equal(timeline.attachEffect("source_clip", colorHighlightPlugin) !== null, true);
+  assert.equal(timeline.copyClipAttributes("source_clip"), true);
+  const payload = timeline.clipboardAttributes!;
+  assert.equal(
+    findEffectTimingConflict(
+      { ...(timeline.tracks[1]!.clips[0] as TimelineResourceClip), effects: payload.effects },
+      useAssetsStore().assets.find((item) => item.id === "target")!.danmu
+    ),
+    "color"
+  );
+
+  const result = timeline.pasteClipAttributes(["target_clip"], { effects: true, transform: false, style: false, keyframes: false });
+  assert.equal(result.updated, 0);
+  assert.equal(result.skipped, 1);
+  assert.equal((timeline.tracks[1]!.clips[0] as TimelineResourceClip).effects, undefined);
 });
