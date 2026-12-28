@@ -3,7 +3,7 @@ import { holdEndFrame, pauseForVideo } from "../shared/pacing";
 import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Preview Loop & Work Area E2E (#65)", () => {
-  test("sets In/Out work area (I/O), loops playback within [in, out), clips audio schedule, continues unclipped on loop disable, and clears with Alt+X", async ({
+  test("sets In/Out work area (I/O), loops playback within [in, out), clips audio schedule, continues unclipped on loop disable, and clears with double-click", async ({
     page
   }, testInfo) => {
     test.setTimeout(120_000);
@@ -143,6 +143,149 @@ test.describe("DanmakuCut Preview Loop & Work Area E2E (#65)", () => {
     await expect(page.locator('[data-ui="timeline-work-area-out"]')).toBeVisible();
     await expect(workAreaBar).toHaveAttribute("data-loop-active", "false");
 
+    const readWorkArea = () =>
+      page.evaluate(() => {
+        const app = (
+          document.querySelector("#app") as unknown as {
+            __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+          }
+        ).__vue_app__;
+        const range = app.config.globalProperties.$pinia._s.get("timeline").workArea;
+        return range ? { startMs: range.startMs, endMs: range.endMs } : null;
+      });
+
+    const initialWorkArea = await readWorkArea();
+    expect(initialWorkArea).toEqual({ startMs: 1000, endMs: 3000 });
+
+    // 普通点击标尺空白处仍应直接定位播放头，而不是被工作区层吞掉。
+    const rulerBox = await page.locator(".time-ruler").boundingBox();
+    expect(rulerBox).toBeTruthy();
+    await page.mouse.click(rulerBox!.x + 190, rulerBox!.y + rulerBox!.height / 2);
+    const clickedOutsideWorkArea = await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      return app.config.globalProperties.$pinia._s.get("timeline").currentTime as number;
+    });
+    expect(clickedOutsideWorkArea).toBeGreaterThan(0);
+    expect(clickedOutsideWorkArea).not.toBe(0);
+
+    // 工作区入点手柄拖动 1s，范围应实时更新且保持出点不动。
+    const inHandleBox = await page.locator('[data-ui="timeline-work-area-in"]').boundingBox();
+    expect(inHandleBox).toBeTruthy();
+    expect(inHandleBox!.width).toBe(8);
+    await page.mouse.move(inHandleBox!.x + inHandleBox!.width / 2, inHandleBox!.y + inHandleBox!.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(50);
+    await page.mouse.move(inHandleBox!.x + inHandleBox!.width / 2 + 120, inHandleBox!.y + inHandleBox!.height / 2, { steps: 8 });
+    await expect(page.locator('[data-ui="timeline-work-area-drag-tooltip"]')).toBeVisible();
+    await page.mouse.up();
+    const resizedWorkArea = await readWorkArea();
+    expect(resizedWorkArea?.endMs).toBe(3000);
+    expect(resizedWorkArea?.startMs).toBeGreaterThan(initialWorkArea!.startMs);
+    expect(resizedWorkArea?.startMs).toBeLessThan(resizedWorkArea!.endMs);
+
+    // Escape 应回滚未提交的出点拖动。
+    const outHandleBox = await page.locator('[data-ui="timeline-work-area-out"]').boundingBox();
+    expect(outHandleBox).toBeTruthy();
+    await page.mouse.move(outHandleBox!.x + outHandleBox!.width / 2, outHandleBox!.y + outHandleBox!.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(50);
+    await page.mouse.move(outHandleBox!.x + outHandleBox!.width / 2 + 120, outHandleBox!.y + outHandleBox!.height / 2, { steps: 8 });
+    await page.keyboard.press("Escape");
+    await expect(page.locator('[data-ui="timeline-work-area-drag-tooltip"]')).toHaveCount(0);
+    await page.mouse.up();
+    await expect.poll(readWorkArea).toEqual(resizedWorkArea);
+
+    // 整体拖动保持 1s 跨度，并验证工作区内部单击仍然定位播放头。
+    const barBox = await workAreaBar.boundingBox();
+    expect(barBox).toBeTruthy();
+    await page.mouse.move(barBox!.x + barBox!.width / 2, barBox!.y + barBox!.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(50);
+    await page.mouse.move(barBox!.x + barBox!.width / 2 + 120, barBox!.y + barBox!.height / 2, { steps: 8 });
+    await page.mouse.up();
+    const shiftedWorkArea = await readWorkArea();
+    expect(shiftedWorkArea?.endMs).toBeGreaterThan(resizedWorkArea!.endMs);
+    expect(shiftedWorkArea!.endMs - shiftedWorkArea!.startMs).toBe(
+      resizedWorkArea!.endMs - resizedWorkArea!.startMs
+    );
+
+    await workAreaBar.click({ position: { x: barBox!.width / 2, y: barBox!.height / 2 } });
+    const clickedTime = await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      return app.config.globalProperties.$pinia._s.get("timeline").currentTime as number;
+    });
+    expect(clickedTime).toBeGreaterThan(shiftedWorkArea!.startMs);
+    expect(clickedTime).toBeLessThan(shiftedWorkArea!.endMs);
+
+    // 标记点吸附优先于自由时间，Shift 可临时关闭吸附。
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      const timeline = app.config.globalProperties.$pinia._s.get("timeline");
+      timeline.setWorkArea(1000, 3000);
+      timeline.addMarker(3500);
+    });
+    const snapOutHandle = await page.locator('[data-ui="timeline-work-area-out"]').boundingBox();
+    const snapMarkerBox = await page.locator('[data-ui="timeline-ruler-marker"][data-marker-kind="manual"]').boundingBox();
+    expect(snapOutHandle).toBeTruthy();
+    expect(snapMarkerBox).toBeTruthy();
+    await page.mouse.move(snapOutHandle!.x + snapOutHandle!.width / 2, snapOutHandle!.y + snapOutHandle!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      snapMarkerBox!.x + snapMarkerBox!.width / 2 - 4,
+      snapOutHandle!.y + snapOutHandle!.height / 2,
+      { steps: 5 }
+    );
+    await page.mouse.up();
+    await expect.poll(readWorkArea).toEqual({ startMs: 1000, endMs: 3500 });
+
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      app.config.globalProperties.$pinia._s.get("timeline").setWorkArea(1000, 3000);
+    });
+    const freeOutHandle = await page.locator('[data-ui="timeline-work-area-out"]').boundingBox();
+    expect(freeOutHandle).toBeTruthy();
+    await page.mouse.move(freeOutHandle!.x + freeOutHandle!.width / 2, freeOutHandle!.y + freeOutHandle!.height / 2);
+    await page.mouse.down();
+    await page.keyboard.down("Shift");
+    await page.mouse.move(
+      snapMarkerBox!.x + snapMarkerBox!.width / 2 - 4,
+      freeOutHandle!.y + freeOutHandle!.height / 2,
+      { steps: 5 }
+    );
+    await page.keyboard.up("Shift");
+    await page.mouse.up();
+    const freeWorkArea = await readWorkArea();
+    expect(freeWorkArea?.startMs).toBe(1000);
+    expect(freeWorkArea?.endMs).toBeGreaterThan(3400);
+    expect(freeWorkArea?.endMs).toBeLessThan(3500);
+
+    // 重置工作区，保留后续循环播放断言的原始 [1s, 3s) 窗口。
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      app.config.globalProperties.$pinia._s.get("timeline").setWorkArea(1000, 3000);
+    });
+    await expect.poll(readWorkArea).toEqual({ startMs: 1000, endMs: 3000 });
+
     // 4. 开启循环开关，并将播放头置于工作区外 (0s) 点击播放 -> 自动从入点 1s 起播并在 [1s, 3s) 内持续循环
     const loopButton = page.locator('[data-ui="preview-loop-toggle"]');
     await loopButton.click();
@@ -224,9 +367,9 @@ test.describe("DanmakuCut Preview Loop & Work Area E2E (#65)", () => {
     );
     expect(unclippedStarts.some((entry) => entry.duration > 3)).toBe(true);
 
-    // 停止播放后按 Alt+X 清除工作区
+    // 停止播放后双击工作区范围条清除工作区。
     await page.locator(".preview-play-button").click();
-    await page.keyboard.press("Alt+KeyX");
+    await workAreaBar.dblclick();
     await expect(workAreaBar).toHaveCount(0);
 
     await holdEndFrame();
