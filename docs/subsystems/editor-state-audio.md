@@ -13,7 +13,7 @@
 | **时间轴查找与替换** | `src/core/timelineSearch.ts`、`src/stores/timeline.ts`（`searchTimelineMatches`、`replaceTimelineMatch`、`replaceAllTimelineMatches`） | 查找与替换状态属于时间轴编辑态；查找穿透嵌套分组，替换只写片段覆盖或关键帧并跳过锁定命中，全部替换作为一次历史事务提交。 |
 | **资源与属性上下文隔离** | `src/components/editor/ResourcesPanel.vue`、`src/components/editor/PropertiesPanel.vue`、`src/components/editor/properties/BatchClipProperties.vue` | 在资源栏切换选中项时清空时间轴片段选区，且 `PropertiesPanel` 经 `resolveBoundResourceClip` 仅在资源 ID 匹配时绑定时间轴片段（隔离无关 `duration`/`parentClipId`/`threeD`/特效）；通过 `countResourceReferences`（`visitTimelineClips`）统计含隐藏轨在内的母版引用数，在多实例共享时明确区分「编辑母版」与「同步样式到未锁定实例」 |
 | **弹窗与右键菜单状态** | `src/stores/basImport.ts`、`src/stores/subtitleImport.ts`、`src/stores/clipDetails.ts`、`src/stores/contextMenu.ts`、`src/config/menus.ts` | 局部交互状态；菜单项仅存 `labelKey` 由 `src/components/GlobalContextMenu.vue` 实时翻译 |
-| **撤销重做** | `src/composables/useProjectHistory.ts`（`useProjectHistory`） | 持久化快照栈、拖拽/输入期合并提交、快捷键拦截与异步音频恢复校验 |
+| **撤销重做** | `src/composables/useProjectHistory.ts`（`useProjectHistory`）、`src/core/projectHistory.ts`（`summarizeProjectHistoryChange`）、`src/components/editor/HistoryPopover.vue` | 会话内快照、语义摘要、拖拽/输入合并、快捷键、顶栏多步跳转与音频恢复校验 |
 | **自动保存与生命周期门禁** | `src/composables/useProjectAutoSave.ts`（`useProjectAutoSave`） | 防抖串行落盘、外部变更探测、退出前刷盘与更新前保存注册 |
 | **交互 Composables** | `src/composables/useTimelineInteractions.ts`、`useTimelinePlayhead.ts`、`usePreviewViewport.ts`、`useTitleBarDrag.ts` | 拖拽/缩放/吸附/舞台视口/标题栏交互（游标拖动经 `onDragStart` 自动暂停活动播放，游标与片段/裁剪/关键帧的高频 `mousemove` 均按 `requestAnimationFrame` 每帧合并并在 `mouseup` 同步刷盘；多选片段拖动走本地 `batchDragDeltaMs` 同轨水平平移，跳过 `isTrackLocked` 片段，松手调用 `useTimelineStore.shiftClipsStartTime` 单次同步提交并按单步撤销，实际移动后通过 `consumeSuppressedClipClick` 忽略紧随 `click` 以便连续拖动；多选关键帧平移与 `Alt` 等比时间拉伸在拖拽期仅更新本地 `tempKeyframeTimes` 瞬态映射，松手经 `applyBatchKeyframeTargets` 单事务提交并生成单条历史快照），均在 `onScopeDispose` 释放全局监听、定时器与挂起帧 |
 | **音频播放与波形** | `src/core/audioSchedule.ts`（`computeAudioClipSchedule`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/utils/audio/audio-engine.ts`（`AudioEngine`、`getAudioEngine`）、`waveform-cache.ts`（`WaveformCache`、`waveformCache`）、`audio-math.ts`、`audio-cover.ts` | 浏览器 Web Audio 按左闭右开 `[startTimeMs, windowEndMs)` 窗口调度与多声道峰值桶缓存（见下述独立缓存约束） |
@@ -23,13 +23,18 @@
 ## 核心运行路径与协同契约
 
 ### 1. 水合、撤销重做与自动保存协同（`isHydrating` 护栏）
-- `useProjectAutoSave` 内部持有 `isHydrating: Ref<boolean>` 并实例化 `useProjectHistory(isHydrating, projectId)`。
-- **水合期隔离**：加载/切换工程或执行撤销/重做时将 `isHydrating = true`，屏蔽自动保存监听并重置/冻结历史基线；水合结束置为 `false` 后采样初始 `baseline`。
+- `useProjectAutoSave` 每次挂载只创建一个 `useProjectHistory(isHydrating, projectId)` 实例，通过 `history` 返回给 `EditorLayout.vue`。历史只存在于当前会话内存，工程文件、自动备份与 BAS 均不含历史数据。
+- **水合期隔离**：加载、导入或重置工程时 `isHydrating = true`，屏蔽自动保存，清空记录并取消待恢复请求；水合结束采样 `baseline` 并建立索引 0 的初始状态。卸载同样使请求失效。历史跳转仅用 `applying` 防止回写产生新历史，自动保存仍会保存还原后的工程。
 - **历史快照边界（`useProjectHistory`）**：
   - 仅持久化字段（`tracks`、`markers`、`fps`、`canvas`、`assets`、`bins`、`loadedAudioIds`）变化才入栈，纯选区/分组导航切换不产生新条目；快照通过 JSON replacer 剥离 `blob:` 前缀 `coverUrl`，并同步记录/恢复 `selectedKeyframeKeys`。
   - 同步深监听（`flush: "sync"`）标记脏并推迟到 `nextTick` 提交，但**在 `pointerdown..pointerup` 拖拽或文本框 `focusin..focusout` 期间挂起合并为单条快照**。
-  - 上限 `MAX_ENTRIES = 100` 且估算体积上限 `MAX_BYTES = 10 MiB`。
-  - 跨音频变更的撤销/重做会异步恢复目标音频并校检 `size`/`type`，同时反向探测即将卸载的音频是否仍可从磁盘恢复（防止重做失效）；await 返回后核验 `revision === atRevision && !isHydrating.value` 防竞态覆写。
+  - `commit` 仅在工程数据改变时调用一次 `summarizeProjectHistoryChange`，记录递增 `id`、毫秒时间戳和语义键/参数。依次比较画布、帧率、标记、轨道树、素材箱和素材；按 ID 追踪嵌套分组和摄像机子轨。分组变化优先于随之生成的轨道；新增片段优先于新轨；裁剪优先于同步的位移与关键帧偏移。无法细分的编辑使用 `projectEdited`。显示时由 `src/i18n/messages/history.ts` 翻译。
+  - `journal` 按时间排列，`currentIndex` 前缀对应 `undoCount`，后缀对应 `redoCount`；只读 `entries` 公开元数据和 `index`、`isCurrent`、`isFuture`，不暴露快照。新编辑截断后缀。保持 `MAX_ENTRIES = 100` 和 `MAX_BYTES = 10 MiB`（前后快照字符串长度之和乘 2），超限从头淘汰，索引 0 改为最早可达状态并沿用相应时间戳。
+  - 顶栏、`Ctrl/Cmd+Z`、`Ctrl/Cmd+Shift+Z` 和非 macOS 的 `Ctrl+Y` 共用 `undo()`、`redo()`、`jumpTo(index)`。调用时收口待提交编辑，索引直达按原记录 ID 避免淘汰错位；向后读取下一次编辑前的快照，向前读取目标编辑后的快照。每次只应用一次，成功返回 `true`。越界、同一节点、恢复中、已失效或校验失败返回 `false`。
+  - `isRestoring` 期间禁用 `canUndo`、`canRedo` 和跳转按钮。只校验最终目标的所需音频与当前即将移出的音频，不加载中间步骤。同路径在线资源与新读取的音频都要核对 `size`/`type`。读取工程内文件、桌面外部引用与反向探测都走 `restoreProjectAudio`。失败通过 `useAppDialogStore().alert` 提示，保留原工程、指针和在线资源；新编辑、水合或卸载使异步结果失效。探测 URL 与未应用的临时 URL 都会释放。
+  - `src/stores/audio.ts` 的 `describeLoadedAudio`、`resolveAudioLocation` 统一历史与自动保存的音频投影。在线资源按运行时路径处理，离线资源优先保留已存位置，缺失时从元数据解析。旧工程缺少可选的 `size`/`type` 或位置字段时，跳转后的资源同步不会截断重做分支。
+  - 历史浮层打开时聚焦并滚动至当前项，方向键、Home/End 移动焦点，Enter 或点击直接跳转，Escape 关闭。时间戳按本地 `HH:mm:ss` 显示。控件组隔离标题栏鼠标按下与双击事件。
+  - 跳转后 `ResourcesPanel.vue` 保留仍然有效的素材箱；若该素材箱在目标状态不存在则回到根目录。已不存在的素材不再作为移动操作的目标，避免下一次编辑沿用失效的 ID。
 - **自动保存防线（`useProjectAutoSave`）**：
   - 监听持久化状态（含 `timelineStore.projectCanvas`）与音频元数据投影（不监听 `zoomScale`、`currentTime`、`isPlaying`、选区及 `previewOverlay`），以 `DEBOUNCE_DELAY_MS = 800` 防抖并经 `saveChain` 严格串行写盘；`PreviewPanel.vue` 双向绑定 `projectCanvas`，在工程恢复、导入、重置或撤销/重做变更分辨率时自动联动 `fitToScreen()` 与 `syncCanvasReferenceSize()` 重编译。
   - **加载失败阻断落盘**：`restoreProject` 失败时置 `saveBlocked = true`，阻断后续 `saveNow`，防止空状态覆盖原始磁盘工程。
@@ -74,6 +79,9 @@
 ## Verification
 
 ```sh
+node --import tsx --test tests/project-history.test.ts
+pnpm test:e2e:web project-history.spec.ts
+npm run verify  # 类型检查与完整单测（含架构及守卫）
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
 pnpm test:storage
 pnpm test:architecture

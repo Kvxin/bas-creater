@@ -1,7 +1,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from "vue";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
-import { useAudioStore } from "@/stores/audio";
+import { describeLoadedAudio, resolveAudioLocation, useAudioStore } from "@/stores/audio";
 import { useAssetsStore } from "@/stores/assets";
 import { useProjectHistory } from "@/composables/useProjectHistory";
 import type { StructuredError } from "@/types/error";
@@ -32,7 +32,7 @@ export function useProjectAutoSave(projectId: string) {
   const lastSavedTime = ref<Date | null>(null);
   const isDirty = ref(false);
   const isHydrating = ref(true);
-  useProjectHistory(isHydrating, projectId);
+  const history = useProjectHistory(isHydrating, projectId);
   const createdAt = ref(Date.now());
   let saveBlocked = false;
   let revision = 0;
@@ -64,13 +64,7 @@ export function useProjectAutoSave(projectId: string) {
     const existing = new Map(assetsStore.assets.flatMap((asset) =>
       asset.type === "audio-file" ? [[asset.id, asset.audio] as const] : []));
     for (const resource of audioStore.audioResources) {
-      existing.set(resource.id, {
-        ...existing.get(resource.id),
-        id: resource.id, name: resource.name, duration: resource.duration ?? existing.get(resource.id)?.duration,
-        coverUrl: resource.coverUrl ?? existing.get(resource.id)?.coverUrl, size: resource.file?.size, type: resource.file?.type,
-        sourcePath: resource.sourcePath,
-        relativePath: resource.relativePath,
-      });
+      existing.set(resource.id, describeLoadedAudio(resource, existing.get(resource.id)));
     }
     return [...existing.values()];
   };
@@ -80,10 +74,7 @@ export function useProjectAutoSave(projectId: string) {
       const old = assetsStore.assets.find((asset) => asset.id === audio.id);
       if (old && old.type !== "audio-file") throw new Error("Conflicting asset ID");
       const loaded = audioStore.audioResources.find((resource) => resource.id === audio.id);
-      const location = loaded ? (loaded.sourcePath ? { kind: "external" as const, path: loaded.sourcePath } :
-        loaded.relativePath ? { kind: "project" as const, path: loaded.relativePath } : old?.location) : old?.location ??
-        (audio.sourcePath ? { kind: "external" as const, path: audio.sourcePath } :
-          audio.relativePath ? { kind: "project" as const, path: audio.relativePath } : undefined);
+      const location = resolveAudioLocation(audio, old?.location, loaded);
       if (!old || JSON.stringify(old.audio) !== JSON.stringify(audio) ||
         JSON.stringify(old.location) !== JSON.stringify(location)) {
         assetsStore.upsertAsset({ id: audio.id, type: "audio-file", binId: old?.binId ?? null, audio, ...(location ? { location } : {}) });
@@ -98,8 +89,7 @@ export function useProjectAutoSave(projectId: string) {
       const loaded = audioStore.audioResources.find((item) => item.id === asset.id);
       if (!loaded) return asset;
       const audio = audioMetadata.find((item) => item.id === asset.id)!;
-      const location = loaded.sourcePath ? { kind: "external" as const, path: loaded.sourcePath } :
-        loaded.relativePath ? { kind: "project" as const, path: loaded.relativePath } : asset.location;
+      const location = resolveAudioLocation(audio, asset.location, loaded);
       return { ...asset, audio, ...(location ? { location } : {}) };
     });
     const ids = new Set(assets.map((asset) => asset.id));
@@ -108,8 +98,7 @@ export function useProjectAutoSave(projectId: string) {
     }
     for (const audio of audioMetadata) {
       if (!ids.has(audio.id)) {
-        const location = audio.sourcePath ? { kind: "external" as const, path: audio.sourcePath } :
-          audio.relativePath ? { kind: "project" as const, path: audio.relativePath } : undefined;
+        const location = resolveAudioLocation(audio);
         assets.push({ id: audio.id, type: "audio-file", binId: null, audio, ...(location ? { location } : {}) });
       }
     }
@@ -380,6 +369,7 @@ export function useProjectAutoSave(projectId: string) {
   });
 
   return {
+    history,
     projectName,
     saveStatus,
     lastSaveError,

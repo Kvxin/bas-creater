@@ -14,6 +14,7 @@ import groups from "./groups";
 import effects from "./effects";
 import camera from "./camera";
 import updates from "./updates";
+import history from "./history";
 
 /**
  * Aggregates every namespace module into the per-locale message tree consumed
@@ -29,6 +30,7 @@ import updates from "./updates";
  */
 export const messages = {
   "zh-CN": {
+    history: history["zh-CN"],
     updates: updates["zh-CN"],
     effects: effects["zh-CN"],
     groups: groups["zh-CN"],
@@ -47,6 +49,7 @@ export const messages = {
     dialogs: dialogs["zh-CN"]
   },
   en: {
+    history: history.en,
     updates: updates.en,
     effects: effects.en,
     groups: groups.en,
@@ -65,6 +68,7 @@ export const messages = {
     dialogs: dialogs.en
   },
   ja: {
+    history: history.ja,
     updates: updates.ja,
     effects: effects.ja,
     groups: groups.ja,

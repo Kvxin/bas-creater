@@ -2,12 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEventListener, useDark } from "@vueuse/core";
-import { MessageSquareText, Check, Cloud, Loader2, Settings, ArrowLeft } from "lucide-vue-next";
+import { Archive, ArrowLeft, Check, Cloud, Download, FileDown, Loader2, MessageSquareText, Settings } from "lucide-vue-next";
+import { Button } from "@/components/ui/button";
 import ResourcesPanel from "./ResourcesPanel.vue";
 import PreviewPanel from "./PreviewPanel.vue";
 import PropertiesPanel from "./PropertiesPanel.vue";
 import TimelinePanel from "./TimelinePanel.vue";
 import WindowControls from "./WindowControls.vue";
+import HistoryPopover from "./HistoryPopover.vue";
 import AssetBundleDialog from "./AssetBundleDialog.vue";
 import BasExportDialog from "@/components/dialogs/BasExportDialog.vue";
 import { bundleProject } from "@/services/storage/projectBundle";
@@ -25,7 +27,7 @@ import { useWindowPreferencesStore } from "@/stores/windowPreferences";
 
 const props = defineProps<{ projectId: string }>();
 const emit = defineEmits<{ close: [] }>();
-const { t, locale } = useI18n();
+const { t } = useI18n();
 const autoSave = useProjectAutoSave(props.projectId);
 const saveErrorMessage = computed(() =>
   autoSave.lastError.value
@@ -225,19 +227,20 @@ useEventListener("mouseleave", stopResize);
   >
     <!-- Header -->
     <header
-      class="h-12 bg-workspace text-foreground flex items-center justify-between pl-3 shrink-0 z-20 select-none border-b border-border"
+      class="h-12 bg-workspace text-foreground flex items-center justify-between shrink-0 z-20 select-none border-b border-border"
       :class="{
         'border-b border-border': isDesktop,
         'pl-[5.5rem]': hasTrafficLights,
-        'pr-3': !hasCustomWindowControls
+        'pl-1 md:pl-3': !hasTrafficLights,
+        'pr-1 md:pr-3': !hasCustomWindowControls
       }"
       v-on="titleBarListeners"
       data-ui="title-bar"
     >
-      <div class="flex items-center gap-2 min-w-0">
+      <div class="flex items-center gap-1 lg:gap-2 min-w-0 pr-1">
         <button
           type="button"
-          class="size-8 flex items-center justify-center rounded-sm hover:bg-accent"
+          class="size-8 shrink-0 flex items-center justify-center rounded-sm hover:bg-accent"
           :title="t('projects.back')"
           :aria-label="t('projects.back')"
           :disabled="isLeaving || (!isReady && !loadFailed)"
@@ -245,23 +248,24 @@ useEventListener("mouseleave", stopResize);
         >
           <ArrowLeft class="size-4" />
         </button>
-        <div class="size-8 rounded-sm hover:bg-accent flex items-center justify-center text-foreground">
+        <div class="hidden lg:flex size-8 shrink-0 rounded-sm hover:bg-accent items-center justify-center text-foreground">
           <MessageSquareText class="size-5" />
         </div>
         <h1
-          class="h-8 px-2 rounded-sm flex items-center text-sm font-semibold tracking-normal truncate hover:bg-accent"
+          class="min-w-0 px-1 lg:px-2 rounded-sm text-sm leading-8 font-semibold tracking-normal truncate hover:bg-accent"
+          :title="autoSave.projectName.value"
         >
           {{ autoSave.projectName.value }}
         </h1>
 
         <!-- 自动保存状态指示徽章 -->
         <div
-          class="flex items-center gap-1.5 px-2 py-1 rounded text-xs text-muted-foreground select-none"
+          class="flex shrink-0 max-w-[18vw] items-center gap-1.5 lg:px-2 py-1 rounded text-xs text-muted-foreground select-none"
           :title="
             autoSave.saveStatus.value === 'error'
               ? saveErrorMessage
               : autoSave.lastSavedTime.value
-                ? `上次保存时间: ${autoSave.lastSavedTime.value.toLocaleTimeString()}`
+                ? t('app.lastSavedAt', { time: autoSave.lastSavedTime.value.toLocaleTimeString() })
                 : ''
           "
         >
@@ -271,7 +275,7 @@ useEventListener("mouseleave", stopResize);
             class="size-3.5 text-constructive"
           />
           <Cloud v-else class="size-3.5 text-muted-foreground/60" />
-          <span class="text-[11px]">
+          <span class="max-lg:sr-only truncate text-[11px]">
             {{
               autoSave.saveStatus.value === "saving"
                 ? t("app.saving")
@@ -283,18 +287,25 @@ useEventListener("mouseleave", stopResize);
             }}
           </span>
         </div>
+        <HistoryPopover v-if="isReady && !isLeaving" :history="autoSave.history" />
       </div>
 
-      <div class="flex h-full shrink-0 items-center gap-2">
-        <button type="button" :disabled="!isReady" @click="isBundleDialogOpen = true" class="ui-button">
-          {{ locale === "en" ? "Collect project" : locale === "ja" ? "プロジェクトを収集" : "打包工程" }}
-        </button>
-        <button type="button" @click="openExportDialog" class="ui-button ui-button-primary">
-          {{ t("app.export") }}
-        </button>
-        <button type="button" @click="exportProjectBackup" class="ui-button">
-          {{ t("projects.exportProject") }}
-        </button>
+      <div class="flex h-full shrink-0 items-center gap-1 md:gap-2">
+        <Button type="button" variant="outline" class="max-md:size-7 max-md:px-0" :disabled="!isReady"
+          :title="t('projects.collectProject')" :aria-label="t('projects.collectProject')" @click="isBundleDialogOpen = true">
+          <Archive class="md:hidden" />
+          <span class="max-md:hidden">{{ t("projects.collectProject") }}</span>
+        </Button>
+        <Button type="button" class="max-md:size-7 max-md:px-0" :title="t('app.export')" :aria-label="t('app.export')"
+          @click="openExportDialog">
+          <Download class="md:hidden" />
+          <span class="max-md:hidden">{{ t("app.export") }}</span>
+        </Button>
+        <Button type="button" variant="outline" class="max-md:size-7 max-md:px-0" :title="t('projects.exportProject')"
+          :aria-label="t('projects.exportProject')" @click="exportProjectBackup">
+          <FileDown class="md:hidden" />
+          <span class="max-md:hidden">{{ t("projects.exportProject") }}</span>
+        </Button>
         <button
           type="button"
           @click="isSettingsOpen = !isSettingsOpen"

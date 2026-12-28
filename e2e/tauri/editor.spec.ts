@@ -138,17 +138,17 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
 
     // 4. 等待真实磁盘 `.basproj` 落盘包含新内容（覆盖 Ctrl+S 与自动保存链路）
     console.log("[e2e-tauri] Step 4: waiting for disk .basproj persistence");
+    const savedText = (expected: string) => {
+      try {
+        const snapshot = readDiskProjectSnapshot(state.projectFilePath);
+        return snapshot.assets.some(asset =>
+          asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === expected);
+      } catch {
+        return false;
+      }
+    };
     await browser.waitUntil(
-      () => {
-        try {
-          const snapshot = readDiskProjectSnapshot(state.projectFilePath);
-          return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.content === editedText
-          );
-        } catch {
-          return false;
-        }
-      },
+      () => savedText(editedText),
       {
         timeout: 15_000,
         interval: 300,
@@ -156,6 +156,24 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       }
     );
     await pauseForVideo();
+
+    // #142 自绘标题栏上的历史控件应执行编辑命令，不拖动窗口。
+    const position = () => browser.execute(() => [window.screenX, window.screenY, window.outerWidth, window.outerHeight]);
+    const beforeHistory = await position();
+    await waitForVisible('[data-ui="history-undo"]:enabled');
+    await (await $('[data-ui="history-undo"]')).click();
+    await waitForVisible('[data-ui="history-redo"]:enabled');
+    const restoredText = await (await $("#properties-tab-identity textarea")).getValue();
+    assert.notEqual(restoredText, editedText);
+    await browser.waitUntil(() => savedText(restoredText), { timeout: 15_000, timeoutMsg: "Undo must auto-save" });
+    await (await $('[data-ui="history-redo"]')).click();
+    assert.equal(await (await $("#properties-tab-identity textarea")).getValue(), editedText);
+    await (await $('[data-ui="history-trigger"]')).click();
+    await waitForVisible('[data-ui="history-panel"] [aria-current="step"]');
+    await pauseForVideo();
+    await (await $('[data-ui="history-trigger"]')).click();
+    assert.deepEqual(await position(), beforeHistory);
+    await browser.waitUntil(() => savedText(editedText), { timeout: 15_000, timeoutMsg: "Redo must auto-save" });
 
     // 4b. 验证时间轴 AE 风格独立关键帧通道快捷键（P / Shift+S / Shift+R / U）
     console.log("[e2e-tauri] Step 4b: exercising AE keyframe channel shortcuts (P / Shift+S / Shift+R / U)");

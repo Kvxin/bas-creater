@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
@@ -73,6 +73,13 @@ const binDialogTitle = computed(() => {
   return t("resources.newBinTitle");
 });
 const selectedResourceId = ref<string | null>(null);
+// 历史跳转会整批替换素材和素材箱。清掉已失效的本地引用，避免下一次添加或移动写入不存在的目标。
+watch(() => [assetsStore.bins, assetsStore.assets], () => {
+  if (currentBin.value && !activeBin.value) currentBin.value = null;
+  if (selectedResourceId.value && !assetsStore.assets.some(asset => asset.id === selectedResourceId.value)) {
+    selectedResourceId.value = null;
+  }
+});
 const binOptions = computed(() => {
   const result: Array<{ id: string; label: string }> = [];
   const visit = (parentId: string | null, prefix: string, seen: Set<string>) => {
