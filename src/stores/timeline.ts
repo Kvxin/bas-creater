@@ -94,6 +94,12 @@ import {
   stepFrameTimeMs
 } from "@/core/timeline";
 import {
+  DEFAULT_AUDIO_BEAT_MIN_INTERVAL_MS,
+  DEFAULT_AUDIO_BEAT_SENSITIVITY,
+  MAX_AUDIO_BEAT_MARKERS
+} from "@/core/audioBeats";
+import { detectAudioBeatsFromUrl } from "@/utils/audio/audio-beats";
+import {
   applyClipUpdates,
   applyTrackType,
   canMoveTrackInList,
@@ -119,6 +125,12 @@ import {
   type TimelineClipLocation,
   type TrimClipEdge
 } from "@/core/timelineTracks";
+import {
+  computeArrangeClipsToMarkers,
+  computeQuantizeClipsToMarkers,
+  type ArrangeClipsToMarkersOptions,
+  type ChoreographyMarkerFilter
+} from "@/core/markerChoreography";
 import type { TimelineStoreContext } from "@/stores/timeline/context";
 import { createTimelineClipboard } from "@/stores/timeline/clipboard";
 import { createTimelinePreview } from "@/stores/timeline/preview";
@@ -296,6 +308,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const context: TimelineStoreContext = {
     rootTracks,
     tracks,
+    markers,
     activeGroupPath,
     fps,
     currentTime,
@@ -1288,6 +1301,78 @@ export const useTimelineStore = defineStore("timeline", () => {
     return updatedCount;
   };
 
+  const arrangeClipsToMarkers = (
+    clipIds: readonly string[],
+    options: ArrangeClipsToMarkersOptions & { markerFilter?: ChoreographyMarkerFilter } = {}
+  ): number => {
+    const entries = collectUnlockedTimingEntries(clipIds);
+    if (entries.length === 0) return 0;
+    const audioByResourceId = new Map(useAudioStore().audioResources.map((item) => [item.id, item.duration ?? 0]));
+    const audioDurationByClipId = new Map<string, number>();
+    for (const { clip } of entries) {
+      if (clip.kind === "resource") {
+        const durationMs = audioByResourceId.get(clip.resourceId);
+        if (typeof durationMs === "number" && durationMs > 0) audioDurationByClipId.set(clip.id, durationMs);
+      }
+    }
+    const plan = computeArrangeClipsToMarkers(
+      entries.map(({ clip, trackIndex, clipIndex }) => ({ clip, trackIndex, clipIndex })),
+      markers.value,
+      { ...options, minClipDurationMs: options.minClipDurationMs ?? getMinClipDurationMs(fps.value), audioDurationByClipId }
+    );
+    const planById = new Map(plan.map((item) => [item.clipId, item]));
+    const touchedTracks = new Set<TimelineTrack>();
+    let updatedCount = 0;
+    for (const { track, clip } of entries) {
+      const target = planById.get(clip.id);
+      if (!target) continue;
+      if (clip.startTime !== target.startTime) {
+        clip.startTime = target.startTime;
+        touchedTracks.add(track);
+        updatedCount += 1;
+      }
+      if (target.duration !== undefined && clip.kind !== "group" && clip.duration !== target.duration) {
+        applyClipUpdates(clip, { duration: target.duration });
+        touchedTracks.add(track);
+        updatedCount += 1;
+      }
+    }
+    if (updatedCount > 0) {
+      for (const track of touchedTracks) track.clips.sort((left, right) => left.startTime - right.startTime);
+      recalculateDuration();
+    }
+    return updatedCount;
+  };
+
+  const quantizeClipsToMarkers = (
+    clipIds: readonly string[],
+    options: { toleranceMs?: number; markerFilter?: ChoreographyMarkerFilter } = {}
+  ): number => {
+    const entries = collectUnlockedTimingEntries(clipIds);
+    if (entries.length === 0) return 0;
+    const plan = computeQuantizeClipsToMarkers(
+      entries.map(({ clip, trackIndex, clipIndex }) => ({ clip, trackIndex, clipIndex })),
+      markers.value,
+      options.toleranceMs ?? Number.POSITIVE_INFINITY,
+      options.markerFilter ?? "all"
+    );
+    const planById = new Map(plan.map((item) => [item.clipId, item.startTime]));
+    const touchedTracks = new Set<TimelineTrack>();
+    let updatedCount = 0;
+    for (const { track, clip } of entries) {
+      const nextStart = planById.get(clip.id);
+      if (nextStart === undefined || clip.startTime === nextStart) continue;
+      clip.startTime = nextStart;
+      touchedTracks.add(track);
+      updatedCount += 1;
+    }
+    if (updatedCount > 0) {
+      for (const track of touchedTracks) track.clips.sort((left, right) => left.startTime - right.startTime);
+      recalculateDuration();
+    }
+    return updatedCount;
+  };
+
   /** 镜头面板和场景手柄共用播放头写入规则。一次拖动只提交变化的轴。 */
   const editCameraAtPlayhead = (clipId: string, changes: CameraTransformProperties) => {
     const clip = findClipLocation(clipId)?.clip;
@@ -2202,6 +2287,52 @@ export const useTimelineStore = defineStore("timeline", () => {
     return markers.value.filter((marker) => isBeatMarker(marker));
   };
 
+  /** 从音频片段的 PCM 包络检测瞬态，并只写入当前时间轴作用域内的节拍标记。 */
+  const detectBeatMarkersFromClip = async (options: {
+    clipId: string;
+    sensitivity?: number;
+    minIntervalMs?: number;
+    frameIntervalMs?: number;
+    maxCount?: number;
+    replaceExistingBeats?: boolean;
+  }): Promise<TimelineMarker[]> => {
+    const location = findClipLocation(options.clipId);
+    if (!location || location.clip.kind !== "resource") return [];
+    const audio = useAudioStore().getById(location.clip.resourceId);
+    const audioAsset = useAssetsStore().assets.find(
+      (item) => item.id === location.clip.resourceId && item.type === "audio-file"
+    );
+    const audioUrl = audio?.url;
+    if (!audioUrl || (location.track.type !== "audio" && !audio && !audioAsset)) return [];
+
+    const localTimes = await detectAudioBeatsFromUrl(audioUrl, {
+      clipStartMs: location.clip.startTime,
+      clipDurationMs: location.clip.duration,
+      sourceInMs: location.clip.sourceInMs ?? 0,
+      sourceDurationMs: audio?.duration ?? (audioAsset?.type === "audio-file" ? audioAsset.audio.duration : undefined),
+      sensitivity: options.sensitivity ?? DEFAULT_AUDIO_BEAT_SENSITIVITY,
+      minIntervalMs: options.minIntervalMs ?? DEFAULT_AUDIO_BEAT_MIN_INTERVAL_MS,
+      frameIntervalMs: options.frameIntervalMs,
+      maxCount: options.maxCount ?? MAX_AUDIO_BEAT_MARKERS
+    });
+    if (localTimes.length === 0) return [];
+    const scope = getActiveMarkerScopeRangeMs();
+    rootMarkers.value = mergeBeatMarkers({
+      existingMarkers: rootMarkers.value,
+      beatTimesMs: localTimes,
+      replaceExistingBeats: options.replaceExistingBeats ?? false,
+      scopeRangeMs: scope
+    });
+    return markers.value.filter((marker) => isBeatMarker(marker));
+  };
+
+  const isAudioClip = (clipId: string | null | undefined): boolean => {
+    if (!clipId) return false;
+    const location = findClipLocation(clipId);
+    if (!location || location.clip.kind !== "resource") return false;
+    return location.track.type === "audio" || Boolean(useAudioStore().getById(location.clip.resourceId));
+  };
+
   const clearBeatMarkers = (): number => {
     const next = removeBeatMarkers(rootMarkers.value, getActiveMarkerScopeRangeMs());
     const removedCount = rootMarkers.value.length - next.length;
@@ -2523,6 +2654,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     toggleMarkerAtCurrentTime,
     clearMarkers,
     generateBeatMarkers,
+    detectBeatMarkersFromClip,
+    isAudioClip,
     clearBeatMarkers,
     seekToAdjacentMarker,
     selectedClipId,
@@ -2557,6 +2690,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     alignClipsStartToPlayhead,
     setClipsEqualDuration,
     staggerClips,
+    arrangeClipsToMarkers,
+    quantizeClipsToMarkers,
     trimClip,
     canTrimClipStartToPlayhead,
     canTrimClipEndToPlayhead,
