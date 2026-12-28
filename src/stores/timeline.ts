@@ -28,6 +28,7 @@ import {
   buildInstance,
   defaultEffectParams,
   isDynamicEffect,
+  isEffectEnabled,
   matchesEffect,
   MAX_CLIP_EFFECTS,
   sliceEffects,
@@ -510,6 +511,54 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   }
 
+  function toggleEffectEnabled(clipId: string, effectId: string): boolean {
+    const target = getEffectTarget(clipId);
+    const effect = target?.clip.effects?.find((item) => item.id === effectId);
+    if (!target || !effect) throw new Error(i18n.global.t("effects.cannotEdit"));
+    const enabled = !isEffectEnabled(effect);
+    const nextEffects = target.clip.effects!.map((item) => (item.id === effectId ? { ...item, enabled } : item));
+    if (enabled) assertNoEffectTimingConflict(target, nextEffects);
+    target.clip.effects = nextEffects;
+    recordActiveClipEffect(target.track.id, clipId, effectId);
+    if (!enabled && editingEffectId.value === effectId) editingEffectId.value = null;
+    return enabled;
+  }
+
+  function duplicateEffect(clipId: string, effectId: string): string {
+    const target = getEffectTarget(clipId);
+    const effect = target?.clip.effects?.find((item) => item.id === effectId);
+    if (!target || !effect) throw new Error(i18n.global.t("effects.cannotEdit"));
+    if ((target.clip.effects?.length ?? 0) >= MAX_CLIP_EFFECTS) {
+      throw new Error(i18n.global.t("effects.limit", { n: MAX_CLIP_EFFECTS }));
+    }
+    const nextId = createTimelineId("fx");
+    const span: [number, number] = [...effect.span];
+    if (isDynamicEffect(effect)) {
+      const length = Math.max(0, effect.span[1] - effect.span[0]);
+      const nextStart = Math.min(target.clip.duration, effect.span[1]);
+      const nextEnd = Math.min(target.clip.duration, nextStart + length);
+      if (nextEnd > nextStart) {
+        span[0] = nextStart;
+        span[1] = nextEnd;
+      }
+    }
+    const duplicate: EffectInstance = {
+      ...effect,
+      id: nextId,
+      params: { ...effect.params },
+      patch: JSON.parse(JSON.stringify(effect.patch)),
+      range: [...effect.range] as [number, number],
+      span,
+      enabled: effect.enabled
+    };
+    const nextEffects = [...(target.clip.effects ?? []), duplicate];
+    assertNoEffectTimingConflict(target, nextEffects);
+    target.clip.effects = nextEffects;
+    recordActiveClipEffect(target.track.id, clipId, nextId);
+    editingEffectId.value = isDynamicEffect(duplicate) ? nextId : null;
+    return nextId;
+  }
+
   function removeEffect(clipId: string, effectId: string) {
     const target = getEffectTarget(clipId);
     if (!target?.clip.effects?.some((item) => item.id === effectId)) return;
@@ -590,6 +639,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       !isTrackLocked(location.track.id) &&
       location.track.type !== "audio" &&
       !effectScopeLocked.value &&
+      isEffectEnabled(effect) &&
       isDynamicEffect(effect);
     editingEffectId.value = canEdit ? effectId : null;
   }
@@ -2585,6 +2635,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     attachEffect,
     attachEffectToClips,
     updateEffect,
+    toggleEffectEnabled,
+    duplicateEffect,
     moveEffect,
     removeEffect,
     updateEffectSpan,
