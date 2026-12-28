@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { BatchClipFieldsSummary, BatchEditableFieldKey } from "@/core/batchClipProperties";
 import type { CoordinateReferenceSize } from "@/core/coordinates";
+import type { ProjectFontFamily } from "@/core/fontFamily";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
@@ -17,6 +18,7 @@ import {
   handleNumericInputKeydown,
   toHtmlColor
 } from "./propertyInputHelpers";
+import FontFamilyPicker from "./FontFamilyPicker.vue";
 
 const props = defineProps<{
   editableCount: number;
@@ -25,6 +27,7 @@ const props = defineProps<{
   summary: BatchClipFieldsSummary;
   hasCanvasReferenceSize: boolean;
   canvasReferenceSize: CoordinateReferenceSize | null;
+  usedFontFamilies: readonly ProjectFontFamily[];
 }>();
 
 const emit = defineEmits<{
@@ -109,20 +112,6 @@ const toggleFontSizePercentMode = (enabled: boolean) => {
 const commitColorPicker = (key: string, htmlHex: string, asNumber: boolean) => {
   const cleanHex = htmlHex.replace("#", "");
   emit("update-override", key, asNumber ? Number.parseInt(cleanHex, 16) : `0x${cleanHex}`);
-};
-
-const onTextFocus = (event: FocusEvent) => {
-  const input = event.target as HTMLInputElement;
-  input.dataset.originalValue = input.value;
-};
-
-const onTextCommit = (key: string, event: Event, allowEmptyWhenUnmixed = false) => {
-  const input = event.target as HTMLInputElement;
-  const prev = input.dataset.originalValue ?? "";
-  if (input.value === prev) return;
-  const trimmed = input.value.trim();
-  if (!trimmed && (field(key as BatchEditableFieldKey)?.mixed || !allowEmptyWhenUnmixed)) return;
-  emit("update-override", key, input.value);
 };
 
 const colorPickerValue = (key: BatchEditableFieldKey) => {
@@ -283,14 +272,12 @@ const opacityPercentLabel = computed(() => {
 
           <div class="space-y-1">
             <span class="text-xs text-muted-foreground">{{ t("properties.style.fontFamily") }}</span>
-            <Input
+            <FontFamilyPicker
               data-ui="batch-field-fontFamily"
-              :model-value="displayInputValue('fontFamily')"
-              :placeholder="fieldPlaceholder('fontFamily')"
-              @focus="onTextFocus"
-              @change="(e: Event) => onTextCommit('fontFamily', e)"
-              @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
-              class="h-7 text-xs"
+              :model-value="String(displayInputValue('fontFamily'))"
+              :used-families="props.usedFontFamilies"
+              :mixed="Boolean(field('fontFamily')?.mixed)"
+              @update:model-value="value => emit('update-override', 'fontFamily', value)"
             />
           </div>
 
