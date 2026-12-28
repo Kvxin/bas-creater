@@ -1,30 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
-
-function createTestWavBuffer(durationSec = 1, sampleRate = 8000): Buffer {
-  const numSamples = Math.floor(durationSec * sampleRate);
-  const dataSize = numSamples * 2;
-  const buffer = Buffer.alloc(44 + dataSize);
-  buffer.write("RIFF", 0);
-  buffer.writeUInt32LE(36 + dataSize, 4);
-  buffer.write("WAVE", 8);
-  buffer.write("fmt ", 12);
-  buffer.writeUInt32LE(16, 16); // PCM chunk size
-  buffer.writeUInt16LE(1, 20); // PCM format
-  buffer.writeUInt16LE(1, 22); // mono
-  buffer.writeUInt32LE(sampleRate, 24);
-  buffer.writeUInt32LE(sampleRate * 2, 28);
-  buffer.writeUInt16LE(2, 32);
-  buffer.writeUInt16LE(16, 34);
-  buffer.write("data", 36);
-  buffer.writeUInt32LE(dataSize, 40);
-  for (let i = 0; i < numSamples; i++) {
-    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 16000);
-    buffer.writeInt16LE(sample, 44 + i * 2);
-  }
-  return buffer;
-}
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
+import { createTestWavBuffer } from "../shared/fixtures";
 
 test.describe("DanmakuCut Track Reorder & Audio Solo E2E (#79)", () => {
   test("reorders tracks via drag and context menu with sub-tracks intact, toggles audio Solo, and persists across reload", async ({
@@ -44,7 +21,7 @@ test.describe("DanmakuCut Track Reorder & Audio Solo E2E (#79)", () => {
     await page.getByRole("button", { name: "新建项目" }).first().click();
     const projectName = "轨道重排与独奏演示";
     await page.locator("#project-name").fill(projectName);
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
@@ -66,7 +43,7 @@ test.describe("DanmakuCut Track Reorder & Audio Solo E2E (#79)", () => {
     await expect(page.locator(`[data-track-block-id="${danmuTrackId}"] [data-sub-track-kind="camera"]`)).toHaveCount(1);
 
     // 3. 上传两个音频资源并分别添加到新轨道
-    const audioInput = page.locator('[data-ui="resources-header"] input[accept="audio/*"]');
+    const audioInput = page.locator('[data-ui="resources-header"] input[accept*="audio/*"]');
     const wavBytes = createTestWavBuffer(1);
     await audioInput.setInputFiles({ name: "bgm.wav", mimeType: "audio/wav", buffer: wavBytes });
     await expect(page.locator('[data-ui="resources-list"] .resource-item', { hasText: "bgm" })).toBeVisible();

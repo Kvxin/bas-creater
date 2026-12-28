@@ -16,7 +16,7 @@ export async function pickBrowserAudio(): Promise<FileSystemFileHandle | null> {
   if (!("showOpenFilePicker" in window)) throw new AppError("FILE_PICKER_UNSUPPORTED");
   const [handle] = await (window as FilePicker).showOpenFilePicker({
     multiple: false,
-    types: [{ description: "Audio", accept: { "audio/*": [".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac"] } }]
+     types: [{ description: "Audio", accept: { "audio/*": [".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".opus"] } }]
   });
   return handle ?? null;
 }

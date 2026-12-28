@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
   test("exports full project by default, supports selection/currentGroup scopes and rebase-to-0s toggle without mutating source clips", async ({
@@ -20,7 +20,7 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
 
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("局部 BAS 导出测试");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
 
@@ -63,7 +63,7 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     await pauseForVideo();
 
     // 3. 在选中第二条片段的状态下打开导出弹窗：默认仍为「完整工程」
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
     await expect(exportDialog).toBeVisible();
     await expect(exportDialog.locator('[data-ui="bas-export-scope"]')).toContainText("完整工程");
@@ -170,7 +170,7 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     await groupClip.dblclick();
     await expect(page.locator('[data-ui="timeline-tracks"] [data-clip-kind="resource"]')).toHaveCount(1);
 
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     await expect(exportDialog).toBeVisible();
     await exportDialog.locator('[data-ui="bas-export-scope"]').click();
     await page.getByRole("option", { name: "当前分组" }).click();

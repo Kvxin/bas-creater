@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { browserProjectHasChanged, createBrowserProject, openBrowserProject, saveBrowserProject } from "../src/services/storage/browserProjectFile";
+import { browserProjectHasChanged, createBrowserProject, findBrowserProjectFile, openBrowserProject, saveBrowserProject } from "../src/services/storage/browserProjectFile";
 import { ensureBrowserMediaPermission, readBrowserMedia } from "../src/services/storage/browserMediaFile";
 
 const project = { version: 2, id: "project-1", name: "Project", createdAt: 1, updatedAt: 1,
@@ -148,6 +148,34 @@ test("serializes project saves with Web Locks when available", async () => {
   }
 });
 
+test("uses a typed candidate selector instead of a native prompt for multiple project files", async () => {
+  const fs = directoryFixture(JSON.stringify(project));
+  const handle = await fs.directory.getFileHandle("other.basproj", { create: true });
+  const writer = await handle.createWritable();
+  await writer.write(JSON.stringify({ ...project, id: "project-2", name: "Other", updatedAt: 42 }));
+  await writer.close();
+  const selected = await findBrowserProjectFile(fs.directory, undefined, {
+    selectProjectFile: async candidates => {
+      assert.deepEqual(candidates.map(candidate => candidate.fileName).sort(), ["other.basproj", "project.basproj"]);
+      assert.equal(candidates.find(candidate => candidate.fileName === "other.basproj")?.projectName, "Other");
+      return "other.basproj";
+    }
+  });
+  assert.equal(selected, "other.basproj");
+});
+
+test("cancelling the candidate selector aborts without choosing a project", async () => {
+  const fs = directoryFixture(JSON.stringify(project));
+  const handle = await fs.directory.getFileHandle("other.basproj", { create: true });
+  const writer = await handle.createWritable();
+  await writer.write(JSON.stringify({ ...project, id: "project-2", name: "Other" }));
+  await writer.close();
+  await assert.rejects(
+    findBrowserProjectFile(fs.directory, undefined, { selectProjectFile: async () => null }),
+    error => error instanceof DOMException && error.name === "AbortError"
+  );
+});
+
 test("disk removal validates project identity and removes only the project file", async () => {
   const { deleteBrowserProjectFile } = await import("../src/services/storage/browserProjectFile");
   let removed = "";
@@ -251,4 +279,20 @@ test("missing browser project is recovered under a fresh filename", async () => 
   assert.match(restored.fileName, /^recovered-/);
   assert.equal(await findBrowserProjectFile(dir), restored.fileName);
   assert.equal(JSON.parse(files.get(restored.fileName)!).id, project.id);
+});
+
+test("multiple project files without a selector fail with a structured ambiguity error", async () => {
+  const files = new Map<string, string>([
+    ["first.basproj", JSON.stringify(project)],
+    ["second.basproj", JSON.stringify({ ...project, id: "project-2", name: "Second" })]
+  ]);
+  const directory = {
+    kind: "directory", name: "ambiguous-folder",
+    values: async function* () { for (const name of files.keys()) yield { kind: "file", name }; },
+    getFileHandle: async (name: string) => ({ getFile: async () => new File([files.get(name)!], name) })
+  } as unknown as FileSystemDirectoryHandle;
+  await assert.rejects(findBrowserProjectFile(directory), error => {
+    assert.equal((error as { code?: string }).code, "PROJECT_FILE_NOT_FOUND_OR_AMBIGUOUS");
+    return true;
+  });
 });

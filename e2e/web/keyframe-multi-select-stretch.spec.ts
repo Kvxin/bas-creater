@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Multi-Select Keyframes, Batch Move & Alt Time-Stretch E2E", () => {
   test("supports Shift/Ctrl+Click per-channel multi-select, batch move, Alt time-stretch, lock-guarded Delete, and single-step undo", async ({
@@ -20,7 +20,7 @@ test.describe("DanmakuCut Multi-Select Keyframes, Batch Move & Alt Time-Stretch 
     // 1. 新建项目并添加文本弹幕片段
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("关键帧多选与时间拉伸");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
@@ -289,7 +289,7 @@ test.describe("DanmakuCut Multi-Select Keyframes, Batch Move & Alt Time-Stretch 
     await pauseForVideo();
 
     // 校验导出 BAS 弹窗代码预览包含批量写入的 ease-out
-    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出" }).click();
+    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.getByRole("dialog");
     await expect(exportDialog.locator('[data-ui="bas-export-preview"]')).toHaveValue(/ease-out/);
     await page.keyboard.press("Escape");
@@ -343,7 +343,7 @@ test.describe("DanmakuCut Multi-Select Keyframes, Batch Move & Alt Time-Stretch 
 
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("关键帧循环与往返重复");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
@@ -471,7 +471,7 @@ test.describe("DanmakuCut Multi-Select Keyframes, Batch Move & Alt Time-Stretch 
     ]);
 
     // 导出 BAS 预览并经真实 public/bas.js parseBas 校验
-    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出" }).click();
+    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
     await expect(exportDialog).toBeVisible();
     const exportedBas = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();

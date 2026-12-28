@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useDark } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
-import { ArrowDown, Grid2X2, List, MessageSquareText, Plus, Search, Settings } from "lucide-vue-next";
+import { ArrowDown, Download, FolderSync, Grid2X2, List, MessageSquareText, Plus, Search, Settings, Upload } from "lucide-vue-next";
 import WindowControls from "@/components/editor/WindowControls.vue";
 import SettingsView from "@/views/SettingsView.vue";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import { useAppDialogStore } from "@/stores/appDialog";
 import { useTitleBarDrag } from "@/composables/useTitleBarDrag";
 import {
   createFolderProject,
+  createBrowserWorkspaceProject,
   createDesktopFolderProject,
   createMemorySandboxProject,
   deleteProject,
@@ -29,11 +30,16 @@ import {
   listProjectBackups,
   restoreProjectBackup,
   openSelectedProjectDirectory,
+  importBasprojToBrowserWorkspace,
+  importBasprojToDesktopFolder,
+  loadProjectData,
+  exportProjectFile,
+  migrateBrowserWorkspaceProject,
   listProjects,
   prepareProjectOpen
 } from "@/services/storage/projectStorage";
 import { pickDesktopDirectory, pickDesktopProjectFile } from "@/services/storage/desktopProjectFile";
-import { pickProjectDirectory } from "@/services/storage/browserProjectFile";
+import { pickProjectDirectory, type BrowserProjectCandidate } from "@/services/storage/browserProjectFile";
 import type { RecentProject } from "@/services/storage/projectStorage";
 import { isAbortError, toStructuredError } from "@/core/errors";
 import { isDesktopApp } from "@/utils/desktop";
@@ -71,7 +77,23 @@ const removeLocations = ref<Record<string, string>>({});
 const name = ref("");
 const directory = ref<FileSystemDirectoryHandle | null>(null);
 const desktopDirectory = ref<string | null>(null);
+const storageMode = ref<"browser" | "folder">(isDesktop ? "folder" : "browser");
 const supportsFolder = isDesktop || "showDirectoryPicker" in window;
+const importInput = ref<HTMLInputElement | null>(null);
+const fileCandidates = ref<BrowserProjectCandidate[]>([]);
+const fileChooserOpen = ref(false);
+let fileChooserResolve: ((fileName: string | null) => void) | null = null;
+const chooseProjectFile = (candidates: BrowserProjectCandidate[]): Promise<string | null> => {
+  fileCandidates.value = candidates;
+  fileChooserOpen.value = true;
+  return new Promise(resolve => { fileChooserResolve = resolve; });
+};
+const resolveProjectFile = (fileName: string | null) => {
+  fileChooserOpen.value = false;
+  fileChooserResolve?.(fileName);
+  fileChooserResolve = null;
+};
+onBeforeUnmount(() => resolveProjectFile(null));
 const openSandbox = () => {
   if (!isDevSandbox) return;
   const project = createMemorySandboxProject(
@@ -107,6 +129,7 @@ const showCreate = () => {
   name.value = "";
   directory.value = null;
   desktopDirectory.value = null;
+  storageMode.value = isDesktop ? "folder" : "browser";
   isCreateOpen.value = true;
 };
 const selectDirectory = async () => {
@@ -125,7 +148,7 @@ const openExisting = async () => {
   try {
     chosen = isDesktop ? await pickDesktopProjectFile() : await pickProjectDirectory();
     if (!chosen) return;
-    const project = await openSelectedProjectDirectory(chosen);
+    const project = await openSelectedProjectDirectory(chosen, { selectProjectFile: chooseProjectFile });
     emit("open", project.id);
   } catch (cause) {
     if (!isAbortError(cause)) {
@@ -140,6 +163,25 @@ const openExisting = async () => {
       });
       await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.openFailed" }));
     }
+  }
+};
+const openImport = () => importInput.value?.click();
+const importProject = async (event: Event) => {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  (event.target as HTMLInputElement).value = "";
+  if (!file) return;
+  try {
+    const project = isDesktop
+      ? await (async () => {
+        const target = await pickDesktopDirectory();
+        return target ? importBasprojToDesktopFolder(file, target) : null;
+      })()
+      : await importBasprojToBrowserWorkspace(file, { onIdConflict: "clone" });
+    if (!project) return;
+    await refresh();
+    emit("open", project.id);
+  } catch (cause) {
+    await appDialog.alert(formatErrorMessage(cause, { fallbackKey: "projects.importFailed" }));
   }
 };
 const open = async (id: string) => {
@@ -165,14 +207,16 @@ const open = async (id: string) => {
 };
 const create = async () => {
   const projectName = name.value.trim();
-  if (!projectName || isCreating.value || !supportsFolder || !(isDesktop ? desktopDirectory.value : directory.value))
+  if (!projectName || isCreating.value || (storageMode.value === "folder" && !(isDesktop ? desktopDirectory.value : directory.value)))
     return;
   isCreating.value = true;
   try {
     const trackName = t("timeline.defaultTrackName", { n: 1 });
-    const project = isDesktop
-      ? await createDesktopFolderProject(projectName, trackName, desktopDirectory.value!)
-      : await createFolderProject(projectName, trackName, directory.value!);
+    const project = storageMode.value === "browser"
+      ? await createBrowserWorkspaceProject(projectName, trackName)
+      : isDesktop
+        ? await createDesktopFolderProject(projectName, trackName, desktopDirectory.value!)
+        : await createFolderProject(projectName, trackName, directory.value!);
     isCreateOpen.value = false;
     emit("open", project.id);
   } catch (cause) {
@@ -181,6 +225,26 @@ const create = async () => {
     await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.createFailed" }));
   } finally {
     isCreating.value = false;
+  }
+};
+const exportProject = async (id: string) => {
+  try {
+    await prepareProjectOpen(id);
+    const project = await loadProjectData(id);
+    if (project) await exportProjectFile(project);
+  } catch (cause) {
+    await appDialog.alert(formatErrorMessage(cause, { fallbackKey: "projects.exportFailed" }));
+  }
+};
+const migrateProject = async (id: string) => {
+  if (!supportsFolder) return;
+  try {
+    const target = isDesktop ? await pickDesktopDirectory() : await pickProjectDirectory();
+    if (!target || typeof target === "string") return;
+    await migrateBrowserWorkspaceProject(id, target);
+    await refresh();
+  } catch (cause) {
+    if (!isAbortError(cause)) await appDialog.alert(formatErrorMessage(cause, { fallbackKey: "projects.migrateFailed" }));
   }
 };
 const showBackups = async (id: string) => {
@@ -222,8 +286,17 @@ const toggleProjectSelected = (id: string, checked: boolean | "indeterminate") =
 const removeSelected = async () => {
   if (!selected.value.length) return;
   const locations = await Promise.all(selected.value.map(async id => [id, await getProjectLocationLabel(id)] as const));
-  removeLocations.value = Object.fromEntries(locations.map(([id, path]) => [id, path || t("projects.folderLocation")]));
-  deleteDiskFiles.value = false;
+  removeLocations.value = Object.fromEntries(
+    locations.map(([id, path]) => [
+      id,
+      path || (projects.value.find(project => project.id === id)?.storage === "browser"
+        ? t("projects.browserWorkspace")
+        : t("projects.folderLocation"))
+    ])
+  );
+  deleteDiskFiles.value = selected.value.some(
+    id => projects.value.find(project => project.id === id)?.storage === "browser"
+  );
   isRemoveOpen.value = true;
 };
 const confirmRemove = async () => {
@@ -251,6 +324,7 @@ const confirmRemove = async () => {
     class="h-screen w-screen flex flex-col overflow-hidden bg-background text-foreground font-sans"
     data-ui="projects-shell"
   >
+    <input ref="importInput" class="hidden" type="file" accept=".basproj,.json,application/json" @change="importProject" />
     <header
       v-if="isDesktop"
       class="h-12 shrink-0 flex items-center justify-between bg-workspace text-foreground pl-3 select-none"
@@ -319,6 +393,7 @@ const confirmRemove = async () => {
           <button v-if="supportsFolder" class="ui-button" @click="openExisting">
             {{ t("projects.openExisting") }}
           </button>
+          <button class="ui-button" @click="openImport"><Upload class="size-4" />{{ t("projects.importProject") }}</button>
           <button class="ui-button ui-button-primary" @click="showCreate">
             <Plus class="size-4" />{{ t("projects.newProject") }}
           </button>
@@ -348,7 +423,7 @@ const confirmRemove = async () => {
         </div>
         <span>{{ t("projects.count", { count: projects.length }) }}</span>
       </div>
-      <p v-if="!supportsFolder" role="alert" class="mt-4 text-destructive">{{ t("projects.browserStorageNotice") }}</p>
+      <p v-if="!supportsFolder" role="status" class="mt-4 text-muted-foreground">{{ t("projects.browserStorageNotice") }}</p>
       <p v-if="error" role="alert" class="mt-10 text-destructive">{{ error }}</p>
       <div
         v-else-if="!isLoading && !filtered.length"
@@ -399,6 +474,13 @@ const confirmRemove = async () => {
           >
             {{ t("projects.backups") }}
           </button>
+          <span class="text-[11px] text-muted-foreground">{{ project.storage === "browser" ? t("projects.browserWorkspace") : t("projects.local") }}</span>
+          <button v-if="project.storage === 'browser' && supportsFolder && !isDesktop" class="m-2 rounded-sm px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground" @click.stop="migrateProject(project.id)">
+            <FolderSync class="inline size-3.5 mr-1" />{{ t("projects.migrateToFolder") }}
+          </button>
+          <button class="m-2 rounded-sm px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground" @click.stop="exportProject(project.id)">
+            <Download class="inline size-3.5 mr-1" />{{ t("projects.exportProject") }}
+          </button>
           <button class="p-4 text-left min-w-0 flex-1 w-full" @click.stop="open(project.id)">
             <span class="block truncate font-medium">{{ project.name }}</span><span
               class="block mt-2 text-xs text-muted-foreground"
@@ -424,6 +506,21 @@ const confirmRemove = async () => {
         </ul></DialogContent
       ></Dialog
     >
+    <Dialog :open="fileChooserOpen" @update:open="open => { if (!open) resolveProjectFile(null); }">
+      <DialogContent class="sm:max-w-[520px]">
+        <DialogHeader>
+          <DialogTitle>{{ t("projects.chooseProjectFile") }}</DialogTitle>
+          <DialogDescription>{{ t("projects.chooseProjectFileDescription") }}</DialogDescription>
+        </DialogHeader>
+        <div class="max-h-64 overflow-auto space-y-2">
+          <button v-for="candidate in fileCandidates" :key="candidate.fileName" type="button" class="w-full rounded-sm border border-border p-3 text-left hover:bg-accent" @click="resolveProjectFile(candidate.fileName)">
+            <span class="block font-medium truncate">{{ candidate.projectName }}</span>
+            <span class="block text-xs text-muted-foreground">{{ candidate.fileName }}<span v-if="candidate.updatedAt"> · {{ formatDate(candidate.updatedAt) }}</span></span>
+          </button>
+        </div>
+        <DialogFooter><Button type="button" variant="outline" @click="resolveProjectFile(null)">{{ t("app.cancel") }}</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
     <Dialog :open="isRemoveOpen" @update:open="isRemoveOpen = $event">
       <DialogContent class="sm:max-w-[520px]">
         <DialogHeader
@@ -442,7 +539,7 @@ const confirmRemove = async () => {
           @update:model-value="value => { deleteDiskFiles = value === 'files'; }"
         >
           <label for="remove-list-only" class="flex items-center gap-2 text-sm cursor-pointer">
-            <RadioGroupItem id="remove-list-only" value="list" />
+            <RadioGroupItem id="remove-list-only" value="list" :disabled="selected.some(id => projects.find(project => project.id === id)?.storage === 'browser')" />
             <span>{{ t("projects.listOnly") }}</span>
           </label>
           <label for="remove-delete-files" class="flex items-center gap-2 text-sm cursor-pointer">
@@ -476,13 +573,14 @@ const confirmRemove = async () => {
             maxlength="60"
             required
           />
-          <p v-if="!supportsFolder" class="mt-4 text-xs text-muted-foreground">
-            {{ t("projects.browserStorageNotice") }}
-          </p>
-          <p v-if="!isDesktop && supportsFolder" class="mt-3 text-xs text-muted-foreground">
+          <RadioGroup v-if="!isDesktop" v-model="storageMode" class="mt-4">
+            <label class="flex items-start gap-2 text-sm"><RadioGroupItem value="browser" /><span><strong>{{ t("projects.browserWorkspace") }}</strong><small class="block text-muted-foreground">{{ t("projects.browserWorkspaceDescription") }}</small></span></label>
+            <label v-if="supportsFolder" class="mt-3 flex items-start gap-2 text-sm"><RadioGroupItem value="folder" /><span><strong>{{ t("projects.local") }}</strong><small class="block text-muted-foreground">{{ t("projects.localFolderDescription") }}</small></span></label>
+          </RadioGroup>
+          <p v-if="!isDesktop && supportsFolder && storageMode === 'folder'" class="mt-3 text-xs text-muted-foreground">
             {{ t("projects.browserCreateWarning") }}
           </p>
-          <div v-if="supportsFolder" class="mt-4">
+          <div v-if="isDesktop || storageMode === 'folder'" class="mt-4">
             <button type="button" class="ui-button" @click="selectDirectory">
               {{ t("projects.selectFolder") }}</button><span
               class="mt-2 block break-all text-xs text-muted-foreground"
@@ -493,7 +591,7 @@ const confirmRemove = async () => {
             ><button type="button" class="ui-button" @click="isCreateOpen = false">{{ t("app.cancel") }}</button
             ><button
               type="submit"
-              :disabled="isCreating || !name.trim() || !supportsFolder || !(isDesktop ? desktopDirectory : directory)"
+              :disabled="isCreating || !name.trim() || (storageMode === 'folder' && !(isDesktop ? desktopDirectory : directory))"
               class="ui-button ui-button-primary"
             >
               {{ t("projects.create") }}

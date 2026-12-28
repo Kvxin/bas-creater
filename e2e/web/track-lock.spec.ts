@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Timeline Track & Sub-Track Lock E2E (#47)", () => {
   test("locks/unlocks tracks & sub-tracks via header button and context menu, allows seeking keyframes while blocking edits, and persists across reload", async ({
@@ -20,7 +20,7 @@ test.describe("DanmakuCut Timeline Track & Sub-Track Lock E2E (#47)", () => {
     await page.getByRole("button", { name: "新建项目" }).first().click();
     const projectName = "轨道锁定演示";
     await page.locator("#project-name").fill(projectName);
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();

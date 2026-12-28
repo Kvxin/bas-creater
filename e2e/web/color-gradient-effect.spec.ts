@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut Color Gradient Effect Plugin E2E (#93)", () => {
   test("attaches core.color-gradient to text and button clips, edits pingpong mode and E-lane span, verifies preview and BAS parse", async ({
@@ -20,7 +20,7 @@ test.describe("DanmakuCut Color Gradient Effect Plugin E2E (#93)", () => {
     // 1. 新建项目进入编辑器
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("色彩渐变特效演示");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     const editorShell = page.locator('[data-ui="editor-shell"]');
@@ -131,7 +131,7 @@ test.describe("DanmakuCut Color Gradient Effect Plugin E2E (#93)", () => {
     await expect(page.locator("#danmaku .bas-danmaku-item-button")).toBeVisible();
 
     // 8. 导出 BAS 并通过真实 public/bas.js 解析校验连续颜色过渡指令
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
     await expect(exportDialog).toBeVisible();
     const basCode = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();

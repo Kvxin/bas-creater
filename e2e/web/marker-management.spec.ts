@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 const primaryUndoShortcut = process.platform === "darwin" ? "Meta+z" : "Control+z";
 const primaryRedoShortcut = process.platform === "darwin" ? "Meta+Shift+z" : "Control+y";
@@ -19,7 +19,7 @@ test.describe("DanmakuCut Marker management (#117) E2E", () => {
     await expect(page.locator('[data-ui="projects-shell"]')).toBeVisible();
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill(projectName);
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();

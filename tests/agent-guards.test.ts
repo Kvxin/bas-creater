@@ -825,6 +825,17 @@ const listUiVueFiles = (): Array<{ rel: string; content: string }> => {
     }));
 };
 
+const listWindowDialogSourceFiles = (): Array<{ rel: string; content: string }> => {
+  const dirs = [path.join(srcDir, "services"), path.join(srcDir, "utils")];
+  return dirs
+    .flatMap((dir) => walkFiles(dir, (name) => name.endsWith(".ts")))
+    .sort()
+    .map((full) => ({
+      rel: toPosix(path.relative(rootDir, full)),
+      content: fs.readFileSync(full, "utf8")
+    }));
+};
+
 const stripHtmlComments = (text: string): string => text.replace(/<!--[\s\S]*?-->/g, " ");
 
 const assertRatchetSet = (found: Set<string>, known: Set<string>, unexpectedMsg: string, staleMsg: string) => {
@@ -864,6 +875,11 @@ test("UI components avoid non-essential native controls and raw modal overlays (
       nativeOverlayFound.add(rel);
     }
     if (/\bwindow\.(?:alert|confirm|prompt)\s*\(/.test(clean)) {
+      windowDialogFound.add(rel);
+    }
+  }
+  for (const { rel, content } of listWindowDialogSourceFiles()) {
+    if (/\bwindow\.(?:alert|confirm|prompt)\s*\(/.test(content)) {
       windowDialogFound.add(rel);
     }
   }

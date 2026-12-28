@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut font family workflow E2E (#146)", () => {
   test("selects presets, normalizes custom stacks, protects locked clips, and exports clean BAS", async ({
@@ -23,7 +23,7 @@ test.describe("DanmakuCut font family workflow E2E (#146)", () => {
     await expect(page.locator('[data-ui="projects-shell"]')).toBeVisible();
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill(`字体选择器验收-${workspaceName}`);
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
@@ -77,7 +77,7 @@ test.describe("DanmakuCut font family workflow E2E (#146)", () => {
     await page.getByRole("tab", { name: "样式" }).click();
     await expect(page.locator('[data-ui="style-field-fontFamily"]')).toBeDisabled();
 
-    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出" }).click();
+    await page.locator('[data-ui="editor-shell"]').getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
     await expect(exportDialog).toBeVisible();
     const code = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();

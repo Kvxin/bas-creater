@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import { BASE_KEYFRAME_ID } from "../../src/core/keyframes";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () => {
   test("adjusts fade-in on timeline Effects (E) lane and independently edits P/S/R/U keyframe channels", async ({
@@ -23,7 +23,7 @@ test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () 
     await page.getByRole("button", { name: "新建项目" }).first().click();
     const projectName = "AE 关键帧演示";
     await page.locator("#project-name").fill(projectName);
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
 
@@ -170,11 +170,11 @@ test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () 
     await pauseForVideo();
 
     // 10. 导出 BAS 并用真实 public/bas.js 解析器校验多通道动画 + 淡入特效编译完全合法
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.getByRole("dialog");
     await exportDialog.locator("#export-file-name").fill("ae-channels-check");
     const downloadPromise = page.waitForEvent("download");
-    await exportDialog.getByRole("button", { name: "导出" }).click();
+    await exportDialog.getByRole("button", { name: "导出文件", exact: true }).click();
     const download = await downloadPromise;
     expect(download.suggestedFilename()).toBe("ae-channels-check.txt");
 
@@ -211,7 +211,7 @@ test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () 
     // 1. 新建项目进入编辑器
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("抽象关键帧通道验证");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
     await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
@@ -329,7 +329,7 @@ test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () 
 
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("淡出与淡入淡出验证");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
 
@@ -370,11 +370,11 @@ test.describe("DanmakuCut AE Keyframe Channels & Timeline Effects Lane E2E", () 
     await pauseForVideo();
 
     // 导出 BAS 并通过真实 public/bas.js 解析校验
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.getByRole("dialog");
     await exportDialog.locator("#export-file-name").fill("fade-effects-check");
     const downloadPromise = page.waitForEvent("download");
-    await exportDialog.getByRole("button", { name: "导出" }).click();
+    await exportDialog.getByRole("button", { name: "导出文件", exact: true }).click();
     const download = await downloadPromise;
     const downloadedPath = await download.path();
     expect(downloadedPath).toBeTruthy();

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 const createFreshProject = async (page: Page, workspaceName: string, projectName: string) => {
   await installWebDirectoryPickerBridge(page, workspaceName);
@@ -11,7 +11,7 @@ const createFreshProject = async (page: Page, workspaceName: string, projectName
 
   await page.getByRole("button", { name: "新建项目" }).first().click();
   await page.locator("#project-name").fill(projectName);
-  await page.getByRole("button", { name: "选择文件夹" }).click();
+  await selectProjectFolder(page);
   await expect(page.getByText(workspaceName)).toBeVisible();
   await page.getByRole("button", { name: "创建项目" }).click();
 
@@ -101,7 +101,7 @@ test.describe("DanmakuCut Parent Hierarchy (#28), BAS Export/Diagnostics (#29), 
     const editorShell = await createFreshProject(page, `e2e-export-diag-${Date.now()}`, "导出预览与报错定位演示");
 
     // 1. 空时间轴打开导出弹窗：显示空态且禁用复制与导出按钮
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
     await expect(exportDialog).toBeVisible();
     await expect(exportDialog.locator('[data-ui="bas-export-empty"]')).toBeVisible();
@@ -165,7 +165,7 @@ test.describe("DanmakuCut Parent Hierarchy (#28), BAS Export/Diagnostics (#29), 
     await expect(page.locator('[data-ui="preview-error-banner"]')).toBeVisible();
     await expect(page.locator('[data-ui="preview-error-banner"]')).toContainText("预览未同步最新修改");
 
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     await expect(exportDialog.locator('[data-ui="bas-export-errors"]')).toBeVisible();
     await pauseForVideo();
 
@@ -181,7 +181,7 @@ test.describe("DanmakuCut Parent Hierarchy (#28), BAS Export/Diagnostics (#29), 
     await expect(page.locator('[data-ui="preview-error-banner"]')).toHaveCount(0);
 
     // 4. 再次打开导出弹窗：验证 BAS 代码预览、统计信息、一键复制与切换 .bas 扩展名保存
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     await expect(exportDialog.locator('[data-ui="bas-export-preview"]')).toHaveValue(/def text/);
     await expect(exportDialog.locator('[data-ui="bas-export-stats"]')).toContainText("2 个对象");
 
@@ -274,7 +274,7 @@ test.describe("DanmakuCut Parent Hierarchy (#28), BAS Export/Diagnostics (#29), 
     await expect(page.locator('[data-ui="timeline-tracks"] [data-clip-id]')).toHaveCount(5);
 
     // 3. 打开导出弹窗校验双语合并多行文本与全部 5 条延时 def text 均通过真实 public/bas.js 解析
-    await editorShell.getByRole("button", { name: "导出" }).click();
+    await editorShell.getByRole("button", { name: "导出", exact: true }).click();
     const exportDialog = page.locator('[data-ui="bas-export-dialog"]');
     await expect(exportDialog.locator('[data-ui="bas-export-stats"]')).toContainText("5 个对象");
     const previewBas = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();

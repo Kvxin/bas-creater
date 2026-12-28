@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test.describe("DanmakuCut BPM Beat Marker Generator & Tap Tempo (#73) E2E", () => {
   test("measures BPM with Tap Tempo, generates beat markers while preserving manual markers, clears beats only, and supports single-step undo", async ({
@@ -18,7 +18,7 @@ test.describe("DanmakuCut BPM Beat Marker Generator & Tap Tempo (#73) E2E", () =
 
     await page.getByRole("button", { name: "新建项目" }).first().click();
     await page.locator("#project-name").fill("节拍标记生成测试");
-    await page.getByRole("button", { name: "选择文件夹" }).click();
+    await selectProjectFolder(page);
     await expect(page.getByText(workspaceName)).toBeVisible();
     await page.getByRole("button", { name: "创建项目" }).click();
 

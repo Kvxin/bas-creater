@@ -7,9 +7,9 @@
 | 关注域 | 唯一事实源（文件与符号） | 说明 |
 | --- | --- | --- |
 | **工程 Schema 与迁移** | `src/core/projectSchema.ts`（`PROJECT_VERSION = 7`、`normalizeProjectData`、`serializeProjectData`、`validateTracks`、`moveCameraClipsToSubTracks`）、`src/core/coordinates.ts`（`DEFAULT_COORDINATE_REFERENCE`、`CANVAS_MIN_SIZE`、`CANVAS_MAX_SIZE`、`clampCanvasDimension`） | 落盘前剥离 `danmus` 与 `audioMeta`，只写 `assets` 与 `bins`；`canvas` 默认 `800×450` 并经 `clampCanvasDimension` 整数钳制至 `[CANVAS_MIN_SIZE, CANVAS_MAX_SIZE]` |
-| **结构化错误码与译文** | `src/types/error.ts`、`src/core/errors.ts`（`APP_ERROR_CODES`、`AppError`、`toStructuredError`、`toAppError`）、`src/utils/errorMessage.ts`（`resolveStructuredErrorMessage`、`formatErrorMessage`） | 34 个结构化错误码 + `never` 穷尽 `switch` 映射到 `src/i18n/messages/errors.ts` |
+| **结构化错误码与译文** | `src/types/error.ts`、`src/core/errors.ts`（`APP_ERROR_CODES`、`AppError`、`toStructuredError`、`toAppError`）、`src/utils/errorMessage.ts`（`resolveStructuredErrorMessage`、`formatErrorMessage`） | 35 个结构化错误码 + `never` 穷尽 `switch` 映射到 `src/i18n/messages/errors.ts` |
 | **存储协调入口** | `src/services/storage/projectStorage.ts`、`projectAssets.ts`、`projectBundle.ts` | 统一分派 Web / Tauri 实现、处理资产打包与近期项目列表 |
-| **Web 端实现** | `src/services/storage/browserProjectFile.ts`、`browserProjectHandles.ts`、`browserBackups.ts`、`browserMediaFile.ts` | 基于 File System Access API + IndexedDB 目录句柄缓存 + `localStorage` 近期列表 + Web Locks（**未使用 OPFS**） |
+| **Web 端实现** | `src/services/storage/browserProjectFile.ts`、`browserWorkspaceDb.ts`、`browserProjectHandles.ts`、`browserBackups.ts`、`browserMediaFile.ts` | FSA 文件夹会话与 IndexedDB Browser Workspace 并列存在。文件夹会话使用目录句柄缓存，工作区会话使用工程/音频 Blob/备份三类 Object Store，均保留 `localStorage` 近期列表与 Web Locks（**未使用 OPFS**） |
 | **Tauri 桌面端实现** | `src/services/storage/desktopProjectFile.ts`、`src-tauri/src/project_files.rs`、`src-tauri/src/recent_projects.rs` | Rust 原子读写、`PROJECT_IO` / `RECENT_IO` 互斥锁、符号链接拒绝与跨平台原子替换 |
 
 ---
@@ -30,7 +30,13 @@
   - Tauri：默认保存外部绝对路径（`location: { kind: "external", path }`），读取走 `read_audio_reference`（扩展名白名单 + `512 MiB` 上限）；桌面端禁用拖放音频并提示改用文件选择；打开打包工程时支持读取 `kind: "project"` 音频（`read_project_audio`）。
 - **自动备份与恢复**：双端均以 5 分钟最小间隔、最多 10 份滚动保留备份（Web 命名 `backup-<ms>-<uuid>.basproj`，Rust 命名 `backup-<ms>.basproj` 且兼容读取两者）。原文件缺失恢复走 `restore_missing_disk_project` / `recovered-<uuid>.basproj` 避免覆盖并发重建工程。
 - **资产打包（`projectBundle.ts` 的 `bundleProject`）**：前置校验全部音频在线（任一缺失即抛 `AUDIO_OFFLINE`，不产出残缺工程），以新 `project.id` 将所有音频拷入目标工程 `assets/audio/` 并改写为 `kind: "project"`，不改动原工程。
-- **Web 降级边界与开发沙盒**：浏览器不支持 `showDirectoryPicker` 时无静默草稿降级，直接抛出 `DIRECTORY_PICKER_UNSUPPORTED` 并在 `ProjectsView.vue` 展示提示；IndexedDB 句柄失效时须在用户手势首个 `await` 前触发 `pickProjectDirectory()` 重新授权。仅在开发模式（`import.meta.env.DEV`）下提供纯内存沙盒会话（`createMemorySandboxProject`、`discardMemorySandboxProject`、`hasMemorySandboxSession`，经 `?sandbox=1` 或 `[data-ui="open-sandbox"]` 进入），不写入磁盘、IndexedDB 或近期项目列表。
+- **Web 端入口与回退路径**：不支持 `showDirectoryPicker` 的浏览器默认使用 IndexedDB Browser Workspace，不再因缺少 FSA 而阻断新建工程。支持 FSA 的浏览器在 `ProjectsView.vue` 提供浏览器工作区与本地文件夹两种存储方式，工作区工程可以导出 `.basproj`，也可以通过 `migrateBrowserWorkspaceProject` 将工程、音频、备份完整转存到本地文件夹。标准文件选择器通过 `importBasprojToBrowserWorkspace` 导入 `.basproj` 并以副本策略避免覆盖已有工程。FSA 文件夹句柄失效时，仍须在用户手势首个 `await` 前触发 `pickProjectDirectory()` 重新授权。仅在开发模式（`import.meta.env.DEV`）下提供纯内存沙盒会话（`createMemorySandboxProject`、`discardMemorySandboxProject`、`hasMemorySandboxSession`，经 `?sandbox=1` 或 `[data-ui="open-sandbox"]` 进入），不写入磁盘、IndexedDB 或近期项目列表。
+- **Browser Workspace 会话契约**：`browserWorkspaceDb.ts` 将 IndexedDB 工程定义为独立的 `BrowserWorkspaceSession`，其位置类型为 `{ kind: "browser-workspace"; projectId }`，工程记录保存 `revision`、SHA-256 `fingerprint`、规范化 `.basproj` JSON 与时间戳。`projects`、`audioBlobs`、`backups` 三个 Object Store 通过 `projectId` 归属音频与备份，删除工程在同一事务内级联清理两类附属记录。创建与保存经 `danmakucut-workspace:<projectId>` Web Lock 串行化，并以 revision/fingerprint 拒绝过期会话静默覆盖；不支持 Web Locks 时仍依赖同一 IndexedDB readwrite 事务中的 CAS 校验。配额耗尽映射为 `STORAGE_QUOTA_EXCEEDED`，数据库升级被阻塞映射为 `STORAGE_DATABASE_BLOCKED`。`.basproj` 导入默认拒绝同 ID 覆盖，可显式使用 `onIdConflict: "clone"` 创建新副本。`migrateBrowserWorkspaceToFolder` 先完整写入 FSA 工程、音频和备份，成功后原子清理 IndexedDB 工程、音频和备份，再由 `projectStorage.ts` 切换会话；目标写入或源清理失败时保留源数据并删除不完整目标。
+- **会话互斥与切换**：`projectStorage.ts` 的 `clearProjectSessions` 只清理同一工程 ID 的 desktop、FSA browser、Browser Workspace、memory 和目录句柄会话，保留持久化数据。打开文件夹工程时若同 ID 已属于浏览器工作区，抛出 `PROJECT_ALREADY_EXISTS`；单文件导入的副本策略也保护旧版文件夹近期记录。`saveProjectDraft` 通过同 ID 会话队列与后端 CAS 串行化，防止自动保存写入旧后端。
+- **转存冲突**：`migrateBrowserWorkspaceToFolder` 拒绝复用已有同名附属目录。写入前检查源会话，转存完成后在删除源数据的同一 IndexedDB 事务内再次核对版本和指纹；若复制期间有新保存则返回 `PROJECT_MODIFIED_EXTERNALLY`，保留新版源工程并尝试清理本次创建的副本。
+- **单文件导出**：工程卡片通过 `loadProjectData` 读取工程数据并交给 `exportProjectFile`，只保留音频引用，避免创建无人释放的播放 URL。编辑器打开时才由 `loadProjectDraft` 恢复音频；单文件导入缺少附件时提示重新链接。
+- **Browser Workspace 移除**：Browser Workspace 不能仅从近期列表移除；`deleteProject` 始终级联清理 IndexedDB 工程、音频和备份，ProjectsView 也禁用该模式的“仅从列表移除”选项，避免留下不可发现的孤儿记录。重新打开近期 Browser Workspace 只清理内存会话并保留 IndexedDB 源。
+- **多工程文件选择**：`findBrowserProjectFile` 不直接操作原生对话框。目录包含多个 `.basproj` 时由调用方通过 `selectProjectFile` 回调展示候选文件名、工程名和更新时间，取消返回 `AbortError`，未提供回调则抛出 `PROJECT_FILE_NOT_FOUND_OR_AMBIGUOUS`。
 
 ### 3. Schema v1 → v7 升级迁移链（`src/core/projectSchema.ts`）
 `normalizeProjectData` 接受版本 `1..PROJECT_VERSION`（缺失视作 `1`，高于 `PROJECT_VERSION` 抛 `UNSUPPORTED_PROJECT_VERSION`）：
@@ -61,3 +67,5 @@ pnpm test:guards        # Schema 1..PROJECT_VERSION 连续兼容与 Rust 错误�
 pnpm type-check
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 ```
+
+Browser Workspace 的 revision/fingerprint、同 ID 导入保护、音频 Blob 级联清理、FSA 转存以及 IndexedDB 配额/阻塞错误由 `tests/browser-workspace.test.ts` 覆盖，并纳入 `pnpm test:storage`。

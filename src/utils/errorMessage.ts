@@ -71,6 +71,7 @@ export const resolveStructuredErrorMessage = (
         : t("errors.projectFileMissingInFolder");
 
     case "PROJECT_ALREADY_EXISTS":
+      if (details?.projectId) return t("errors.projectIdAlreadyExists");
       return details?.fileName
         ? t("errors.projectAlreadyExistsWithName", { name: details.fileName })
         : t("errors.projectAlreadyExists");
@@ -116,6 +117,9 @@ export const resolveStructuredErrorMessage = (
 
     case "STORAGE_QUOTA_EXCEEDED":
       return t("errors.storageQuotaExceeded");
+
+    case "STORAGE_DATABASE_BLOCKED":
+      return t("errors.storageDatabaseBlocked");
 
     case "PROJECT_JSON_PARSE_FAILED":
       return t("errors.projectJsonParseFailed");

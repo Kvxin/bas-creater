@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { expect, test, type Locator } from "@playwright/test";
 import { parseBas } from "../../tests/helpers/basParser";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 test("3D scene separates orbit from camera editing, cancels drafts and undoes a drag in one step", async ({ page }, testInfo) => {
   test.setTimeout(120_000);
@@ -12,7 +12,7 @@ test("3D scene separates orbit from camera editing, cancels drafts and undoes a 
   await page.goto("./");
   await page.getByRole("button", { name: "新建项目" }).first().click();
   await page.locator("#project-name").fill("摄像机运镜");
-  await page.getByRole("button", { name: "选择文件夹" }).click();
+  await selectProjectFolder(page);
   await expect(page.getByText(workspace)).toBeVisible();
   await page.getByRole("button", { name: "创建项目" }).click();
   const depth = page.locator('[data-ui="danmu-3d-z"]');
@@ -112,7 +112,7 @@ test("3D scene separates orbit from camera editing, cancels drafts and undoes a 
   await expect(scene).toHaveCount(0);
   await page.locator(".preview-play-button").click();
   const editor = page.locator('[data-ui="editor-shell"]');
-  await editor.getByRole("button", { name: "导出" }).click();
+  await editor.getByRole("button", { name: "导出", exact: true }).click();
   const download = page.waitForEvent("download");
   await page.locator('[data-ui="bas-export-save"]').click();
   const parsed = parseBas(fs.readFileSync(await (await download).path(), "utf8"));

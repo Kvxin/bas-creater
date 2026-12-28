@@ -100,6 +100,15 @@ test("normalizes Tauri IPC strings, DOMExceptions, SyntaxErrors, and preserves c
   assert.match(formatErrorMessage(unexpected), /something completely custom/);
 });
 
+test("project ID collisions explain how to import a copy instead of renaming the folder", () => {
+  const conflict = new AppError("PROJECT_ALREADY_EXISTS", { details: { projectId: "same-id", fileName: "copy.basproj" } });
+  for (const [locale, pattern] of [["zh-CN", /副本/], ["en", /copy/i], ["ja", /コピー/]] as const) {
+    setLocale(locale);
+    assert.match(formatErrorMessage(conflict), pattern);
+  }
+  setLocale("zh-CN");
+});
+
 test("every AppErrorCode resolves to a non-empty localized message in zh-CN, en, and ja", () => {
   for (const targetLocale of ["zh-CN", "en", "ja"] as const) {
     setLocale(targetLocale);

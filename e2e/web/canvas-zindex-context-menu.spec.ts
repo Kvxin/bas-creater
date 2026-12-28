@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
-import { installWebDirectoryPickerBridge } from "./helpers/fsaBridge";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
 const createFreshProject = async (page: Page, workspaceName: string, projectName: string) => {
   await installWebDirectoryPickerBridge(page, workspaceName);
@@ -9,7 +9,7 @@ const createFreshProject = async (page: Page, workspaceName: string, projectName
 
   await page.getByRole("button", { name: "新建项目" }).first().click();
   await page.locator("#project-name").fill(projectName);
-  await page.getByRole("button", { name: "选择文件夹" }).click();
+  await selectProjectFolder(page);
   await expect(page.getByText(workspaceName)).toBeVisible();
   await page.getByRole("button", { name: "创建项目" }).click();
 

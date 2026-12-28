@@ -56,7 +56,7 @@ export const useAudioStore = defineStore("audio", () => {
 
   const clear = () => {
     for (const resource of audioResources.value) {
-      URL.revokeObjectURL(resource.url);
+      releaseAudioResourceUrl(resource.url);
     }
     getAudioEngine().stopAll();
     getAudioEngine().clearBufferCache();

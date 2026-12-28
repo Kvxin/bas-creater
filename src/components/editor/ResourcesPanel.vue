@@ -23,7 +23,7 @@ import {
   hasDesktopProjectSession,
   projectSessionDirectory
 } from "@/services/storage/projectStorage";
-import { writeProjectAudio } from "@/services/storage/projectAssets";
+import { deleteProjectAudio, writeProjectAudio, type ProjectAssetTarget } from "@/services/storage/projectAssets";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -249,14 +249,15 @@ const getAudioDuration = (url: string): Promise<number> => {
 // 点击选择和拖放音频均从这里创建资源，保证行为一致。
 const handleAudioUpload = async (file: File, sourcePath?: string) => {
   let relativePath: string | undefined;
+  let assetTarget: ProjectAssetTarget | null = null;
   try {
     if (hasDesktopProjectSession(props.projectId)) {
       if (!sourcePath) throw new Error("Desktop audio requires an absolute source path");
     } else {
-      const directory = projectSessionDirectory(props.projectId);
-      if (!directory || typeof directory === "string") throw new Error("Project directory is unavailable");
+      assetTarget = projectSessionDirectory(props.projectId);
+      if (!assetTarget || typeof assetTarget === "string") throw new Error("Project directory is unavailable");
       relativePath = `${crypto.randomUUID()}.audio`;
-      await writeProjectAudio(directory, relativePath, file);
+      await writeProjectAudio(assetTarget, relativePath, file);
     }
     const url = URL.createObjectURL(file);
     try {
@@ -283,6 +284,11 @@ const handleAudioUpload = async (file: File, sourcePath?: string) => {
       throw error;
     }
   } catch (error) {
+    if (relativePath && assetTarget) {
+      await deleteProjectAudio(assetTarget, relativePath).catch(cleanupError => {
+        console.warn("[Resources] Failed to remove orphaned audio blob", { cleanupError, relativePath });
+      });
+    }
     const structured = toStructuredError(error);
     console.error("Failed to import audio", { structured, error });
     await appDialog.alert(formatErrorMessage(structured, { fallbackKey: "projects.copyAudioFailed" }));
@@ -315,24 +321,34 @@ const relinkAudio = async (meta: SerializedAudioMetadata) => {
       await writeProjectAudio(directory, relativePath, file);
     }
     const url = URL.createObjectURL(file);
-    const duration = await getAudioDuration(url);
-    audioStore.add({
-      id: meta.id,
-      type: "audio-file",
-      name: meta.name,
-      duration,
-      coverUrl: meta.coverUrl,
-      file,
-      url,
-      sourcePath,
-      relativePath
-    });
-    const existing = assetsStore.assets.find(asset => asset.id === meta.id);
-    assetsStore.upsertAsset({
-      id: meta.id, type: "audio-file", binId: existing?.binId ?? null,
-      audio: { ...meta, duration, size: file.size, type: file.type, sourcePath, relativePath },
-      location: sourcePath ? { kind: "external", path: sourcePath } : relativePath ? { kind: "project", path: relativePath } : undefined
-    });
+    try {
+      const duration = await getAudioDuration(url);
+      audioStore.remove(meta.id);
+      audioStore.add({
+        id: meta.id,
+        type: "audio-file",
+        name: meta.name,
+        duration,
+        coverUrl: meta.coverUrl,
+        file,
+        url,
+        sourcePath,
+        relativePath
+      });
+      const existing = assetsStore.assets.find(asset => asset.id === meta.id);
+      assetsStore.upsertAsset({
+        id: meta.id, type: "audio-file", binId: existing?.binId ?? null,
+        audio: { ...meta, duration, size: file.size, type: file.type, sourcePath, relativePath },
+        location: sourcePath ? { kind: "external", path: sourcePath } : relativePath ? { kind: "project", path: relativePath } : undefined
+      });
+    } catch (error) {
+      URL.revokeObjectURL(url);
+      if (relativePath) {
+        const target = projectSessionDirectory(props.projectId);
+        if (target) await deleteProjectAudio(target, relativePath).catch(() => {});
+      }
+      throw error;
+    }
   } catch (error) {
     if (!isAbortError(error)) {
       const structured = toStructuredError(error);
