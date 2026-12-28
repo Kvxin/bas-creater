@@ -1578,6 +1578,48 @@ test("Issue #84: scoped group export preserves full-project camera projection wh
   assert.ok(Math.abs(basValueAt(blockedBas, "obj_clip_3d_txt", "x", 1) - 50) < 0.05);
 });
 
+test("Issue #123: work-area export bakes 3D camera motion at global time before rebasing", () => {
+  const text = makeText("res_work_area_camera", { content: "Work area camera", x: "50%", y: "50%" });
+  const camera = makeCameraClip("cam_work_area", "cam_track", {
+    duration: 10_000,
+    scope: "track",
+    camera: { ...DEFAULT_CAMERA_TRANSFORM, camX: 0 },
+    keyframes: [{ id: "cam_end", timeMs: 10_000, properties: { camX: 20 } }]
+  });
+  const clip = makeResourceClip("clip_work_area_camera", "host_track", text.id, {
+    startTime: 1_000,
+    duration: 4_000,
+    threeD: true
+  });
+  const tracks = [
+    {
+      ...makeTrack("host_track", [clip]),
+      subTracks: [{ ...makeTrack("cam_track", []), kind: "camera" as const, clips: [camera] }]
+    }
+  ];
+
+  const fullBas = compileTimelineToBas(tracks, [text], { reference: REF });
+  const workAreaBas = compileTimelineToBas(tracks, [text], {
+    reference: REF,
+    scope: "workArea",
+    workArea: { startMs: 2_000, endMs: 3_500 },
+    rebaseToZero: true
+  });
+
+  assert.doesNotThrow(() => parseBas(fullBas));
+  assert.doesNotThrow(() => parseBas(workAreaBas));
+  assert.match(workAreaBas, /def text obj_clip_work_area_camera[\s\S]*duration = 1\.5s/);
+  assert.doesNotMatch(workAreaBas, /set obj_clip_work_area_camera \{\} 2s/);
+  assert.ok(
+    Math.abs(
+      basValueAt(workAreaBas, "obj_clip_work_area_camera", "x", 0) -
+        basValueAt(fullBas, "obj_clip_work_area_camera", "x", 2)
+    ) < 0.2
+  );
+  assert.equal(clip.startTime, 1_000);
+  assert.equal(clip.duration, 4_000);
+});
+
 test("Issue #83: 3D moving-camera baking preserves sharp step jumps (490ms -> 7.55%, 500ms -> 27.5%) while static/2D keeps native steps easing", () => {
   const textRes = makeText("t_step_cam", { content: "STEP-3D", x: "10%", y: "50%" });
   const movingCam = makeCameraClip("cam_pan", "t_cam", {

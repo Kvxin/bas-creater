@@ -62,6 +62,10 @@
 
 ---
 
+## Work-area export contract
+
+`compileTimelineToBas` with `scope: "workArea"` clips the `[In, Out)` window in a compile-only copy, shifts implicit base time across In, and leaves the source timeline unchanged. An empty work area is surfaced by `BasExportDialog.vue` as an explicit empty export state with disabled actions.
+
 ## Verification
 
 ```sh

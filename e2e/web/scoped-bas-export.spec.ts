@@ -46,7 +46,7 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     await secondContentInput.fill("InnerTarget");
     await secondContentInput.blur();
 
-    // 2. 将第二条片段拖到约 5s 处（zoom=50px/s -> 250px）
+    // 2. 将第二条片段拖到约 7.5s 处，和第一条片段之间留下可验证的空档。
     const clips = page.locator('[data-ui="timeline-tracks"] [data-clip-kind="resource"]');
     await expect(clips).toHaveCount(2);
     const secondClip = clips.nth(1);
@@ -54,7 +54,7 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     expect(boxBefore).toBeTruthy();
     await page.mouse.move(boxBefore!.x + boxBefore!.width / 2, boxBefore!.y + boxBefore!.height / 2);
     await page.mouse.down();
-    await page.mouse.move(boxBefore!.x + boxBefore!.width / 2 + 250, boxBefore!.y + boxBefore!.height / 2, {
+    await page.mouse.move(boxBefore!.x + boxBefore!.width / 2 + 750, boxBefore!.y + boxBefore!.height / 2, {
       steps: 6
     });
     await page.mouse.up();
@@ -74,7 +74,7 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     expect(fullPreview).toContain("InnerTarget");
     expect(() => parseBas(fullPreview)).not.toThrow();
 
-    // 3b. 开启 compact 输出，验证短名、单行 def、字符节省统计与真实解析。
+    // 开启 compact 输出，验证短名、单行 def、字符节省统计与真实解析。
     const compactSwitch = exportDialog.locator('[data-ui="bas-export-compact"]');
     await compactSwitch.click();
     await expect(compactSwitch).toHaveAttribute("aria-checked", "true");
@@ -86,7 +86,58 @@ test.describe("DanmakuCut Scoped BAS Export E2E (#84)", () => {
     await compactSwitch.click();
     await expect(compactSwitch).toHaveAttribute("aria-checked", "false");
 
-    // 4. 切换到「选中片段 (1)」并验证默认归零（无前导 set {} 等待）与取消归零（保留等待）
+    // 4. 使用现有工作区导出窗口，验证跨边界片段裁剪、In 归零和取消归零。
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      app.config.globalProperties.$pinia._s.get("timeline").setWorkArea(1000, 2000);
+    });
+    await exportDialog.locator('[data-ui="bas-export-scope"]').click();
+    await page.getByRole("option", { name: /工作区/ }).click();
+    await expect(exportDialog.locator('[data-ui="bas-export-rebase-zero"]')).toHaveAttribute("aria-checked", "true");
+    await expect(exportDialog.locator('[data-ui="bas-export-stats"]')).toContainText("1 个对象");
+    const workAreaPreview = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
+    expect(workAreaPreview).toContain("OuterScope");
+    expect(workAreaPreview).not.toContain("InnerTarget");
+    expect(workAreaPreview).toMatch(/duration = 1s/);
+    expect(workAreaPreview).not.toMatch(/set obj_[^\n]+\{\} 1s/);
+    expect(() => parseBas(workAreaPreview)).not.toThrow();
+
+    // A work area containing only a gap must show an explicit empty state and
+    // keep both export actions unavailable.
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      app.config.globalProperties.$pinia._s.get("timeline").setWorkArea(5500, 6500);
+    });
+    await expect(exportDialog.locator('[data-ui="bas-export-empty"]')).toBeVisible();
+    await expect(exportDialog.locator('[data-ui="bas-export-empty"]')).toContainText("当前导出范围内没有可见弹幕片段");
+    await expect(exportDialog.locator('[data-ui="bas-export-save"]')).toBeDisabled();
+    await expect(exportDialog.locator('[data-ui="bas-export-copy"]')).toBeDisabled();
+
+    await page.evaluate(() => {
+      const app = (
+        document.querySelector("#app") as unknown as {
+          __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, any> } } } };
+        }
+      ).__vue_app__;
+      app.config.globalProperties.$pinia._s.get("timeline").setWorkArea(1000, 2000);
+    });
+    await expect(exportDialog.locator('[data-ui="bas-export-preview"]')).toBeVisible();
+
+    await exportDialog.locator('[data-ui="bas-export-rebase-zero"]').click();
+    const workAreaKeptPreview = await exportDialog.locator('[data-ui="bas-export-preview"]').inputValue();
+    expect(workAreaKeptPreview).toMatch(/set obj_[^\n]+\{\} 1s/);
+    expect(() => parseBas(workAreaKeptPreview)).not.toThrow();
+    await exportDialog.locator('[data-ui="bas-export-rebase-zero"]').click();
+
+    // 5. 切换到「选中片段 (1)」并验证默认归零（无前导 set {} 等待）与取消归零（保留等待）
     await exportDialog.locator('[data-ui="bas-export-scope"]').click();
     await page.getByRole("option", { name: /选中片段 \(1\)/ }).click();
     const rebaseSwitch = exportDialog.locator('[data-ui="bas-export-rebase-zero"]');
