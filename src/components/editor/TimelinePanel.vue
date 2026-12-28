@@ -2,7 +2,8 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { useElementSize } from "@vueuse/core";
-import { ArrowDown, ArrowUp, Camera, FolderOpen, Link2, Lock, Search, Sparkles, X } from "lucide-vue-next";
+import { Camera, EyeOff, FolderOpen, Link2, Lock, Sparkles } from "lucide-vue-next";
+import { ArrowDown, ArrowUp, Search, X } from "lucide-vue-next";
 import TimeRuler from "./TimeRuler.vue";
 import TimelineToolbar from "./timeline/TimelineToolbar.vue";
 import TimelineTrackHeaders from "./timeline/TimelineTrackHeaders.vue";
@@ -1716,6 +1717,13 @@ const handleKeyDown = (e: KeyboardEvent) => {
     timelineStore.clearWorkArea();
     return;
   }
+  if (e.code === "KeyE" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+    if (timelineStore.canToggleClipsDisabled()) {
+      e.preventDefault();
+      timelineStore.toggleClipsDisabled();
+    }
+    return;
+  }
   // AE 风格单属性通道快捷键：P(位置) / S(缩放) / R(旋转) / T(不透明度) / E(特效)，按住 Shift 叠加；U 展开全部已设动画通道
   if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
     const channel = SHORTCUT_CODE_TO_CHANNEL[e.code];
@@ -1865,7 +1873,7 @@ function isClipMuted(clip: TimelineClip): boolean {
 
 function buildGainSamples(clip: TimelineClip): number[] {
   const volumeDb = getClipVolume(clip);
-  const muted = isClipMuted(clip);
+  const muted = clip.disabled || isClipMuted(clip);
 
   const track = clipLaneById.value.get(clip.id)?.track;
   const trackAudible = track ? isAudioTrackAudible(timelineStore.tracks, track) : false;
@@ -2198,6 +2206,7 @@ function handleVolumeSelect(clipId: string) {
                     'outline outline-2 outline-destructive z-20':
                       dragTargetGroupId === clip.id && !canDropDraggedClipIntoGroup(clip.id),
                     'opacity-35': isDraggedClipLeavingTrack(clip),
+                    'opacity-45 saturate-50 border-dashed': clip.disabled,
                     'ring-1 ring-caution/60': timelineSearchClipIds.has(clip.id),
                     'ring-2 ring-active': activeTimelineSearchMatch?.clipId === clip.id
                   }
@@ -2248,9 +2257,15 @@ function handleVolumeSelect(clipId: string) {
                 >
                   <Lock
                     v-if="isTrackLocked(track.id)"
-                    class="size-2.5 shrink-0 mr-1 text-white/80 pointer-events-none"
+                    class="size-2.5 shrink-0 mr-1 text-muted-foreground pointer-events-none"
                     aria-hidden="true"
                     data-ui="clip-locked-icon"
+                  />
+                  <EyeOff
+                    v-if="clip.disabled"
+                    class="size-2.5 shrink-0 mr-1 text-clip-disabled-foreground pointer-events-none"
+                    aria-hidden="true"
+                    data-ui="clip-disabled-icon"
                   />
                   <FolderOpen v-if="clip.kind === 'group'" class="size-3 shrink-0 mr-1" />
                   <Camera v-else-if="clip.kind === 'camera'" class="size-3 shrink-0 mr-1" />

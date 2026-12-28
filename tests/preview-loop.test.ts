@@ -554,6 +554,27 @@ test("audio scheduling clips to half-open [in, out) on 1-3s loop and reschedules
       gain: 1
     });
 
+    // Disabling a clip must silence it without changing its stored volume or source offset.
+    const bgmClip = timeline.tracks[0]!.clips[0]!;
+    bgmClip.disabled = true;
+    env.scheduledStarts.length = 0;
+    await scheduleAudioPlayback({
+      audioEngine: engine,
+      tracks: timeline.tracks,
+      audioResources: audioStore.audioResources,
+      startTimeMs: 2000,
+      windowEndMs: null,
+      isStillActive: () => true,
+      isClipMuted: clip => timeline.isClipMuted(clip),
+      getEffectiveVolume: clip => timeline.getEffectiveVolume(clip),
+      getCurrentTimeMs: () => 2000
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(env.scheduledStarts.length, 1, "Only the enabled SFX clip should be scheduled");
+    assert.equal(env.scheduledStarts[0]?.url, "blob:sfx");
+    assert.equal(bgmClip.sourceInMs, 5000);
+    assert.equal(bgmClip.params?.volume, 0);
+
     active = false;
     engine.dispose();
   } finally {

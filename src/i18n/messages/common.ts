@@ -13,6 +13,7 @@
  * sync automatically.
  */
 const zhCN = {
+  cancel: '取消',
   close: '关闭',
   copy: '复制',
   cut: '剪切',
@@ -33,6 +34,7 @@ const zhCN = {
 }
 
 const en: typeof zhCN = {
+  cancel: 'Cancel',
   close: 'Close',
   copy: 'Copy',
   cut: 'Cut',
@@ -50,6 +52,7 @@ const en: typeof zhCN = {
 }
 
 const ja: typeof zhCN = {
+  cancel: 'キャンセル',
   close: '閉じる',
   copy: 'コピー',
   cut: '切り取り',

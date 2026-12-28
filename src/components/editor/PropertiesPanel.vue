@@ -15,6 +15,7 @@ import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
+import { useSplitTextStore } from "@/stores/splitText";
 import EffectProperties from "./effects/EffectProperties.vue";
 import { loadEffects } from "@/effects/registry";
 import { Button } from "@/components/ui/button";
@@ -74,6 +75,7 @@ const { t } = useI18n();
 const danmuStore = useDanmuStore();
 const timelineStore = useTimelineStore();
 const audioStore = useAudioStore();
+const splitTextStore = useSplitTextStore();
 
 const selectedClip = computed(() => {
   if (!timelineStore.selectedClipId) return null;
@@ -533,6 +535,10 @@ const togglePathNodeEdit = () => {
     return;
   }
   timelineStore.setPathNodeEditClip(isPathNodeEditing.value ? null : selectedClip.value.id);
+};
+
+const openSplitTextDialog = () => {
+  if (boundSelectedClip.value?.kind === "resource") splitTextStore.open(boundSelectedClip.value.id);
 };
 
 const updateResourceFields = (fields: Record<string, unknown>) => {
@@ -1012,6 +1018,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           @update-parent-clip="updateParentClip"
           @locate-parent="locateParentClip"
           @toggle-path-node-edit="togglePathNodeEdit"
+          @open-split-text="openSplitTextDialog"
         />
 
         <PropertiesTransformTab
