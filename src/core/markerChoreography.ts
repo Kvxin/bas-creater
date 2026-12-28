@@ -38,6 +38,7 @@ export interface ArrangeClipsToMarkersOptions {
 export interface QuantizeKeyframesToMarkersOptions {
   toleranceMs?: number;
   keyframeIds?: ReadonlySet<string>;
+  markerFilter?: ChoreographyMarkerFilter;
 }
 
 export interface MarkerBeatKeyframe {
@@ -136,7 +137,8 @@ export function computeArrangeClipsToMarkers(
       if (item.clip.kind === "resource") {
         const sourceDuration = options.audioDurationByClipId?.get(item.clip.id);
         if (typeof sourceDuration === "number" && Number.isFinite(sourceDuration) && sourceDuration > 0) {
-          duration = Math.min(duration, Math.max(minDuration, roundTimelineMs(sourceDuration - (item.clip.sourceInMs ?? 0))));
+          const remainingSourceDuration = Math.max(0, roundTimelineMs(sourceDuration - (item.clip.sourceInMs ?? 0)));
+          duration = Math.min(duration, remainingSourceDuration);
         }
       }
       update.duration = duration;
@@ -183,7 +185,7 @@ export function computeQuantizeKeyframesToMarkers(
   markers: readonly TimelineMarker[],
   options: QuantizeKeyframesToMarkersOptions = {}
 ): Array<{ keyframeId: string; timeMs: number }> {
-  const filtered = filterChoreographyMarkers(markers);
+  const filtered = filterChoreographyMarkers(markers, options.markerFilter ?? "all");
   const toleranceMs = Math.max(0, options.toleranceMs ?? Number.POSITIVE_INFINITY);
   const keyframes = getClipKeyframes(clip).filter(
     (keyframe) => !options.keyframeIds || options.keyframeIds.has(keyframe.id)
@@ -254,9 +256,16 @@ export function buildMarkerBeatKeyframes(
   };
 
   if (pattern === "pulse") {
-    const attack = Math.max(0, options.attackMs ?? 80);
-    const release = Math.max(0, options.releaseMs ?? 120);
-    for (const marker of selected) {
+    const requestedAttack = Math.max(0, options.attackMs ?? 80);
+    const requestedRelease = Math.max(0, options.releaseMs ?? 120);
+    for (let markerIndex = 0; markerIndex < selected.length; markerIndex += 1) {
+      const marker = selected[markerIndex]!;
+      const nextMarker = selected[markerIndex + 1];
+      const gap = nextMarker ? Math.max(0, nextMarker.timeMs - marker.timeMs) : requestedAttack + requestedRelease;
+      const total = requestedAttack + requestedRelease;
+      const ratio = total > 0 ? Math.min(1, gap / total) : 1;
+      const attack = roundTimelineMs(requestedAttack * ratio);
+      const release = Math.max(0, roundTimelineMs(Math.min(requestedRelease * ratio, gap - attack)));
       push(marker.timeMs, baseValue);
       push(marker.timeMs + attack, baseValue + delta, "linear", options.easing ?? "ease-out");
       push(marker.timeMs + attack + release, baseValue);

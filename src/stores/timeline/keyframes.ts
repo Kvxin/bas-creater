@@ -123,6 +123,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     clipId?: string | null;
     toleranceMs?: number;
     keyframeIds?: ReadonlySet<string>;
+    markerFilter?: "all" | "beat" | "manual";
   } = {}): number => {
     const clipId = options.clipId ?? selectedClipId.value;
     if (!clipId) return 0;
@@ -133,7 +134,8 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     );
     const plan = computeQuantizeKeyframesToMarkers(location.clip, markers.value, {
       toleranceMs: options.toleranceMs,
-      keyframeIds: selectedIds.size > 0 ? selectedIds : undefined
+      keyframeIds: selectedIds.size > 0 ? selectedIds : undefined,
+      markerFilter: options.markerFilter
     });
     let updatedCount = 0;
     for (const update of plan) {

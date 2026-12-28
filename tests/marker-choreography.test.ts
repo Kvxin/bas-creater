@@ -76,6 +76,37 @@ test("computeArrangeClipsToMarkers supports stride, duration fitting, and audio 
   ]);
 });
 
+test("computeArrangeClipsToMarkers never extends an audio clip past its remaining source duration", () => {
+  const clip = resource("short-source", 0, 400);
+  const plan = computeArrangeClipsToMarkers(
+    [{ clip, trackIndex: 0, clipIndex: 0 }],
+    [
+      { id: "m0", timeMs: 1000, label: "beat" },
+      { id: "m1", timeMs: 1500, label: "beat" }
+    ],
+    {
+      fitDurationToNextMarker: true,
+      minClipDurationMs: 200,
+      audioDurationByClipId: new Map([["short-source", 250]])
+    }
+  );
+  assert.deepEqual(plan, [{ clipId: "short-source", startTime: 1000, duration: 250 }]);
+
+  const trimmed = computeArrangeClipsToMarkers(
+    [{ clip: { ...clip, id: "trimmed", sourceInMs: 220 }, trackIndex: 0, clipIndex: 0 }],
+    [
+      { id: "m0", timeMs: 1000, label: "beat" },
+      { id: "m1", timeMs: 1500, label: "beat" }
+    ],
+    {
+      fitDurationToNextMarker: true,
+      minClipDurationMs: 200,
+      audioDurationByClipId: new Map([["trimmed", 300]])
+    }
+  );
+  assert.deepEqual(trimmed, [{ clipId: "trimmed", startTime: 1000, duration: 80 }]);
+});
+
 test("clip and keyframe quantization respect tolerance and local clip time", () => {
   const clip = resource("clip", 92, 1000);
   clip.keyframes = [{ id: "kf", timeMs: 408, properties: { scale: 1.2 } }];
@@ -128,6 +159,50 @@ test("buildMarkerBeatKeyframes generates bounded pulse, alternating, and step pa
     { timeMs: 500, interpolation: "step" },
     { timeMs: 900, interpolation: "step" }
   ]);
+});
+
+test("buildMarkerBeatKeyframes compresses narrow pulses without overlap deterministically", () => {
+  const clip = resource("narrow", 0, 500);
+  const markers = [100, 130, 160].map((timeMs, index) => ({ id: `n${index}`, timeMs, label: "beat" }));
+  const options = {
+    property: "scale" as const,
+    baseValue: 1,
+    delta: 0.5,
+    pattern: "pulse" as const,
+    attackMs: 80,
+    releaseMs: 120
+  };
+  const first = buildMarkerBeatKeyframes(clip, markers, options);
+  const second = buildMarkerBeatKeyframes(clip, markers, options);
+  assert.deepEqual(first, second);
+  assert.deepEqual(first.map((item) => item.timeMs), [100, 112, 130, 142, 160, 240, 360]);
+  assert.ok(first.every((item, index) => index === 0 || item.timeMs >= first[index - 1]!.timeMs));
+  assert.equal(first.find((item) => item.timeMs === 112)?.properties.scale, 1.5);
+  assert.equal(first.find((item) => item.timeMs === 130)?.properties.scale, 1);
+});
+
+test("computeQuantizeKeyframesToMarkers filters all, beat, and manual marker types", () => {
+  const clip = resource("quantized", 0, 1000);
+  clip.keyframes = [
+    { id: "near-beat", timeMs: 98, properties: { scale: 1.1 } },
+    { id: "near-manual", timeMs: 198, properties: { scale: 1.2 } }
+  ];
+  const markerSet = [
+    { id: "beat", timeMs: 100, label: "beat" },
+    { id: "manual", timeMs: 200, label: "drop" }
+  ];
+  assert.deepEqual(
+    computeQuantizeKeyframesToMarkers(clip, markerSet, { toleranceMs: 10, markerFilter: "beat" }),
+    [{ keyframeId: "near-beat", timeMs: 100 }]
+  );
+  assert.deepEqual(
+    computeQuantizeKeyframesToMarkers(clip, markerSet, { toleranceMs: 10, markerFilter: "manual" }),
+    [{ keyframeId: "near-manual", timeMs: 200 }]
+  );
+  assert.equal(
+    computeQuantizeKeyframesToMarkers(clip, markerSet, { toleranceMs: 10, markerFilter: "all" }).length,
+    2
+  );
 });
 
 test("timeline store marker choreography actions keep lock guards and generate keyframes", () => {

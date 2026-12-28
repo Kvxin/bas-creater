@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowLeftRight, Plus, Sparkles, Trash2 } from "lucide-vue-next";
+import { ArrowLeftRight, Plus, Trash2 } from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -34,6 +34,7 @@ import { formatEasingBadge, getClipChannelLabel, translateChannelLabelKey } from
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
 import KeyframeEasingControls from "./KeyframeEasingControls.vue";
 import KeyframeRepeatPopover from "./KeyframeRepeatPopover.vue";
+import MarkerBeatPopover from "./MarkerBeatPopover.vue";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
 import type { AnyDanmu } from "@/types/danmu";
@@ -46,6 +47,7 @@ import type {
   TimelineClip,
   TimelineKeyframeProperties
 } from "@/types/timeline";
+import type { MarkerBeatProperty } from "@/core/markerChoreography";
 import {
   convertPercentagePropertyValue,
   formatAnimationSeconds,
@@ -390,20 +392,21 @@ const handleRepeatKeyframes = (payload: { mode: KeyframeRepeatMode; count?: numb
   }
 };
 
-const markerBeatDeltaInput = ref<number | string>(0.2);
-const markerBeatCount = computed(() => timelineStore.markers.filter(marker => marker.label?.trim().toLowerCase() === "beat").length);
-const handleGenerateMarkerBeat = () => {
-  if (!props.selectedClip || markerBeatCount.value === 0) return;
-  const delta = Number(markerBeatDeltaInput.value);
-  if (!Number.isFinite(delta)) return;
-  timelineStore.generateMarkerBeatKeyframes(props.selectedClip.id, {
-    property: "scale",
-    delta,
-    pattern: "pulse",
-    markerFilter: "beat",
-    attackMs: 80,
-    releaseMs: 120,
-    easing: "ease-out"
+const keyframeMarkerFilter = ref<"all" | "beat" | "manual">("all");
+const markerBeatProperties = computed<MarkerBeatProperty[]>(() => {
+  const properties: MarkerBeatProperty[] = ["x", "y", "scale", "opacity", "rotateZ"];
+  if (props.selected.type === "text" || props.selected.type === "button") properties.push("fontSize");
+  return properties;
+});
+const handleGenerateMarkerBeat = (options: Parameters<typeof timelineStore.generateMarkerBeatKeyframes>[1]) => {
+  if (!props.selectedClip) return;
+  timelineStore.generateMarkerBeatKeyframes(props.selectedClip.id, options);
+};
+const handleQuantizeSelectedKeyframes = () => {
+  if (!props.selectedClip) return;
+  timelineStore.quantizeKeyframesToMarkers({
+    clipId: props.selectedClip.id,
+    markerFilter: keyframeMarkerFilter.value
   });
 };
 
@@ -556,25 +559,40 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
               :max-fill-count="repeatInspection?.maxFillCount ?? 0"
               @apply="handleRepeatKeyframes"
             />
-            <Input
-              v-model="markerBeatDeltaInput"
-              type="number"
-              step="0.05"
-              class="h-6 w-14 px-1.5 text-[10px] font-mono tabular-nums"
-              :aria-label="t('properties.animation.markerBeatDelta')"
-              data-ui="marker-beat-delta"
-            />
+            <div class="flex items-center gap-0.5 rounded-sm border border-border bg-surface p-0.5" data-ui="keyframe-marker-filter">
+              <button
+                v-for="filter in ['all', 'beat', 'manual'] as const"
+                :key="filter"
+                type="button"
+                class="h-5 rounded-[3px] px-1 text-[10px]"
+                :class="keyframeMarkerFilter === filter ? 'bg-secondary text-secondary-foreground' : 'text-muted-foreground hover:bg-accent'"
+                :aria-pressed="keyframeMarkerFilter === filter"
+                :title="t(`properties.timing.marker${filter === 'all' ? 'All' : filter === 'beat' ? 'Beat' : 'Manual'}`)"
+                @click="keyframeMarkerFilter = filter"
+              >
+                {{ filter === "all" ? "A" : filter === "beat" ? "B" : "M" }}
+              </button>
+            </div>
             <button
               type="button"
-              class="size-6 rounded-sm border border-border bg-accent hover:bg-primary/10 hover:text-primary transition-colors inline-flex items-center justify-center disabled:opacity-40 disabled:pointer-events-none"
-              data-ui="marker-beat-pulse"
-              :disabled="markerBeatCount === 0 || timelineStore.isTrackLocked(props.selectedClip?.trackId)"
-              :title="t('properties.animation.markerBeatPulse')"
-              :aria-label="t('properties.animation.markerBeatPulse')"
-              @click="handleGenerateMarkerBeat"
+              class="size-6 rounded-sm border border-border bg-accent hover:bg-primary/10 hover:text-primary inline-flex items-center justify-center disabled:opacity-40"
+              :disabled="timelineStore.markers.length === 0 || timelineStore.isTrackLocked(props.selectedClip?.trackId)"
+              :title="t('menus.quantizeKeyframesToMarkers')"
+              :aria-label="t('menus.quantizeKeyframesToMarkers')"
+              data-ui="keyframe-quantize-to-markers"
+              @click="handleQuantizeSelectedKeyframes"
             >
-              <Sparkles class="size-3.5" />
+              <span class="text-[10px] font-mono">≈</span>
             </button>
+            <MarkerBeatPopover
+              :disabled="timelineStore.isTrackLocked(props.selectedClip?.trackId)"
+              :markers="timelineStore.markers"
+              :clip-start-ms="props.selectedClip?.startTime ?? 0"
+              :clip-duration-ms="props.selectedClip?.duration ?? 0"
+              :supported-properties="markerBeatProperties"
+              marker-filter="beat"
+              @apply="handleGenerateMarkerBeat"
+            />
             <button
               type="button"
               :disabled="!canReverseKeyframes"

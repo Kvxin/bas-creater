@@ -138,6 +138,7 @@ const beatSensitivityInput = ref<number | string>(0.65);
 const beatMinIntervalInput = ref<number | string>(180);
 const detectingAudioBeats = ref(false);
 const lastDetectedBeatCount = ref<number | null>(null);
+const audioBeatError = ref("");
 const selectedAudioClipId = computed(() =>
   timelineStore.isAudioClip(timelineStore.selectedClipId) ? timelineStore.selectedClipId : null
 );
@@ -348,6 +349,7 @@ const handleDetectAudioBeats = async () => {
   const sensitivity = parseFiniteNumberInput(beatSensitivityInput.value);
   const minIntervalMs = parseFiniteNumberInput(beatMinIntervalInput.value);
   detectingAudioBeats.value = true;
+  audioBeatError.value = "";
   try {
     const before = timelineStore.beatMarkerCount;
     const markers = await timelineStore.detectBeatMarkersFromClip({
@@ -356,6 +358,9 @@ const handleDetectAudioBeats = async () => {
       minIntervalMs: minIntervalMs === null ? 180 : Math.max(0, minIntervalMs)
     });
     lastDetectedBeatCount.value = Math.max(0, markers.length - before);
+  } catch (error) {
+    console.error("Failed to detect audio beats", error);
+    audioBeatError.value = t("timeline.beatMarkers.detectError");
   } finally {
     detectingAudioBeats.value = false;
   }
@@ -915,6 +920,9 @@ const cancelJumpTimeInput = () => {
         </Button>
         <p v-if="!selectedAudioClipId" class="text-[10px] text-tertiary">
           {{ t("timeline.beatMarkers.noAudioClip") }}
+        </p>
+        <p v-if="audioBeatError" role="status" class="text-[10px] text-destructive" data-ui="audio-beat-error">
+          {{ audioBeatError }}
         </p>
       </div>
 

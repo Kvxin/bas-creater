@@ -699,7 +699,8 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   "keyframe.quantizeToMarkers": (data) => {
     useTimelineStore().quantizeKeyframesToMarkers({
       clipId: typeof data?.clipId === "string" ? data.clipId : undefined,
-      keyframeIds: typeof data?.keyframeId === "string" ? new Set([data.keyframeId]) : undefined
+      keyframeIds: typeof data?.keyframeId === "string" ? new Set([data.keyframeId]) : undefined,
+      markerFilter: data?.markerFilter === "beat" || data?.markerFilter === "manual" ? data.markerFilter : "all"
     });
   },
   "keyframe.easing.linear": (data) => applyMenuKeyframeEasing(data, { interpolation: "linear" }),
