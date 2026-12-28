@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useBasImportStore } from "@/stores/basImport";
@@ -24,6 +25,7 @@ import {
   type BasImportResult,
   type BasImportWarning
 } from "@/core/basImport";
+import type { CoordinateReferenceSize } from "@/core/coordinates";
 import { formatTime } from "@/core/timeline";
 import { extractBasErrorLineExcerpt } from "@/core/compiler";
 
@@ -34,8 +36,17 @@ const timelineStore = useTimelineStore();
 /** 输入防抖：避免每次按键都创建 BAS 解析器实例。 */
 const PARSE_DEBOUNCE_MS = 300;
 
+const REFERENCE_CANVAS_PRESETS = [
+  { value: "800x450", width: 800, height: 450 },
+  { value: "1280x720", width: 1280, height: 720 },
+  { value: "1920x1080", width: 1920, height: 1080 }
+] as const;
+
+type ReferenceCanvasKey = "project" | (typeof REFERENCE_CANVAS_PRESETS)[number]["value"];
+
 const source = ref("");
 const startTimeText = ref("00:00.000");
+const referenceCanvasKey = ref<ReferenceCanvasKey>("project");
 const createTrack = ref(false);
 const parsing = ref(false);
 const parseError = ref("");
@@ -44,6 +55,7 @@ const preview = ref<BasImportResult | null>(null);
 /** 预览对应的输入快照，防止防抖未完成时用旧结果导入。 */
 const previewSource = ref("");
 const previewStartTime = ref("");
+const previewReferenceSize = ref<CoordinateReferenceSize | null>(null);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const isFileDragging = ref(false);
 
@@ -102,10 +114,37 @@ const effectiveCreateTrack = computed(() => createTrack.value || !currentTrackUs
 
 const startTimeMs = computed(() => parseStartTimeInput(startTimeText.value));
 const startTimeInvalid = computed(() => startTimeMs.value === null);
+const selectedReferenceSize = computed<CoordinateReferenceSize>(() => {
+  if (referenceCanvasKey.value === "project") {
+    return timelineStore.projectCanvas;
+  }
+  const preset = REFERENCE_CANVAS_PRESETS.find(item => item.value === referenceCanvasKey.value);
+  return preset ?? timelineStore.projectCanvas;
+});
+const referenceCanvasOptions = computed(() => [
+  {
+    value: "project" as const,
+    label: t("dialogs.basImport.referenceCanvasProject", {
+      width: timelineStore.projectCanvas.width,
+      height: timelineStore.projectCanvas.height
+    })
+  },
+  ...REFERENCE_CANVAS_PRESETS.map(preset => ({
+    value: preset.value,
+    label: t("dialogs.basImport.referenceCanvasPreset", {
+      width: preset.width,
+      height: preset.height
+    })
+  }))
+]);
+const sameReferenceSize = (left: CoordinateReferenceSize | null, right: CoordinateReferenceSize) =>
+  left?.width === right.width && left?.height === right.height;
 const previewStale = computed(
   () =>
     preview.value !== null &&
-    (previewSource.value !== source.value || previewStartTime.value !== startTimeText.value)
+    (previewSource.value !== source.value ||
+      previewStartTime.value !== startTimeText.value ||
+      !sameReferenceSize(previewReferenceSize.value, selectedReferenceSize.value))
 );
 const canImport = computed(
   () =>
@@ -141,6 +180,7 @@ const resetState = () => {
   if (timer) clearTimeout(timer);
   source.value = "";
   startTimeText.value = formatStartTimeInput(timelineStore.currentTime);
+  referenceCanvasKey.value = "project";
   createTrack.value = !currentTrackUsable.value;
   parsing.value = false;
   parseError.value = "";
@@ -148,6 +188,7 @@ const resetState = () => {
   preview.value = null;
   previewSource.value = "";
   previewStartTime.value = "";
+  previewReferenceSize.value = null;
   isFileDragging.value = false;
 };
 
@@ -159,6 +200,7 @@ const runParse = async () => {
   if (!text.trim()) {
     parsing.value = false;
     preview.value = null;
+    previewReferenceSize.value = null;
     return;
   }
 
@@ -166,16 +208,27 @@ const runParse = async () => {
   try {
     const parsed = await parseBasDSL(text);
     if (revisionAtStart !== revision) return;
-    // 像素坐标按默认工程画布换算，与加载旧工程时的迁移一致；预览分辨率不会持久化，不能作为参照。
-    preview.value = convertParsedBas(parsed, { startTimeMs: startTimeMs.value ?? 0 });
+    const referenceSize = { ...selectedReferenceSize.value };
+    preview.value = convertParsedBas(parsed, {
+      startTimeMs: startTimeMs.value ?? 0,
+      referenceSize
+    });
     previewSource.value = text;
     previewStartTime.value = startTimeText.value;
+    previewReferenceSize.value = referenceSize;
   } catch (error) {
     if (revisionAtStart !== revision) return;
     preview.value = null;
     parseError.value = error instanceof Error ? error.message : String(error);
   } finally {
     if (revisionAtStart === revision) parsing.value = false;
+  }
+};
+
+const onReferenceCanvasChange = (value: unknown) => {
+  if (typeof value !== "string") return;
+  if (value === "project" || REFERENCE_CANVAS_PRESETS.some(item => item.value === value)) {
+    referenceCanvasKey.value = value as ReferenceCanvasKey;
   }
 };
 
@@ -186,12 +239,21 @@ watch(
   }
 );
 
-watch([source, startTimeText], () => {
-  if (!store.visible) return;
-  if (timer) clearTimeout(timer);
-  parseError.value = "";
-  timer = setTimeout(() => void runParse(), PARSE_DEBOUNCE_MS);
-});
+watch(
+  [
+    source,
+    startTimeText,
+    referenceCanvasKey,
+    () => timelineStore.projectCanvas.width,
+    () => timelineStore.projectCanvas.height
+  ],
+  () => {
+    if (!store.visible) return;
+    if (timer) clearTimeout(timer);
+    parseError.value = "";
+    timer = setTimeout(() => void runParse(), PARSE_DEBOUNCE_MS);
+  }
+);
 
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer);
@@ -224,6 +286,12 @@ const warningText = (warning: BasImportWarning) => {
       return t("dialogs.basImport.warnings.easingApproximated", params);
     case "unsupportedAnimation":
       return t("dialogs.basImport.warnings.unsupportedAnimation", params);
+    case "unsupportedPropertyEasing":
+      return t("dialogs.basImport.warnings.unsupportedPropertyEasing", params);
+    case "unsupportedNestedParallel":
+      return t("dialogs.basImport.warnings.unsupportedNestedParallel");
+    case "channelConflictDropped":
+      return t("dialogs.basImport.warnings.channelConflictDropped", params);
     case "unsupportedTarget":
       return t("dialogs.basImport.warnings.unsupportedTarget", params);
     case "unknownObject":
@@ -244,6 +312,7 @@ const warningText = (warning: BasImportWarning) => {
   <Dialog :open="store.visible" @update:open="handleOpenChange">
     <DialogContent
       class="sm:max-w-[680px]"
+      data-ui="bas-import-dialog"
       @dragenter.prevent="isFileDragging = true"
       @dragover.prevent="isFileDragging = true"
       @dragleave.prevent="isFileDragging = false"
@@ -294,6 +363,21 @@ const warningText = (warning: BasImportWarning) => {
           <p class="text-xs" :class="startTimeInvalid ? 'text-destructive' : 'text-muted-foreground'">
             {{ startTimeInvalid ? t("dialogs.basImport.startTimeInvalid") : t("dialogs.basImport.startTimeHint") }}
           </p>
+        </div>
+
+        <div class="space-y-1">
+          <Label for="bas-import-reference-canvas">{{ t("dialogs.basImport.referenceCanvas") }}</Label>
+          <Select :model-value="referenceCanvasKey" @update:model-value="onReferenceCanvasChange">
+            <SelectTrigger id="bas-import-reference-canvas" data-ui="bas-import-reference-canvas" class="text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="option in referenceCanvasOptions" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <p class="text-xs text-muted-foreground">{{ t("dialogs.basImport.referenceCanvasHint") }}</p>
         </div>
 
         <div class="space-y-1">
