@@ -64,6 +64,7 @@ import {
 import { flattenTimelineClips, visitTimelineClips } from "@/core/timelineGroups";
 import { isValidBvid } from "@/core/buttonTarget";
 import { normalizeViewBoxString } from "@/core/svgPath";
+import { normalizeBasFontFamily } from "@/core/fontFamily";
 
 export type BasExportFormat = "readable" | "compact";
 type BasFormatOption = BasExportFormat | { format?: BasExportFormat };
@@ -199,6 +200,10 @@ const formatValue = (key: string, value: unknown, format: BasExportFormat = "rea
 
   const normalizedKey = toEditorPropertyKey(key);
   if (normalizedKey === "target") return formatTargetValue(value, format);
+  if (normalizedKey === "fontFamily") {
+    const normalizedFontFamily = normalizeBasFontFamily(value);
+    return normalizedFontFamily ? encodeBasString(key, normalizedFontFamily) : "";
+  }
   if (normalizedKey === "viewBox" && typeof value === "string") {
     const normalizedVb = normalizeViewBoxString(value);
     return encodeBasString(key, normalizedVb ?? value);
