@@ -140,6 +140,15 @@ import { createTimelineBasImport } from "@/stores/timeline/basImport";
 import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
 import { createTimelineSubtitleImport } from "@/stores/timeline/subtitleImport";
 import { createTimelineKeyframes } from "@/stores/timeline/keyframes";
+import {
+  computeTimelineTextReplace,
+  isTimelineTextMatch,
+  replaceTimelineTextValue,
+  searchTimelineMatches as findTimelineMatches,
+  type TimelineSearchMatch,
+  type TimelineSearchOptions,
+  type TimelineSearchScope
+} from "@/core/timelineSearch";
 
 export const useTimelineStore = defineStore("timeline", () => {
   // 默认轨道名是真实数据：创建时按当前语言生成快照，切换语言不会重写已有轨道名。
@@ -1052,6 +1061,114 @@ export const useTimelineStore = defineStore("timeline", () => {
         return;
       }
     }
+  };
+
+  const searchTimelineMatches = (
+    query: string,
+    options: Omit<TimelineSearchOptions, "currentGroupPath"> & { scope?: TimelineSearchScope } = {}
+  ): TimelineSearchMatch[] =>
+    findTimelineMatches(rootTracks.value, useDanmuStore().danmus, query, {
+      ...options,
+      currentGroupPath: activeGroupPath.value
+    });
+
+  const findRootClip = (clipId: string): TimelineClip | null => {
+    let found: TimelineClip | null = null;
+    visitTimelineClips(rootTracks.value, (clip) => {
+      if (!found && clip.id === clipId) found = clip;
+    });
+    return found;
+  };
+
+  const applyTimelineTextMatch = (
+    match: TimelineSearchMatch,
+    query: string,
+    replacement: string,
+    options: TimelineSearchOptions
+  ): { changed: boolean; replacementCount: number } => {
+    if (!isTimelineTextMatch(match) || match.locked) {
+      return { changed: false, replacementCount: 0 };
+    }
+    const clip = findRootClip(match.clipId);
+    if (!clip || clip.kind !== "resource") return { changed: false, replacementCount: 0 };
+
+    const field = match.field === "keyframeContent" || match.field === "keyframeText"
+      ? match.field === "keyframeContent" ? "content" : "text"
+      : match.field;
+    if (match.keyframeId) {
+      const keyframe = clip.keyframes?.find((item) => item.id === match.keyframeId);
+      const value = keyframe?.properties[field];
+      if (!keyframe || typeof value !== "string") return { changed: false, replacementCount: 0 };
+      const result = replaceTimelineTextValue(value, query, replacement, options);
+      if (!result.changed) return { changed: false, replacementCount: 0 };
+      keyframe.properties = { ...keyframe.properties, [field]: result.nextValue };
+      return { changed: true, replacementCount: result.replacementCount };
+    }
+
+    if (field !== "content" && field !== "text") return { changed: false, replacementCount: 0 };
+    const resource = useDanmuStore().danmus.find((item) => item.id === clip.resourceId);
+    if (!resource) return { changed: false, replacementCount: 0 };
+    const resourceValue = field === "content"
+      ? resource.type === "text" ? resource.content : undefined
+      : resource.type === "button" ? resource.text : undefined;
+    const overrideValue = (clip.overrides as Record<string, unknown> | undefined)?.[field];
+    const currentValue = overrideValue ?? resourceValue;
+    if (typeof currentValue !== "string") return { changed: false, replacementCount: 0 };
+    const result = computeTimelineTextReplace(
+      { ...match, value: currentValue },
+      query,
+      replacement,
+      options
+    );
+    if (!result.changed) return { changed: false, replacementCount: 0 };
+    clip.overrides = { ...clip.overrides, [field]: result.nextValue } as Partial<AnyDanmu>;
+    return { changed: true, replacementCount: result.replacementCount };
+  };
+
+  const replaceTimelineMatch = (
+    match: TimelineSearchMatch,
+    query: string,
+    replacement: string,
+    options: TimelineSearchOptions = {}
+  ) => {
+    const result = applyTimelineTextMatch(match, query, replacement, options);
+    return {
+      replacedClips: result.changed ? 1 : 0,
+      replacedOccurrences: result.replacementCount,
+      skippedLockedCount: match.locked && match.replaceable ? 1 : 0
+    };
+  };
+
+  const replaceAllTimelineMatches = (
+    query: string,
+    replacement: string,
+    options: Omit<TimelineSearchOptions, "currentGroupPath"> & { scope?: TimelineSearchScope } = {}
+  ) => {
+    const matches = searchTimelineMatches(query, options);
+    let replacedClips = 0;
+    let replacedOccurrences = 0;
+    let skippedLockedCount = 0;
+    const skippedLockedClipIds = new Set<string>();
+    const changedClipIds = new Set<string>();
+    for (const match of matches) {
+      if (match.locked && match.replaceable) {
+        if (!skippedLockedClipIds.has(match.clipId)) {
+          skippedLockedClipIds.add(match.clipId);
+          skippedLockedCount += 1;
+        }
+        continue;
+      }
+      const result = applyTimelineTextMatch(match, query, replacement, {
+        ...options,
+        currentGroupPath: activeGroupPath.value
+      });
+      if (result.changed) {
+        changedClipIds.add(match.clipId);
+        replacedOccurrences += result.replacementCount;
+      }
+    }
+    replacedClips = changedClipIds.size;
+    return { replacedClips, replacedOccurrences, skippedLockedCount };
   };
 
   /**
@@ -2735,6 +2852,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     removeClip,
     removeClipsByResourceId,
     updateClip,
+    searchTimelineMatches,
+    replaceTimelineMatch,
+    replaceAllTimelineMatches,
     batchUpdateResourceClips,
     syncClipStyleToUnlockedInstances,
     clearUnlockedStyleOverrides,
