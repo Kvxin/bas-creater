@@ -61,6 +61,30 @@ test("text split layout creates one unit per line with independent vertical posi
   assert.equal(layout[1]!.yPercent, 56.25);
 });
 
+test("character split keeps spaces as measured units and preserves newline rows", () => {
+  const layout = planTextSplitLayout({
+    text: "中 A\nB",
+    mode: "character",
+    originXPercent: 50,
+    originYPercent: 50,
+    anchorX: 0.5,
+    anchorY: 0.5,
+    canvas: { width: 1000, height: 500 },
+    fontSizePx: 40,
+    lineHeightPx: 50,
+    measureText: (value) => value === " " ? 20 : 40
+  });
+
+  assert.deepEqual(layout.map((unit) => unit.text), ["中", " ", "A", "B"]);
+  assert.deepEqual(layout.map((unit) => unit.widthPx), [40, 20, 40, 40]);
+  assert.equal(layout[0]!.yPercent, 45);
+  assert.equal(layout[1]!.yPercent, 45);
+  assert.equal(layout[2]!.yPercent, 45);
+  assert.equal(layout[3]!.yPercent, 55);
+  assert.equal(layout[1]!.xPercent, 50);
+  assert.equal(layout[2]!.xPercent, 53);
+});
+
 test("splitTextClipToGroup creates independent assets, staggered clips and one group", () => {
   setActivePinia(createPinia());
   const assets = useAssetsStore();

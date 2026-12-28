@@ -34,14 +34,17 @@ const defaultMeasure = (text: string, fontSizePx: number) => Math.max(fontSizePx
  */
 export const planTextSplitLayout = (options: TextSplitLayoutOptions): TextSplitLayoutUnit[] => {
   const text = options.text;
-  const units = options.mode === "line"
-    ? text.split("\n").map((line) => line || " ")
-    : splitGraphemes(text).filter((unit) => unit.trim() !== "");
-  if (units.length === 0) return [];
+  const lines = text.split(/\r\n|\r|\n/);
+  const rows = options.mode === "line"
+    ? lines.map((line) => [line || " "])
+    : lines.map((line) => {
+        const graphemes = splitGraphemes(line);
+        return graphemes.length > 0 ? graphemes : [" "];
+      });
+  if (text.length === 0 && options.mode === "character") return [];
 
   const lineHeightPx = Math.max(1, options.lineHeightPx ?? options.fontSizePx);
   const measure = options.measureText ?? ((value: string) => defaultMeasure(value, options.fontSizePx));
-  const rows = options.mode === "line" ? units.map((unit) => [unit]) : [units];
   const rowWidths = rows.map((row) => row.reduce((sum, unit) => sum + measure(unit), 0));
   const totalHeight = rows.length * lineHeightPx;
   const angle = ((options.rotateZ ?? 0) * Math.PI) / 180;

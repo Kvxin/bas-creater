@@ -315,6 +315,7 @@ export type ParentClipIssue =
   | "missingParent"
   | "invalidParentType"
   | "parentHidden"
+  | "parentDisabled"
   | "startsBeforeParent"
   | "endsAfterParent";
 
@@ -324,6 +325,7 @@ export interface ParentClipLinkDiagnosis {
   issues: ParentClipIssue[];
   parentLabel?: string;
   parentHidden: boolean;
+  parentDisabled?: boolean;
   childGlobalStart?: number;
   childGlobalEnd?: number;
   parentGlobalStart?: number;
@@ -425,6 +427,9 @@ export const diagnoseParentClipLink = (
   if (!parent.visible) {
     issues.push("parentHidden");
   }
+  if (parent.clip.disabled) {
+    issues.push("parentDisabled");
+  }
   const EPS = 0.05;
   if (child.globalStart < parent.globalStart - EPS) {
     issues.push("startsBeforeParent");
@@ -433,13 +438,14 @@ export const diagnoseParentClipLink = (
     issues.push("endsAfterParent");
   }
 
-  const hasError = issues.includes("invalidParentType") || issues.includes("parentHidden");
+  const hasError = issues.includes("invalidParentType") || issues.includes("parentHidden") || issues.includes("parentDisabled");
   return {
     parentClipId,
     status: hasError ? "error" : issues.length > 0 ? "warning" : "ok",
     issues,
     parentLabel,
     parentHidden: !parent.visible,
+    parentDisabled: parent.clip.disabled === true,
     childGlobalStart: child.globalStart,
     childGlobalEnd: child.globalEnd,
     parentGlobalStart: parent.globalStart,

@@ -1971,13 +1971,13 @@ function handleVolumeSelect(clipId: string) {
                 >
                   <Lock
                     v-if="isTrackLocked(track.id)"
-                    class="size-2.5 shrink-0 mr-1 text-white/80 pointer-events-none"
+                    class="size-2.5 shrink-0 mr-1 text-muted-foreground pointer-events-none"
                     aria-hidden="true"
                     data-ui="clip-locked-icon"
                   />
                   <EyeOff
                     v-if="clip.disabled"
-                    class="size-2.5 shrink-0 mr-1 text-white/80 pointer-events-none"
+                    class="size-2.5 shrink-0 mr-1 text-clip-disabled-foreground pointer-events-none"
                     aria-hidden="true"
                     data-ui="clip-disabled-icon"
                   />

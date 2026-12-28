@@ -82,6 +82,7 @@ const parentWarningMessage = computed<string | null>(() => {
   if (!diag || diag.issues.length === 0) return null;
   if (diag.issues.includes("missingParent")) return t("properties.parentWarnings.missingParent");
   if (diag.issues.includes("invalidParentType")) return t("properties.parentWarnings.invalidParentType");
+  if (diag.issues.includes("parentDisabled")) return t("properties.parentWarnings.parentDisabled");
   if (diag.issues.includes("parentHidden")) return t("properties.parentWarnings.parentHidden");
   const early = diag.issues.includes("startsBeforeParent");
   const late = diag.issues.includes("endsAfterParent");
