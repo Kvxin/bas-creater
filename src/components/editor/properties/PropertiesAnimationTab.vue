@@ -34,6 +34,7 @@ import { formatEasingBadge, getClipChannelLabel, translateChannelLabelKey } from
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
 import KeyframeEasingControls from "./KeyframeEasingControls.vue";
 import KeyframeRepeatPopover from "./KeyframeRepeatPopover.vue";
+import MarkerBeatPopover from "./MarkerBeatPopover.vue";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
 import type { AnyDanmu } from "@/types/danmu";
@@ -46,6 +47,7 @@ import type {
   TimelineClip,
   TimelineKeyframeProperties
 } from "@/types/timeline";
+import type { MarkerBeatProperty } from "@/core/markerChoreography";
 import {
   convertPercentagePropertyValue,
   formatAnimationSeconds,
@@ -390,6 +392,24 @@ const handleRepeatKeyframes = (payload: { mode: KeyframeRepeatMode; count?: numb
   }
 };
 
+const keyframeMarkerFilter = ref<"all" | "beat" | "manual">("all");
+const markerBeatProperties = computed<MarkerBeatProperty[]>(() => {
+  const properties: MarkerBeatProperty[] = ["x", "y", "scale", "opacity", "rotateZ"];
+  if (props.selected.type === "text" || props.selected.type === "button") properties.push("fontSize");
+  return properties;
+});
+const handleGenerateMarkerBeat = (options: Parameters<typeof timelineStore.generateMarkerBeatKeyframes>[1]) => {
+  if (!props.selectedClip) return;
+  timelineStore.generateMarkerBeatKeyframes(props.selectedClip.id, options);
+};
+const handleQuantizeSelectedKeyframes = () => {
+  if (!props.selectedClip) return;
+  timelineStore.quantizeKeyframesToMarkers({
+    clipId: props.selectedClip.id,
+    markerFilter: keyframeMarkerFilter.value
+  });
+};
+
 const updateKeyframeTime = (value: string | number) => {
   if (!props.selectedClip || activeKeyframeId.value === BASE_KEYFRAME_ID) return;
   const parsed = Number(value);
@@ -538,6 +558,40 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
               :disabled="!canRepeatKeyframes"
               :max-fill-count="repeatInspection?.maxFillCount ?? 0"
               @apply="handleRepeatKeyframes"
+            />
+            <div class="flex items-center gap-0.5 rounded-sm border border-border bg-surface p-0.5" data-ui="keyframe-marker-filter">
+              <button
+                v-for="filter in ['all', 'beat', 'manual'] as const"
+                :key="filter"
+                type="button"
+                class="h-5 rounded-[3px] px-1 text-[10px]"
+                :class="keyframeMarkerFilter === filter ? 'bg-secondary text-secondary-foreground' : 'text-muted-foreground hover:bg-accent'"
+                :aria-pressed="keyframeMarkerFilter === filter"
+                :title="t(`properties.timing.marker${filter === 'all' ? 'All' : filter === 'beat' ? 'Beat' : 'Manual'}`)"
+                @click="keyframeMarkerFilter = filter"
+              >
+                {{ filter === "all" ? "A" : filter === "beat" ? "B" : "M" }}
+              </button>
+            </div>
+            <button
+              type="button"
+              class="size-6 rounded-sm border border-border bg-accent hover:bg-primary/10 hover:text-primary inline-flex items-center justify-center disabled:opacity-40"
+              :disabled="timelineStore.markers.length === 0 || timelineStore.isTrackLocked(props.selectedClip?.trackId)"
+              :title="t('menus.quantizeKeyframesToMarkers')"
+              :aria-label="t('menus.quantizeKeyframesToMarkers')"
+              data-ui="keyframe-quantize-to-markers"
+              @click="handleQuantizeSelectedKeyframes"
+            >
+              <span class="text-[10px] font-mono">≈</span>
+            </button>
+            <MarkerBeatPopover
+              :disabled="timelineStore.isTrackLocked(props.selectedClip?.trackId)"
+              :markers="timelineStore.markers"
+              :clip-start-ms="props.selectedClip?.startTime ?? 0"
+              :clip-duration-ms="props.selectedClip?.duration ?? 0"
+              :supported-properties="markerBeatProperties"
+              marker-filter="beat"
+              @apply="handleGenerateMarkerBeat"
             />
             <button
               type="button"

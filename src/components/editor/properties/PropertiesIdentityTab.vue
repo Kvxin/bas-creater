@@ -40,6 +40,7 @@ import {
 } from "@/core/svgPath";
 import type { AnyDanmu, ButtonDanmu, PathDanmu } from "@/types/danmu";
 import { resolveDanmuDefaults, type ResolvedDanmu } from "@/core/danmuDefaults";
+import { getActiveEffects } from "@/core/effects";
 import type { ParentClipCandidate, ParentClipLinkDiagnosis } from "@/core/timelineTracks";
 import type { TimelineClip } from "@/types/timeline";
 
@@ -387,7 +388,7 @@ const normalizeManualViewBox = (raw: string | number | undefined) => {
 const hasTypewriterEffect = computed(
   () =>
     props.selectedClip?.kind === "resource" &&
-    Boolean(props.selectedClip.effects?.some(effect => effect.patch.typewriter !== undefined))
+    getActiveEffects(props.selectedClip.effects).some(effect => effect.patch.typewriter !== undefined)
 );
 
 const editableTextContent = computed(() => {

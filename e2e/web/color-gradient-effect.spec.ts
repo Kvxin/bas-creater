@@ -56,11 +56,25 @@ test.describe("DanmakuCut Color Gradient Effect Plugin E2E (#93)", () => {
     await expect(fxList.nth(1)).toHaveAttribute("data-effect-active", "true");
     await pauseForVideo();
 
-    // 4. 在右侧「片段特效」切换「色彩渐变」为「往返呼吸 (pingpong)」模式并应用参数
+    // 颜色参数同时支持 ColorPicker 与 #RRGGBB 文本输入，输入值应即时同步到同一特效实例。
+    const highlightCard = page.locator('[data-effect-plugin="core.color-highlight"]');
+    await expect(highlightCard).toBeVisible();
+    await highlightCard.hover();
+    await highlightCard.locator('[data-attach-effect="core.color-highlight"]').click();
+    await expect(fxList).toHaveCount(3);
+    const highlightItem = fxList.nth(2);
+    const colorInput = highlightItem.locator('[data-effect-color-input="color"]');
+    await expect(colorInput).toHaveValue("#ff4d6d");
+    await colorInput.fill("#00ff00");
+    await colorInput.blur();
+    await expect(colorInput).toHaveValue("#00ff00");
+    await highlightItem.locator('button[title="禁用特效"]').click();
+    await expect(highlightItem).toHaveAttribute("data-effect-enabled", "false");
+
+    // 4. 在右侧「片段特效」切换「色彩渐变」为「往返呼吸 (pingpong)」模式，修改即时生效
     const fxItem = fxList.nth(1);
     await fxItem.locator('button[role="combobox"]').click();
     await page.getByRole("option", { name: "往返呼吸" }).click();
-    await fxItem.getByRole("button", { name: "应用参数" }).click();
 
     // 5. 按 E 打开特效子轨道：必须只单选渲染最后添加的「色彩渐变」（1 条），绝不同时重叠显示「呼吸闪烁」
     await textClip.click();
@@ -75,6 +89,7 @@ test.describe("DanmakuCut Color Gradient Effect Plugin E2E (#93)", () => {
     await page.locator('[data-channel-header="effects"] button[data-effect-menu]').first().click();
     const fxMenu = page.locator('[role="menu"][data-effect-menu]');
     await expect(fxMenu).toBeVisible();
+    await expect(fxMenu.locator('[data-effect-menu-item]').filter({ hasText: "区间高亮变色" })).toHaveCount(0);
     await fxMenu.getByRole("menuitemradio", { name: /呼吸闪烁/ }).click();
     await expect(effectBars).toHaveCount(1);
     await expect(effectBars.first()).toContainText("呼吸闪烁");

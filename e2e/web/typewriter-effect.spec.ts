@@ -61,10 +61,10 @@ test.describe("DanmakuCut Typewriter Effect Plugin E2E (#88)", () => {
     await expect(effectItem).toHaveCount(1);
     await expect(effectItem).toContainText("打字机");
 
-    // 4. 修改打字机特效参数（光标 "_" 与占比 100%）并应用
+    // 4. 修改打字机特效参数（光标 "_" 与占比 100%），失焦后即时生效
     await effectItem.locator('[data-effect-param="percent"]').fill("100");
     await effectItem.locator('[data-effect-param="cursor"]').fill("_");
-    await effectItem.getByRole("button", { name: "应用参数" }).click();
+    await effectItem.locator('[data-effect-param="cursor"]').blur();
     await pauseForVideo();
 
     // 切回「基本」页签确认显示完整源文案（而非 t=0 截断帧 "_"）

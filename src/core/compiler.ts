@@ -2,6 +2,7 @@ import {
   applyOpacityLimits,
   effectColorSegments,
   effectTypewriterSegments,
+  getActiveEffects,
   hasTransformDelta,
   opacityAt,
   resolveEffectDefStyle,
@@ -63,6 +64,7 @@ import {
 import { flattenTimelineClips, visitTimelineClips } from "@/core/timelineGroups";
 import { isValidBvid } from "@/core/buttonTarget";
 import { normalizeViewBoxString } from "@/core/svgPath";
+import { normalizeBasFontFamily } from "@/core/fontFamily";
 
 export type BasExportFormat = "readable" | "compact";
 type BasFormatOption = BasExportFormat | { format?: BasExportFormat };
@@ -198,6 +200,10 @@ const formatValue = (key: string, value: unknown, format: BasExportFormat = "rea
 
   const normalizedKey = toEditorPropertyKey(key);
   if (normalizedKey === "target") return formatTargetValue(value, format);
+  if (normalizedKey === "fontFamily") {
+    const normalizedFontFamily = normalizeBasFontFamily(value);
+    return normalizedFontFamily ? encodeBasString(key, normalizedFontFamily) : "";
+  }
   if (normalizedKey === "viewBox" && typeof value === "string") {
     const normalizedVb = normalizeViewBoxString(value);
     return encodeBasString(key, normalizedVb ?? value);
@@ -1259,7 +1265,7 @@ function effectColorChain(clip: TimelineResourceClip, resource: AnyDanmu) {
 // BAS 支持在 set 中通过 0s 瞬时切换 text.content / button.text；打字机特效在独立链输出字符跳变，并经 resolveTransienceSafeChains 保序合流。
 function effectTypewriterChain(clip: TimelineResourceClip, resource: AnyDanmu) {
   const field = resource.type === "button" ? ("text" as const) : resource.type === "text" ? ("content" as const) : null;
-  const hasTypewriter = Boolean(field && clip.effects?.some(effect => effect.patch.typewriter !== undefined));
+  const hasTypewriter = Boolean(field && getActiveEffects(clip.effects).some(effect => effect.patch.typewriter !== undefined));
   if (!field || !hasTypewriter) {
     return {
       field,
@@ -2067,7 +2073,7 @@ const compileResolvedClip = (
     resource = { ...resource, color: colorChain.initialColor } as AnyDanmu;
   }
   const hasCameraVisibility = cameraVisibilityPoints.some(point => point.value < 1);
-  const usesOpacity = Boolean(clip.effects?.some(effect => effect.patch.opacityLimit) || hasCameraVisibility);
+  const usesOpacity = Boolean(getActiveEffects(clip.effects).some(effect => effect.patch.opacityLimit) || hasCameraVisibility);
   const rawHost = hostSets(usesOpacity || usesTransform ? { ...clip, startTime: 0 } : clip, resource);
   if (colorChain.hasAnimatedColor && hasHostAnimatedColor(rawHost)) {
     throw new Error(`Effect timing conflicts with animated color on clip ${clip.id}`);
