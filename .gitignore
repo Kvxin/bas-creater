@@ -39,6 +39,7 @@ __screenshots__/
 # E2E test artifacts and recordings
 /test-results/
 /playwright-report/
+/e2e-web-artifact/
 
 v2-*
 

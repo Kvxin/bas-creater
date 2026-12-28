@@ -10,6 +10,7 @@ import { interpolateRgbColor, resolveDanmuDefaults } from "@/core/danmuDefaults"
 import {
   applyOpacityLimits,
   evaluateTransformDeltaAtTime,
+  getActiveEffects,
   hasTransformDelta,
   opacityAt,
   resolveEffectColorAtTime,
@@ -524,7 +525,7 @@ export const getEffectiveDanmuAtTime = (
         resolved.textColor = effectColor;
       }
     }
-    if (clip.effects.some(effect => effect.patch.opacityLimit)) {
+    if (getActiveEffects(clip.effects).some(effect => effect.patch.opacityLimit)) {
       const baseOpacity = typeof resolved.opacity === "number" ? resolved.opacity : (baseResource.opacity ?? 1);
       const limited = applyOpacityLimits(
         [
