@@ -54,6 +54,7 @@ import { getFrameDurationMs, getKeyframeToleranceMs, getPlaybackLoopEpsilonMs } 
 import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import { isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
+import { hasTextContentEffect } from "@/core/effects";
 import { normalizeBasFontFamily } from "@/core/fontFamily";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip } from "@/types/timeline";
@@ -249,7 +250,7 @@ const previewTransformItems = computed(() => {
     }
 
     const activeAtPlayhead = isClipActiveAtPlayhead(clip, currentTime);
-    const hasTypewriter = getActiveEffects(clip.effects).some(effect => effect.patch.typewriter !== undefined);
+    const hasTypewriter = hasTextContentEffect(clip.effects);
     const editableText =
       hasTypewriter && (danmu.type === "text" || danmu.type === "button")
         ? danmu.type === "text"
@@ -397,7 +398,7 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
       }
     }
     const keyframeProperties = pickKeyframePropertiesForResource(resource, resolvedChanges);
-    if (getActiveEffects(clip.effects).some(effect => effect.patch.typewriter !== undefined)) {
+    if (hasTextContentEffect(clip.effects)) {
       if (resource.type === "text") delete keyframeProperties.content;
       else if (resource.type === "button") delete keyframeProperties.text;
     }

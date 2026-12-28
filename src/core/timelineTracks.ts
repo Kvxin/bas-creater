@@ -2,7 +2,7 @@ import type { AnyDanmu, TextDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import type { TimelineClip, TimelineResourceClip, TimelineTrack, TimelineTrackType } from "@/types/timeline";
 import { normalizeCameraKeyframes, pickCameraTransformProperties } from "@/core/camera";
-import { getActiveEffects, sliceEffects } from "@/core/effects";
+import { getActiveEffects, hasTextContentEffect, sliceEffects } from "@/core/effects";
 import { normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
 import { roundTimelineMs } from "@/core/timeline";
 import { createTimelineId } from "@/core/timelineGroups";
@@ -256,7 +256,7 @@ export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineCl
     "overrides" in updates &&
     !("keyframes" in updates) &&
     clip.keyframes?.length &&
-    getActiveEffects(clip.effects).some((effect) => effect.patch.typewriter !== undefined)
+    hasTextContentEffect(clip.effects)
   ) {
     const stripContent = Boolean(updates.overrides && "content" in updates.overrides);
     const stripText = Boolean(updates.overrides && "text" in updates.overrides);
