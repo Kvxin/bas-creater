@@ -27,6 +27,7 @@ const isActive = computed(() => timeline.isClipEffectActive(props.clipId, props.
 const isEnabled = computed(() => isEffectEnabled(props.effect));
 const params = ref<EffectParams>({});
 const committedParams = ref<EffectParams>({});
+const colorDrafts = ref<Record<string, string>>({});
 const errorMessage = ref("");
 const spanStart = ref(props.effect.span[0]);
 const spanDuration = ref(props.effect.span[1] - props.effect.span[0]);
@@ -37,6 +38,7 @@ watch(
   effect => {
     params.value = { ...effect.params };
     committedParams.value = { ...effect.params };
+    colorDrafts.value = {};
     spanStart.value = effect.span[0];
     spanDuration.value = effect.span[1] - effect.span[0];
     committedSpanStart.value = effect.span[0];
@@ -66,14 +68,16 @@ function applySpan() {
   }
 }
 
-function apply() {
-  if (!plugin.value) return;
+function apply(): boolean {
+  if (!plugin.value) return false;
   try {
     timeline.updateEffect(props.clipId, props.effect.id, plugin.value, params.value);
     committedParams.value = { ...params.value };
     errorMessage.value = "";
+    return true;
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error);
+    return false;
   }
 }
 
@@ -82,8 +86,55 @@ function updateParam(key: string, value: string | number) {
   apply();
 }
 
+function rollbackColor(key: string) {
+  const committed = String(committedParams.value[key] ?? plugin.value?.params[key]?.default ?? "");
+  params.value[key] = committed;
+  colorDrafts.value[key] = committed;
+}
+
+function updateColorDraft(key: string, value: string | number) {
+  const draft = String(value);
+  colorDrafts.value[key] = draft;
+  if (/^#[0-9a-f]{6}$/i.test(draft)) params.value[key] = draft.toLowerCase();
+}
+
+function applyColor(key: string, draftValue?: string | number) {
+  const value = String(draftValue ?? colorDrafts.value[key] ?? params.value[key] ?? "").trim();
+  colorDrafts.value[key] = value;
+  if (!/^#[0-9a-f]{6}$/i.test(value)) {
+    errorMessage.value = t("effects.invalidColor");
+    rollbackColor(key);
+    return;
+  }
+  const normalized = value.toLowerCase();
+  params.value[key] = normalized;
+  colorDrafts.value[key] = normalized;
+  if (!apply()) rollbackColor(key);
+}
+
+function toggleEffectEnabled() {
+  try {
+    timeline.toggleEffectEnabled(props.clipId, props.effect.id);
+    errorMessage.value = "";
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+function duplicateEffect() {
+  try {
+    timeline.duplicateEffect(props.clipId, props.effect.id);
+    errorMessage.value = "";
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
 function rollbackDraft() {
   params.value = { ...committedParams.value };
+  colorDrafts.value = Object.fromEntries(
+    Object.entries(committedParams.value).filter(([key]) => plugin.value?.params[key]?.type === "color")
+  ) as Record<string, string>;
   spanStart.value = committedSpanStart.value;
   spanDuration.value = committedSpanDuration.value;
   errorMessage.value = "";
@@ -114,7 +165,7 @@ function rollbackDraft() {
         :title="isEnabled ? t('effects.bypass') : t('effects.enable')"
         :aria-label="isEnabled ? t('effects.bypass') : t('effects.enable')"
         :aria-pressed="isEnabled"
-        @click.stop="timeline.toggleEffectEnabled(clipId, effect.id)"
+        @click.stop="toggleEffectEnabled"
       >
         <Power />
       </button>
@@ -124,7 +175,7 @@ function rollbackDraft() {
         :disabled="locked"
         :title="t('effects.duplicate')"
         :aria-label="t('effects.duplicate')"
-        @click.stop="timeline.duplicateEffect(clipId, effect.id)"
+        @click.stop="duplicateEffect"
       >
         <Copy />
       </button>
@@ -230,13 +281,30 @@ function rollbackDraft() {
             @change="apply"
             @keydown.esc.prevent="rollbackDraft"
           />
-          <ColorPicker
-            v-else-if="field.type === 'color'"
-            :model-value="String(params[key] ?? field.default)"
-            :disabled="locked"
-            :aria-label="effectText(field.label, locale)"
-            @update:model-value="value => updateParam(String(key), value)"
-          />
+          <div v-else-if="field.type === 'color'" class="flex min-w-0 items-center gap-1.5">
+            <ColorPicker
+              :model-value="String(params[key] ?? field.default)"
+              :disabled="locked"
+              :aria-label="effectText(field.label, locale)"
+              @update:model-value="value => applyColor(String(key), value)"
+            />
+            <Input
+              :id="effect.id + '-' + key"
+              type="text"
+              inputmode="text"
+              pattern="^#[0-9a-fA-F]{6}$"
+              maxlength="7"
+              placeholder="#RRGGBB"
+              class="h-7 min-w-0 flex-1 font-mono uppercase"
+              :data-effect-color-input="key"
+              :aria-label="effectText(field.label, locale)"
+              :disabled="locked"
+              :model-value="colorDrafts[String(key)] ?? String(params[key] ?? field.default)"
+              @update:model-value="value => updateColorDraft(String(key), value)"
+              @change="applyColor(String(key))"
+              @keydown.esc.prevent="rollbackDraft"
+            />
+          </div>
           <Input
             v-else
             :id="effect.id + '-' + key"

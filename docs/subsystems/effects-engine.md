@@ -11,7 +11,7 @@
 | **纯转发门面** | `src/effects/types.ts`、`src/effects/validation.ts`、`src/effects/instances.ts`、`src/effects/opacity.ts`、`src/effects/style.ts` | 仅转导出 `src/core/effects.ts`，受 `tests/architecture.test.ts` 纯度守卫 |
 | **发现与 UI 响应式注册表** | `src/effects/registry.ts`（`discoverEffects`、`loadEffects`、`effectCatalog`、`draggedEffect`、`EFFECT_DRAG_TYPE`） | **唯一允许依赖 `vue` (`shallowRef`) 与 Vite `import.meta.glob` 的特效文件**；禁止反向耦合 `src/stores/`、`src/components/`、`src/i18n/`（由 `tests/architecture.test.ts` 守卫） |
 | **内置插件目录** | `src/effects/plugins/*/index.ts`（`fade-in`、`fade-out`、`fade-in-out`、`pulse-blink`、`color-highlight`、`color-gradient`、`text-outline`、`typewriter`、`slide-in`、`pop-in`、`shake`） | 自动发现，无需手工维护注册表（`core.text-outline` 采用 `2.0.0` 以保证旧 `1.0.0` 快照按 `patch` 无损回放） |
-| **UI 面板与预览卡片** | `src/components/editor/effects/EffectsLibrary.vue`、`EffectPreviewCard.vue`、`EffectProperties.vue`、`src/components/editor/TimelinePanel.vue` | 同源调用插件 `build()` 渲染卡片预览（含动态透明度、多色标渐变、相对变换与逐字打字机预览）；时间轴胶片条叠层（`[data-effect-rail]`）与按 `E` 展开的特效通道（`[data-timeline-channel="effects"]`）同源按轨道单选展示单个激活特效区间（新添加或首次加载默认优先最后添加项，支持经轨道/子轨 `FX` 菜单或右侧 `EffectProperties.vue` 点击/聚焦单选切换，避免多特效重叠遮挡），动态特效区间可直接拖拽起止手柄或数值调节 |
+| **UI 面板与预览卡片** | `src/components/editor/effects/EffectsLibrary.vue`、`EffectPreviewCard.vue`、`EffectProperties.vue`、`src/components/editor/TimelinePanel.vue` | 同源调用插件 `build()` 渲染卡片预览（含动态透明度、多色标渐变、相对变换与逐字打字机预览）；颜色参数同时提供 `ColorPicker` 与 `#RRGGBB` 文本输入，输入非法时回滚到最近一次有效值并显示三语错误；时间轴胶片条叠层（`[data-effect-rail]`）与按 `E` 展开的特效通道（`[data-timeline-channel="effects"]`）同源按轨道单选展示单个激活特效区间（新添加或首次加载默认优先最后添加项，支持经轨道/子轨 `FX` 菜单或右侧 `EffectProperties.vue` 点击/聚焦单选切换，旁路特效保留在检查器与虚线轨道提示中但不出现在可选择的特效菜单，避免多特效重叠遮挡），动态特效区间可直接拖拽起止手柄或数值调节 |
 
 ---
 
@@ -41,6 +41,7 @@
 - **逐字打字机与瞬时保序合流**：预览（含胶片条）调用 `resolveEffectTypewriterAtTime` 按 `effectTypewriterSegments` 与编译器同源求值，同时 `PropertiesIdentityTab.vue` 与画布 `TransformControls.vue` 保持编辑完整源文案并写入片段覆盖而非冲突关键帧；编译调用 `effectTypewriterChain` 输出独立 `0s` `content` / `text` 链并经 `resolveTransienceSafeChains` 与 `other`/`alpha`/`color`/`transform` 链保序合流。若宿主关键帧已动画修改 `content` / `text`，在 `attachEffect`、`updateEffect`、`updateEffectSpan`、`findEffectTimingConflict` 与 `compileResolvedClip` 统一拦截。
 - **透明度与相对变换合流**：`applyOpacityLimits` 将多条 `opacityLimit` 映射到对应 `span` 并在折线交点精确插值取 `min`，编译期经 `composeOpacity` 与宿主 `opacity` 及摄像机近裁剪可见度合并为唯一 `alpha` 链；`resolveTransformDeltaCurves` / `evaluateTransformDeltaAtTime` 将多条 `transformDelta` 的 `dx`/`dy`/`rotateZ` 叠加、`scaleFactor` 相乘，并在预览（`getEffectiveDanmuAtTime`）及编译期（`composeTransformChains` 与 3D `bakeClipWithCamera`）与宿主关键帧合流为唯一 `"transform"` 链。
 - **裁剪与拆分**：`sliceEffects` 对静态特效重置为全片段区间，对动态特效按交集同步收窄 `range` 与 `span`（无交集丢弃），`colorStops` 结合 `sliceColorStops` 与 `colorAt` 按 RGB 通道线性插值重采样以在分割后保持两端颜色与斜率连续。`useTimelineStore.toggleEffectEnabled` 负责旁路切换，`duplicateEffect` 为实例生成独立 ID 与深拷贝参数/补丁，并遵守锁定轨、作用域锁和 `MAX_CLIP_EFFECTS` 守卫。
+- **编辑失败反馈**：`EffectProperties.vue` 对旁路切换与复制操作捕获 Store 异常，写入现有 `errorMessage` 并通过 `role="alert"` 呈现；颜色文本输入与颜色选择器共用参数快照，失败时保留错误并恢复已提交值。
 
 ---
 

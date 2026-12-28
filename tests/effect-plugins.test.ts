@@ -42,6 +42,7 @@ import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
 import type { AnyDanmu, TextDanmu } from "../src/types/danmu";
 import type { TimelineClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
+import { getTrackEffectClips, resolveActiveTrackEffect } from "../src/core/timelineTracks";
 import { parseBas } from "./helpers/basParser";
 
 const outline = defineEffect({
@@ -239,6 +240,17 @@ test("disabled instances bypass every patch channel and survive schema round-tri
   }
 });
 
+test("disabled effects are excluded from track effect menus and cannot remain selected", () => {
+  const { timeline, get } = setup([track([instance("a"), instance("b")])]);
+  const disabledId = timeline.attachEffect("a", fade);
+  const activeId = timeline.attachEffect("b", outline);
+  get("a").effects![0]!.enabled = false;
+
+  assert.deepEqual(getTrackEffectClips(timeline.tracks[0]!).map(clip => clip.id), ["b"]);
+  assert.deepEqual(resolveActiveTrackEffect(timeline.tracks[0]!), { clipId: "b", effectId: activeId });
+  assert.notEqual(disabledId, activeId);
+});
+
 test("re-enabling a bypassed color effect still checks host-channel conflicts", () => {
   const { timeline, get } = setup();
   const effectId = timeline.attachEffect("a", colorGradient);
@@ -259,6 +271,29 @@ test("duplicating an effect creates an independent instance and keeps the source
   assert.deepEqual(effects[0]!.patch, effects[1]!.patch);
   effects[1]!.patch.defStyle = { strokeWidth: 9 };
   assert.notDeepEqual(effects[0]!.patch, effects[1]!.patch);
+});
+
+test("duplicating a dynamic effect at the clip boundary keeps the duplicate span inside the clip", () => {
+  const { timeline, get } = setup([track([instance("a")])]);
+  const effectId = timeline.attachEffect("a", fade);
+  timeline.updateEffectSpan("a", effectId, [1700, 2000]);
+
+  const duplicateId = timeline.duplicateEffect("a", effectId);
+  const duplicate = get("a").effects!.find(effect => effect.id === duplicateId)!;
+  assert.deepEqual(duplicate.span, [1700, 2000]);
+  assert.ok(duplicate.span[0] >= 0 && duplicate.span[1] <= get("a").duration);
+});
+
+test("EffectProperties keeps color text input, guarded mutations, and localized errors in its contract", () => {
+  const source = readFileSync(new URL("../src/components/editor/effects/EffectProperties.vue", import.meta.url), "utf8");
+  const messages = readFileSync(new URL("../src/i18n/messages/effects.ts", import.meta.url), "utf8");
+  assert.match(source, /field\.type === 'color'/);
+  assert.match(source, /type="text"[\s\S]*data-effect-color-input/);
+  assert.match(source, /#\[0-9a-f\]\{6\}/i);
+  assert.match(source, /toggleEffectEnabled[\s\S]*catch/);
+  assert.match(source, /duplicateEffect[\s\S]*catch/);
+  assert.match(source, /role="alert"/);
+  assert.match(messages, /invalidColor/);
 });
 
 test("stack order determines static property precedence and updates are atomic", async () => {

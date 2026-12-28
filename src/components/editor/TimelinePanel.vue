@@ -692,7 +692,13 @@ const handleEffectMouseDown = (e: MouseEvent, track: TimelineTrack, clip: Timeli
 };
 
 const getTrackEffectCount = (track: TimelineTrack) =>
-  getTrackEffectClips(track).reduce((count, clip) => count + (clip.effects?.length ?? 0), 0);
+  getTrackEffectClips(track).reduce(
+    (count, clip) => count + (clip.effects?.filter(effect => isEffectEnabled(effect)).length ?? 0),
+    0
+  );
+
+const getEnabledClipEffects = (clip: TimelineClip): EffectInstance[] =>
+  clip.kind === "resource" ? (clip.effects ?? []).filter(effect => isEffectEnabled(effect)) : [];
 
 const isActiveTrackEffect = (track: TimelineTrack, clip: TimelineClip, effect: EffectInstance) =>
   timelineStore.isActiveTrackEffect(track, clip, effect);
@@ -2450,7 +2456,7 @@ function handleVolumeSelect(clipId: string) {
             <span class="shrink-0 font-mono tabular-nums">{{ formatTime(clip.startTime).str }}</span>
           </p>
           <button
-            v-for="effect in clip.effects ?? []"
+            v-for="effect in getEnabledClipEffects(clip)"
             :key="effect.id"
             type="button"
             role="menuitemradio"
