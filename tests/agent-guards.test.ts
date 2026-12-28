@@ -852,7 +852,10 @@ test("UI components avoid non-essential native controls and raw modal overlays (
     if (/<select\b/.test(clean)) {
       nativeSelectFound.add(rel);
     }
-    if (/<input\b[^>]*\btype\s*=\s*["'](?:checkbox|radio|range|color)["']/.test(clean)) {
+    if (
+      /<input\b[^>]*\btype\s*=\s*["'](?:checkbox|radio|range|color)["']/.test(clean) ||
+      /<(?:input|Input)\b[^>]*:type\s*=\s*["'][^"']*\b(?:checkbox|radio|range|color)\b/.test(clean)
+    ) {
       nativeInputFound.add(rel);
     }
     const hasNativeDisclosureOrDialog = /<(?:dialog|details)\b/.test(clean);

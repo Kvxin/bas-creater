@@ -223,6 +223,10 @@ const handleBatchDurationUpdate = (durationMs: number) => {
 const minClipDurationMs = computed(() => getMinClipDurationMs(timelineStore.fps));
 const batchEqualDurationInput = ref<number | string>(3000);
 const batchStaggerStepInput = ref<number | string>(100);
+const markerFilter = ref<"all" | "beat" | "manual">("beat");
+const markerStrideInput = ref<number | string>(1);
+const markerToleranceInput = ref<number | string>(15);
+const markerFitDuration = ref(false);
 
 const unlockedTimingClips = computed(() => {
   if (timelineStore.selectedClipIds.length <= 1 || timelineStore.effectScopeLocked) return [];
@@ -272,6 +276,26 @@ const handleBatchStagger = () => {
   if (!Number.isFinite(parsed) || parsed < 0) return;
   batchStaggerStepInput.value = parsed;
   timelineStore.staggerClips(timelineStore.selectedClipIds, parsed);
+};
+
+const handleArrangeToMarkers = () => {
+  const stride = Math.max(1, Math.floor(Number(markerStrideInput.value) || 1));
+  markerStrideInput.value = stride;
+  timelineStore.arrangeClipsToMarkers(timelineStore.selectedClipIds, {
+    markerFilter: markerFilter.value,
+    stride,
+    from: "fromFirstClip",
+    fitDurationToNextMarker: markerFitDuration.value
+  });
+};
+
+const handleQuantizeToMarkers = () => {
+  const tolerance = Math.max(0, Number(markerToleranceInput.value) || 0);
+  markerToleranceInput.value = tolerance;
+  timelineStore.quantizeClipsToMarkers(timelineStore.selectedClipIds, {
+    markerFilter: markerFilter.value,
+    toleranceMs: tolerance
+  });
 };
 
 const sharedResourceRefCount = computed(() =>
@@ -852,6 +876,54 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           >
             {{ t("properties.timing.stagger") }}
           </Button>
+        </div>
+        <div class="space-y-1.5 rounded-sm border border-border/70 bg-surface/50 p-1.5" data-ui="marker-choreography-controls">
+          <Label class="text-[11px] font-medium text-muted-foreground">{{ t("properties.timing.markerTitle") }}</Label>
+          <div class="grid grid-cols-3 gap-0.5 rounded-sm border border-border bg-surface p-0.5" role="group" :aria-label="t('properties.timing.markerFilter')">
+            <button
+              v-for="option in ['all', 'beat', 'manual'] as const"
+              :key="option"
+              type="button"
+              class="h-6 rounded-[3px] px-1 text-[11px] font-medium"
+              :class="markerFilter === option ? 'bg-secondary text-secondary-foreground' : 'text-muted-foreground hover:bg-accent'"
+              :aria-pressed="markerFilter === option"
+              @click="markerFilter = option"
+            >
+              {{ t(`properties.timing.marker${option === 'all' ? 'All' : option === 'beat' ? 'Beat' : 'Manual'}`) }}
+            </button>
+          </div>
+          <div class="grid grid-cols-2 gap-1.5">
+            <Input
+              v-model="markerStrideInput"
+              type="number"
+              min="1"
+              step="1"
+              :aria-label="t('properties.timing.markerStrideLabel')"
+              class="h-7 min-w-0 px-2 font-mono text-xs tabular-nums"
+              data-ui="marker-stride-input"
+            />
+            <Input
+              v-model="markerToleranceInput"
+              type="number"
+              min="0"
+              step="1"
+              :aria-label="t('properties.timing.markerToleranceLabel')"
+              class="h-7 min-w-0 px-2 font-mono text-xs tabular-nums"
+              data-ui="marker-tolerance-input"
+            />
+          </div>
+          <label class="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <Switch v-model:checked="markerFitDuration" class="scale-75 origin-left" />
+            <span>{{ t("properties.timing.markerFitDuration") }}</span>
+          </label>
+          <div class="grid grid-cols-2 gap-1">
+            <Button type="button" variant="outline" size="sm" class="h-7 px-2 text-[11px]" data-ui="marker-arrange" :disabled="unlockedTimingClipCount === 0" @click="handleArrangeToMarkers">
+              {{ t("properties.timing.markerArrange") }}
+            </Button>
+            <Button type="button" variant="outline" size="sm" class="h-7 px-2 text-[11px]" data-ui="marker-quantize" :disabled="unlockedTimingClipCount === 0" @click="handleQuantizeToMarkers">
+              {{ t("properties.timing.markerQuantize") }}
+            </Button>
+          </div>
         </div>
       </div>
 

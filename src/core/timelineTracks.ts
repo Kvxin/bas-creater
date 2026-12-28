@@ -12,6 +12,7 @@ import type {
 import { getCameraBaseKeyframeTimeMs, normalizeCameraKeyframes, pickCameraTransformProperties } from "@/core/camera";
 import { isDynamicEffect, sliceEffects, type EffectInstance } from "@/core/effects";
 import { getBaseKeyframeTimeMs, normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
+import { getActiveEffects } from "@/core/effects";
 import { roundTimelineMs } from "@/core/timeline";
 import { createTimelineId } from "@/core/timelineGroups";
 
@@ -208,7 +209,7 @@ export const applyClipUpdates = (clip: TimelineClip, updates: Partial<TimelineCl
     "overrides" in updates &&
     !("keyframes" in updates) &&
     clip.keyframes?.length &&
-    clip.effects?.some((effect) => effect.patch.typewriter !== undefined)
+    getActiveEffects(clip.effects).some((effect) => effect.patch.typewriter !== undefined)
   ) {
     const stripContent = Boolean(updates.overrides && "content" in updates.overrides);
     const stripText = Boolean(updates.overrides && "text" in updates.overrides);
@@ -839,7 +840,9 @@ export type ResolveActiveTrackEffectOptions = {
 
 /** 返回轨道内带有至少一个附加特效的资源片段列表。 */
 export const getTrackEffectClips = (track: TimelineTrack): TimelineResourceClip[] =>
-  track.clips.filter((clip): clip is TimelineResourceClip => clip.kind === "resource" && Boolean(clip.effects?.length));
+  track.clips.filter(
+    (clip): clip is TimelineResourceClip => clip.kind === "resource" && getActiveEffects(clip.effects).length > 0
+  );
 
 /**
  * 解析轨道当前单选展示的特效（胶片条叠层与「特效 (E)」子轨道共用）：
@@ -857,7 +860,7 @@ export const resolveActiveTrackEffect = (
   const { savedTrackEffect, savedClipEffectById, selectedClipId } = options;
   if (savedTrackEffect) {
     const matchedClip = effectClips.find((clip) => clip.id === savedTrackEffect.clipId);
-    if (matchedClip?.effects?.some((effect) => effect.id === savedTrackEffect.effectId)) {
+    if (matchedClip && getActiveEffects(matchedClip.effects).some((effect) => effect.id === savedTrackEffect.effectId)) {
       return { clipId: matchedClip.id, effectId: savedTrackEffect.effectId };
     }
   }
@@ -866,10 +869,11 @@ export const resolveActiveTrackEffect = (
     const effects = clip.effects;
     if (!effects?.length) return null;
     const savedEffectId = savedClipEffectById?.[clip.id];
-    if (savedEffectId && effects.some((effect) => effect.id === savedEffectId)) {
+    if (savedEffectId && getActiveEffects(effects).some((effect) => effect.id === savedEffectId)) {
       return { clipId: clip.id, effectId: savedEffectId };
     }
-    return { clipId: clip.id, effectId: effects[effects.length - 1]!.id };
+    const activeEffects = getActiveEffects(effects);
+    return activeEffects.length ? { clipId: clip.id, effectId: activeEffects[activeEffects.length - 1]!.id } : null;
   };
 
   if (selectedClipId) {
@@ -890,6 +894,6 @@ export const resolveVisibleClipEffects = (
   if (clip.kind !== "resource" || !clip.effects?.length) return [];
   const active = resolveActiveTrackEffect(track, options);
   if (!active || active.clipId !== clip.id) return [];
-  const matched = clip.effects.find((effect) => effect.id === active.effectId);
+  const matched = getActiveEffects(clip.effects).find((effect) => effect.id === active.effectId);
   return matched ? [matched] : [];
 };
