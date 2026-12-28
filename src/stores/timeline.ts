@@ -1344,7 +1344,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     return {
       replacedClips: result.changed ? 1 : 0,
       replacedOccurrences: result.replacementCount,
-      skippedLockedCount: match.locked && match.replaceable ? 1 : 0
+      skippedLockedCount: match.locked && match.replaceable ? match.occurrenceCount : 0
     };
   };
 
@@ -1357,14 +1357,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     let replacedClips = 0;
     let replacedOccurrences = 0;
     let skippedLockedCount = 0;
-    const skippedLockedClipIds = new Set<string>();
     const changedClipIds = new Set<string>();
     for (const match of matches) {
       if (match.locked && match.replaceable) {
-        if (!skippedLockedClipIds.has(match.clipId)) {
-          skippedLockedClipIds.add(match.clipId);
-          skippedLockedCount += 1;
-        }
+        skippedLockedCount += match.occurrenceCount;
         continue;
       }
       const result = applyTimelineTextMatch(match, query, replacement, {
