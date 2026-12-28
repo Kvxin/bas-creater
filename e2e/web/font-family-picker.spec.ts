@@ -60,6 +60,7 @@ test.describe("DanmakuCut font family workflow E2E (#146)", () => {
     await expect(popover.getByText("加载本机字体", { exact: true })).toBeVisible();
     await popover.getByText("加载本机字体", { exact: true }).click();
     await expect(popover).toBeVisible();
+    await expect(popover.locator('[data-ui="font-family-picker-local-error"]')).toHaveText("读取本机字体失败，请稍后重试");
 
     await clips.nth(1).click({ modifiers: ["Shift"] });
     const batchPanel = page.locator('[data-ui="batch-clip-properties"]');

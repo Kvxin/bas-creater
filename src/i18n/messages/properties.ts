@@ -127,6 +127,9 @@ const zhCN = {
       loadLocal: '加载本机字体',
       loadingLocal: '加载中…',
       noResults: '没有匹配的字体',
+      localUnavailable: '此浏览器不支持读取本机字体',
+      localPermissionDenied: '读取本机字体需要权限；请允许后重试',
+      localError: '读取本机字体失败，请稍后重试',
       reset: '恢复 SimHei',
       mixed: '混合字体',
       preset: {
@@ -358,6 +361,9 @@ const en: typeof zhCN = {
       loadLocal: 'Load local fonts',
       loadingLocal: 'Loading…',
       noResults: 'No matching fonts',
+      localUnavailable: 'This browser cannot read local fonts',
+      localPermissionDenied: 'Permission is required to read local fonts; allow access and try again',
+      localError: 'Local fonts could not be loaded. Try again later',
       reset: 'Reset to SimHei',
       mixed: 'Mixed fonts',
       preset: {
@@ -587,6 +593,9 @@ const ja: typeof zhCN = {
       loadLocal: 'ローカルフォントを読み込む',
       loadingLocal: '読み込み中…',
       noResults: '一致するフォントがありません',
+      localUnavailable: 'このブラウザはローカルフォントの読み取りに対応していません',
+      localPermissionDenied: 'ローカルフォントの読み取りには権限が必要です。許可して再試行してください',
+      localError: 'ローカルフォントを読み込めませんでした。後でもう一度お試しください',
       reset: 'SimHei に戻す',
       mixed: 'フォントが混在',
       preset: {

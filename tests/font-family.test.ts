@@ -2,8 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { compileDanmuDefinition } from "../src/core/compiler";
 import { isDanmuFieldBasDefault } from "../src/core/danmuDefaults";
-import { normalizeBasFontFamily } from "../src/core/fontFamily";
-import { collectProjectFontFamilies } from "../src/core/fontFamily";
+import {
+  BAS_FONT_PRESETS,
+  collectProjectFontFamilies,
+  matchesFontFamilySearchQuery,
+  normalizeBasFontFamily
+} from "../src/core/fontFamily";
+import { messages } from "../src/i18n/messages";
 import type { TextDanmu } from "../src/types/danmu";
 import type { TimelineTrack } from "../src/types/timeline";
 import { parseBas } from "./helpers/basParser";
@@ -24,6 +29,27 @@ describe("BAS font family normalization", () => {
 
   it("returns undefined for empty or invalid-only values", () => {
     assert.equal(normalizeBasFontFamily("  , ; /  "), undefined);
+  });
+
+  it("normalizes comma spacing in stack queries before matching", () => {
+    assert.equal(
+      matchesFontFamilySearchQuery("PingFang SC,Microsoft YaHei", "PingFang SC, Microsoft YaHei"),
+      true
+    );
+    assert.equal(matchesFontFamilySearchQuery("PingFang SC,Microsoft YaHei", "yahei"), true);
+    assert.equal(matchesFontFamilySearchQuery("PingFang SC,Microsoft YaHei", "Songti"), false);
+  });
+
+  it("matches preset display labels in Chinese, English, and Japanese", () => {
+    const pingFang = BAS_FONT_PRESETS.find((preset) => preset.value === "PingFang SC,Microsoft YaHei")!;
+    const monospace = BAS_FONT_PRESETS.find((preset) => preset.value === "Consolas,Menlo,monospace")!;
+    const zhLabel = messages["zh-CN"].properties.style.fontPicker.preset.pingFang;
+    const enLabel = messages.en.properties.style.fontPicker.preset.pingFang;
+    const jaLabel = messages.ja.properties.style.fontPicker.preset.monospace;
+    assert.equal(matchesFontFamilySearchQuery(pingFang.value, "苹方", zhLabel), true);
+    assert.equal(matchesFontFamilySearchQuery(pingFang.value, "PingFang / Microsoft YaHei", enLabel), true);
+    assert.equal(matchesFontFamilySearchQuery(monospace.value, "等幅", jaLabel), true);
+    assert.equal(matchesFontFamilySearchQuery("PingFang SC,Microsoft YaHei", "宋体", "苹方 / 微软雅黑"), false);
   });
 
   it("treats padded SimHei as the BAS default", () => {

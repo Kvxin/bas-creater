@@ -85,6 +85,25 @@ export const normalizeBasFontFamily = (raw: unknown): string | undefined => {
   return families.length > 0 ? families.join(",") : undefined;
 };
 
+/** Normalize a font-family search term with the same comma/whitespace rules as stored BAS stacks. */
+export const normalizeFontFamilySearchQuery = (raw: unknown): string => {
+  if (typeof raw !== "string") return "";
+  return (normalizeBasFontFamily(raw) ?? raw.replace(/\s+/g, " ").trim()).toLocaleLowerCase();
+};
+
+/** Match a search term against a stored stack and an already-localized display label. */
+export const matchesFontFamilySearchQuery = (
+  value: string,
+  query: string,
+  displayLabel?: string
+): boolean => {
+  const normalizedQuery = normalizeFontFamilySearchQuery(query);
+  if (!normalizedQuery) return true;
+  const normalizedValue = normalizeFontFamilySearchQuery(value);
+  const normalizedLabel = normalizeFontFamilySearchQuery(displayLabel ?? "");
+  return normalizedValue.includes(normalizedQuery) || normalizedLabel.includes(normalizedQuery);
+};
+
 const addFontFamily = (counts: Map<string, number>, raw: unknown) => {
   const normalized = normalizeBasFontFamily(raw);
   if (!normalized) return;

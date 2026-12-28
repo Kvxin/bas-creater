@@ -7,10 +7,16 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   BAS_FONT_PRESETS,
+  matchesFontFamilySearchQuery,
   normalizeBasFontFamily,
   type ProjectFontFamily
 } from "@/core/fontFamily";
-import { isLocalFontAccessSupported, loadLocalFonts, type LocalFontData } from "@/utils/localFonts";
+import {
+  isLocalFontAccessSupported,
+  loadLocalFonts,
+  type LocalFontData,
+  type LocalFontLoadStatus
+} from "@/utils/localFonts";
 
 const props = withDefaults(
   defineProps<{
@@ -38,17 +44,30 @@ const isOpen = ref(false);
 const search = ref("");
 const localFonts = ref<LocalFontData[]>([]);
 const isLoadingLocalFonts = ref(false);
+const localFontStatus = ref<LocalFontLoadStatus | "idle">(
+  isLocalFontAccessSupported() ? "idle" : "unsupported"
+);
+const hasLocalFontFailure = computed(
+  () =>
+    localFontStatus.value === "unsupported" ||
+    localFontStatus.value === "permission-denied" ||
+    localFontStatus.value === "error"
+);
 
 const normalizedValue = computed(() => normalizeBasFontFamily(props.modelValue) ?? "");
 const visibleValue = computed(() =>
   props.mixed ? t("properties.style.fontPicker.mixed") : normalizedValue.value || "SimHei"
 );
-const query = computed(() => search.value.trim().toLocaleLowerCase());
-const matchesQuery = (value: string) => !query.value || value.toLocaleLowerCase().includes(query.value);
+const matchesQuery = (value: string, displayLabel?: string) =>
+  matchesFontFamilySearchQuery(value, search.value, displayLabel);
 
 const projectFamilies = computed(() => props.usedFamilies.filter((family) => matchesQuery(family.value)));
 const presetFamilies = computed(() =>
-  BAS_FONT_PRESETS.filter((preset) => matchesQuery(preset.value) && !props.usedFamilies.some((family) => family.value === preset.value))
+  BAS_FONT_PRESETS.filter(
+    (preset) =>
+      matchesQuery(preset.value, t(preset.labelKey)) &&
+      !props.usedFamilies.some((family) => family.value === preset.value)
+  )
 );
 const localFamilyValues = computed(() =>
   localFonts.value.filter((font) => matchesQuery(font.family) && !props.usedFamilies.some((family) => family.value === font.family))
@@ -78,7 +97,9 @@ const requestLocalFonts = async () => {
   if (isLoadingLocalFonts.value) return;
   isLoadingLocalFonts.value = true;
   try {
-    localFonts.value = await loadLocalFonts();
+    const result = await loadLocalFonts();
+    localFonts.value = result.fonts;
+    localFontStatus.value = result.status;
   } finally {
     isLoadingLocalFonts.value = false;
   }
@@ -167,8 +188,32 @@ const requestLocalFonts = async () => {
             </Button>
           </section>
 
-          <p v-if="!hasResults" class="px-1 py-2 text-xs text-muted-foreground">
+          <p v-if="!hasResults && !hasLocalFontFailure" class="px-1 py-2 text-xs text-muted-foreground">
             {{ t("properties.style.fontPicker.noResults") }}
+          </p>
+          <p
+            v-if="localFontStatus === 'unsupported'"
+            class="px-1 py-2 text-xs text-muted-foreground"
+            role="status"
+            data-ui="font-family-picker-local-unavailable"
+          >
+            {{ t("properties.style.fontPicker.localUnavailable") }}
+          </p>
+          <p
+            v-else-if="localFontStatus === 'permission-denied'"
+            class="px-1 py-2 text-xs text-caution"
+            role="status"
+            data-ui="font-family-picker-local-permission-denied"
+          >
+            {{ t("properties.style.fontPicker.localPermissionDenied") }}
+          </p>
+          <p
+            v-else-if="localFontStatus === 'error'"
+            class="px-1 py-2 text-xs text-caution"
+            role="status"
+            data-ui="font-family-picker-local-error"
+          >
+            {{ t("properties.style.fontPicker.localError") }}
           </p>
         </div>
 
