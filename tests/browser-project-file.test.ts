@@ -280,3 +280,19 @@ test("missing browser project is recovered under a fresh filename", async () => 
   assert.equal(await findBrowserProjectFile(dir), restored.fileName);
   assert.equal(JSON.parse(files.get(restored.fileName)!).id, project.id);
 });
+
+test("multiple project files without a selector fail with a structured ambiguity error", async () => {
+  const files = new Map<string, string>([
+    ["first.basproj", JSON.stringify(project)],
+    ["second.basproj", JSON.stringify({ ...project, id: "project-2", name: "Second" })]
+  ]);
+  const directory = {
+    kind: "directory", name: "ambiguous-folder",
+    values: async function* () { for (const name of files.keys()) yield { kind: "file", name }; },
+    getFileHandle: async (name: string) => ({ getFile: async () => new File([files.get(name)!], name) })
+  } as unknown as FileSystemDirectoryHandle;
+  await assert.rejects(findBrowserProjectFile(directory), error => {
+    assert.equal((error as { code?: string }).code, "PROJECT_FILE_NOT_FOUND_OR_AMBIGUOUS");
+    return true;
+  });
+});

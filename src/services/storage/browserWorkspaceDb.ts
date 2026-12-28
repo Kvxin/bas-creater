@@ -275,23 +275,100 @@ export async function saveBrowserWorkspaceProject(
   if (normalized.id !== session.projectId) throw new AppError("PROJECT_ID_MISMATCH", { details: { projectId: session.projectId, actualId: normalized.id } });
   const fingerprint = await digest(contents);
   return withWorkspaceLock(session.projectId, async () => {
-    const current = await getBrowserWorkspaceRecord(session.projectId);
-    if (!current) throw new AppError("PROJECT_MODIFIED_EXTERNALLY", { details: { projectId: session.projectId } });
-    if (current.revision !== session.revision || current.fingerprint !== session.fingerprint) {
-      throw new AppError("PROJECT_MODIFIED_EXTERNALLY", { details: { projectId: session.projectId } });
-    }
-    const now = Date.now();
-    const next: ProjectRecord = { ...current, contents, fingerprint, revision: current.revision + 1, updatedAt: normalized.updatedAt || now };
-    const backups = await listBrowserWorkspaceBackups(session.projectId);
-    if (forceBackup || !backups[0] || now - backups[0].createdAt >= BACKUP_INTERVAL_MS) {
-      const name = `backup-${now}-${crypto.randomUUID()}.basproj`;
-      await writeRecord(BACKUPS_STORE, { projectId: session.projectId, name, contents: current.contents, createdAt: now } satisfies BackupRecord);
-      const stale = backups.slice(MAX_BACKUPS - 1);
-      for (const backup of stale) await deleteRecord(BACKUPS_STORE, [backup.projectId, backup.name]);
-    }
-    await writeRecord(PROJECTS_STORE, next);
+    const next = await saveWorkspaceRecordAtomically(session, normalized, contents, fingerprint, forceBackup);
     return toSession(next);
   });
+}
+
+/**
+ * Compare and update the project in one readwrite transaction. This keeps the
+ * revision check safe in browsers where Web Locks is unavailable: concurrent
+ * tabs cannot both validate the same revision and then overwrite each other.
+ */
+async function saveWorkspaceRecordAtomically(
+  session: BrowserWorkspaceSession,
+  normalized: BasProjectData,
+  contents: string,
+  fingerprint: string,
+  forceBackup: boolean
+): Promise<ProjectRecord> {
+  const database = await openDatabase();
+  try {
+    return await new Promise<ProjectRecord>((resolve, reject) => {
+      const transaction = database.transaction([PROJECTS_STORE, BACKUPS_STORE], "readwrite");
+      const projects = transaction.objectStore(PROJECTS_STORE);
+      const backupsStore = transaction.objectStore(BACKUPS_STORE);
+      let result: ProjectRecord | undefined;
+      let failure: unknown;
+      let settled = false;
+      const fail = (error: unknown) => {
+        if (settled) return;
+        failure = error;
+        settled = true;
+        try { transaction.abort(); } catch { /* the transaction may already be complete */ }
+        reject(error);
+      };
+      transaction.onerror = () => fail(workspaceError(failure ?? transaction.error, {
+        projectId: session.projectId,
+        reason: "Failed to save browser workspace project"
+      }));
+      transaction.onabort = () => {
+        if (!settled) reject(workspaceError(failure ?? transaction.error, {
+          projectId: session.projectId,
+          reason: "Failed to save browser workspace project"
+        }));
+      };
+      transaction.oncomplete = () => {
+        if (!settled && result) {
+          settled = true;
+          resolve(result);
+        }
+      };
+
+      const currentRequest = projects.get(session.projectId) as IDBRequest<ProjectRecord | undefined>;
+      currentRequest.onerror = () => fail(currentRequest.error);
+      currentRequest.onsuccess = () => {
+        const current = currentRequest.result;
+        if (!current || current.revision !== session.revision || current.fingerprint !== session.fingerprint) {
+          fail(new AppError("PROJECT_MODIFIED_EXTERNALLY", { details: { projectId: session.projectId } }));
+          return;
+        }
+        const now = Date.now();
+        const next: ProjectRecord = {
+          ...current,
+          contents,
+          fingerprint,
+          revision: current.revision + 1,
+          updatedAt: normalized.updatedAt || now
+        };
+        const backupsRequest = backupsStore.index("byProject").getAll(session.projectId) as IDBRequest<BackupRecord[]>;
+        backupsRequest.onerror = () => fail(backupsRequest.error);
+        backupsRequest.onsuccess = () => {
+          const existingBackups = backupsRequest.result.slice().sort(
+            (a, b) => b.createdAt - a.createdAt || b.name.localeCompare(a.name)
+          );
+          if (forceBackup || !existingBackups[0] || now - existingBackups[0].createdAt >= BACKUP_INTERVAL_MS) {
+            const name = `backup-${now}-${crypto.randomUUID()}.basproj`;
+            backupsStore.put({
+              projectId: session.projectId,
+              name,
+              contents: current.contents,
+              createdAt: now
+            } satisfies BackupRecord);
+            for (const backup of existingBackups.slice(MAX_BACKUPS - 1)) {
+              backupsStore.delete([backup.projectId, backup.name]);
+            }
+          }
+          projects.put(next);
+          result = next;
+        };
+      };
+    });
+  } catch (error) {
+    throw workspaceError(error, { projectId: session.projectId, reason: "Failed to save browser workspace project" });
+  } finally {
+    database.close();
+  }
 }
 
 export async function deleteBrowserWorkspaceProject(id: string): Promise<void> {
@@ -318,6 +395,11 @@ export async function deleteBrowserWorkspaceProject(id: string): Promise<void> {
       database.close();
     }
   });
+}
+
+/** Remove the workspace project and every IndexedDB-owned attachment atomically. */
+export async function clearBrowserWorkspaceProject(id: string): Promise<void> {
+  await deleteBrowserWorkspaceProject(id);
 }
 
 function validateAudioPath(relativePath: string): void {
@@ -351,6 +433,11 @@ export async function readBrowserWorkspaceAudio(projectId: string, relativePath:
   const record = await readRecord<AudioRecord>(AUDIO_STORE, [projectId, relativePath]);
   if (!record) throw new AppError("ASSET_NOT_FOUND", { details: { projectId, assetName: relativePath } });
   return new File([record.blob], relativePath, { type: type || record.mimeType, lastModified: record.updatedAt });
+}
+
+export async function deleteBrowserWorkspaceAudio(projectId: string, relativePath: string): Promise<void> {
+  validateAudioPath(relativePath);
+  await withWorkspaceLock(projectId, async () => deleteRecord(AUDIO_STORE, [projectId, relativePath]));
 }
 
 export async function listBrowserWorkspaceBackups(projectId: string): Promise<BackupRecord[]> {
@@ -397,6 +484,7 @@ export async function migrateBrowserWorkspaceToFolder(
         catch (error) { await writer.abort().catch(() => {}); throw error; }
       }
     }
+    await deleteBrowserWorkspaceProject(session.projectId);
     return opened;
   } catch (error) {
     await directory.removeEntry(opened.fileName).catch(() => {});

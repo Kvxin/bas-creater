@@ -490,10 +490,15 @@ export async function findBrowserProjectFile(
     throw appError;
   }
   if (!expectedId && names.length > 1) {
-    const selected = options?.selectProjectFile ? await options.selectProjectFile(candidates) : null;
+    if (!options?.selectProjectFile) {
+      throw new AppError("PROJECT_FILE_NOT_FOUND_OR_AMBIGUOUS", {
+        details: { directoryName: directory.name, matchedCount: names.length }
+      });
+    }
+    const selected = await options.selectProjectFile(candidates);
     if (selected === null) throw new DOMException("Cancelled", "AbortError");
     if (names.includes(selected)) return selected;
-    console.error("[BrowserProject] Prompt selection did not match any candidate .basproj file", {
+    console.error("[BrowserProject] Project file selector did not match any candidate .basproj file", {
       directoryName: directory.name,
       candidates: names,
       userInput: selected

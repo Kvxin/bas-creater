@@ -134,7 +134,7 @@ const handleSubtitleUpload = (event: Event) => {
           <AudioLines class="size-3.5" />
         </button>
         <!-- 隐藏的音频与 SVG 文件输入框 -->
-        <input type="file" ref="audioInputRef" accept="audio/*" class="hidden" @change="handleAudioUpload" />
+        <input type="file" ref="audioInputRef" accept="audio/*,.opus" class="hidden" @change="handleAudioUpload" />
         <input
           type="file"
           ref="svgInputRef"

@@ -7,6 +7,7 @@ import { serializeProjectData } from "@/core/projectSchema";
 import {
   readBrowserWorkspaceAudio,
   writeBrowserWorkspaceAudio,
+  deleteBrowserWorkspaceAudio,
   type BrowserWorkspaceLocation
 } from "./browserWorkspaceDb";
 
@@ -101,4 +102,11 @@ export async function readProjectAudio(directory: ProjectAssetTarget, name: stri
   }
   const file = await (await (await webAudioDirectory(directory, false)).getFileHandle(name)).getFile();
   return type && !file.type ? new File([file], name, { type, lastModified: file.lastModified }) : file;
+}
+
+export async function deleteProjectAudio(directory: ProjectAssetTarget, name: string): Promise<void> {
+  validate(name);
+  if (typeof directory === "object" && directory.kind === "browser-workspace") {
+    await deleteBrowserWorkspaceAudio(directory.projectId, name);
+  }
 }

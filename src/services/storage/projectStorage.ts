@@ -12,7 +12,7 @@ import { deleteBrowserProjectHandle, loadBrowserProjectHandles, saveBrowserProje
 import {
   browserWorkspaceHasChanged,
   createBrowserWorkspaceProject as createWorkspaceProject,
-  deleteBrowserWorkspaceProject,
+  clearBrowserWorkspaceProject,
   importBrowserWorkspaceProject,
   listBrowserWorkspaceBackups,
   migrateBrowserWorkspaceToFolder,
@@ -31,6 +31,22 @@ const workspaceSessions = new Map<string, BrowserWorkspaceSession>();
 const memorySessions = new Map<string, BasProjectData>();
 const browserRecoveryDirectories = new Map<string, FileSystemDirectoryHandle>();
 const browserDirectories = new Map<string, FileSystemDirectoryHandle>();
+const sessionQueues = new Map<string, Promise<void>>();
+
+async function withSessionLock<T>(id: string, operation: () => Promise<T>): Promise<T> {
+  const previous = sessionQueues.get(id) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>(resolve => { release = resolve; });
+  const queued = previous.then(() => current);
+  sessionQueues.set(id, queued);
+  try {
+    await previous;
+    return await operation();
+  } finally {
+    release();
+    if (sessionQueues.get(id) === queued) sessionQueues.delete(id);
+  }
+}
 
 async function rememberBrowserDirectory(id: string, directory: FileSystemDirectoryHandle): Promise<void> {
   browserDirectories.set(id, directory);
@@ -166,6 +182,23 @@ export function hasBrowserProjectSession(id: string): boolean { return browserSe
 export function hasBrowserWorkspaceSession(id: string): boolean { return workspaceSessions.has(id); }
 export function hasMemorySandboxSession(id: string): boolean { return memorySessions.has(id); }
 
+/**
+ * Clear every backend session for an ID before opening or switching storage.
+ * This prevents a stale autosave caller from selecting a different backend by
+ * map iteration order after a project has moved between storage locations.
+ */
+export async function clearProjectSessions(id: string, options: { deleteWorkspace?: boolean } = {}): Promise<void> {
+  await withSessionLock(id, async () => {
+    if (options.deleteWorkspace && typeof indexedDB !== "undefined") await clearBrowserWorkspaceProject(id);
+    desktopSessions.delete(id);
+    browserSessions.delete(id);
+    workspaceSessions.delete(id);
+    memorySessions.delete(id);
+    browserRecoveryDirectories.delete(id);
+    browserDirectories.delete(id);
+  });
+}
+
 export async function projectHasExternalChanges(id: string): Promise<boolean> {
   const workspace = workspaceSessions.get(id);
   if (workspace) return browserWorkspaceHasChanged(workspace);
@@ -211,6 +244,7 @@ function newProject(name: string, trackName: string): BasProjectData {
 export async function createFolderProject(name: string, trackName: string, directory: FileSystemDirectoryHandle): Promise<BasProjectData> {
   const project = newProject(name, trackName);
   const opened = await createBrowserProject(directory, projectFileName(name), project);
+  await clearProjectSessions(project.id, { deleteWorkspace: true });
   browserSessions.set(project.id, opened);
   await rememberBrowserDirectory(project.id, directory);
   await rememberProject(project);
@@ -221,6 +255,7 @@ export async function createFolderProject(name: string, trackName: string, direc
 export async function createBrowserWorkspaceProject(name: string, trackName: string): Promise<BasProjectData> {
   const project = newProject(name, trackName);
   const session = await createWorkspaceProject(project);
+  await clearProjectSessions(project.id);
   workspaceSessions.set(project.id, session);
   await rememberProject(project);
   return project;
@@ -230,6 +265,7 @@ export async function createBrowserWorkspaceProject(name: string, trackName: str
 export async function importBasprojToBrowserWorkspace(file: File, options?: { onIdConflict?: "reject" | "clone" }): Promise<BasProjectData> {
   const project = await parseProjectFile(file);
   const session = await importBrowserWorkspaceProject(project, options);
+  await clearProjectSessions(session.projectId);
   workspaceSessions.set(session.projectId, session);
   await rememberProject(session.project);
   return session.project;
@@ -238,7 +274,7 @@ export async function importBasprojToBrowserWorkspace(file: File, options?: { on
 export async function migrateBrowserWorkspaceProject(id: string, directory: FileSystemDirectoryHandle): Promise<BasProjectData> {
   const session = workspaceSessions.get(id) ?? await openBrowserWorkspaceProject(id);
   const opened = await migrateBrowserWorkspaceToFolder(session, directory);
-  workspaceSessions.delete(id);
+  await clearProjectSessions(id, { deleteWorkspace: true });
   browserSessions.set(id, opened);
   await rememberBrowserDirectory(id, directory);
   await rememberProject(opened.project);
@@ -248,6 +284,17 @@ export async function migrateBrowserWorkspaceProject(id: string, directory: File
 export async function createDesktopFolderProject(name: string, trackName: string, directory: string): Promise<BasProjectData> {
   const project = newProject(name, trackName);
   const session = await createDesktopProject(directory, project);
+  await clearProjectSessions(project.id, { deleteWorkspace: true });
+  desktopSessions.set(project.id, session);
+  await rememberProject(project, session.directory);
+  return project;
+}
+
+/** Import a .basproj into a desktop folder through the desktop project boundary. */
+export async function importBasprojToDesktopFolder(file: File, directory: string): Promise<BasProjectData> {
+  const project = await parseProjectFile(file);
+  const session = await createDesktopProject(directory, project);
+  await clearProjectSessions(project.id, { deleteWorkspace: true });
   desktopSessions.set(project.id, session);
   await rememberProject(project, session.directory);
   return project;
@@ -280,9 +327,8 @@ export async function openSelectedProjectDirectory(
       });
       throw appError;
     }
+    await clearProjectSessions(session.project.id, { deleteWorkspace: true });
     desktopSessions.set(session.project.id, session);
-    browserRecoveryDirectories.delete(session.project.id);
-    browserSessions.delete(session.project.id);
     try {
       await rememberProject(session.project, session.directory);
     } catch (error) {
@@ -317,10 +363,10 @@ export async function openSelectedProjectDirectory(
     });
     throw appError;
   }
+  await clearProjectSessions(session.project.id, { deleteWorkspace: true });
   browserSessions.set(session.project.id, session);
   await rememberBrowserDirectory(session.project.id, directory);
   browserRecoveryDirectories.delete(session.project.id);
-  desktopSessions.delete(session.project.id);
   try {
     await rememberProject(session.project);
   } catch (error) {
@@ -351,12 +397,14 @@ export async function prepareProjectOpen(id: string): Promise<void> {
     throw appError;
   }
   if (recent.storage === "browser") {
+    await clearProjectSessions(id);
     const session = await openBrowserWorkspaceProject(id);
     workspaceSessions.set(id, session);
     await rememberProject(session.project);
     return;
   }
   if (recent.directory) {
+    await clearProjectSessions(id, { deleteWorkspace: true });
     const session = await openDesktopProject(recent.directory, id);
     desktopSessions.set(id, session);
     try {
@@ -373,12 +421,7 @@ export async function prepareProjectOpen(id: string): Promise<void> {
     }
     return;
   }
-  if (isDesktop) {
-    console.warn(
-      "[ProjectStorage] Desktop recent project has no directory path; falling back to browser directory access",
-      { id, recent }
-    );
-  }
+  if (isDesktop) throw new AppError("PROJECT_FILE_NOT_FOUND", { details: { projectId: id, reason: "Desktop project has no path" } });
   const existing = browserSessions.get(id);
   const directory = await accessBrowserDirectory(id);
   const fileName = existing?.fileName ?? await findBrowserProjectFile(directory, id);
@@ -401,6 +444,7 @@ export async function prepareProjectOpen(id: string): Promise<void> {
     });
     throw appError;
   }
+  await clearProjectSessions(id);
   browserSessions.set(id, opened);
   await rememberBrowserDirectory(id, directory);
   browserRecoveryDirectories.delete(id);
@@ -420,7 +464,7 @@ export async function prepareProjectOpen(id: string): Promise<void> {
 }
 
 export async function getProjectLocationLabel(id: string): Promise<string | null> {
-  if (workspaceSessions.has(id)) return "Browser workspace";
+  if (workspaceSessions.has(id)) return null;
   const desktop = (await recentProject(id))?.directory;
   if (desktop) return /\.basproj$/i.test(desktop) ? desktop : desktop + "/project.basproj";
   const browser = browserSessions.get(id);
@@ -430,9 +474,9 @@ export async function getProjectLocationLabel(id: string): Promise<string | null
 export async function deleteProject(id: string, deleteFile = false): Promise<void> {
   if (memorySessions.delete(id)) return;
   if (workspaceSessions.has(id)) {
-    if (deleteFile) await deleteBrowserWorkspaceProject(id);
+    await clearBrowserWorkspaceProject(id);
     await updateRecentProjects((projects) => projects.filter((item) => item.id !== id));
-    workspaceSessions.delete(id);
+    await clearProjectSessions(id);
     return;
   }
   if (deleteFile) {
@@ -443,10 +487,7 @@ export async function deleteProject(id: string, deleteFile = false): Promise<voi
     else throw new AppError("PROJECT_NOT_OPEN", { details: { projectId: id } });
   }
   await updateRecentProjects((projects) => projects.filter((item) => item.id !== id));
-  desktopSessions.delete(id);
-  browserSessions.delete(id);
-  workspaceSessions.delete(id);
-  browserDirectories.delete(id);
+  await clearProjectSessions(id);
   if (!isDesktopApp() && typeof indexedDB !== "undefined") {
     try { await deleteBrowserProjectHandle(id); }
     catch (error) { console.warn("[ProjectStorage] Failed to remove directory handle:", error); }
@@ -456,21 +497,23 @@ export async function deleteProject(id: string, deleteFile = false): Promise<voi
 
 export async function saveProjectDraft(projectData: Omit<BasProjectData, "version" | "updatedAt">): Promise<void> {
   const project: BasProjectData = { ...projectData, version: PROJECT_VERSION, updatedAt: Date.now() };
-  const desktop = desktopSessions.get(project.id);
-  const browser = browserSessions.get(project.id);
-  const workspace = workspaceSessions.get(project.id);
-  if (workspace) {
-    workspaceSessions.set(project.id, await saveBrowserWorkspaceProject(workspace, project));
-    await rememberProject(project);
-  } else if (desktop) {
-    desktopSessions.set(project.id, await saveDesktopProject(desktop, project));
-    await rememberProject(project, desktop.directory);
-  } else if (browser) {
-    browserSessions.set(project.id, await saveBrowserProject(browser, project));
-    await rememberProject(project);
-  } else if (memorySessions.has(project.id)) {
-    memorySessions.set(project.id, structuredClone(project));
-  } else throw new AppError("PROJECT_NOT_OPEN", { details: { projectId: project.id } });
+  await withSessionLock(project.id, async () => {
+    const desktop = desktopSessions.get(project.id);
+    const browser = browserSessions.get(project.id);
+    const workspace = workspaceSessions.get(project.id);
+    if (workspace) {
+      workspaceSessions.set(project.id, await saveBrowserWorkspaceProject(workspace, project));
+      await rememberProject(project);
+    } else if (desktop) {
+      desktopSessions.set(project.id, await saveDesktopProject(desktop, project));
+      await rememberProject(project, desktop.directory);
+    } else if (browser) {
+      browserSessions.set(project.id, await saveBrowserProject(browser, project));
+      await rememberProject(project);
+    } else if (memorySessions.has(project.id)) {
+      memorySessions.set(project.id, structuredClone(project));
+    } else throw new AppError("PROJECT_NOT_OPEN", { details: { projectId: project.id } });
+  });
 }
 
 export async function restoreProjectAudio(id: string, asset: Extract<ProjectAsset, { type: "audio-file" }>): Promise<AudioResource | null> {

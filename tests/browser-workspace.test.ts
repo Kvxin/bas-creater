@@ -18,10 +18,11 @@ import { toStructuredError } from "../src/core/errors";
 import type { BasProjectData } from "../src/types/storage";
 import {
   createBrowserWorkspaceProject as createStorageWorkspaceProject,
+  clearProjectSessions,
   deleteProject,
+  hasBrowserWorkspaceSession,
   listProjects,
   loadProjectDraft,
-  prepareProjectOpen,
   projectSessionDirectory,
   saveProjectDraft
 } from "../src/services/storage/projectStorage";
@@ -251,6 +252,38 @@ test("browser workspace keeps revision/fingerprint boundaries and rejects same-I
   }
 });
 
+test("browser workspace rejects one of two concurrent saves when Web Locks are unavailable", async () => {
+  const { restore } = installIndexedDb();
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+  try {
+    const created = await createBrowserWorkspaceProject(project("concurrent-project"));
+    const first = await openBrowserWorkspaceProject(created.projectId);
+    const second = await openBrowserWorkspaceProject(created.projectId);
+
+    const results = await Promise.all([
+      saveBrowserWorkspaceProject(first, { ...first.project, name: "First writer" }),
+      saveBrowserWorkspaceProject(second, { ...second.project, name: "Second writer" })
+    ].map(async operation => {
+      try {
+        return { status: "fulfilled" as const, value: await operation };
+      } catch (error) {
+        return { status: "rejected" as const, reason: error };
+      }
+    }));
+
+    assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+    const rejected = results.find(result => result.status === "rejected");
+    assert.ok(rejected && rejected.status === "rejected");
+    assert.equal(toStructuredError(rejected.reason).code, "PROJECT_MODIFIED_EXTERNALLY");
+  } finally {
+    if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+    else Reflect.deleteProperty(globalThis, "navigator");
+    await clearBrowserWorkspaceDatabaseForTests();
+    restore();
+  }
+});
+
 test("audio blobs belong to a workspace project and are removed with it", async () => {
   const { restore } = installIndexedDb();
   try {
@@ -266,7 +299,7 @@ test("audio blobs belong to a workspace project and are removed with it", async 
   }
 });
 
-test("workspace projects migrate to an FSA folder without deleting the source", async () => {
+test("workspace projects migrate to an FSA folder and delete the completed IndexedDB source", async () => {
   const { restore } = installIndexedDb();
   const path = await mkdtemp(join(tmpdir(), "danmakucut-workspace-migration-"));
   try {
@@ -274,7 +307,8 @@ test("workspace projects migrate to an FSA folder without deleting the source", 
     await writeBrowserWorkspaceAudio(session.projectId, "audio-1.audio", new File(["audio"], "audio-1.audio", { type: "audio/wav" }));
     const opened = await migrateBrowserWorkspaceToFolder(session, directoryHandle(path));
     assert.equal(opened.project.id, session.projectId);
-    assert.equal(await (await readBrowserWorkspaceAudio(session.projectId, "audio-1.audio")).text(), "audio");
+    await assert.rejects(readBrowserWorkspaceAudio(session.projectId, "audio-1.audio"), /ASSET_NOT_FOUND/);
+    await assert.rejects(openBrowserWorkspaceProject(session.projectId), /PROJECT_NOT_FOUND/);
     const audioPath = join(path, `.${opened.fileName}.danmakucut`, "assets", "audio", "audio-1.audio");
     assert.equal(await readFile(audioPath, "utf8"), "audio");
     assert.ok((await readdir(path)).includes(opened.fileName));
@@ -324,11 +358,30 @@ test("projectStorage routes browser workspace autosave and refresh reopen to Ind
     assert.equal((await loadProjectDraft(created.id))?.project.name, "Auto-saved");
     await deleteProject(created.id, false);
     assert.equal((await listProjects()).length, 0);
-    values.set("danmakucut-recent-projects", JSON.stringify([{ ...recent, name: "Auto-saved" }]));
-    await prepareProjectOpen(created.id);
-    assert.equal((await loadProjectDraft(created.id))?.project.name, "Auto-saved");
-    await deleteProject(created.id, true);
     await assert.rejects(openBrowserWorkspaceProject(created.id), /PROJECT_NOT_FOUND/);
+  } finally {
+    if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+    await clearBrowserWorkspaceDatabaseForTests();
+    restore();
+  }
+});
+
+test("clearProjectSessions removes the in-memory workspace session without deleting its source record", async () => {
+  const { restore } = installIndexedDb();
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const values = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key)
+  } });
+  try {
+    const created = await createStorageWorkspaceProject("Session cleanup", "Track");
+    assert.equal(hasBrowserWorkspaceSession(created.id), true);
+    await clearProjectSessions(created.id);
+    assert.equal(hasBrowserWorkspaceSession(created.id), false);
+    assert.equal((await openBrowserWorkspaceProject(created.id)).project.id, created.id);
   } finally {
     if (originalStorage) Object.defineProperty(globalThis, "localStorage", originalStorage);
     else Reflect.deleteProperty(globalThis, "localStorage");

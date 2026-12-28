@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useDark } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { ArrowDown, Download, FolderSync, Grid2X2, List, MessageSquareText, Plus, Search, Settings, Upload } from "lucide-vue-next";
@@ -31,6 +31,7 @@ import {
   restoreProjectBackup,
   openSelectedProjectDirectory,
   importBasprojToBrowserWorkspace,
+  importBasprojToDesktopFolder,
   loadProjectDraft,
   exportProjectFile,
   migrateBrowserWorkspaceProject,
@@ -92,6 +93,7 @@ const resolveProjectFile = (fileName: string | null) => {
   fileChooserResolve?.(fileName);
   fileChooserResolve = null;
 };
+onBeforeUnmount(() => resolveProjectFile(null));
 const openSandbox = () => {
   if (!isDevSandbox) return;
   const project = createMemorySandboxProject(
@@ -169,7 +171,13 @@ const importProject = async (event: Event) => {
   (event.target as HTMLInputElement).value = "";
   if (!file) return;
   try {
-    const project = await importBasprojToBrowserWorkspace(file, { onIdConflict: "clone" });
+    const project = isDesktop
+      ? await (async () => {
+        const target = await pickDesktopDirectory();
+        return target ? importBasprojToDesktopFolder(file, target) : null;
+      })()
+      : await importBasprojToBrowserWorkspace(file, { onIdConflict: "clone" });
+    if (!project) return;
     await refresh();
     emit("open", project.id);
   } catch (cause) {
@@ -278,8 +286,17 @@ const toggleProjectSelected = (id: string, checked: boolean | "indeterminate") =
 const removeSelected = async () => {
   if (!selected.value.length) return;
   const locations = await Promise.all(selected.value.map(async id => [id, await getProjectLocationLabel(id)] as const));
-  removeLocations.value = Object.fromEntries(locations.map(([id, path]) => [id, path || t("projects.folderLocation")]));
-  deleteDiskFiles.value = false;
+  removeLocations.value = Object.fromEntries(
+    locations.map(([id, path]) => [
+      id,
+      path || (projects.value.find(project => project.id === id)?.storage === "browser"
+        ? t("projects.browserWorkspace")
+        : t("projects.folderLocation"))
+    ])
+  );
+  deleteDiskFiles.value = selected.value.some(
+    id => projects.value.find(project => project.id === id)?.storage === "browser"
+  );
   isRemoveOpen.value = true;
 };
 const confirmRemove = async () => {
@@ -522,7 +539,7 @@ const confirmRemove = async () => {
           @update:model-value="value => { deleteDiskFiles = value === 'files'; }"
         >
           <label for="remove-list-only" class="flex items-center gap-2 text-sm cursor-pointer">
-            <RadioGroupItem id="remove-list-only" value="list" />
+            <RadioGroupItem id="remove-list-only" value="list" :disabled="selected.some(id => projects.find(project => project.id === id)?.storage === 'browser')" />
             <span>{{ t("projects.listOnly") }}</span>
           </label>
           <label for="remove-delete-files" class="flex items-center gap-2 text-sm cursor-pointer">
