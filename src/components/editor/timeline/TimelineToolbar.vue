@@ -54,6 +54,7 @@ import { runSplitAction } from "@/utils/splitAction";
 
 const props = defineProps<{
   currentTimeDisplay: string;
+  zoomScale: number;
 }>();
 
 const emit = defineEmits<{
@@ -76,7 +77,7 @@ const splitElementTitle = computed(() => `${t("menus.splitElement")} (${primaryM
 const createGroupTitle = computed(() => formatPlatformShortcutText(t("groups.createHint")));
 const ungroupTitle = computed(() => formatPlatformShortcutText(t("groups.ungroupHint")));
 const zoomFitTitle = computed(() => `${t("timeline.zoom.fitToTimeline")} (Shift+Z)`);
-const formattedZoomLabel = computed(() => `${roundTimelineZoom(timelineStore.zoomScale)}%`);
+const formattedZoomLabel = computed(() => `${roundTimelineZoom(props.zoomScale)}%`);
 const canSplitSelection = computed(() => timelineStore.canSplitClips(timelineStore.selectedClipIds));
 
 const isTimebaseOpen = ref(false);

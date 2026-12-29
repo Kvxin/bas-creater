@@ -390,7 +390,7 @@ useEventListener("mouseleave", stopResize);
 
       <!-- Bottom Panel: Timeline -->
       <div class="shrink-0 relative px-1.5" :style="{ height: `${visibleBottomHeight}px` }">
-        <TimelinePanel />
+        <TimelinePanel :project-id="props.projectId" />
       </div>
     </div>
   </div>

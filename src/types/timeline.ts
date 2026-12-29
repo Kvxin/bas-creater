@@ -70,7 +70,10 @@ export interface TimelineClipParams {
   muted?: boolean; // 元素级静音
 }
 
+export type TimelineLabelColor = "red" | "orange" | "yellow" | "green" | "teal" | "blue" | "purple" | "pink";
+
 export interface TimelineClipBase {
+  labelColor?: TimelineLabelColor;
   id: string;
   name?: string;      // 显示名称，默认跟随资源
   /** 非破坏性禁用。字段缺省表示启用，true 时不参与预览、编译或音频调度。 */
@@ -169,6 +172,7 @@ export type TimelineTrackType = "danmu" | "audio";
 export type TimelineSubTrackKind = "camera";
 
 export interface TimelineTrack {
+  labelColor?: TimelineLabelColor;
   id: string;
   name: string;
   type?: TimelineTrackType;
