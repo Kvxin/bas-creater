@@ -9,6 +9,8 @@ import {
   getPixelsPerSecond,
   getRulerTicks,
   isBeatMarker,
+  isCutMarker,
+  isManualMarker,
   computeWorkAreaResize,
   computeWorkAreaShift,
   resolveTimelineSnap,
@@ -199,7 +201,7 @@ const stopMarkerDrag = () => {
 };
 
 const startMarkerDrag = (event: MouseEvent, marker: TimelineMarker) => {
-  if (event.button !== 0 || isBeatMarker(marker)) return;
+  if (event.button !== 0 || !isManualMarker(marker)) return;
   event.preventDefault();
   event.stopPropagation();
   clearMarkerDragListeners();
@@ -236,7 +238,7 @@ const visibleMarkers = computed(() => {
   });
   return positioned
     .map((item, index, items) => {
-      if (!item.marker.label || isBeatMarker(item.marker)) return { ...item, showLabel: false };
+      if (!item.marker.label || !isManualMarker(item.marker)) return { ...item, showLabel: false };
       const nearestMarkerDistance = items.reduce((nearest, candidate, candidateIndex) => {
         if (candidateIndex === index) return nearest;
         return Math.min(nearest, Math.abs(candidate.x - item.x));
@@ -256,7 +258,7 @@ const formatMarkerLabel = (timeMs: number) =>
   });
 
 const getMarkerTitle = (marker: TimelineMarker) =>
-  t(isBeatMarker(marker) ? "timeline.beatMarkers.beatItemTitle" : "timeline.markers.itemTitle", {
+  t(isCutMarker(marker) ? "timeline.shots.itemTitle" : isBeatMarker(marker) ? "timeline.beatMarkers.beatItemTitle" : "timeline.markers.itemTitle", {
     time: formatMarkerLabel(marker.timeMs)
   });
 
@@ -414,7 +416,7 @@ const startWorkAreaDrag = (event: MouseEvent, mode: WorkAreaDragMode) => {
 };
 
 const handleMarkerDoubleClick = (event: MouseEvent, marker: TimelineMarker) => {
-  if (isBeatMarker(marker)) return;
+  if (!isManualMarker(marker)) return;
   event.preventDefault();
   event.stopPropagation();
   emit("edit-marker", marker);
@@ -622,11 +624,11 @@ onUnmounted(() => {
       <button
         type="button"
         class="ruler-marker"
-        :class="{ 'ruler-marker--beat': isBeatMarker(marker) }"
+        :class="{ 'ruler-marker--beat': isBeatMarker(marker), 'ruler-marker--cut': isCutMarker(marker) }"
         :title="getMarkerTitle(marker)"
         :aria-label="getMarkerTitle(marker)"
         :aria-grabbed="draggingMarkerId === marker.id"
-        :data-marker-kind="isBeatMarker(marker) ? 'beat' : 'manual'"
+        :data-marker-kind="isCutMarker(marker) ? 'cut' : isBeatMarker(marker) ? 'beat' : 'manual'"
         data-ui="timeline-ruler-marker"
         @mousedown.stop="startMarkerDrag($event, marker)"
         @click.stop="handleMarkerClick($event, marker)"
@@ -634,7 +636,7 @@ onUnmounted(() => {
         @contextmenu.prevent.stop="emit('marker-contextmenu', $event, marker)"
       ></button>
       <span
-        v-if="marker.label && !isBeatMarker(marker)"
+        v-if="marker.label && isManualMarker(marker)"
         class="ruler-marker-label"
         :class="{ 'ruler-marker-label--hidden': !showLabel }"
         data-ui="timeline-ruler-marker-label"
@@ -692,6 +694,11 @@ onUnmounted(() => {
   width: 7px;
   height: 9px;
   background: var(--constructive);
+}
+
+.ruler-marker--cut {
+  background: var(--primary);
+  clip-path: polygon(0 0, 50% 30%, 100% 0, 100% 68%, 50% 100%, 0 68%);
 }
 
 .ruler-marker-wrap {

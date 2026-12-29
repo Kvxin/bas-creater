@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { readDiskProjectSnapshot } from "../shared/fixtures";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
+import { buildShotVideo, encodeShotColors } from "../shared/shotVideo";
 import type { DesktopE2EState } from "./helpers/desktopEnv";
 
 const rootDir = path.resolve(import.meta.dirname, "../..");
@@ -137,14 +138,15 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     });
 
     // 4. 等待真实磁盘 `.basproj` 落盘包含新内容（覆盖 Ctrl+S 与自动保存链路）
+    const hasEditedText = (snapshot: ReturnType<typeof readDiskProjectSnapshot>) =>
+      snapshot.assets.some(asset =>
+        asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText
+      );
     console.log("[e2e-tauri] Step 4: waiting for disk .basproj persistence");
     await browser.waitUntil(
       () => {
         try {
-          const snapshot = readDiskProjectSnapshot(state.projectFilePath);
-          return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.content === editedText
-          );
+          return hasEditedText(readDiskProjectSnapshot(state.projectFilePath));
         } catch {
           return false;
         }
@@ -187,6 +189,42 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     });
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
+
+    // #210：两端检查无视频提示；在支持 Canvas WebP 编码的 WebView2 上生成确定帧率的本地 VP8 样本。
+    await (await $('[data-ui="timeline-marker-list-trigger"]')).click();
+    await waitForVisible('[data-ui="timeline-detect-shots"]');
+    await (await $('[data-ui="timeline-detect-shots"]')).click();
+    await waitForVisible('[data-ui="shot-dialog"] p');
+    assert.match(await (await $('[data-ui="shot-dialog"] p')).getText(), /请先|Load a local video|先に/);
+    await (await $('[data-ui="shot-dialog"] [data-slot="dialog-close"]')).click();
+    if (process.platform === "win32") {
+      const webm = buildShotVideo(await browser.execute(encodeShotColors));
+      await (await $('[data-ui="toggle-reference-popover"]')).click();
+      await browser.execute((base64: string) => {
+        const input = document.querySelector<HTMLInputElement>('[data-ui="preview-reference-file-input"]')!;
+        const transfer = new DataTransfer();
+        const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+        transfer.items.add(new File([bytes], "shots.webm", { type: "video/webm" }));
+        input.files = transfer.files;
+        input.dispatchEvent(new Event("change"));
+      }, webm.toString("base64"));
+      await waitForVisible('[data-ui="reference-detect-shots"]');
+      await (await $('[data-ui="reference-detect-shots"]')).click();
+      await waitForVisible('[data-ui="shot-start"]');
+      await (await $('[data-ui="shot-start"]')).click();
+      await waitForVisible('[data-ui="shot-row"]');
+      assert.deepEqual(await browser.execute(() =>
+        Array.from(document.querySelectorAll('[data-ui="shot-row"]'), row => row.getAttribute("data-time"))
+      ), ["1000", "2033.3", "3000"]);
+      await (await $('[data-ui="shot-apply"]')).click();
+      await browser.waitUntil(() => readDiskProjectSnapshot(state.projectFilePath).timeline?.markers?.length === 3);
+      const saved = readDiskProjectSnapshot(state.projectFilePath);
+      assert.equal(saved.version, 7);
+      assert.ok(hasEditedText(saved), "Writing cuts must preserve the edited danmaku");
+      assert.deepEqual(saved.timeline?.markers?.map(m => [m.label, m.timeMs]), [
+        ["cut", 1000], ["cut", 2033.3], ["cut", 3000]
+      ]);
+    }
 
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");

@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
-import { isBeatMarker } from "../src/core/timeline";
+import { collectTimelineSnapCandidates, isBeatMarker, resolveTimelineSnap } from "../src/core/timeline";
+import { filterChoreographyMarkers } from "../src/core/markerChoreography";
 import type { TimelineClip, TimelineGroupClip, TimelineMarker, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import { useAssetsStore } from "../src/stores/assets";
 import { useTimelineStore } from "../src/stores/timeline";
@@ -119,6 +120,60 @@ test("clearMarkers can remove only manual markers, only beat markers, or all mar
   timeline.addMarker(2500, "manual");
   assert.equal(timeline.clearMarkers(), 1);
   assert.equal(timeline.markers.length, 0);
+});
+
+test("#210 cut markers survive manual/beat cleanup and are skipped by manual navigation", () => {
+  const timeline = setup();
+  timeline.loadTimeline([track("t", [textClip("c", "t")])]);
+  timeline.addMarker(500, "cut");
+  timeline.addMarker(1000, "Intro");
+  timeline.addMarker(1500, "beat");
+  assert.deepEqual(filterChoreographyMarkers(timeline.markers, "manual").map(m => m.label), ["Intro"]);
+  assert.deepEqual(filterChoreographyMarkers(timeline.markers).map(m => m.timeMs), [500, 1000, 1500]);
+  const candidates = collectTimelineSnapCandidates({ tracks: timeline.tracks, markers: timeline.markers });
+  assert.deepEqual(resolveTimelineSnap(502, { candidates, pixelsPerSecond: 100 }), { timeMs: 500, kind: "marker" });
+  assert.equal(timeline.clearMarkers("manual"), 1);
+  timeline.clearBeatMarkers();
+  assert.deepEqual(timeline.markers.map(m => m.label), ["cut"]);
+  assert.equal(timeline.seekToAdjacentMarker(1, { manualOnly: true }), false);
+  assert.equal(timeline.seekToAdjacentMarker(1), true);
+  assert.equal(timeline.currentTime, 500);
+});
+
+test("#210 root cuts beyond the last clip remain editable and navigable without extending playback", () => {
+  const timeline = setup();
+  timeline.loadTimeline([track("t", [textClip("c", "t")])]);
+  timeline.writeCutMarkers([61000, 63000], false);
+  timeline.writeCutMarkers([NaN, -1], true);
+  timeline.writeCutMarkers([], true);
+  assert.equal(timeline.markers.length, 2);
+  assert.equal(timeline.seekToAdjacentMarker(1), true);
+  assert.equal(timeline.currentTime, 61000);
+  assert.equal(timeline.parseMarkerTime(timeline.markers[0]!.id, "62s"), 62000);
+  assert.equal(timeline.updateMarker(timeline.markers[0]!.id, { timeMs: 62000 })?.timeMs, 62000);
+  assert.equal(timeline.duration, 5000);
+  timeline.setCurrentTime(65000);
+  assert.equal(timeline.currentTime, 5000);
+  assert.equal(timeline.updateMarker(timeline.addMarker(1000).id, { timeMs: 61000 })?.timeMs, 5000);
+});
+
+test("#210 editing a cut retains its identity, including nested group offsets", () => {
+  const timeline = setup();
+  timeline.loadTimeline([track("root", [group("outer", "root", 2000, [
+    track("mid", [group("inner", "mid", 500, [track("leaf", [textClip("c", "leaf")])])])
+  ])])]);
+  const cut = timeline.addMarker(3000, "cut");
+  timeline.enterGroup("outer");
+  timeline.enterGroup("inner");
+  assert.equal(timeline.updateMarker(cut.id, { timeMs: 300, label: "" })?.label, "cut");
+  assert.equal(timeline.rootMarkers[0]?.timeMs, 2800);
+  timeline.addMarker(900, "cut");
+  timeline.writeCutMarkers([-1, 0, 400, 800, 900, 5001], true, { startMs: 300, endMs: 900 });
+  assert.deepEqual(timeline.rootMarkers.map(m => m.timeMs), [2900, 3300, 3400]);
+  timeline.writeCutMarkers([-1, 0, 5000, 5001], false);
+  assert.deepEqual(timeline.rootMarkers.map(m => m.timeMs), [2500, 2900, 3300, 3400, 7500]);
+  assert.equal(timeline.clearCutMarkers({ startMs: 400, endMs: 900 }), 2);
+  assert.deepEqual(timeline.markers.map(m => m.timeMs), [0, 900, 5000]);
 });
 
 test("clearMarkers respects the active nested group scope", () => {

@@ -13,14 +13,19 @@ defineOptions({
 });
 
 const props = withDefaults(
-  defineProps<DialogContentProps & { class?: HTMLAttributes["class"]; showCloseButton?: boolean }>(),
+  defineProps<DialogContentProps & {
+    class?: HTMLAttributes["class"];
+    showCloseButton?: boolean;
+    portalTarget?: HTMLElement;
+    overlayClass?: HTMLAttributes["class"];
+  }>(),
   {
     showCloseButton: true
   }
 );
 const emits = defineEmits<DialogContentEmits>();
 
-const delegatedProps = reactiveOmit(props, "class");
+const delegatedProps = reactiveOmit(props, "class", "portalTarget", "overlayClass");
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits);
 
@@ -28,8 +33,8 @@ const { t } = useI18n();
 </script>
 
 <template>
-  <DialogPortal>
-    <DialogOverlay />
+  <DialogPortal :to="portalTarget">
+    <DialogOverlay :class="overlayClass" />
     <DialogContent
       data-slot="dialog-content"
       v-bind="{ ...$attrs, ...forwarded }"

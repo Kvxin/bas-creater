@@ -71,6 +71,13 @@
 
 ---
 
+## 本地参考视频切镜检测
+
+1. `PreviewPanel.vue` 的视频菜单与 `TimelineToolbar.vue` 的标记菜单共用 `shotCutDialogOpen` 和 `ShotCutDetectDialog.vue`。未加载视频时显示载入提示，已有切点仍可清理。有工作区时默认扫描工作区，也可选完整参考视频；进入分组后只取与分组相交的部分。视频时刻为局部时刻加 `activeGroupOffsetMs` 和 `referenceOffsetMs`，检测结果减去两者，负偏移先换算再裁剪。
+2. `src/utils/videoShotDetector.ts` 借用 `usePreviewReference` 所持的本地 Blob URL，创建独立静音视频和离屏 Canvas。按工程帧号取样，粗扫步长约 `200ms` 或 `100ms`，仅候选区间二分定位并检查闪帧，淡变区间查找亮度谷底或峰顶。工作区边界可以借用相邻帧判别闪帧。仅为确认点留存两张 `96×54` 的 JPEG。两次粗采样之间开始又结束的镜头可能漏检，短镜头可选精细模式。
+3. `src/core/shotCutDetection.ts` 的 `extractShotFrameDescriptor` 对 `32×18` RGBA 计算 16 桶软分箱亮度与色差直方图、`8×6` 零均值归一化亮度块。`computeShotFrameDistance` 取直方图半 L1 与结构差的较大值，平坦帧忽略低方差噪声。`findShotFadeProbes` 为疑似落在两次采样之间的极值选择补采区间。`buildShotFrameMetrics` 扣除邻近运动中位数，`detectShotCutsFromMetrics` 识别短闪与可选黑白淡变。扫描按最高灵敏度精定位；`filterShotCuts` 仅按缓存分数和最小间隔重筛，高分优先。分数反映画面差异强度。虚拟列表按时刻保留剔除选择，点击缩略图时才暂停并定位主预览。
+4. 支持 `VideoFrame` 时固定解码帧并核对时间戳，每次取样后立即 `close()`；时间戳沿用上一帧或浏览器缺少 `VideoFrame` 时，`waitForPresentation` 等待一次刷新，后台窗口使用限时兜底。取消、关闭、换源、偏移或作用域变化、卸载会终止当前 `AbortController`。异步回调核对任务身份；完成、异常和取消都清理事件与定时器、卸下视频源、释放画布。解码失败提示错误，取消和失败均不写工程。确认写入和清除见[时间轴领域模型](timeline-model.md)。
+
 ## Verification
 
 ```sh
