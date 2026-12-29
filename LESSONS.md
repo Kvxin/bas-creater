@@ -110,6 +110,11 @@
 
 ## 跨平台桌面端与存储安全
 
+**桌面端验证下拉框预填时，分别检查渲染出的文字和菜单实际选中的值。**
+- **原因与证据**：`e2e/tauri/editor.spec.ts` 在 Ubuntu 上对帧率按钮调用 `getText()` 返回空串，失败录像中已显示 `60 FPS`。在 Windows 上将实际选择改为 25、仅把显示文字改成 `60 FPS`，原断言仍通过。
+- **防护方式**：串行等待按钮及其 `SelectValue` 可见，通过 `browser.execute` 读取值节点的 `innerText`，再展开菜单核对唯一选中项的 `data-value`。
+- **Seen**: 1×（2026-12-29，PR #239）
+
 **修改 Tauri 窗口状态或平台窗口控制时，不要恢复旧版本的 `DECORATIONS | VISIBLE` 状态，且 Linux 须按工作区动态修正最小窗口尺寸。**
 - **原因与证据**：`tauri-plugin-window-state` 默认会恢复旧版本缓存的装饰与可见性导致按钮错乱或首帧闪烁；Linux GTK 在小屏幕或高缩放比下使用固定 `1100x680` 最小尺寸会超出工作区。（见 `src-tauri/src/lib.rs`、`src-tauri/src/window_geometry.rs`、`src-tauri/src/window_preferences.rs`、`#7`、`#8`）
 - **防护方式**：窗口默认 `visible: false`，由 Rust `window_preferences::initialize` 与 `window_geometry::initialize` 配置就绪后再 `show()`；前端 `src/main.ts` 在挂载前等待 `useWindowPreferencesStore().initialize()`；Web 端全部门控回退。

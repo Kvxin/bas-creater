@@ -244,8 +244,25 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     assert.deepEqual(reopened.canvas, saved.canvas);
     assert.deepEqual(reopened.assets, saved.assets);
     await (await $('button=新建项目')).click();
-    await waitForVisible('[role="dialog"] [data-ui="fps-preset"]');
-    assert.equal((await $('[role="dialog"] [data-ui="fps-preset"]').getText()).trim(), "60 FPS");
+    const fpsTrigger = '[role="dialog"] [data-ui="fps-preset"]';
+    await waitForVisible(fpsTrigger);
+    // WebKitWebDriver 读取整个按钮的 getText() 可能为空，等 Reka 的值节点实际显示后再读。
+    const valueSelector = `${fpsTrigger} [data-slot="select-value"]`;
+    await waitForVisible(valueSelector);
+    const fpsLabel = await browser.execute(
+      (selector: string) => document.querySelector<HTMLElement>(selector)?.innerText.trim(),
+      valueSelector
+    );
+    assert.equal(fpsLabel, "60 FPS");
+
+    await (await $(fpsTrigger)).click();
+    const selectedOption = '[role="listbox"] [role="option"][aria-selected="true"]';
+    await waitForVisible(selectedOption);
+    const selectedFps = await browser.execute(
+      (selector: string) => Array.from(document.querySelectorAll(selector), option => option.getAttribute("data-value")),
+      selectedOption
+    );
+    assert.deepEqual(selectedFps, ["60"]);
     await holdEndFrame();
     console.log("[e2e-tauri] All steps passed");
   });
