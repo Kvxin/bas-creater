@@ -14,6 +14,7 @@
 | **资源与属性上下文隔离** | `src/components/editor/ResourcesPanel.vue`、`src/components/editor/PropertiesPanel.vue`、`src/components/editor/properties/BatchClipProperties.vue` | 在资源栏切换选中项时清空时间轴片段选区，且 `PropertiesPanel` 经 `resolveBoundResourceClip` 仅在资源 ID 匹配时绑定时间轴片段（隔离无关 `duration`/`parentClipId`/`threeD`/特效）；通过 `countResourceReferences`（`visitTimelineClips`）统计含隐藏轨在内的母版引用数，在多实例共享时明确区分「编辑母版」与「同步样式到未锁定实例」 |
 | **弹窗与右键菜单状态** | `src/stores/basImport.ts`、`src/stores/subtitleImport.ts`、`src/stores/clipDetails.ts`、`src/stores/contextMenu.ts`、`src/config/menus.ts` | 局部交互状态；菜单项仅存 `labelKey` 由 `src/components/GlobalContextMenu.vue` 实时翻译 |
 | **撤销重做** | `src/composables/useProjectHistory.ts`（`useProjectHistory`） | 持久化快照栈、拖拽/输入期合并提交、快捷键拦截与异步音频恢复校验 |
+| **检查器数值编辑** | `src/core/numericExpression.ts`、`src/components/ui/scrub-number-input/ScrubNumberInput.vue`、`src/composables/useNumericScrub.ts`、`src/composables/useInspectorPreview.ts`、`src/core/inspectorPreview.ts` | 安全算式、标签拖动、按键步进与编辑器实例内的临时画布预览 |
 | **自动保存与生命周期门禁** | `src/composables/useProjectAutoSave.ts`（`useProjectAutoSave`） | 防抖串行落盘、外部变更探测、退出前刷盘与更新前保存注册 |
 | **交互 Composables** | `src/composables/useTimelineInteractions.ts`、`useTimelinePlayhead.ts`、`usePreviewViewport.ts`、`useTitleBarDrag.ts` | 拖拽/缩放/吸附/舞台视口/标题栏交互（游标拖动经 `onDragStart` 自动暂停活动播放，游标与片段/裁剪/关键帧的高频 `mousemove` 均按 `requestAnimationFrame` 每帧合并并在 `mouseup` 同步刷盘；多选片段拖动走本地 `batchDragDeltaMs` 同轨水平平移，跳过 `isTrackLocked` 片段，松手调用 `useTimelineStore.shiftClipsStartTime` 单次同步提交并按单步撤销，实际移动后通过 `consumeSuppressedClipClick` 忽略紧随 `click` 以便连续拖动；多选关键帧平移与 `Alt` 等比时间拉伸在拖拽期仅更新本地 `tempKeyframeTimes` 瞬态映射，松手经 `applyBatchKeyframeTargets` 单事务提交并生成单条历史快照），均在 `onScopeDispose` 释放全局监听、定时器与挂起帧 |
 | **音频播放与波形** | `src/core/audioSchedule.ts`（`computeAudioClipSchedule`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/utils/audio/audio-engine.ts`（`AudioEngine`、`getAudioEngine`）、`waveform-cache.ts`（`WaveformCache`、`waveformCache`）、`audio-math.ts`、`audio-cover.ts` | 浏览器 Web Audio 按左闭右开 `[startTimeMs, windowEndMs)` 窗口调度与多声道峰值桶缓存（见下述独立缓存约束） |
@@ -35,6 +36,13 @@
   - **加载失败阻断落盘**：`restoreProject` 失败时置 `saveBlocked = true`，阻断后续 `saveNow`，防止空状态覆盖原始磁盘工程。
   - 窗口获得焦点或切回前台时，在 `saveChain` 完成后调用 `projectHasExternalChanges` 探测外部编辑，命中时转为 `PROJECT_MODIFIED_EXTERNALLY` 错误态。
   - 退出工程、关闭桌面窗口或安装应用更新前，通过 `flushBeforeLeaving` / `registerUpdatePreparation` 强制停播并刷盘。
+
+#### 检查器数值从输入到提交
+
+- 变换、样式、关键帧、镜头和批量属性共用 `ScrubNumberInput`。点击标签聚焦全选，水平移动超过 3 个 CSS 像素后按位移步进；方向键 ↑ / ↓ 使用相同步长，Shift 放大 10 倍，Alt 缩小至十分之一。`stepNumericValue` 统一最小步长、精度与上下限。锁轨禁改，混合值只能从明确输入的值起步。路径尺寸未设置时按 `viewBox`、另一轴和画布参照推导起点，取消仍保留空值。
+- `evaluateNumericExpression` 仅接受十进制数（含科学计数法）、正负号、四则和括号，最多 4096 字符、32 层。`%`、`px` 标注数值，不参与换算，提交时沿用字段单位及批量字号的显式百分号规则。非法算式、非有限中间结果或除零还原原值。等长与错帧用回车或操作按钮执行；分组起点沿用时间轴写入；参考视频偏移只更新当前会话。
+- `EditorLayout.vue` 通过 `provideInspectorPreview` 隔离每个编辑器的草稿。指针捕获期间 `useNumericScrub` 每帧最多发一次预览。`previewNumericClip` 在片段副本上处理基态、显式关键帧、通道时间或播放头处的自动帧；批量编辑只投影未锁定目标，母版编辑只替换预览中的对应素材。`PreviewPanel.vue` 浅监听草稿，通过 `schedulePreview` 合帧，BAS、选框和 `CameraScene.vue` 共用投影。阶梯步数在缓动预览条上反馈。
+- 松手同步采样末次位移；键盘连按在回车或失焦时一次提交。变更沿用原有 Store 操作及 `useProjectHistory`，自动关键帧只在提交时按同一局部时间和帧率容差调用一次 `upsertClipKeyframeAtTime`。按 Esc、指针取消、失去捕获、拖动时窗口失焦、切换目标、锁定或卸载会丢弃草稿并释放事件和待绘帧。草稿不进入历史、自动保存或 BAS 导出，工程仍为版本 7。
 
 ### 2. 3D 场景手势和关键帧
 
@@ -74,6 +82,8 @@
 ## Verification
 
 ```sh
+node --import tsx --test tests/numeric-expression.test.ts
+pnpm test:e2e:web inspector-numeric preview-reference-media batch-clip-properties camera-easing canvas-transform-align-shortcuts
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
 pnpm test:storage
 pnpm test:architecture

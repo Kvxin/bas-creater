@@ -5,7 +5,7 @@ import { useI18n } from "vue-i18n";
 import { Crosshair, LockKeyhole, Plus, RotateCcw, Video } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
 import { useTimelineStore } from "@/stores/timeline";
-import { useDanmuStore } from "@/stores/danmu";
+import { useInspectorPreview } from "@/composables/useInspectorPreview";
 import {
   cameraFrustum,
   getEffectiveCameraTransformAtTime,
@@ -22,7 +22,7 @@ const props = defineProps<{ canvasWidth: number; canvasHeight: number }>();
 const zoom = defineModel<number>("zoom", { required: true });
 const { t } = useI18n();
 const timeline = useTimelineStore();
-const danmus = useDanmuStore();
+const { tracks, danmus } = useInspectorPreview();
 const host = ref<HTMLElement>();
 const world = ref<HTMLCanvasElement>();
 const monitor = ref<HTMLCanvasElement>();
@@ -31,7 +31,7 @@ const reference = computed(() => ({ width: props.canvasWidth, height: props.canv
 const aspect = computed(() => props.canvasHeight / props.canvasWidth);
 const layers = computed(() => timeline.activeScopeDisabled
   ? []
-  : sampleSceneLayers(timeline.tracks, danmus.danmus, timeline.currentTime, reference.value));
+  : sampleSceneLayers(tracks.value, danmus.value, timeline.currentTime, reference.value));
 const editableIds = computed(() =>
   timeline.activeScopeDisabled
     ? new Set<string>()
@@ -40,7 +40,7 @@ const editableIds = computed(() =>
 const cameras = computed(() => {
   if (timeline.activeScopeDisabled) return [];
   const time = timeline.currentTime;
-  const visible = timeline.tracks.flatMap(track => track.visible
+  const visible = tracks.value.flatMap(track => track.visible
     ? (track.subTracks ?? []).flatMap(sub => sub.visible ? sub.clips : []) : []);
   return visible.filter((clip): clip is TimelineCameraClip =>
     clip.kind === "camera" && !clip.disabled && time >= clip.startTime && time <= clip.startTime + clip.duration

@@ -3,6 +3,8 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ArrowLeftRight, Camera, Plus, RotateCcw, Sparkles, Trash2 } from "lucide-vue-next";
 import { Checkbox } from "@/components/ui/checkbox";
+import ScrubNumberInput from "@/components/ui/scrub-number-input/ScrubNumberInput.vue";
+import { useNumericPreview } from "@/composables/useInspectorPreview";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -48,12 +50,7 @@ import type {
   PropertyKeyframeChannelId,
   TimelineCameraClip
 } from "@/types/timeline";
-import {
-  formatAnimationSeconds,
-  handleNumericInputChange,
-  handleNumericInputFocus,
-  handleNumericInputKeydown
-} from "./propertyInputHelpers";
+import { formatAnimationSeconds } from "./propertyInputHelpers";
 
 const props = defineProps<{
   clip: TimelineCameraClip;
@@ -404,6 +401,24 @@ const updateKeyframeEasing = (patch: { interpolation: KeyframeInterpolation; eas
 const displayValues = computed<Required<CameraTransformProperties>>(() =>
   activeTab.value === "animation" ? activeKeyframeProperties.value : effectiveCamera.value
 );
+
+const cameraRows = computed(() => {
+  const rows: CameraTransformKey[][] = [];
+  const twoNode = cameraModel.value === "two-node";
+  if (activeTab.value === "transform" || isChannelVisible("position")) {
+    rows.push(["camX", "camY", "camZ"]);
+    if (twoNode) rows.push(["poiX", "poiY", "poiZ"]);
+  }
+  if (activeTab.value === "transform" || isChannelVisible("rotation")) {
+    rows.push(twoNode ? ["rotateZ"] : ["rotateX", "rotateY", "rotateZ"]);
+  }
+  return rows;
+});
+
+const preview = useNumericPreview(() => [{
+  clip: props.clip, keyframeId: activeTab.value === "animation" ? activeKeyframeId.value : undefined,
+  channel: activeChannel.value
+}]);
 </script>
 
 <template>
@@ -497,153 +512,36 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
           </div>
         </div>
 
-        <div class="grid grid-cols-3 gap-2">
-          <div class="space-y-1">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camX") }}</span>
-            <Input
-              type="number"
-              step="1"
-              :disabled="props.locked"
-              :model-value="displayValues.camX"
-              data-camera-field="camX"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camX', v))"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
-          <div class="space-y-1">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camY") }}</span>
-            <Input
-              type="number"
-              step="1"
-              :disabled="props.locked"
-              :model-value="displayValues.camY"
-              data-camera-field="camY"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camY', v))"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
-          <div class="space-y-1">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camZ") }}</span>
-            <Input
-              type="number"
-              step="1"
-              :disabled="props.locked"
-              :model-value="displayValues.camZ"
-              data-camera-field="camZ"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camZ', v))"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
-        </div>
-
-        <div v-if="cameraModel === 'two-node'" class="grid grid-cols-3 gap-2">
-          <div class="space-y-1">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiX") }}</span>
-            <Input
-              type="number"
-              step="1"
-              :disabled="props.locked"
-              :model-value="displayValues.poiX"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiX', v))"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
-          <div class="space-y-1">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiY") }}</span>
-            <Input
-              type="number"
-              step="1"
-              :disabled="props.locked"
-              :model-value="displayValues.poiY"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiY', v))"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
-          <div class="space-y-1">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiZ") }}</span>
-            <Input
-              type="number"
-              step="1"
-              :disabled="props.locked"
-              :model-value="displayValues.poiZ"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiZ', v))"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
-        </div>
-
-        <div class="grid gap-2" :class="cameraModel === 'one-node' ? 'grid-cols-3' : 'grid-cols-1'">
-          <div v-if="cameraModel === 'one-node'" class="space-y-1">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateX") }}</span>
-            <Input
-              type="number"
-              step="1"
-              :disabled="props.locked"
-              :model-value="displayValues.rotateX"
-              data-camera-field="rotateX"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateX', v))"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
-          <div v-if="cameraModel === 'one-node'" class="space-y-1">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateY") }}</span>
-            <Input
-              type="number"
-              step="1"
-              :disabled="props.locked"
-              :model-value="displayValues.rotateY"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateY', v))"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
-          <div class="space-y-1">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateZ") }}</span>
-            <Input
-              type="number"
-              step="1"
-              :disabled="props.locked"
-              :model-value="displayValues.rotateZ"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateZ', v))"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
+        <div v-for="row in cameraRows" :key="row[0]" class="grid gap-2" :class="row.length === 1 ? 'grid-cols-1' : 'grid-cols-3'">
+          <ScrubNumberInput
+            v-for="key in row"
+            :key="key"
+            :field="key"
+            :label="t(`camera.params.${key}`)"
+            :data-camera-field="key"
+            :disabled="props.locked"
+            :model-value="displayValues[key]"
+            @preview="v => preview(key, v)"
+            @commit="v => updateCameraParam(key, v)"
+          />
         </div>
 
         <div class="space-y-1">
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.fov") }}</span>
-            <span class="text-[10px] text-muted-foreground/75">{{ MIN_CAMERA_FOV }}° ~ {{ MAX_CAMERA_FOV }}°</span>
-          </div>
-          <Input
-            type="number"
-            step="1"
+          <ScrubNumberInput
+            field="fov"
+            :label="t('camera.params.fov')"
+            data-camera-field="fov"
+            :disabled="props.locked"
             :min="MIN_CAMERA_FOV"
             :max="MAX_CAMERA_FOV"
-            :disabled="props.locked"
             :model-value="displayValues.fov"
-            @focus="handleNumericInputFocus"
-            @keydown="handleNumericInputKeydown"
-            @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('fov', v))"
-            class="h-7 text-xs font-mono"
-          />
+            @preview="v => preview('fov', v)"
+            @commit="v => updateCameraParam('fov', v)"
+          >
+            <template #hint>
+              <span class="shrink-0 text-[10px] text-muted-foreground/75">{{ MIN_CAMERA_FOV }}° ~ {{ MAX_CAMERA_FOV }}°</span>
+            </template>
+          </ScrubNumberInput>
           <p class="text-[11px] text-muted-foreground/80">{{ t("camera.params.fovHint") }}</p>
           <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-caution" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
         </div>
@@ -804,18 +702,17 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
           </div>
 
           <div v-if="!isBatchInterpolationMode" class="space-y-1">
-            <Label class="text-xs text-muted-foreground">{{ t("properties.animation.timeMs") }}</Label>
-            <Input
-              type="number"
-              :step="keyframeTimeStep"
+            <ScrubNumberInput
+              field="timeMs"
+              :label="t('properties.animation.timeMs')"
               :disabled="props.locked || activeKeyframeId === CAMERA_BASE_KEYFRAME_ID"
-              :model-value="
-                activeKeyframeId === CAMERA_BASE_KEYFRAME_ID
-                  ? getCameraBaseKeyframeTimeMs(props.clip)
-                  : keyframeRows.find(item => item.id === activeKeyframeId)?.timeMs
-              "
-              class="h-7 text-xs font-mono"
-              @update:model-value="updateKeyframeTime"
+              :step="keyframeTimeStep"
+              :precision="1"
+              :model-value="activeKeyframeId === CAMERA_BASE_KEYFRAME_ID
+                ? getCameraBaseKeyframeTimeMs(props.clip)
+                : activeKeyframeRecord?.timeMs"
+              @preview="v => preview('timeMs', v)"
+              @commit="updateKeyframeTime"
             />
           </div>
 
@@ -849,162 +746,34 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
 
           <template v-if="!isBatchInterpolationMode">
 
-          <div v-if="isChannelVisible('position')" class="grid grid-cols-3 gap-2">
-            <div class="space-y-1">
-              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camX") }}</span>
-              <Input
-                type="number"
-                step="1"
+            <div v-for="row in cameraRows" :key="row[0]" class="grid gap-2" :class="row.length === 1 ? 'grid-cols-1' : 'grid-cols-3'">
+              <ScrubNumberInput
+                v-for="key in row"
+                :key="key"
+                :field="key"
+                :label="t(`camera.params.${key}`)"
+                :data-kf-input="key"
                 :disabled="props.locked"
-                :model-value="displayValues.camX"
-                data-kf-input="camX"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camX', v))"
-                class="h-7 text-xs font-mono"
+                :model-value="displayValues[key]"
+                @preview="v => preview(key, v)"
+                @commit="v => updateCameraParam(key, v)"
               />
             </div>
-            <div class="space-y-1">
-              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camY") }}</span>
-              <Input
-                type="number"
-                step="1"
-                :disabled="props.locked"
-                :model-value="displayValues.camY"
-                data-kf-input="camY"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camY', v))"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
-            <div class="space-y-1">
-              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.camZ") }}</span>
-              <Input
-                type="number"
-                step="1"
-                :disabled="props.locked"
-                :model-value="displayValues.camZ"
-                data-kf-input="camZ"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('camZ', v))"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
-          </div>
 
-          <div v-if="cameraModel === 'one-node' && isChannelVisible('rotation')" class="grid grid-cols-3 gap-2">
-            <div class="space-y-1">
-              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateX") }}</span>
-              <Input
-                type="number"
-                step="1"
+            <div v-if="isChannelVisible('scale')" class="space-y-1">
+              <ScrubNumberInput
+                field="fov"
+                :label="t('camera.params.fov')"
+                data-kf-input="fov"
                 :disabled="props.locked"
-                :model-value="displayValues.rotateX"
-                data-kf-input="rotateX"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateX', v))"
-                class="h-7 text-xs font-mono"
+                :min="MIN_CAMERA_FOV"
+                :max="MAX_CAMERA_FOV"
+                :model-value="displayValues.fov"
+                @preview="v => preview('fov', v)"
+                @commit="v => updateCameraParam('fov', v)"
               />
+              <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-caution" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
             </div>
-            <div class="space-y-1">
-              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateY") }}</span>
-              <Input
-                type="number"
-                step="1"
-                :disabled="props.locked"
-                :model-value="displayValues.rotateY"
-                data-kf-input="rotateY"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateY', v))"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
-            <div class="space-y-1">
-              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateZ") }}</span>
-              <Input
-                type="number"
-                step="1"
-                :disabled="props.locked"
-                :model-value="displayValues.rotateZ"
-                data-kf-input="rotateZ"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateZ', v))"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
-          </div>
-
-          <div
-            v-if="cameraModel === 'two-node' && (isChannelVisible('position') || isChannelVisible('rotation'))"
-            class="grid gap-2"
-            :class="isChannelVisible('position') && isChannelVisible('rotation') ? 'grid-cols-3' : isChannelVisible('position') ? 'grid-cols-2' : 'grid-cols-1'"
-          >
-            <div v-if="isChannelVisible('position')" class="space-y-1">
-              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiX") }}</span>
-              <Input
-                type="number"
-                step="1"
-                :disabled="props.locked"
-                :model-value="displayValues.poiX"
-                data-kf-input="poiX"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiX', v))"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
-            <div v-if="isChannelVisible('position')" class="space-y-1">
-              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiY") }}</span>
-              <Input
-                type="number"
-                step="1"
-                :disabled="props.locked"
-                :model-value="displayValues.poiY"
-                data-kf-input="poiY"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiY', v))"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
-            <div v-if="isChannelVisible('rotation')" class="space-y-1">
-              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateZ") }}</span>
-              <Input
-                type="number"
-                step="1"
-                :disabled="props.locked"
-                :model-value="displayValues.rotateZ"
-                data-kf-input="rotateZ"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('rotateZ', v))"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
-          </div>
-
-          <div v-if="isChannelVisible('scale')" class="space-y-1">
-            <span class="text-[11px] text-muted-foreground">{{ t("camera.params.fov") }}</span>
-            <Input
-              type="number"
-              step="1"
-              :min="MIN_CAMERA_FOV"
-              :max="MAX_CAMERA_FOV"
-              :disabled="props.locked"
-              :model-value="displayValues.fov"
-              data-kf-input="fov"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('fov', v))"
-              class="h-7 text-xs font-mono"
-            />
-            <p v-if="displayValues.fov !== DEFAULT_CAMERA_FOV" class="text-[11px] text-caution" data-ui="camera-fov-approx-hint">{{ t("camera.params.fovApproxHint") }}</p>
-          </div>
           </template>
         </div>
       </div>

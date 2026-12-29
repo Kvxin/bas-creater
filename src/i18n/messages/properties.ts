@@ -24,6 +24,8 @@
  * danmaku kind names reuse `danmu.type.*`.
  */
 const zhCN = {
+  numericHint: '左右拖动标签或按 ↑ ↓ 调节，Shift 加速，Alt 微调。可输入四则算式，回车确认，Esc 取消。',
+  expressionHint: '输入数值或四则算式，回车确认，Esc 取消。',
   /** Panel header. */
   title: '属性设置',
   parentClip: '父片段',
@@ -291,6 +293,8 @@ const zhCN = {
 }
 
 const en: typeof zhCN = {
+  numericHint: 'Drag the label or press ↑ ↓ to adjust. Hold Shift for larger steps or Alt for finer steps. Enter accepts arithmetic; Esc cancels.',
+  expressionHint: 'Enter a number or arithmetic expression. Press Enter to apply or Esc to cancel.',
   parentClip: 'Parent clip',
   noParent: 'None',
   locateParent: 'Locate and select parent clip',
@@ -554,6 +558,8 @@ const en: typeof zhCN = {
 }
 
 const ja: typeof zhCN = {
+  numericHint: 'ラベルを左右にドラッグするか ↑ ↓ で調整。Shift で大きく、Alt で細かく調整できます。四則演算に対応。Enter で確定、Esc で取消。',
+  expressionHint: '数値または四則演算の式を入力。Enter で確定、Esc で取消。',
   parentClip: '親クリップ',
   noParent: 'なし',
   locateParent: '親クリップへ移動して選択',

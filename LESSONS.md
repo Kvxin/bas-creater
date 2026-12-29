@@ -71,6 +71,11 @@
 
 ## 编辑器交互与渲染性能
 
+**支持算式的字段须保留原始输入，直到整串求值完成。**
+- **原因与证据**：Vue 在创建 `v-model` 监听时会记录 `type="number"` 的转换规则。聚焦后即使切到文本，输入 `1500*2` 仍可能被提前转成 `1500`；原生数字输入也会吞掉运算符。
+- **防护方式**：`ScrubNumberInput.vue` 复用 `inputClasses`，编辑时用文本模式和 `:value` / `@input` 读取完整字符串，交给 `evaluateNumericExpression` 校验。`e2e/web/inspector-numeric.spec.ts` 对时长、阶梯步数和非法算式断言最终值。
+- **Seen**: 1×（2026-12-29，#148）
+
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
 - **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。

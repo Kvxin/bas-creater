@@ -120,6 +120,30 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     console.log(`[e2e-tauri] Step 3c: textarea value = ${JSON.stringify(currentValue)}`);
     assert.equal(currentValue, editedText, `Expected textarea value to equal "${editedText}"`);
 
+    // #148: exercise expression parsing, a fine step and Escape in the real desktop WebView.
+    await (await $('[aria-controls="properties-tab-transform"]')).click();
+    const coordinate = '#properties-tab-transform [data-scrub-input="x"]';
+    await waitForVisible(coordinate, 10_000);
+    await browser.execute((selector: string) => {
+      const input = document.querySelector(selector);
+      if (!(input instanceof HTMLInputElement)) throw new Error("Missing coordinate input");
+      input.focus();
+      input.value = "25%+12.5%";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    }, coordinate);
+    await browser.waitUntil(async () => (await $(coordinate).getValue()) === "37.5%", { timeout: 5000 });
+    const sendCoordinateKey = async (key: string) => browser.execute((selector: string, keyValue: string) => {
+      const input = document.querySelector(selector);
+      if (!(input instanceof HTMLInputElement)) throw new Error("Missing coordinate input");
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: keyValue, altKey: keyValue === "ArrowUp", bubbles: true }));
+    }, coordinate, key);
+    await sendCoordinateKey("ArrowUp");
+    await browser.waitUntil(async () => (await $(coordinate).getValue()) === "37.6%", { timeout: 5000 });
+    await sendCoordinateKey("Escape");
+    assert.equal(await $(coordinate).getValue(), "37.5%");
+
     // 显式失焦（避免点击含 titleBarDrag preventDefault 的标题栏）并触发保存快捷键
     await browser.execute(() => {
       if (document.activeElement instanceof HTMLElement) {
@@ -143,7 +167,8 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
         try {
           const snapshot = readDiskProjectSnapshot(state.projectFilePath);
           return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.content === editedText
+            (asset) => asset.type === "text" && asset.danmu.type === "text" &&
+              asset.danmu.content === editedText && asset.danmu.x === "37.5%"
           );
         } catch {
           return false;
