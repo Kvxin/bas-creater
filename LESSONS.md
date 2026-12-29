@@ -67,6 +67,11 @@
 - **防护方式**：`src/core/timelineGroups.ts` 的 `createTimelineId` 统一基于 `crypto.getRandomValues` 生成 7 位 `[0-9a-z]` 短后缀（如 `clip_972utgp` → `obj_clip_972utgp`），全仓所有新建/克隆/拆分/导入片段一律调用 `createTimelineId("clip")`；同时 `basNameForClip` 对历史已落盘的 `clip_<uuid>` 做无碰撞短名压缩，并在 `tests/clip-instances.test.ts` 中由回归单测锁死所有创建路径。
 - **Seen**: 2×（历史曾发生，2026-12-16 再次由 `createTimelineId` / `splitClip` 暴露并根治）
 
+**分析 BAS 重叠区间时，分别量化起始延迟和绝对结束时刻。**
+- **原因与证据**：`src/core/compiler.ts` 的 `compileDanmuDefinition` 把起点与时长相加后才按秒保留四位小数。起点、时长均为 `1000.04ms` 时，输出延迟 `1s`、结束 `2.0001s`。用已舍入的起点再加时长会漏掉与下一片段的 `0.1ms` 重叠。
+- **防护方式**：`compileTimelineToBas` 通过 `onRange` 提供输出起止时刻。`src/core/basProfiler.ts` 使用这两个时刻扫描半开区间，`tests/bas-profiler.test.ts` 同时验证可读版、精简版及仅在端点相接的片段。
+- **Seen**: 1×（2026-12-29 Issue #138）
+
 ---
 
 ## 编辑器交互与渲染性能

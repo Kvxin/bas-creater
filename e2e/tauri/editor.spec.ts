@@ -138,13 +138,14 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
 
     // 4. 等待真实磁盘 `.basproj` 落盘包含新内容（覆盖 Ctrl+S 与自动保存链路）
     console.log("[e2e-tauri] Step 4: waiting for disk .basproj persistence");
-    await browser.waitUntil(
+    const beforeProfile = await browser.waitUntil(
       () => {
         try {
           const snapshot = readDiskProjectSnapshot(state.projectFilePath);
-          return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.content === editedText
+          const saved = snapshot.assets.some(
+            (asset) => asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText
           );
+          return saved ? snapshot : false;
         } catch {
           return false;
         }
@@ -156,6 +157,31 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       }
     );
     await pauseForVideo();
+
+    // #138：以刚刚确认落盘的快照为基准，检查导出体检前后的代码和工程数据。
+    assert.ok(beforeProfile);
+    await (await $('[data-ui="editor-shell"] [data-ui="title-bar"] button.ui-button-primary')).click();
+    const codeSelector = '[data-ui="bas-export-preview"]';
+    await waitForVisible(codeSelector);
+    const code = await (await $(codeSelector)).getValue();
+    assert.ok(code.includes(editedText));
+    await (await $('[data-ui="bas-export-profile"]')).click();
+    await waitForVisible('[data-ui="profile-peak"]');
+    assert.equal(await (await $('[data-ui="profile-peak"]')).getText(), "1");
+    assert.equal(await (await $('[data-ui="profile-defs"]')).getText(), "1");
+    assert.equal(await browser.execute(() => document.querySelectorAll('[data-ui="profile-bucket"]').length), 60);
+    assert.ok((await (await $('[data-ui="profile-row"]')).getText()).includes(editedText));
+    await pauseForVideo();
+    await (await $('[data-ui="bas-export-dialog"] [role="tab"]:first-child')).click();
+    await waitForVisible(codeSelector);
+    assert.equal(await (await $(codeSelector)).getValue(), code);
+    await (await $('[data-ui="bas-export-profile"]')).click();
+    await waitForVisible('[data-ui="profile-jump"]');
+    await (await $('[data-ui="profile-jump"]')).click();
+    await browser.waitUntil(async () => browser.execute(() => !document.querySelector('[data-ui="bas-export-dialog"]')));
+    const afterProfile = readDiskProjectSnapshot(state.projectFilePath);
+    assert.deepEqual(afterProfile.tracks, beforeProfile.tracks);
+    assert.deepEqual(afterProfile.assets, beforeProfile.assets);
 
     // 4b. 验证时间轴 AE 风格独立关键帧通道快捷键（P / Shift+S / Shift+R / U）
     console.log("[e2e-tauri] Step 4b: exercising AE keyframe channel shortcuts (P / Shift+S / Shift+R / U)");

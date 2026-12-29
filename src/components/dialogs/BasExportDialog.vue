@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Check, Copy, CornerUpRight, Download } from "lucide-vue-next";
 import {
@@ -14,19 +14,23 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import BasExportProfilePanel from "./BasExportProfilePanel.vue";
+import { profileBasExport, type BasExportProfile, type BasExportRange } from "@/core/basProfiler";
 import {
   compileTimelineToBas,
   computeBasCodeStats,
   countScopedExportClips,
   resolveBasParseError,
   type BasDiagnostic,
+  type BasExportClip,
   type BasCodeStats,
   type BasExportScope,
   type BasWarningCode
 } from "@/core/compiler";
 import { formatTimelineTime } from "@/core/timeline";
-import { parseBasDSL } from "@/utils/bas";
+import { parseBasDSL, type BasParseResult } from "@/utils/bas";
 import { saveTextFile } from "@/utils/desktop";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
@@ -57,6 +61,8 @@ const diagnostics = ref<BasDiagnostic[]>([]);
 const validating = ref(false);
 const actionError = ref("");
 const copied = ref(false);
+const view = ref("code");
+const profile = shallowRef<BasExportProfile | null>(null);
 
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 let compileRevision = 0;
@@ -106,6 +112,7 @@ const compactSavingsPercent = computed(() => {
 });
 const errorDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity !== "warning"));
 const warningDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity === "warning"));
+const noticeCount = computed(() => (profile.value?.warnings.length ?? 0) + warningDiagnostics.value.length);
 const isEmptyTimeline = computed(
   () =>
     !validating.value &&
@@ -140,7 +147,7 @@ const runCompileAndValidate = async () => {
   }
 
   const nextDiagnostics: BasDiagnostic[] = [];
-  const ranges: Array<{ clipId: string; startLine: number; endLine: number }> = [];
+  const ranges: BasExportRange[] = [];
   const compileOptions = {
     audioResourceIds: props.audioResourceIds,
     reference: timelineStore.canvasReferenceSize ?? undefined,
@@ -150,7 +157,8 @@ const runCompileAndValidate = async () => {
     workArea: timelineStore.workArea,
     rebaseToZero: effectiveScope !== "project" && rebaseToZero.value,
     onDiagnostic: (diag: BasDiagnostic) => nextDiagnostics.push(diag),
-    onRange: (clipId: string, startLine: number, endLine: number) => ranges.push({ clipId, startLine, endLine }),
+    onRange: (clipId: string, startLine: number, endLine: number, item: BasExportClip) =>
+      ranges.push({ clipId, startLine, endLine, ...item }),
     format: compact.value ? ("compact" as const) : ("readable" as const)
   };
   const code = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus, compileOptions);
@@ -170,15 +178,23 @@ const runCompileAndValidate = async () => {
     readableStats.value = null;
   }
 
+  let parsed: BasParseResult | undefined;
   if (!nextDiagnostics.some(diag => diag.severity !== "warning") && code.trim()) {
     try {
-      await parseBasDSL(code);
+      parsed = await parseBasDSL(code);
     } catch (error) {
       nextDiagnostics.push(resolveBasParseError(error, code, ranges, timelineStore.rootTracks));
     }
   }
 
   if (rev !== compileRevision) return;
+  try {
+    profile.value = parsed ? profileBasExport(code, ranges, parsed.sets) : null;
+  } catch (error) {
+    // Analysis must never turn a successful BAS validation into an export error.
+    console.warn("BAS export analysis failed", error);
+    profile.value = null;
+  }
   compiledCode.value = code;
   diagnostics.value = nextDiagnostics;
   validating.value = false;
@@ -188,6 +204,7 @@ watch(
   () => props.open,
   open => {
     if (open) {
+      view.value = "code";
       exportScope.value = "project";
       rebaseToZero.value = true;
       compact.value = false;
@@ -195,6 +212,7 @@ watch(
       void runCompileAndValidate();
     } else {
       compileRevision += 1;
+      profile.value = null;
       clearCopyTimer();
     }
   }
@@ -295,11 +313,26 @@ const handleLocateDiagnostic = (clipId: string | undefined) => {
   emit("update:open", false);
   timelineStore.locateAndSelectClip(clipId);
 };
+
+const handleProfileJump = (outputTimeMs: number) => {
+  if (!profile.value || !canExport.value) return;
+  const rootTimeMs = outputTimeMs + profile.value.rebaseOffsetMs;
+  emit("update:open", false);
+  timelineStore.isPlaying = false;
+  if (exportScope.value === "project" || rootTimeMs < timelineStore.activeGroupOffsetMs) {
+    timelineStore.navigateToGroup(0);
+  }
+  timelineStore.setCurrentTime(rootTimeMs - timelineStore.activeGroupOffsetMs);
+};
+
+const compilerNotices = computed(() =>
+  warningDiagnostics.value.map(diag => ({ message: formatWarningMessage(diag), clipId: diag.clipId }))
+);
 </script>
 
 <template>
   <Dialog :open="props.open" @update:open="emit('update:open', $event)">
-    <DialogContent class="sm:max-w-[640px]" data-ui="bas-export-dialog">
+    <DialogContent class="max-h-[94vh] grid-cols-1 overflow-y-auto sm:max-w-[700px]" data-ui="bas-export-dialog">
       <DialogHeader>
         <DialogTitle>{{ t("dialogs.basExport.title") }}</DialogTitle>
         <DialogDescription>{{ t("dialogs.basExport.description") }}</DialogDescription>
@@ -424,40 +457,58 @@ const handleLocateDiagnostic = (clipId: string | undefined) => {
           {{ exportScope === "project" ? t("dialogs.basExport.empty") : t("dialogs.basExport.emptyScope") }}
         </div>
 
-        <div v-else class="space-y-2">
-          <div
-            v-if="warningDiagnostics.length > 0"
-            role="status"
-            data-ui="bas-export-warnings"
-            class="space-y-1.5 rounded-sm border border-caution/40 bg-caution/10 p-2.5 text-xs"
-          >
-            <p class="font-medium text-caution">
-              {{ t("dialogs.basExport.warningCount", { n: warningDiagnostics.length }) }}
-            </p>
-            <ul class="max-h-28 space-y-1 overflow-y-auto">
-              <li
-                v-for="(diag, index) in warningDiagnostics"
-                :key="`${diag.clipId ?? 'warn'}-${index}`"
-                class="flex items-start justify-between gap-2 rounded-sm bg-panel/70 px-2 py-1"
-              >
-                <span class="min-w-0 break-words text-foreground">{{ formatWarningMessage(diag) }}</span>
-                <button
-                  v-if="diag.clipId"
-                  type="button"
-                  data-ui="locate-diagnostic-clip"
-                  class="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border bg-surface px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent transition-colors"
-                  @click="handleLocateDiagnostic(diag.clipId)"
+        <Tabs v-else v-model="view" class="min-w-0 gap-2">
+          <TabsList class="grid h-8 grid-cols-2">
+            <TabsTrigger value="code" class="h-full text-xs">{{ t("dialogs.basExport.code") }}</TabsTrigger>
+            <TabsTrigger value="profile" data-ui="bas-export-profile" class="h-full gap-1.5 text-xs">
+              {{ t("dialogs.basExport.profile.title") }}
+              <span v-if="noticeCount" class="rounded-sm bg-caution/15 px-1 font-mono text-caution tabular-nums">
+                {{ noticeCount }}
+              </span>
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="profile">
+            <BasExportProfilePanel
+              v-if="profile"
+              :profile="profile"
+              :compiler-notices="compilerNotices"
+              @locate="handleLocateDiagnostic"
+              @jump="handleProfileJump"
+            />
+            <p v-else role="status" class="p-3 text-xs text-caution">{{ t("dialogs.basExport.profile.failed") }}</p>
+          </TabsContent>
+          <TabsContent value="code" class="space-y-2">
+            <div
+              v-if="compilerNotices.length"
+              role="status"
+              data-ui="bas-export-warnings"
+              class="space-y-1.5 rounded-sm border border-caution/40 bg-caution/10 p-2.5 text-xs"
+            >
+              <p class="font-medium text-caution">
+                {{ t("dialogs.basExport.warningCount", { n: compilerNotices.length }) }}
+              </p>
+              <ul class="max-h-28 space-y-1 overflow-y-auto">
+                <li
+                  v-for="(diag, index) in compilerNotices"
+                  :key="`${diag.clipId ?? 'warn'}-${index}`"
+                  class="flex items-start justify-between gap-2 rounded-sm bg-panel/70 px-2 py-1"
                 >
-                  <CornerUpRight class="size-3" />
-                  {{ t("dialogs.basExport.locateClip") }}
-                </button>
-              </li>
-            </ul>
-          </div>
-          <div class="space-y-1.5">
-            <div class="flex items-center justify-between text-xs">
-              <span class="text-muted-foreground">{{ t("dialogs.codePreview") }}</span>
-              <span data-ui="bas-export-stats" class="font-mono tabular-nums text-muted-foreground">
+                  <span class="min-w-0 break-words text-foreground">{{ diag.message }}</span>
+                  <button
+                    v-if="diag.clipId"
+                    type="button"
+                    data-ui="locate-diagnostic-clip"
+                    class="inline-flex shrink-0 items-center gap-1 rounded-sm border border-border bg-surface px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent transition-colors"
+                    @click="handleLocateDiagnostic(diag.clipId)"
+                  >
+                    <CornerUpRight class="size-3" />
+                    {{ t("dialogs.basExport.locateClip") }}
+                  </button>
+                </li>
+              </ul>
+            </div>
+            <div class="space-y-1.5">
+              <p data-ui="bas-export-stats" class="text-right font-mono text-xs tabular-nums text-muted-foreground">
                 {{
                   t("dialogs.basExport.stats", {
                     objects: stats.objectCount,
@@ -468,17 +519,18 @@ const handleLocateDiagnostic = (clipId: string | undefined) => {
                 <template v-if="compactSavingsPercent !== null">
                   · {{ t("dialogs.basExport.compactSavings", { percent: compactSavingsPercent }) }}
                 </template>
-              </span>
+              </p>
+              <Textarea
+                data-ui="bas-export-preview"
+                :aria-label="t('dialogs.codePreview')"
+                :model-value="compiledCode"
+                readonly
+                spellcheck="false"
+                class="h-56 resize-y font-mono text-xs leading-relaxed bg-input/60"
+              />
             </div>
-            <Textarea
-              data-ui="bas-export-preview"
-              :model-value="compiledCode"
-              readonly
-              spellcheck="false"
-              class="h-56 resize-y font-mono text-xs leading-relaxed bg-input/60"
-            />
-          </div>
-        </div>
+          </TabsContent>
+        </Tabs>
 
         <p v-if="actionError" role="alert" class="break-words text-xs text-destructive">
           {{ actionError }}

@@ -91,8 +91,11 @@ const formatCompactNumericLiteral = (value: string): string => {
   return Number.isFinite(numericValue) ? `${formatCompactNumber(numericValue)}${suffix}` : value;
 };
 
+const quantizeBasSeconds = (milliseconds: number): number =>
+  Number((Math.max(0, milliseconds) / 1000).toFixed(4));
+
 const formatCompactTime = (milliseconds: number): string => {
-  const seconds = Number((Math.max(0, milliseconds) / 1000).toFixed(4));
+  const seconds = quantizeBasSeconds(milliseconds);
   if (seconds === 0) return "0s";
   const candidates = [`${formatCompactNumber(seconds)}s`];
   if (Number.isInteger(seconds) && seconds >= 60 && seconds % 60 === 0) {
@@ -255,8 +258,7 @@ const formatValue = (key: string, value: unknown, format: BasExportFormat = "rea
   return String(value);
 };
 
-const formatSeconds = (milliseconds: number) =>
-  `${Number((Math.max(0, milliseconds) / 1000).toFixed(4))}s`;
+const formatSeconds = (milliseconds: number) => `${quantizeBasSeconds(milliseconds)}s`;
 
 const toBasKey = toBasPropertyKey;
 
@@ -1505,9 +1507,6 @@ const compileButtonScaleRig = (
   format: BasExportFormat = "readable"
 ): string => compileTransformRig(clip, resource, rigName, BUTTON_SCALE_RIG_KEYS, { textShadow: 0, format });
 
-const quantizeBasSeconds = (milliseconds: number): number =>
-  Number((Math.max(0, milliseconds) / 1000).toFixed(4));
-
 const isInstantUnit = (unit: BasUnit): boolean =>
   Object.entries(unit.properties).some(
     ([key, value]) => INSTANT_PROPERTY_KEYS.has(key) && value !== undefined
@@ -2220,10 +2219,12 @@ export const compileClipToBas = (
   );
 };
 
+const diagnosticClipLabel = (clip: TimelineClip) => clip.name ? `${clip.id} / ${clip.name}` : clip.id;
+
 function describeClip(tracks: TimelineTrack[], id: string) {
   let label = id;
   visitTimelineClips(tracks, clip => {
-    if (clip.id === id && clip.name) label = [id, clip.name].join(" / ");
+    if (clip.id === id && clip.name) label = diagnosticClipLabel(clip);
   });
   return label;
 }
@@ -2250,6 +2251,15 @@ export interface BasDiagnostic {
 }
 
 export type BasExportScope = "project" | "currentGroup" | "selection" | "workArea";
+
+/** Export-only snapshot: scoped clip in root time, resolved instance and the shift applied to the DSL. */
+export interface BasExportClip {
+  clip: TimelineResourceClip;
+  resource: AnyDanmu;
+  rebaseOffsetMs: number;
+  outputStartMs: number;
+  outputEndMs: number;
+}
 
 export interface BasExportScopeOptions {
   scope?: BasExportScope;
@@ -2494,7 +2504,7 @@ export const compileTimelineToBas = (
     format?: BasExportFormat;
     onError?: (message: string, clipId?: string) => void;
     onDiagnostic?: (diagnostic: BasDiagnostic) => void;
-    onRange?: (clipId: string, startLine: number, endLine: number) => void;
+    onRange?: (clipId: string, startLine: number, endLine: number, item: BasExportClip) => void;
   } = {}
 ): string => {
   const format = options.format ?? "readable";
@@ -2572,7 +2582,7 @@ export const compileTimelineToBas = (
           options.onDiagnostic
             ? {
                 clipId: clip.id,
-                clipLabel: describeClip(tracks, clip.id),
+                clipLabel: diagnosticClipLabel(clip),
                 hasChildren: parentClipIds.has(clip.id),
                 onWarning: options.onDiagnostic
               }
@@ -2582,7 +2592,15 @@ export const compileTimelineToBas = (
         );
         const lineCount =
           code.split("\n").length - (format === "compact" && code.endsWith("\n") ? 1 : 0);
-        options.onRange?.(clip.id, line, line + lineCount - 1);
+        if (options.onRange) {
+          const start = outputStartTimeMs ?? clip.startTime;
+          // The delay and def.duration are serialized independently to four decimal places in seconds.
+          options.onRange(clip.id, line, line + lineCount - 1, {
+            clip, resource: resolved, rebaseOffsetMs,
+            outputStartMs: roundKeyframeTime(quantizeBasSeconds(start) * 1000),
+            outputEndMs: roundKeyframeTime(quantizeBasSeconds(start + clip.duration) * 1000)
+          });
+        }
         line += lineCount;
         return code;
       } catch (error) {

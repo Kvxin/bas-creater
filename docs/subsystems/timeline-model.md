@@ -68,6 +68,7 @@
 - **片段启用态**：`src/types/timeline.ts`（`TimelineClipBase.disabled`）以可选布尔字段保存非破坏性禁用状态，缺省和 `false` 都表示启用。`src/stores/timeline.ts`（`setClipsDisabled`、`toggleClipsDisabled`）批量更新时跳过锁定轨道和锁定作用域，`Shift+E` 与 `src/config/menus.ts`（`clip.toggleDisabled`）共用同一入口。
 - **渲染与编译隔离**：`src/core/timelineGroups.ts`（`flattenTimelineClips`）、`src/core/compiler.ts`（`collectSelectedExportClips`）、`src/core/camera.ts`（`buildCameraSceneContext`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/components/editor/PreviewPanel.vue` 和 `src/components/editor/preview/CameraScene.vue` 均跳过 `disabled === true` 的片段。禁用只影响预览、摄像机、音频与 BAS 编译，不删除片段、资源、关键帧或工程结构。
 - **父片段诊断**：`src/core/timelineTracks.ts`（`diagnoseParentClipLink`）将隐藏或禁用的父片段分别报告为 `parentHidden` / `parentDisabled` 错误，避免子片段看似时间范围正确却无法在预览或导出中呈现；`src/components/editor/properties/PropertiesIdentityTab.vue` 使用三语 `properties.parentWarnings` 文案展示具体原因。
+  - 属性面板继续传入根轨道树。BAS 导出体检可传入当前导出范围内可见资源片段的只读索引，复用已累加分组偏移、裁剪至工作区的全局时间。批量诊断只建一次索引，仍使用相同的 `0.05ms` 生命周期容差。缺失、隐藏或非文本父片段等编译错误仍由编译器拦截。
 - **持久化校验**：`src/core/projectSchema.ts` 只接受布尔 `disabled`，读取旧工程时缺省字段保持启用。测试覆盖禁用片段的编译展平、锁定轨道批量切换和 Schema 拒绝非法值。
 
 ### 6. AE 风格抽象关键帧通道、特效通道与交互性能边界
