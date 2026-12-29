@@ -256,7 +256,7 @@ const COMMAND_ARG_COUNT: Record<string, number> = {
   z: 0
 };
 
-export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
+export const parseSvgPathCommands = (d: string, requireComplete = false): ParsedSvgPathCommand[] => {
   const result: ParsedSvgPathCommand[] = [];
   const len = d.length;
   let pos = 0;
@@ -301,6 +301,7 @@ export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
       currentCmd = ch;
       pos += 1;
     } else if (!currentCmd) {
+      if (requireComplete) return [];
       break;
     }
 
@@ -324,7 +325,10 @@ export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
       }
       args.push(val);
     }
-    if (!valid) break;
+    if (!valid) {
+      if (requireComplete) return [];
+      break;
+    }
     result.push({ code: currentCmd, args });
 
     // SVG 规范：M/m 后续隐式坐标对按 L/l 处理。
@@ -527,9 +531,12 @@ const transformArcByMatrix = (
  * 将任意 2D 仿射变换矩阵应用于 SVG `d` 路径：
  * 先逐指令还原为绝对坐标（保证首指令 `m` 等相对命令先对齐原点后再映射），再应用矩阵并输出绝对指令。
  */
-export const applyTransformToPathD = (d: string, transform: SvgTransformInput): string => {
+export const applyTransformToPathD = (d: string, transform: SvgTransformInput, forCompound = false): string => {
   const m = toSvgTransformMatrix(transform);
+  // 复合路径需要两次投影。保留中间精度，特别是半圆直径的取整会明显改变弧心。
+  const print = forCompound ? (n: number) => String(Number(n.toFixed(9))) : formatNum;
   if (
+    !forCompound &&
     Math.abs(m.a - 1) < 1e-9 &&
     Math.abs(m.b) < 1e-9 &&
     Math.abs(m.c) < 1e-9 &&
@@ -540,7 +547,8 @@ export const applyTransformToPathD = (d: string, transform: SvgTransformInput): 
     return d.trim();
   }
 
-  const commands = parseSvgPathCommands(d);
+  const commands = parseSvgPathCommands(d, forCompound);
+  if (forCompound && commands[0]?.code.toUpperCase() !== "M") return "";
   if (commands.length === 0) return d.trim();
 
   const isAxisAligned = Math.abs(m.b) < 1e-9 && Math.abs(m.c) < 1e-9;
@@ -563,36 +571,36 @@ export const applyTransformToPathD = (d: string, transform: SvgTransformInput): 
         cy = isRel ? cy + args[1]! : args[1]!;
         sx = cx;
         sy = cy;
-        out.push(`M${formatNum(tx(cx, cy))} ${formatNum(ty(cx, cy))}`);
+        out.push(`M${print(tx(cx, cy))} ${print(ty(cx, cy))}`);
         break;
       }
       case "L": {
         cx = isRel ? cx + args[0]! : args[0]!;
         cy = isRel ? cy + args[1]! : args[1]!;
-        out.push(`L${formatNum(tx(cx, cy))} ${formatNum(ty(cx, cy))}`);
+        out.push(`L${print(tx(cx, cy))} ${print(ty(cx, cy))}`);
         break;
       }
       case "T": {
         cx = isRel ? cx + args[0]! : args[0]!;
         cy = isRel ? cy + args[1]! : args[1]!;
-        out.push(`T${formatNum(tx(cx, cy))} ${formatNum(ty(cx, cy))}`);
+        out.push(`T${print(tx(cx, cy))} ${print(ty(cx, cy))}`);
         break;
       }
       case "H": {
         cx = isRel ? cx + args[0]! : args[0]!;
         if (isAxisAligned) {
-          out.push(`H${formatNum(tx(cx, cy))}`);
+          out.push(`H${print(tx(cx, cy))}`);
         } else {
-          out.push(`L${formatNum(tx(cx, cy))} ${formatNum(ty(cx, cy))}`);
+          out.push(`L${print(tx(cx, cy))} ${print(ty(cx, cy))}`);
         }
         break;
       }
       case "V": {
         cy = isRel ? cy + args[0]! : args[0]!;
         if (isAxisAligned) {
-          out.push(`V${formatNum(ty(cx, cy))}`);
+          out.push(`V${print(ty(cx, cy))}`);
         } else {
-          out.push(`L${formatNum(tx(cx, cy))} ${formatNum(ty(cx, cy))}`);
+          out.push(`L${print(tx(cx, cy))} ${print(ty(cx, cy))}`);
         }
         break;
       }
@@ -605,7 +613,7 @@ export const applyTransformToPathD = (d: string, transform: SvgTransformInput): 
         cx = nx;
         cy = ny;
         out.push(
-          `${upper}${formatNum(tx(x1, y1))} ${formatNum(ty(x1, y1))} ${formatNum(tx(nx, ny))} ${formatNum(ty(nx, ny))}`
+          `${upper}${print(tx(x1, y1))} ${print(ty(x1, y1))} ${print(tx(nx, ny))} ${print(ty(nx, ny))}`
         );
         break;
       }
@@ -619,13 +627,21 @@ export const applyTransformToPathD = (d: string, transform: SvgTransformInput): 
         cx = nx;
         cy = ny;
         out.push(
-          `C${formatNum(tx(x1, y1))} ${formatNum(ty(x1, y1))} ${formatNum(tx(x2, y2))} ${formatNum(ty(x2, y2))} ${formatNum(tx(nx, ny))} ${formatNum(ty(nx, ny))}`
+          `C${print(tx(x1, y1))} ${print(ty(x1, y1))} ${print(tx(x2, y2))} ${print(ty(x2, y2))} ${print(tx(nx, ny))} ${print(ty(nx, ny))}`
         );
         break;
       }
       case "A": {
         const nx = isRel ? cx + args[5]! : args[5]!;
         const ny = isRel ? cy + args[6]! : args[6]!;
+        if (forCompound && isAxisAligned && m.a > 0 && m.a === m.d) {
+          out.push(
+            `A${print(args[0]! * m.a)} ${print(args[1]! * m.a)} ${args.slice(2, 5).join(" ")} ${print(tx(nx, ny))} ${print(ty(nx, ny))}`
+          );
+          cx = nx;
+          cy = ny;
+          break;
+        }
         out.push(
           transformArcByMatrix(
             cx,
@@ -974,10 +990,10 @@ export const computePathBoundingBox = (d: string): PathBoundingBox | null => {
 
 export type ViewBoxTuple = readonly [number, number, number, number];
 
-export const parseViewBox = (raw: string | undefined): ViewBoxTuple | null => {
+export const parseViewBox = (raw: string | undefined, requireComplete = false): ViewBoxTuple | null => {
   if (!raw) return null;
-  const nums = parsePointNumbers(raw);
-  if (nums.length !== 4) return null;
+  const nums = requireComplete ? parseTransformNumberList(raw) : parsePointNumbers(raw);
+  if (nums?.length !== 4) return null;
   const [minX, minY, width, height] = nums;
   if (width! <= 0 || height! <= 0) return null;
   return [minX!, minY!, width!, height!];
@@ -1004,7 +1020,7 @@ export interface AutoViewBoxResult {
  * 计算路径的紧凑单空格 viewBox。
  * 若计算出的宽度 < 1，同步等比放大路径与 viewBox 使宽度 >= 100，规避 public/bas.js `parseInt(w, 10)` 截断为 0 导致图形消失。
  */
-export const computeAutoPathViewBox = (d: string, strokeWidth = 0): AutoViewBoxResult | null => {
+export const computeAutoPathViewBox = (d: string, strokeWidth = 0, minHeight = 0): AutoViewBoxResult | null => {
   const box = computePathBoundingBox(d);
   if (!box) return null;
   const pad = Number.isFinite(strokeWidth) && strokeWidth > 0 ? strokeWidth / 2 : 0;
@@ -1039,7 +1055,7 @@ export const computeAutoPathViewBox = (d: string, strokeWidth = 0): AutoViewBoxR
   }
 
   return {
-    viewBox: formatViewBox(minX, minY, width, height),
+    viewBox: formatViewBox(minX, minY, width, Math.max(height, minHeight)),
     d: nextD,
     scaled: scaleFactor !== 1,
     scaleFactor
@@ -1592,8 +1608,8 @@ export interface PathCanvasViewport {
 /**
  * 将 `d` 解析为展开绝对坐标的可编辑路径模型，保留 `A` / `S` / `T` 数学语义并在节点序列中映射锚点与控制柄。
  */
-export const parseEditableSvgPath = (d: string): SvgPathEditableModel => {
-  const commands = parseSvgPathCommands(d);
+export const parseEditableSvgPath = (d: string, requireComplete = false): SvgPathEditableModel => {
+  const commands = parseSvgPathCommands(d, requireComplete);
   const segments: SvgPathSegment[] = [];
   const nodes: SvgPathEditableNode[] = [];
   const handles: SvgPathEditableControlHandle[] = [];
@@ -1837,7 +1853,8 @@ export const parseEditableSvgPath = (d: string): SvgPathEditableModel => {
  * 将编辑后的路径段序列序列化为标准 SVG `d` 字符串；
  * 若前置节点位移导致后续 `H`/`V` 隐式坐标不再与前置点对齐，自动升格为 `L` 保持未动顶点坐标不变。
  */
-export const serializeEditableSvgPathSegments = (segments: readonly SvgPathSegment[]): string => {
+export const serializeEditableSvgPathSegments = (segments: readonly SvgPathSegment[], precision = 3): string => {
+  const print = (n: number) => precision === 3 ? formatNum(n) : String(Number(n.toFixed(precision)));
   const out: string[] = [];
   let cx = 0;
   let cy = 0;
@@ -1851,27 +1868,27 @@ export const serializeEditableSvgPathSegments = (segments: readonly SvgPathSegme
         cy = seg.y;
         sx = cx;
         sy = cy;
-        out.push(`M${formatNum(cx)} ${formatNum(cy)}`);
+        out.push(`M${print(cx)} ${print(cy)}`);
         break;
       case "L":
         cx = seg.x;
         cy = seg.y;
-        out.push(`L${formatNum(cx)} ${formatNum(cy)}`);
+        out.push(`L${print(cx)} ${print(cy)}`);
         break;
       case "H":
         if (Math.abs(seg.y - cy) > 1e-6) {
-          out.push(`L${formatNum(seg.x)} ${formatNum(seg.y)}`);
+          out.push(`L${print(seg.x)} ${print(seg.y)}`);
         } else {
-          out.push(`H${formatNum(seg.x)}`);
+          out.push(`H${print(seg.x)}`);
         }
         cx = seg.x;
         cy = seg.y;
         break;
       case "V":
         if (Math.abs(seg.x - cx) > 1e-6) {
-          out.push(`L${formatNum(seg.x)} ${formatNum(seg.y)}`);
+          out.push(`L${print(seg.x)} ${print(seg.y)}`);
         } else {
-          out.push(`V${formatNum(seg.y)}`);
+          out.push(`V${print(seg.y)}`);
         }
         cx = seg.x;
         cy = seg.y;
@@ -1880,29 +1897,29 @@ export const serializeEditableSvgPathSegments = (segments: readonly SvgPathSegme
         cx = seg.x;
         cy = seg.y;
         out.push(
-          `C${formatNum(seg.x1)} ${formatNum(seg.y1)} ${formatNum(seg.x2)} ${formatNum(seg.y2)} ${formatNum(cx)} ${formatNum(cy)}`
+          `C${print(seg.x1)} ${print(seg.y1)} ${print(seg.x2)} ${print(seg.y2)} ${print(cx)} ${print(cy)}`
         );
         break;
       case "S":
         cx = seg.x;
         cy = seg.y;
-        out.push(`S${formatNum(seg.x2)} ${formatNum(seg.y2)} ${formatNum(cx)} ${formatNum(cy)}`);
+        out.push(`S${print(seg.x2)} ${print(seg.y2)} ${print(cx)} ${print(cy)}`);
         break;
       case "Q":
         cx = seg.x;
         cy = seg.y;
-        out.push(`Q${formatNum(seg.x1)} ${formatNum(seg.y1)} ${formatNum(cx)} ${formatNum(cy)}`);
+        out.push(`Q${print(seg.x1)} ${print(seg.y1)} ${print(cx)} ${print(cy)}`);
         break;
       case "T":
         cx = seg.x;
         cy = seg.y;
-        out.push(`T${formatNum(cx)} ${formatNum(cy)}`);
+        out.push(`T${print(cx)} ${print(cy)}`);
         break;
       case "A":
         cx = seg.x;
         cy = seg.y;
         out.push(
-          `A${formatNum(seg.rx)} ${formatNum(seg.ry)} ${formatNum(seg.rot)} ${seg.largeArc} ${seg.sweep} ${formatNum(cx)} ${formatNum(cy)}`
+          `A${print(seg.rx)} ${print(seg.ry)} ${print(seg.rot)} ${seg.largeArc} ${seg.sweep} ${print(cx)} ${print(cy)}`
         );
         break;
       case "Z":
@@ -2573,4 +2590,327 @@ export const toggleSvgPathClosed = (d: string, subpathIndex = 0): string => {
     nextSegments.splice(range.endIndex, 0, { kind: "Z" });
   }
   return serializeEditableSvgPathSegments(nextSegments);
+};
+
+// 路径简化：在原始用户坐标系中判定误差，最后一步才量化。
+const distance = (a: SvgPathPoint, b: SvgPathPoint) => Math.hypot(a.x - b.x, a.y - b.y);
+const chordDistance = (p: SvgPathPoint, a: SvgPathPoint, b: SvgPathPoint) => {
+  const x = b.x - a.x,
+    y = b.y - a.y;
+  const t = clamp01(((p.x - a.x) * x + (p.y - a.y) * y) / (x * x + y * y || 1));
+  return Math.hypot(p.x - a.x - t * x, p.y - a.y - t * y);
+};
+
+/** 迭代 RDP，避免长折线递归溢出。每个直线段串两端（含曲线接点）固定。 */
+const reducePolyline = (points: SvgPathPoint[], tolerance: number) => {
+  const last = points.length - 1;
+  const keep = new Set([0, last]);
+  const stack: [number, number][] = [[0, last]];
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    let farthest = tolerance,
+      pivot = -1;
+    for (let i = a + 1; i < b; i++) {
+      const error = chordDistance(points[i]!, points[a]!, points[b]!);
+      if (error > farthest) {
+        farthest = error;
+        pivot = i;
+      }
+    }
+    if (pivot >= 0) {
+      keep.add(pivot);
+      stack.push([a, pivot], [pivot, b]);
+    }
+  }
+  return points.filter((_, i) => keep.has(i));
+};
+
+type Cubic = {
+  start: SvgPathPoint;
+  a: SvgPathPoint;
+  b: SvgPathPoint;
+  end: SvgPathPoint;
+  error: number;
+  quad?: SvgPathPoint;
+};
+
+const asCubic = ({ start, end, segment, resolvedCubicCp1, resolvedQuadCp1 }: ResolvedSegmentContext): Cubic | null => {
+  if (resolvedQuadCp1) {
+    return {
+      start,
+      a: lerpPoint(start, resolvedQuadCp1, 2 / 3),
+      b: lerpPoint(end, resolvedQuadCp1, 2 / 3),
+      end,
+      error: 0,
+      quad: resolvedQuadCp1
+    };
+  }
+  if (resolvedCubicCp1 && (segment.kind === "C" || segment.kind === "S")) {
+    return { start, a: resolvedCubicCp1, b: { x: segment.x2, y: segment.y2 }, end, error: 0 };
+  }
+  return null;
+};
+
+/** 以接缝两侧切柄长度反推分割参数，重新细分候选曲线。控制多边形差的凸包界包含整段误差。 */
+const joinCubics = (left: Cubic, right: Cubic, tolerance: number): Cubic | null => {
+  const mid = left.end;
+  const u = distance(left.b, mid),
+    v = distance(right.a, mid);
+  if (!u || !v || (mid.x - left.b.x) * (right.a.x - mid.x) + (mid.y - left.b.y) * (right.a.y - mid.y) <= 0) return null;
+  const t = u / (u + v);
+  const start = left.start,
+    end = right.end;
+  const a = lerpPoint(start, left.a, 1 / t),
+    b = lerpPoint(end, right.b, 1 / (1 - t));
+  const center = lerpPoint(a, b, t);
+  const l = lerpPoint(left.a, center, t),
+    r = lerpPoint(center, right.b, t);
+  const error =
+    Math.max(left.error, right.error) +
+    Math.max(distance(l, left.b), distance(r, right.a), distance(lerpPoint(l, r, t), mid));
+  return error <= tolerance ? { start, a, b, end, error } : null;
+};
+
+const simplifyContour = (contexts: ResolvedSegmentContext[], tolerance: number): SvgPathSegment[] => {
+  const output: SvgPathSegment[] = [];
+  let lines: SvgPathPoint[] = [];
+  let lineError = 0;
+  let curve: Cubic | null = null;
+  const flushLines = () => {
+    if (!lines.length) return;
+    const reduced = reducePolyline(lines, tolerance - lineError);
+    for (let i = 1; i < reduced.length; i++) {
+      const { x, y } = reduced[i]!;
+      const prev = reduced[i - 1]!;
+      output.push({ kind: prev.x === x ? "V" : prev.y === y ? "H" : "L", x, y });
+    }
+    lines = [];
+    lineError = 0;
+  };
+  const addLine = (start: SvgPathPoint, end: SvgPathPoint, error: number) => {
+    if (!lines.length) lines.push(start);
+    lines.push(end);
+    lineError = Math.max(error, lineError);
+  };
+  const flushCurve = () => {
+    if (!curve) return;
+    const { start, a, b, end, quad } = curve;
+    const error =
+      curve.error +
+      (quad ? chordDistance(quad, start, end) : Math.max(chordDistance(a, start, end), chordDistance(b, start, end)));
+    if (error <= tolerance && distance(start, end)) {
+      addLine(start, end, error);
+    } else {
+      flushLines();
+      output.push(
+        quad
+          ? { kind: "Q", x1: quad.x, y1: quad.y, x: end.x, y: end.y }
+          : { kind: "C", x1: a.x, y1: a.y, x2: b.x, y2: b.y, x: end.x, y: end.y }
+      );
+    }
+    curve = null;
+  };
+  for (const ctx of contexts) {
+    const { segment, start, end } = ctx;
+    if (segment.kind === "M" || segment.kind === "Z" || (segment.kind === "A" && segment.rx && segment.ry)) {
+      if (segment.kind === "A" && !distance(start, end)) continue;
+      flushCurve();
+      flushLines();
+      output.push(segment);
+      continue;
+    }
+    const next = asCubic(ctx);
+    if (!distance(start, end) && (!next || (!distance(next.a, start) && !distance(next.b, start)))) continue;
+    if (next) {
+      const joined: Cubic | null = curve && joinCubics(curve, next, tolerance);
+      if (!joined) flushCurve();
+      curve = joined ?? next;
+    } else {
+      flushCurve();
+      addLine(start, end, 0);
+    }
+  }
+  flushCurve();
+  flushLines();
+  return output;
+};
+
+const vertexCount = (segments: readonly SvgPathSegment[]) =>
+  new Set(segments.flatMap(s => (s.kind === "Z" ? [] : [`${s.x},${s.y}`]))).size;
+
+/** tolerance 为 viewBox 局部单位。精度不足以保留拓扑时拒绝写入。 */
+export const simplifySvgPath = (d: string, viewBox: string | undefined, tolerance: number, precision = 2) => {
+  if (
+    !Number.isFinite(tolerance) ||
+    tolerance < 0 ||
+    !Number.isFinite(precision) ||
+    (viewBox && !parseViewBox(viewBox, true))
+  )
+    return null;
+  const { segments, nodes } = parseEditableSvgPath(d, true);
+  if (segments[0]?.kind !== "M" || nodes.length < 2) return null;
+  const contexts = resolveSegmentContexts(segments);
+  const digits = Math.min(3, Math.max(0, Math.round(precision)));
+  const compact = (items: SvgPathSegment[]) =>
+    serializeEditableSvgPathSegments(items, digits).replace(/ (?=[MLHVQCTSAZ-])/g, "");
+  let result = "",
+    afterNodes = 0;
+  for (const { startIndex, endIndex } of collectSubpathRanges(segments)) {
+    const minimum = segments[endIndex - 1]?.kind === "Z" ? 3 : 2;
+    const contour = contexts.slice(startIndex, endIndex);
+    const reduced = simplifyContour(contour, tolerance);
+    if (reduced.every(s => s.kind === "M" || s.kind === "Z")) continue;
+    let data = compact(reduced);
+    let model = parseEditableSvgPath(data, true);
+    if (vertexCount(model.segments) < minimum) {
+      data = compact(simplifyContour(contour, 0));
+      model = parseEditableSvgPath(data, true);
+      // 两段半圆或首尾重合的环形曲线可能只有一两个不同锚点。用原曲线细分补点。
+      for (let i = 0; i < 2 && vertexCount(model.segments) < minimum; i++) {
+        const index = model.segments.findIndex(s => s.kind === "C" || s.kind === "Q" || s.kind === "A");
+        if (index < 0) return null;
+        const split = insertSvgPathNodeAtSegment(data, index, 0.4);
+        data = compact(parseEditableSvgPath(split).segments);
+        model = parseEditableSvgPath(data, true);
+      }
+    }
+    if (vertexCount(model.segments) < minimum) return null;
+    // 末次量化也可能把相邻锚点压到同一点。保留有切柄的回环，拒绝半径被舍成零的弧。
+    const rounded = model.segments;
+    if (rounded.some(s => s.kind === "A" && (!s.rx || !s.ry))) return null;
+    const kept = rounded.filter((s, index) => {
+      if (s.kind === "M" || s.kind === "Z") return true;
+      const prev = rounded[index - 1];
+      if (!prev || prev.kind === "Z" || prev.x !== s.x || prev.y !== s.y) return true;
+      if (s.kind === "C" && (s.x2 !== s.x || s.y2 !== s.y)) return true;
+      return (s.kind === "C" || s.kind === "Q") && (s.x1 !== s.x || s.y1 !== s.y);
+    });
+    result += kept.length === rounded.length ? data : compact(kept);
+    afterNodes += model.nodes.length - (rounded.length - kept.length);
+  }
+  return result
+    ? { d: result, beforeNodes: nodes.length, afterNodes, beforeChars: d.length, afterChars: result.length }
+    : null;
+};
+
+const hasDrawing = (d: string) => {
+  const bounds = computePathBoundingBox(d);
+  return !!bounds && (bounds.width > 0 || bounds.height > 0);
+};
+
+export const hasMultiplePathContours = (d: string) => {
+  const parts = getSvgPathSubpathStates(d).filter(part => part.nodeCount > 1);
+  if (parts.length < 2) return false;
+  return applyTransformToPathD(d, IDENTITY_SVG_TRANSFORM, true).split(/(?=M)/).filter(hasDrawing).length >= 2;
+};
+
+const dimension = (value: number | string | undefined, size: number) =>
+  typeof value === "string" && value.endsWith("%") ? (Number(value.slice(0, -1)) * size) / 100 : Number(value ?? 0);
+
+/** 对齐 DefPath.itemsTemplateOne，只有一个尺寸时 SVG 通过 viewBox 推导另一个尺寸。 */
+const projectPath = (path: PathDanmu, reference: CoordinateReferenceSize, positionReference = reference) => {
+  const d = path.d ?? "";
+  if (path.viewBox && !parseViewBox(path.viewBox, true)) return null;
+  const viewBox = parseViewBox(normalizeViewBoxString(path.viewBox) ?? undefined);
+  if (path.viewBox && !viewBox) return null;
+  const left = dimension(path.x, positionReference.width),
+    top = dimension(path.y, positionReference.height);
+  const scale = path.scale || 1;
+  let width = dimension(path.width, reference.width),
+    height = dimension(path.height, reference.height);
+  if (
+    ![left, top, width, height, scale, reference.width, reference.height].every(Number.isFinite) ||
+    width < 0 ||
+    height < 0 ||
+    scale < 0 ||
+    reference.width <= 0 ||
+    reference.height <= 0
+  )
+    return null;
+  if (viewBox) {
+    if (!width && !height) width = Math.trunc(viewBox[2]);
+    if (!width && !height) return null;
+    if (!width) width = (height * viewBox[2]) / viewBox[3];
+    if (!height) height = (width * viewBox[3]) / viewBox[2];
+  }
+  const viewport = { left, top, width: width * scale, height: height * scale, viewBox, fallbackScale: scale };
+  const { uniformScale } = resolveViewportMapping(viewport);
+  const origin = projectPathPointToCanvas({ x: 0, y: 0 }, viewport);
+  const projected = applyTransformToPathD(d, { scale: uniformScale, tx: origin.x, ty: origin.y }, true);
+  const contours = projected.split(/(?=M)/).filter(hasDrawing);
+  if (!contours.length || !Number.isFinite(uniformScale) || !parseSvgPathCommands(projected, true).length) return null;
+  return { contours, stroke: (path.borderWidth ?? 0) * uniformScale };
+};
+
+// 只在最终局部坐标中消除百分比换算的尾数。弧心对直径取整很敏感，
+// 若舍入会把不同坐标压成同一数值，也保留该轮廓的投影精度。
+const compactProjectedContour = (d: string) => {
+  if (d.includes("A")) return d;
+  const originals = new Map<string, string>();
+  let collision = false;
+  const compact = d.replace(/-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi, value => {
+    const rounded = formatNum(Number(value));
+    if (originals.has(rounded) && originals.get(rounded) !== value) collision = true;
+    originals.set(rounded, value);
+    return rounded;
+  });
+  return collision ? d : compact;
+};
+
+const rebasePath = (
+  path: PathDanmu,
+  d: string,
+  stroke: number,
+  reference: CoordinateReferenceSize,
+  positionReference = reference
+): PathDanmu | null => {
+  // 三位小数的 viewBox 不能把极薄的非零高度舍入为零；仅设宽度，映射比例不受补高影响。
+  const auto = computeAutoPathViewBox(d, stroke, 0.001);
+  const box = parseViewBox(auto?.viewBox);
+  if (!auto || !box || !Number.isFinite(stroke)) return null;
+  const [left, top, width, height] = box;
+  const factor = auto.scaleFactor;
+  const data = applyTransformToPathD(d, { scale: factor, tx: -left, ty: -top }, true)
+    .split(/(?=M)/)
+    .map(compactProjectedContour)
+    .join("")
+    .replace(/ (?=[MLHVQCTSAZ-])/g, "");
+  if (!parseSvgPathCommands(data, true).length) return null;
+  const result: PathDanmu = {
+    ...path,
+    d: data,
+    viewBox: formatViewBox(0, 0, width, height),
+    scale: 1,
+    x: toPercentCoordinate(left / factor, "x", positionReference),
+    y: toPercentCoordinate(top / factor, "y", positionReference),
+    width: `${Number(((width / factor / reference.width) * 100).toFixed(9))}%`,
+    borderWidth: Number((stroke * factor).toFixed(9))
+  };
+  delete result.height;
+  return result;
+};
+
+export const mergePathDanmusToCompound = (paths: readonly PathDanmu[], reference: CoordinateReferenceSize) => {
+  if (paths.length < 2) return null;
+  const projected = paths.map(path => projectPath(path, reference));
+  if (projected.some(p => !p)) return null;
+  return rebasePath(paths[0]!, projected.flatMap(p => p!.contours).join(""), projected[0]!.stroke, reference);
+};
+
+export const splitCompoundPathDanmu = (
+  path: PathDanmu,
+  reference: CoordinateReferenceSize,
+  positionReference = reference
+) => {
+  const projected = projectPath(path, reference, positionReference);
+  const count = projected?.contours.length ?? 0;
+  if (!projected || count < 2) return { ok: false, reason: "invalid" } as const;
+  if (count > MAX_SVG_IMPORT_PATHS) return { ok: false, reason: "limit", count } as const;
+  const paths: PathDanmu[] = [];
+  for (const contour of projected.contours) {
+    const part = rebasePath(path, contour, projected.stroke, reference, positionReference);
+    if (!part) return { ok: false, reason: "invalid" } as const;
+    paths.push(part);
+  }
+  return { ok: true, paths } as const;
 };
