@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import webConfig from "../playwright.config";
 import {
   buildRunMetadata,
   extractIssueRefs,
@@ -89,6 +90,12 @@ test("E2E artifact index keeps issue references, source locations, start times, 
   assert.match(html, /e2e\/web\/example\.spec\.ts/);
   assert.match(html, /test-results\/web\/example-chromium\/video\.webm/);
   assert.match(html, /pullRequestNumber\":256/);
+});
+
+test("Web E2E uses two workers in CI and one locally, preserving order within files and full recordings", () => {
+  assert.equal(webConfig.workers, process.env.CI ? 2 : 1);
+  assert.equal(webConfig.fullyParallel, false);
+  assert.deepEqual(webConfig.use?.video, { mode: "on", size: { width: 1440, height: 900 } });
 });
 
 test("CI prepares one root artifact with the report, source, and JSON metadata", () => {
