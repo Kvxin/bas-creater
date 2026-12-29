@@ -134,6 +134,12 @@ export const flattenPlaywrightJsonReport = (report, { sourceContents = new Map()
   return rows;
 };
 
+/**
+ * @param {object} [options]
+ * @param {NodeJS.ProcessEnv} [options.env]
+ * @param {{ pull_request?: { number: number, title: string, head: { ref: string } } } | null} [options.event]
+ * @param {{ startTime: string } | null} [options.stats]
+ */
 export const buildRunMetadata = ({ env = process.env, event = null, stats = null } = {}) => {
   const serverUrl = String(env.GITHUB_SERVER_URL || "https://github.com").replace(/\/$/, "");
   const repository = String(env.GITHUB_REPOSITORY || "");
