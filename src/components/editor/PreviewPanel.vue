@@ -150,6 +150,7 @@ const refreshParentReferenceSizes = () => {
 };
 
 const isPlaying = computed(() => timelineStore.isPlaying);
+const emit = defineEmits<{ sceneChange: [active: boolean] }>();
 const sceneMode = ref(false);
 const compositionGuidesEnabled = ref(false);
 
@@ -524,6 +525,7 @@ watch(
 );
 
 watch(sceneMode, inScene => {
+  emit("sceneChange", inScene);
   if (inScene) isReferenceMenuOpen.value = false;
 });
 
@@ -1168,8 +1170,8 @@ const handleTimecodeJump = (timeMs: number) => {
       <div class="preview-view-tools absolute top-2.5 right-2.5 z-10 flex items-center gap-0.5 rounded-lg border p-0.5" @mousedown.stop @wheel.stop>
         <Button type="button" variant="ghost" size="sm" data-ui="toggle-camera-scene"
           class="px-1.5 text-[11px]" :class="{ 'bg-secondary text-secondary-foreground': sceneMode }"
-          :aria-pressed="sceneMode" :title="t('camera.scene.hint')" @click="toggleScene">
-          <Box />{{ t("camera.scene.title") }}
+          :aria-pressed="sceneMode" :aria-label="t('camera.scene.title')" :title="t('camera.scene.hint')" @click="toggleScene">
+          <Box /><span class="camera-label">{{ t("camera.scene.title") }}</span>
         </Button>
         <button
           v-if="!sceneMode"
@@ -1182,11 +1184,12 @@ const handleTimecodeJump = (timeMs: number) => {
               : 'bg-surface text-muted-foreground hover:bg-accent hover:text-foreground'
           "
           :aria-pressed="timelineStore.cameraPreviewEnabled"
+          :aria-label="timelineStore.cameraPreviewEnabled ? t('camera.preview.activeCamera') : t('camera.preview.orthographic2d')"
           :title="t('camera.preview.toggleTitle')"
           data-ui="toggle-camera-view"
         >
           <Camera class="size-3.5" />
-          <span>{{
+          <span class="camera-label">{{
             timelineStore.cameraPreviewEnabled ? t("camera.preview.activeCamera") : t("camera.preview.orthographic2d")
           }}</span>
         </button>
@@ -1209,7 +1212,7 @@ const handleTimecodeJump = (timeMs: number) => {
           <Grid3x3 class="size-3.5" />
         </button>
 
-        <div v-if="!sceneMode" ref="referencePopoverRef" class="relative">
+        <div v-if="!sceneMode" ref="referencePopoverRef" class="preview-reference-anchor relative">
           <button
             type="button"
             data-ui="toggle-reference-popover"
@@ -1535,10 +1538,11 @@ const handleTimecodeJump = (timeMs: number) => {
 
 <style scoped>
 .preview-panel {
-  container: preview-panel / inline-size;
+  container: preview-panel / size;
 }
 
 .preview-viewport {
+  container-type: size;
   background-image: radial-gradient(
     circle,
     color-mix(in oklab, var(--muted-foreground) 25%, transparent) 0.75px,
@@ -1571,7 +1575,35 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 .preview-reference-popover {
+  max-height: calc(100cqh - 3.75rem);
+  max-width: calc(100cqw - 1.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.24);
+}
+
+/* Keep the toolbar inside the clipped panel, above the measured canvas viewport. */
+@container preview-panel (height < 20rem) {
+  .preview-viewport:not(:fullscreen) {
+    margin-top: 2.25rem;
+    overflow: visible;
+  }
+  .preview-viewport:not(:fullscreen) .preview-view-tools {
+    top: -2.125rem;
+    right: 0.25rem;
+  }
+  .preview-viewport:not(:fullscreen) .preview-reference-popover {
+    max-height: calc(100cqh - 0.75rem);
+  }
+}
+
+@container preview-panel (width < 29rem) {
+  .preview-reference-anchor {
+    position: static;
+  }
+  .preview-view-tools .camera-label {
+    display: none;
+  }
 }
 
 .preview-view-tools button:focus-visible {

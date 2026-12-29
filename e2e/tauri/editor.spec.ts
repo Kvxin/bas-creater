@@ -143,7 +143,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
         try {
           const snapshot = readDiskProjectSnapshot(state.projectFilePath);
           return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.content === editedText
+            (asset) => asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText
           );
         } catch {
           return false;
@@ -188,9 +188,29 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // #184: 面板切换和创建偏好不能污染当前工程或触发标题栏拖动。
+    const saved = readDiskProjectSnapshot(state.projectFilePath);
+    const windowBounds = () => browser.execute(() => [window.screenX, window.screenY, window.outerWidth, window.outerHeight]);
+    const windowRect = await windowBounds();
+    const layoutState = () => browser.execute(() => Array.from(
+      document.querySelectorAll(".panel-resizer"),
+      el => el.getBoundingClientRect().width ? Number(el.getAttribute("aria-valuenow")) : 0
+    ));
+    const initialLayout = await layoutState();
+    await (await $('[data-ui="panel-left"]')).click();
+    await (await $('[data-ui="panel-bottom"]')).click();
+    await browser.execute(() => window.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "b", code: "KeyB", metaKey: true, altKey: true, bubbles: true, cancelable: true
+    })));
+    await browser.waitUntil(async () => {
+      const [left, right, bottom] = await layoutState();
+      return left === 0 && right === 0 && bottom! > initialLayout[2]!;
+    }, { timeout: 10_000, timeoutMsg: "Expected both sidebars hidden and an expanded timeline" });
+    assert.deepEqual(await windowBounds(), windowRect);
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
-    const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';
+    const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[data-ui="editor-settings"][aria-pressed]';
     await waitForVisible(settingsBtnSelector, 10_000);
     const settingsBtn = await $(settingsBtnSelector);
     await settingsBtn.click();
@@ -210,6 +230,22 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       );
       await pauseForVideo();
     }
+    await (await $('[data-ui="reset-layout"]')).click();
+    await (await $('[data-ui="fps-preset"]')).click();
+    await waitForVisible('[role="option"][data-value="60"]');
+    await (await $('[role="option"][data-value="60"]')).click();
+    await (await $(settingsBtnSelector)).click();
+    await waitForVisible('[data-ui="resources-panel"]');
+    assert.deepEqual(await layoutState(), initialLayout);
+    await (await $('button[aria-label="返回项目列表"]')).click();
+    await waitForVisible('[data-ui="projects-shell"]');
+    const reopened = readDiskProjectSnapshot(state.projectFilePath);
+    assert.deepEqual(reopened.timeline, saved.timeline);
+    assert.deepEqual(reopened.canvas, saved.canvas);
+    assert.deepEqual(reopened.assets, saved.assets);
+    await (await $('button=新建项目')).click();
+    await waitForVisible('[role="dialog"] [data-ui="fps-preset"]');
+    assert.equal((await $('[role="dialog"] [data-ui="fps-preset"]').getText()).trim(), "60 FPS");
     await holdEndFrame();
     console.log("[e2e-tauri] All steps passed");
   });

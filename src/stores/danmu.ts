@@ -5,6 +5,10 @@ import { i18n } from "@/i18n"
 import { createDanmuByKey } from "@/core/danmuFactory"
 import { getItemName } from "@/utils/resourceUtils"
 import { useAssetsStore } from "@/stores/assets"
+import { useEditorPreferencesStore } from "@/stores/editorPreferences";
+import { useTimelineStore } from "@/stores/timeline";
+import { toPercentCoordinate } from "@/core/coordinates";
+import { BAS_BUTTON_DEFAULTS, BAS_TEXT_DEFAULTS } from "@/core/danmuDefaults";
 
 const clamp = (val: number, min: number, max: number) => Math.min(max, Math.max(min, val))
 
@@ -46,10 +50,19 @@ export const useDanmuStore = defineStore("danmu", () => {
    *
    * @param type 资源类型
    * @param payload 初始字段
-   * @param options `select: false` 时不切换选中项，供批量导入使用
+   * @param options `select: false` 不切换选中项；导入的资源不应用用户创作偏好。
    */
-  function add(type: DanmuType, payload: Partial<AnyDanmu> = {}, options: { select?: boolean } = {}) {
-    const dm = createDanmuByKey(type, { ...localizedIdentity(type), ...payload })
+  function add(type: DanmuType, payload: Partial<AnyDanmu> = {}, options: { select?: boolean; imported?: boolean } = {}) {
+    const initial: { durationMs?: number; fontSize?: string } = {};
+    if (!options.imported) {
+      const { defaultClipDurationMs, defaultFontSizeUnit } = useEditorPreferencesStore().creation;
+      initial.durationMs = defaultClipDurationMs;
+      if (type !== "path" && defaultFontSizeUnit === "percent") {
+        const defaults = type === "text" ? BAS_TEXT_DEFAULTS : BAS_BUTTON_DEFAULTS;
+        initial.fontSize = toPercentCoordinate(defaults.fontSize, "x", useTimelineStore().projectCanvas);
+      }
+    }
+    const dm = createDanmuByKey(type, { ...localizedIdentity(type), ...initial, ...payload });
     assets.upsertAsset({ id: dm.id, type: dm.type, binId: null, danmu: dm })
     if (options.select !== false) select(dm.id)
     return dm

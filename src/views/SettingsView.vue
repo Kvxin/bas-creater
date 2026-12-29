@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { ArrowLeft, ExternalLink, Github, Languages, Monitor, Moon, Sun } from "lucide-vue-next";
+import { ArrowLeft, ExternalLink, Github, Languages, Monitor, Moon, PanelsTopLeft, RotateCcw, Sun } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 import { SUPPORTED_LOCALES } from "@/i18n";
 import { openExternalUrl } from "@/utils/desktop";
 import AppUpdatePanel from "@/components/AppUpdatePanel.vue";
+import PreferenceNumber from "@/components/PreferenceNumber.vue";
+import ProjectCreationFields from "@/components/ProjectCreationFields.vue";
+import { Button } from "@/components/ui/button";
+import { MIN_CLIP_PREFERENCE_MS, MAX_CLIP_PREFERENCE_MS } from "@/core/editorPreferences";
+import { useEditorPreferencesStore } from "@/stores/editorPreferences";
 import { useWindowPreferencesStore } from "@/stores/windowPreferences";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -13,6 +18,7 @@ defineEmits<{ close: [] }>();
 const { t, locale } = useI18n();
 const repositoryUrl = "https://github.com/Kvxin/bas-creater";
 const windowPreferences = useWindowPreferencesStore();
+const preferences = useEditorPreferencesStore();
 </script>
 
 <template>
@@ -107,6 +113,54 @@ const windowPreferences = useWindowPreferencesStore();
             @update:model-value="windowPreferences.setCustomControls"
           />
         </div>
+      </section>
+
+      <section class="panel workbench-panel mt-4 p-5 sm:p-6" data-ui="editor-preferences">
+        <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <div class="flex size-8 items-center justify-center rounded-sm bg-surface text-muted-foreground">
+              <PanelsTopLeft class="size-4" />
+            </div>
+            <h3 class="font-medium">{{ t("app.editorPreferences") }}</h3>
+          </div>
+          <Button variant="outline" data-ui="reset-layout" @click="preferences.resetLayout">
+            <RotateCcw /> {{ t("app.resetLayout") }}
+          </Button>
+        </div>
+        <ProjectCreationFields
+          class="border-t border-border py-4"
+          :canvas="preferences.creation.defaultCanvas" :fps="preferences.creation.defaultFps"
+          @update:canvas="preferences.updateCreation({ defaultCanvas: $event })"
+          @update:fps="preferences.updateCreation({ defaultFps: $event })"
+        />
+        <div class="grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
+          <div class="min-w-0 space-y-2">
+            <label class="block text-sm font-medium" for="default-duration">{{ t("app.defaultDuration") }}</label>
+            <PreferenceNumber
+              id="default-duration" :min="MIN_CLIP_PREFERENCE_MS" :max="MAX_CLIP_PREFERENCE_MS"
+              :model-value="preferences.creation.defaultClipDurationMs"
+              @update:model-value="preferences.updateCreation({ defaultClipDurationMs: $event })"
+            />
+          </div>
+          <div class="min-w-0 space-y-2">
+            <label class="block text-sm font-medium" for="font-size-unit">{{ t("app.fontSizeUnit") }}</label>
+            <Select
+              :model-value="preferences.creation.defaultFontSizeUnit"
+              @update:model-value="unit => {
+                if (unit === 'px' || unit === 'percent') preferences.updateCreation({ defaultFontSizeUnit: unit });
+              }"
+            >
+              <SelectTrigger id="font-size-unit" data-ui="font-size-unit"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="px">{{ t("app.fixedSize") }}</SelectItem>
+                <SelectItem value="percent">{{ t("app.relativeSize") }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <p v-if="preferences.hasStorageError" role="status" class="mt-3 text-xs text-caution">
+          {{ t("app.preferencesStorageError") }}
+        </p>
       </section>
 
       <AppUpdatePanel class="panel workbench-panel mt-4 p-5 sm:p-6" />

@@ -16,6 +16,12 @@
 
 ## 双端存储协议与主运行路径
 
+### 新建工程的画布和参考帧率
+
+`src/views/ProjectsView.vue` 每次打开新建弹窗时从 `useEditorPreferencesStore.projectDefaults` 预填独立的画布与 FPS 选项；`ProjectCreationFields.vue` 复用预览的 `CANVAS_PRESETS` 和时间轴的 `TIMELINE_FPS_PRESETS`，允许自定义尺寸与小数帧率。本次修改与取消不写回偏好。项目列表与 `src/views/HomeView.vue` 的开发沙盒均取当前默认值。
+
+`src/services/storage/projectStorage.ts` 中 `createFolderProject`、`createBrowserWorkspaceProject`、`createDesktopFolderProject`、`createMemorySandboxProject` 的末尾参数均可传 `ProjectCreationOptions`（`canvas`、`fps` 均可省略）。`newProject` 校验尺寸和帧率、复制尺寸对象，将结果写入初始 V7 的 `canvas` 和 `timeline.fps`；缺省为 800×450 与 30 FPS。存储层不读取用户偏好，既有工程、导入、迁移和恢复继续采用工程自身的数据与原有回退规则。[用户偏好与布局](editor-state-audio.md) 只在本机保存。
+
 ### 1. 文件布局与附属目录约定
 - 主工程文件：`<name>.basproj`（兼容旧文件夹格式 `<dir>/project.basproj`）。
 - 附属支持目录：同级 `.<fileName>.danmakucut/`，内含自动备份 `.danmakucut-backups/` 与工程内置音频 `assets/audio/`。

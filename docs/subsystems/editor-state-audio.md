@@ -22,6 +22,15 @@
 
 ## 核心运行路径与协同契约
 
+### 工作区布局与创作偏好
+
+- `src/stores/editorPreferences.ts`（`useEditorPreferencesStore`）在首次访问时分别读取 `localStorage` 的 `danmakucut-workspace-layout-v1` 和 `danmakucut-creation-preferences-v1`。`src/core/editorPreferences.ts` 逐字段清洗，丢弃旧字段；缺失、不可读或 JSON 损坏时采用默认值。写入失败仍可在当前会话使用设置，设置页提示未保存，失败的键写入成功后清除相应错误。偏好不进入工程历史与自动保存。
+- `computeVisibleWorkspaceLayout` 根据窗口尺寸计算可见值。默认左、右、底为 300、280、280 像素，缩窗时优先保留预览面板的 360×180 空间。宽度不足时仅显示用户选择的一侧；连单栏也容不下时该栏浮在预览上，可再次切换隐藏。常规时间轴上限为窗口高度的 50%，扩展上限为 72%，并受预览最小高度约束。扩展时默认取可用上限，手调后单独记住 `expandedHeight`，还原时读取 `bottomHeight`。若换屏后记忆的扩展高度不再高于常规高度，扩展时重新取可用上限。缩窗不会改写首选尺寸。
+- `src/composables/useWorkspaceLayout.ts` 在拖拽期间设置 `body.resizing` 和方向光标，每帧只更新本地草稿；松手、失焦、离窗或卸载时取消挂起帧、同步提交最后位置并清理样式。分隔条方向键每次调整 16 像素，双击复位对应轴（底部分隔条同时退出扩展）；设置页的 `resetLayout` 清除全部布局调整，保留创作偏好。预览继续由 `usePreviewViewport` 的 `ResizeObserver` 适配或保持手动缩放。
+- 预览面板较矮时，工具条独占视口上方一行，参考和播放菜单按容器高度滚动；较窄时播放控制分两行。两侧面板在高度不足时可纵向滚动，确保素材行和属性控件仍可操作。`PreviewPanel.vue` 通过 `sceneChange` 通知布局切换 3D 场景，临时将预览保留高度提高到 322 像素，退出时恢复时间轴可用高度。
+- 顶栏图标与 `Ctrl/Cmd+B`、`Ctrl/Cmd+Alt+B`、`Ctrl/Cmd+J` 分别切换素材栏、属性栏、时间轴；`Ctrl/Cmd+Shift+B` 收起或恢复双侧栏。编辑输入、组合输入、滑块与选择控件、对话框、设置页和工程切换期间忽略这些快捷键。
+- 新建工程预填逻辑见[工程存储](project-storage.md)。用户主动调用 `useDanmuStore.add` 新建文本、按钮或路径时，默认时长为 5000 毫秒（可设 500–60000），上轨时 `addClip` 读取资源时长。固定像素模式沿用 BAS 的隐式字号；百分比模式仅将文本与按钮的 BAS 初始字号按当前 `projectCanvas.width` 换算，显式字段优先。BAS、SVG 和字幕导入传入 `imported: true`，与选中策略 `select` 独立；复制、恢复和已存在的素材不重新套用偏好。
+
 ### 1. 水合、撤销重做与自动保存协同（`isHydrating` 护栏）
 - `useProjectAutoSave` 内部持有 `isHydrating: Ref<boolean>` 并实例化 `useProjectHistory(isHydrating, projectId)`。
 - **水合期隔离**：加载/切换工程或执行撤销/重做时将 `isHydrating = true`，屏蔽自动保存监听并重置/冻结历史基线；水合结束置为 `false` 后采样初始 `baseline`。

@@ -43,7 +43,7 @@ export const createTimelineSvgImport = (ctx: TimelineStoreContext) => {
 
     try {
       const created = items.map((item) => {
-        const resource = danmuStore.add("path", { ...item.resource, name: item.name }, { select: false });
+        const resource = danmuStore.add("path", { ...item.resource, name: item.name }, { select: false, imported: true });
         if (binId !== null) {
           assetsStore.upsertAsset({ id: resource.id, type: "path", binId, danmu: resource });
         }

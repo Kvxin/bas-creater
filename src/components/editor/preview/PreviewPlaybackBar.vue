@@ -472,6 +472,9 @@ const applyCustomResolution = () => {
 
 .preview-menu {
   max-width: calc(100cqw - 1.5rem);
+  max-height: calc(100cqh - 3.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.2);
 }
 
@@ -480,7 +483,7 @@ const applyCustomResolution = () => {
   outline-offset: -2px;
 }
 
-@container preview-panel (width < 28rem) {
+@container preview-panel (width < 36rem) {
   .preview-playback {
     grid-template-columns: minmax(0, 1fr) max-content;
     grid-template-areas:

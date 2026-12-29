@@ -178,7 +178,7 @@ export const createTimelineSubtitleImport = (ctx: TimelineStoreContext) => {
           ...templateStyle,
           durationMs: cues[0]!.durationMs
         },
-        { select: false }
+        { select: false, imported: true }
       );
       createdResourceId = template.id;
       if (binId !== null) {

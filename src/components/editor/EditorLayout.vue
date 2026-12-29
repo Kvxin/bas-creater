@@ -1,8 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useEventListener, useDark } from "@vueuse/core";
-import { MessageSquareText, Check, Cloud, Loader2, Settings, ArrowLeft } from "lucide-vue-next";
+import { useDark } from "@vueuse/core";
+import {
+  MessageSquareText, Check, Cloud, Loader2, Settings, ArrowLeft, PanelLeft, PanelBottom, PanelRight,
+  Package, FileOutput, Download
+} from "lucide-vue-next";
+import { Button } from "@/components/ui/button";
+import { useWorkspaceLayout } from "@/composables/useWorkspaceLayout";
+import { useEditorPreferencesStore } from "@/stores/editorPreferences";
 import ResourcesPanel from "./ResourcesPanel.vue";
 import PreviewPanel from "./PreviewPanel.vue";
 import PropertiesPanel from "./PropertiesPanel.vue";
@@ -25,7 +31,7 @@ import { useWindowPreferencesStore } from "@/stores/windowPreferences";
 
 const props = defineProps<{ projectId: string }>();
 const emit = defineEmits<{ close: [] }>();
-const { t, locale } = useI18n();
+const { t } = useI18n();
 const autoSave = useProjectAutoSave(props.projectId);
 const saveErrorMessage = computed(() =>
   autoSave.lastError.value
@@ -129,7 +135,6 @@ onBeforeUnmount(() => {
   unregisterUpdatePreparation();
   unmounted = true;
   unlistenClose?.();
-  stopResize();
   timelineStore.isPlaying = false;
   audioStore.clear();
 });
@@ -147,75 +152,17 @@ const closeProject = async () => {
 // Theme
 const isDark = useDark({ initialValue: "dark" });
 
-// Layout State
-const leftWidth = ref(300);
-const rightWidth = ref(280);
-const bottomHeight = ref(280);
-const viewportWidth = ref(window.innerWidth);
-const viewportHeight = ref(window.innerHeight);
-// 缩小窗口时优先保留预览可用宽度，面板的拖动尺寸仍然独立保存。
-const visibleLeftWidth = computed(() => Math.min(leftWidth.value, Math.max(180, viewportWidth.value - 594)));
-const visibleRightWidth = computed(() =>
-  Math.min(rightWidth.value, Math.max(210, viewportWidth.value - visibleLeftWidth.value - 384))
+const preferences = useEditorPreferencesStore();
+const sceneMode = ref(false);
+const { visible, floating, shown, toggle, startResize, resizeBy, resetPanel } = useWorkspaceLayout(
+  () => isReady.value && !isSettingsOpen.value && !isLeaving.value,
+  () => sceneMode.value
 );
-const visibleBottomHeight = computed(() => Math.min(bottomHeight.value, viewportHeight.value * 0.45));
-useEventListener("resize", () => {
-  viewportWidth.value = window.innerWidth;
-  viewportHeight.value = window.innerHeight;
-});
-
-// Drag State
-const isDraggingLeft = ref(false);
-const isDraggingRight = ref(false);
-const isDraggingBottom = ref(false);
-
-// Resizing Logic
-const startResizeLeft = () => {
-  isDraggingLeft.value = true;
-  document.body.style.cursor = "col-resize";
-};
-const startResizeRight = () => {
-  isDraggingRight.value = true;
-  document.body.style.cursor = "col-resize";
-};
-const startResizeBottom = () => {
-  isDraggingBottom.value = true;
-  document.body.style.cursor = "row-resize";
-};
-
-const stopResize = () => {
-  isDraggingLeft.value = false;
-  isDraggingRight.value = false;
-  isDraggingBottom.value = false;
-  document.body.style.cursor = "";
-};
-
-useEventListener("mousemove", (e: MouseEvent) => {
-  if (isDraggingLeft.value) {
-    e.preventDefault();
-    const newWidth = e.clientX;
-    if (newWidth >= 180 && newWidth <= 600) {
-      leftWidth.value = newWidth;
-    }
-  }
-  if (isDraggingRight.value) {
-    e.preventDefault();
-    const newWidth = window.innerWidth - e.clientX;
-    if (newWidth >= 210 && newWidth <= 600) {
-      rightWidth.value = newWidth;
-    }
-  }
-  if (isDraggingBottom.value) {
-    e.preventDefault();
-    const newHeight = window.innerHeight - e.clientY;
-    if (newHeight > 100 && newHeight < 600) {
-      bottomHeight.value = newHeight;
-    }
-  }
-});
-
-useEventListener("mouseup", stopResize);
-useEventListener("mouseleave", stopResize);
+const controls = computed(() => [
+  { panel: "left", icon: PanelLeft, label: t("app.toggleResources"), pressed: shown("left"), key: "B" },
+  { panel: "bottom", icon: PanelBottom, label: t("app.toggleTimeline"), pressed: preferences.layout.timelineExpanded, key: "J" },
+  { panel: "right", icon: PanelRight, label: t("app.toggleProperties"), pressed: shown("right"), key: "Alt+B" }
+] as const);
 </script>
 
 <template>
@@ -234,10 +181,10 @@ useEventListener("mouseleave", stopResize);
       v-on="titleBarListeners"
       data-ui="title-bar"
     >
-      <div class="flex items-center gap-2 min-w-0">
+      <div class="flex items-center gap-2 min-w-0 max-md:gap-0">
         <button
           type="button"
-          class="size-8 flex items-center justify-center rounded-sm hover:bg-accent"
+          class="size-8 shrink-0 flex items-center justify-center rounded-sm hover:bg-accent"
           :title="t('projects.back')"
           :aria-label="t('projects.back')"
           :disabled="isLeaving || (!isReady && !loadFailed)"
@@ -245,23 +192,24 @@ useEventListener("mouseleave", stopResize);
         >
           <ArrowLeft class="size-4" />
         </button>
-        <div class="size-8 rounded-sm hover:bg-accent flex items-center justify-center text-foreground">
+        <div class="size-8 rounded-sm hover:bg-accent hidden lg:flex items-center justify-center text-foreground">
           <MessageSquareText class="size-5" />
         </div>
         <h1
           class="h-8 px-2 rounded-sm flex items-center text-sm font-semibold tracking-normal truncate hover:bg-accent"
+          :title="autoSave.projectName.value"
         >
-          {{ autoSave.projectName.value }}
+          <span class="truncate">{{ autoSave.projectName.value }}</span>
         </h1>
 
         <!-- 自动保存状态指示徽章 -->
         <div
-          class="flex items-center gap-1.5 px-2 py-1 rounded text-xs text-muted-foreground select-none"
+          class="flex shrink-0 items-center gap-1.5 px-2 py-1 rounded text-xs text-muted-foreground select-none"
           :title="
             autoSave.saveStatus.value === 'error'
               ? saveErrorMessage
               : autoSave.lastSavedTime.value
-                ? `上次保存时间: ${autoSave.lastSavedTime.value.toLocaleTimeString()}`
+                ? t('app.lastSaved', { time: autoSave.lastSavedTime.value.toLocaleTimeString() })
                 : ''
           "
         >
@@ -271,7 +219,7 @@ useEventListener("mouseleave", stopResize);
             class="size-3.5 text-constructive"
           />
           <Cloud v-else class="size-3.5 text-muted-foreground/60" />
-          <span class="text-[11px]">
+          <span class="text-[11px] max-lg:sr-only">
             {{
               autoSave.saveStatus.value === "saving"
                 ? t("app.saving")
@@ -285,18 +233,33 @@ useEventListener("mouseleave", stopResize);
         </div>
       </div>
 
-      <div class="flex h-full shrink-0 items-center gap-2">
-        <button type="button" :disabled="!isReady" @click="isBundleDialogOpen = true" class="ui-button">
-          {{ locale === "en" ? "Collect project" : locale === "ja" ? "プロジェクトを収集" : "打包工程" }}
-        </button>
-        <button type="button" @click="openExportDialog" class="ui-button ui-button-primary">
-          {{ t("app.export") }}
-        </button>
-        <button type="button" @click="exportProjectBackup" class="ui-button">
-          {{ t("projects.exportProject") }}
-        </button>
+      <div class="flex h-full shrink-0 items-center gap-2 max-md:gap-0.5">
+        <Button type="button" :disabled="!isReady" @click="isBundleDialogOpen = true" variant="outline"
+          class="max-lg:size-7 max-lg:p-0" :title="t('app.collectProject')" :aria-label="t('app.collectProject')">
+          <Package class="lg:hidden" /><span class="max-lg:hidden">{{ t("app.collectProject") }}</span>
+        </Button>
+        <div v-if="isReady && !isSettingsOpen" class="flex items-center rounded-md border border-border bg-panel p-0.5"
+          role="group" :aria-label="t('app.workspaceLayout')">
+          <Button
+            v-for="control in controls" :key="control.panel" type="button" variant="ghost" size="icon"
+            :data-ui="`panel-${control.panel}`" :aria-label="control.label" :aria-pressed="control.pressed"
+            :title="`${control.label} (Ctrl/⌘+${control.key})`"
+            :aria-keyshortcuts="`Control+${control.key} Meta+${control.key}`"
+            :class="control.pressed ? 'bg-accent text-foreground' : 'text-muted-foreground'"
+            @click="toggle(control.panel)"
+          ><component :is="control.icon" class="size-4" /></Button>
+        </div>
+        <Button type="button" @click="openExportDialog" :title="t('app.export')" :aria-label="t('app.export')"
+          class="max-lg:size-7 max-lg:p-0">
+          <FileOutput class="lg:hidden" /><span class="max-lg:hidden">{{ t("app.export") }}</span>
+        </Button>
+        <Button type="button" @click="exportProjectBackup" variant="outline" class="max-lg:size-7 max-lg:p-0"
+          :title="t('projects.exportProject')" :aria-label="t('projects.exportProject')">
+          <Download class="lg:hidden" /><span class="max-lg:hidden">{{ t("projects.exportProject") }}</span>
+        </Button>
         <button
           type="button"
+          data-ui="editor-settings"
           @click="isSettingsOpen = !isSettingsOpen"
           class="size-8 rounded-sm hover:bg-accent hover:text-accent-foreground transition-colors focus:outline-none focus:ring-1 focus:ring-ring flex items-center justify-center"
           :aria-label="isSettingsOpen ? t('app.backToEditor') : t('app.settings')"
@@ -320,24 +283,28 @@ useEventListener("mouseleave", stopResize);
     <SettingsView v-else-if="isSettingsOpen && isReady" v-model:is-dark="isDark" @close="isSettingsOpen = false" />
     <div v-show="!isSettingsOpen && isReady" class="flex-1 flex flex-col min-h-0 relative bg-workspace pb-1.5 pt-1.5">
       <!-- Top Section -->
-      <div class="flex-1 flex min-h-0 px-1.5">
+      <div class="relative flex-1 flex min-h-0 px-1.5">
         <!-- Left Panel: Resources -->
-        <div class="shrink-0 flex min-w-0" :style="{ width: `${visibleLeftWidth}px` }">
-          <ResourcesPanel :project-id="props.projectId" :offline-audio="autoSave.importedAudioMeta.value" />
+        <div v-show="shown('left')" class="shrink-0 flex min-w-0 overflow-y-auto"
+          :class="{ 'absolute inset-y-0 left-1.5 z-30 max-w-[calc(100%-12px)]': floating === 'left' }"
+          :style="{ width: `${visible.leftWidth || preferences.layout.leftWidth}px` }">
+          <ResourcesPanel class="min-h-72" :project-id="props.projectId" :offline-audio="autoSave.importedAudioMeta.value" />
         </div>
 
         <!-- Resizer -->
         <div
           class="panel-resizer w-1.5 cursor-col-resize z-10 flex items-center justify-center group"
-          @mousedown="startResizeLeft"
+          v-show="visible.leftWidth"
+          @mousedown="startResize('left', $event)"
+          @dblclick="resetPanel('left')"
           role="separator"
           tabindex="0"
           aria-orientation="vertical"
-          :aria-valuenow="visibleLeftWidth"
-          :aria-valuemin="180"
-          :aria-valuemax="Math.min(600, Math.max(180, viewportWidth - 594))"
-          @keydown.left.prevent="leftWidth = Math.max(180, visibleLeftWidth - 16)"
-          @keydown.right.prevent="leftWidth = Math.min(600, visibleLeftWidth + 16)"
+          :aria-valuenow="visible.leftWidth"
+          :aria-valuemin="visible.leftMin"
+          :aria-valuemax="visible.leftMax"
+          @keydown.left.prevent.stop="resizeBy('left', -16)"
+          @keydown.right.prevent.stop="resizeBy('left', 16)"
           :aria-label="t('app.resizeResources')"
         >
           <div class="h-8 w-px bg-border group-hover:bg-primary rounded-full"></div>
@@ -345,51 +312,56 @@ useEventListener("mouseleave", stopResize);
 
         <!-- Middle Panel: Preview -->
         <div class="flex-1 min-w-0 relative">
-          <PreviewPanel />
+          <PreviewPanel @scene-change="sceneMode = $event" />
         </div>
 
         <!-- Resizer -->
         <div
           class="panel-resizer w-1.5 cursor-col-resize z-10 flex items-center justify-center group"
-          @mousedown="startResizeRight"
+          v-show="visible.rightWidth"
+          @mousedown="startResize('right', $event)"
+          @dblclick="resetPanel('right')"
           role="separator"
           tabindex="0"
           aria-orientation="vertical"
-          :aria-valuenow="visibleRightWidth"
-          :aria-valuemin="210"
-          :aria-valuemax="Math.min(600, Math.max(210, viewportWidth - visibleLeftWidth - 384))"
-          @keydown.left.prevent="rightWidth = Math.min(600, visibleRightWidth + 16)"
-          @keydown.right.prevent="rightWidth = Math.max(210, visibleRightWidth - 16)"
+          :aria-valuenow="visible.rightWidth"
+          :aria-valuemin="visible.rightMin"
+          :aria-valuemax="visible.rightMax"
+          @keydown.left.prevent.stop="resizeBy('right', 16)"
+          @keydown.right.prevent.stop="resizeBy('right', -16)"
           :aria-label="t('app.resizeProperties')"
         >
           <div class="h-8 w-px bg-border group-hover:bg-primary rounded-full"></div>
         </div>
 
         <!-- Right Panel: Properties -->
-        <div class="shrink-0 flex min-w-0" :style="{ width: `${visibleRightWidth}px` }">
-          <PropertiesPanel />
+        <div v-show="shown('right')" class="shrink-0 flex min-w-0 overflow-y-auto"
+          :class="{ 'absolute inset-y-0 right-1.5 z-30 max-w-[calc(100%-12px)]': floating === 'right' }"
+          :style="{ width: `${visible.rightWidth || preferences.layout.rightWidth}px` }">
+          <PropertiesPanel class="min-h-72" />
         </div>
       </div>
 
       <!-- Bottom Resizer -->
       <div
         class="panel-resizer mx-1.5 h-1.5 cursor-row-resize z-10 flex justify-center items-center group"
-        @mousedown="startResizeBottom"
+        @mousedown="startResize('bottom', $event)"
+        @dblclick="resetPanel('bottom')"
         role="separator"
         tabindex="0"
         aria-orientation="horizontal"
-        :aria-valuenow="visibleBottomHeight"
-        :aria-valuemin="100"
-        :aria-valuemax="Math.min(600, viewportHeight * 0.45)"
-        @keydown.up.prevent="bottomHeight = Math.min(600, visibleBottomHeight + 16)"
-        @keydown.down.prevent="bottomHeight = Math.max(100, visibleBottomHeight - 16)"
+        :aria-valuenow="visible.bottomHeight"
+        :aria-valuemin="visible.bottomMin"
+        :aria-valuemax="visible.bottomMax"
+        @keydown.up.prevent.stop="resizeBy('bottom', 16)"
+        @keydown.down.prevent.stop="resizeBy('bottom', -16)"
         :aria-label="t('app.resizeTimeline')"
       >
         <div class="w-12 h-px bg-border group-hover:bg-primary rounded-full"></div>
       </div>
 
       <!-- Bottom Panel: Timeline -->
-      <div class="shrink-0 relative px-1.5" :style="{ height: `${visibleBottomHeight}px` }">
+      <div v-show="visible.bottomHeight" class="shrink-0 relative px-1.5" :style="{ height: `${visible.bottomHeight}px` }">
         <TimelinePanel />
       </div>
     </div>
@@ -397,9 +369,16 @@ useEventListener("mouseleave", stopResize);
 </template>
 
 <style scoped>
-/* Prevent text selection while resizing */
-:global(body.resizing) {
-  user-select: none;
-  cursor: col-resize;
+:global(body.resizing-column) {
+  --resize-cursor: col-resize;
+}
+:global(body.resizing-row) {
+  --resize-cursor: row-resize;
+}
+:global(body.resizing),
+:global(body.resizing *) {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  cursor: var(--resize-cursor) !important;
 }
 </style>
