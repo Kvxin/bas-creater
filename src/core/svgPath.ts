@@ -256,7 +256,7 @@ const COMMAND_ARG_COUNT: Record<string, number> = {
   z: 0
 };
 
-export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
+export const parseSvgPathCommands = (d: string, strict = false): ParsedSvgPathCommand[] => {
   const result: ParsedSvgPathCommand[] = [];
   const len = d.length;
   let pos = 0;
@@ -301,6 +301,7 @@ export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
       currentCmd = ch;
       pos += 1;
     } else if (!currentCmd) {
+      if (strict) return [];
       break;
     }
 
@@ -324,7 +325,10 @@ export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
       }
       args.push(val);
     }
-    if (!valid) break;
+    if (!valid) {
+      if (strict) return [];
+      break;
+    }
     result.push({ code: currentCmd, args });
 
     // SVG 规范：M/m 后续隐式坐标对按 L/l 处理。
@@ -1592,8 +1596,8 @@ export interface PathCanvasViewport {
 /**
  * 将 `d` 解析为展开绝对坐标的可编辑路径模型，保留 `A` / `S` / `T` 数学语义并在节点序列中映射锚点与控制柄。
  */
-export const parseEditableSvgPath = (d: string): SvgPathEditableModel => {
-  const commands = parseSvgPathCommands(d);
+export const parseEditableSvgPath = (d: string, strict = false): SvgPathEditableModel => {
+  const commands = parseSvgPathCommands(d, strict);
   const segments: SvgPathSegment[] = [];
   const nodes: SvgPathEditableNode[] = [];
   const handles: SvgPathEditableControlHandle[] = [];
@@ -2315,6 +2319,58 @@ const resolveSegmentContexts = (segments: readonly SvgPathSegment[]): ResolvedSe
   }
 
   return contexts;
+};
+
+/** 只采样显式绘制段。面积与包含关系按 SVG 填充规则隐式连接首尾。 */
+export const sampleSvgSubpath = (commands: readonly SvgPathSegment[]): SvgPathPoint[] => {
+  const points: SvgPathPoint[] = [];
+  for (const { segment: s, start, end, resolvedCubicCp1, resolvedQuadCp1 } of resolveSegmentContexts(commands)) {
+    if (s.kind === "Z") continue;
+    const arc = s.kind === "A"
+      ? resolveArcCenterParams(start.x, start.y, s.rx, s.ry, s.rot, s.largeArc, s.sweep, end.x, end.y)
+      : null;
+    if (resolvedCubicCp1 || resolvedQuadCp1 || arc) {
+      for (let i = 1; i < 64; i++) {
+        const t = i / 64;
+        if (arc) points.push(evaluateArcCenterPoint(arc, t));
+        else if (resolvedQuadCp1) points.push(evaluateQuadPoint(start, resolvedQuadCp1, end, t));
+        else if (resolvedCubicCp1 && (s.kind === "C" || s.kind === "S")) {
+          points.push(evaluateCubicPoint(start, resolvedCubicCp1, { x: s.x2, y: s.y2 }, end, t));
+        }
+      }
+    }
+    points.push(end);
+  }
+  return points;
+};
+
+/** 屏幕坐标 Y 向下，顺时针为正。 */
+export const computeSvgSubpathSignedArea = (commands: readonly SvgPathSegment[]): number => {
+  const points = sampleSvgSubpath(commands);
+  return points.reduce((area, p, i) => {
+    const next = points[(i + 1) % points.length]!;
+    return area + p.x * next.y - p.y * next.x;
+  }, 0) / 2;
+};
+
+/** 在颠倒顺序前显式化 S/T 的反射控制点；Z 对应的直线仍交给 Z 闭合。 */
+export const reverseSvgSubpathCommands = (commands: readonly SvgPathSegment[]): SvgPathSegment[] => {
+  const contexts = resolveSegmentContexts(commands);
+  const closed = contexts[contexts.length - 1]?.segment.kind === "Z";
+  if (closed) contexts.pop();
+  const last = contexts[contexts.length - 1];
+  if (!last) return [];
+  const result: SvgPathSegment[] = [{ kind: "M", ...last.end }];
+  for (const { segment: s, start, resolvedCubicCp1: c, resolvedQuadCp1: q } of contexts.reverse()) {
+    if (s.kind === "M") break;
+    if ((s.kind === "C" || s.kind === "S") && c) {
+      result.push({ kind: "C", x1: s.x2, y1: s.y2, x2: c.x, y2: c.y, ...start });
+    } else if (q) result.push({ kind: "Q", x1: q.x, y1: q.y, ...start });
+    else if (s.kind === "A") result.push({ ...s, sweep: 1 - s.sweep, ...start });
+    else result.push({ kind: s.kind === "V" || s.kind === "H" ? s.kind : "L", ...start });
+  }
+  if (closed) result.push({ kind: "Z" });
+  return result;
 };
 
 const materializeFollowingReflectionIfNeeded = (

@@ -10,6 +10,8 @@ import TimelinePanel from "./TimelinePanel.vue";
 import WindowControls from "./WindowControls.vue";
 import AssetBundleDialog from "./AssetBundleDialog.vue";
 import BasExportDialog from "@/components/dialogs/BasExportDialog.vue";
+import ParametricShapeDialog from "@/components/dialogs/ParametricShapeDialog.vue";
+import { useParametricShapesStore } from "@/stores/parametricShapes";
 import { bundleProject } from "@/services/storage/projectBundle";
 import { useTitleBarDrag } from "@/composables/useTitleBarDrag";
 import { useI18n } from "vue-i18n";
@@ -41,6 +43,7 @@ const isReady = ref(false);
 const loadFailed = ref(false);
 const isLeaving = ref(false);
 const timelineStore = useTimelineStore();
+const shapes = useParametricShapesStore();
 const audioStore = useAudioStore();
 const appDialog = useAppDialogStore();
 const isExportDialogOpen = ref(false);
@@ -126,6 +129,7 @@ onMounted(async () => {
   loadFailed.value = !isReady.value;
 });
 onBeforeUnmount(() => {
+  shapes.close();
   unregisterUpdatePreparation();
   unmounted = true;
   unlistenClose?.();
@@ -311,6 +315,7 @@ useEventListener("mouseleave", stopResize);
     </header>
 
     <BasExportDialog v-model:open="isExportDialogOpen" :audio-resource-ids="exportAudioResourceIds" />
+    <ParametricShapeDialog v-if="shapes.request" />
     <AssetBundleDialog v-model:open="isBundleDialogOpen" :bundle="collectProject" />
 
     <!-- Main Content -->

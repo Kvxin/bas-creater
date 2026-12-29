@@ -188,6 +188,36 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // #181：跨 WebView2 / WebKit 验证聚光灯按画布比例显示，并持久化为单条标准路径。
+    await waitForVisible('[data-ui="new-shape"]');
+    await (await $('[data-ui="new-shape"]')).click();
+    await waitForVisible('[data-ui="shape-mask-tab"]');
+    await (await $('[data-ui="shape-mask-tab"]')).click();
+    await browser.waitUntil(async () => browser.execute(() =>
+      document.querySelector('[data-ui="shape-preview"] svg')?.getAttribute("viewBox") === "-100 -56.25 300 168.75"
+    ));
+    await pauseForVideo();
+    await (await $('[data-ui="create-shape-clip"]')).click();
+    await waitForVisible("#danmaku .bas-danmaku-item-path");
+    const spotlight = await browser.execute(() => {
+      const stage = document.querySelector("#danmaku")!;
+      const svg = stage.querySelector(".bas-danmaku-item-path svg")!;
+      const box = svg.getBoundingClientRect();
+      const canvas = stage.getBoundingClientRect();
+      return { width: box.width / canvas.width, height: box.height / canvas.height,
+        d: svg.querySelector("path")!.getAttribute("d"), count: stage.querySelectorAll(".bas-danmaku-item-path").length };
+    });
+    assert.equal(spotlight.count, 1);
+    assert.ok(Math.abs(spotlight.width - 3) < 0.005 && Math.abs(spotlight.height - 3) < 0.005);
+    assert.match(spotlight.d ?? "", /^M-100 -56.25 H200 V112.5 H-100 Z M.*A12 12/);
+    await browser.waitUntil(() => {
+      const snapshot = readDiskProjectSnapshot(state.projectFilePath);
+      return snapshot.assets.some(asset => asset.type === "path" && asset.danmu.type === "path" &&
+        asset.danmu.width === "300%" && asset.danmu.height === undefined && asset.danmu.d === spotlight.d &&
+        asset.danmu.x === "-100%" && asset.danmu.y === "-100%" &&
+        snapshot.tracks.some(track => track.clips.some(clip => clip.kind === "resource" && clip.resourceId === asset.id)));
+    }, { timeout: 15_000, timeoutMsg: "Spotlight did not persist as one width-only path" });
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

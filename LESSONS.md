@@ -17,6 +17,11 @@
 
 ## `public/bas.js` 运行时边界
 
+**预览舞台的装饰不能占用 BAS 内容区的逻辑像素。**
+- **原因与证据**：`src/components/editor/PreviewPanel.vue` 的 `#danmaku` 使用边框时，800×450 的工程内容区只有 798×448；`public/bas.js` 计算出的 `300%` 路径宽度变成了 2394，预览尺寸与工程坐标系产生偏差。
+- **防护方式**：舞台边缘用 `outline` 绘制。`e2e/web/parametric-shapes.spec.ts` 和 `e2e/tauri/editor.spec.ts` 比较实际 SVG 和舞台的尺寸比，Web 另测播放期间四角是否持续被遮罩覆盖。
+- **Seen**: 1×（2026-12-30）
+
 **不要靠 `basService.reset()` 期望重置内部播放时钟，也不要在重编译加载或暂停刷新与播放之间触发多次绘制与 `0s` 时钟归零。**
 - **原因与证据**：`public/bas.js` 的 `reset()`/`clear()` 不重置 `pTime`/`cTime` 且无 DOM 去重；`add()` 默认立刻调用 `refresh()`，若 `BasService.reset()` 先清空舞台并将 `VirtualClock` 归零（`clock.seek(0)`），随后 `addParsed()` 未传 `noRefresh: true` 又在回调中执行 `refreshPausedFrame()`，最后外部再 `seek(currentTime, true)`，会导致单次重编译连续 4 次清空 `#danmaku` 并在 `currentTime > 0` 时肉眼可见闪回一帧 `0s` 画面。此外，预览态中的负 `animation-delay = delay - startTime` 是 BAS 快进到中段状态的刻意特性，绝不可强制归零。（见 `src/utils/bas.ts` 的 `BasService.replaceParsed`、`src/components/editor/PreviewPanel.vue` 的 `compileAndLoad`）
 - **防护方式**：编辑器重编译加载统一走 `BasService.replaceParsed(dm, targetTimeSec)`，内部通过 `addParsedAsync(dm, { noRefresh: true })` 仅在内存中完成 `pretreatDanmaku` 预处理，再以单次 `seek(targetTimeSec, true)` 原子替换舞台 DOM，由 `tests/preview-timeline-regression.test.ts` 与 `e2e/web/preview-playback-scrub-regression.spec.ts` 锁死。

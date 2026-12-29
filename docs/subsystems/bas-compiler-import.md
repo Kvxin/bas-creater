@@ -62,6 +62,14 @@
 
 ---
 
+## 参数化图形、镂空遮罩与路径反转
+
+- `src/core/parametricShapes.ts` 的 `buildParametricShapePath` 接收 `ParametricShapeSpec` 与工程画布，输出居中的圆角矩形、多边形或星形、圆环或扇区、气泡、箭头、四角框或准星。相邻四角半径按最紧的边等比缩小；气泡的尖角计入 `viewBox`。整环的外圈与内圈各有两段方向相反的 `A`，弧段用径向边连接。生成的路径与单空格 `viewBox` 最多保留三位小数，逻辑宽至少为 1。
+- `buildScreenCutoutMaskPath` 用 `H = 100 × 画布高 / 画布宽`。固定画幅的外框是 `0 0 100 H`，位置为 `0%,0%`，宽为 `100%`；可平移遮罩的外框是 `-100 -H 300 3H`，位置为 `-100%,-100%`，宽为 `300%`。仅写宽度，由 SVG 等比推导高度。16:9 的聚光灯使用 `-100 -56.25 300 168.75`；保持单位缩放时，普通 `x`、`y` 关键帧各在 `[-200%, 0%]` 内移动，外框持续覆盖画布。固定画幅支持 2.35:1、2.39:1、4:3、1:1 或四边百分比与圆角，聚光灯可选圆、椭圆、圆角矩形或星形。默认黑色填充、不透明度 0.75、无描边。
+- `src/core/svgPath.ts` 的 `sampleSvgSubpath` 对直线取端点，对贝塞尔和椭圆弧分 64 段采样；`computeSvgSubpathSignedArea` 按屏幕坐标计算有向面积，顺时针为正。`reverseSvgSubpathCommands` 对单条绝对命令序列反向，显式展开 `S/T` 的反射控制点，交换三次曲线控制点并翻转圆弧 `sweep`，保留开闭状态。采样只用于判向与包含测试，输出保留曲线。
+- `invertPathDanmuToCutoutMask` 严格解析原路径，以 `projectPathPointToCanvas` 的 `xMidYMid meet`、位置和缩放映射到画布后再量化。无 `viewBox` 时按原坐标缩放；非法视口、无效命令及无面积的轮廓无法生成遮罩，返回 `null` 并在弹窗提示。有面积的开放轮廓按 SVG 填充语义自动闭合。对分离及嵌套的轮廓，按祖先环绕数保留填充变化的边界：逆时针孔抵消顺时针外框，顺时针岛恢复填充，同向嵌套不会额外开孔。相交或自交轮廓没有布尔裁剪步骤，需查看预览确认效果。
+- `compileTimelineToBas` 直接编译标准单条 `def path`。参数草稿、遮罩种类及反转标记均不落盘，沿用现有工程版本、节点编辑、胶片条及运行时。`pnpm test:compiler` 含 `tests/parametric-shapes.test.ts`、`tests/svg-path.test.ts` 与 `tests/compiler-golden.test.ts`，用真实 `parseBas` 与 `convertParsedBas` 核对六类图形、固定画幅、带位移动画的聚光灯与反转遮罩。
+
 ## Work-area export contract
 
 `compileTimelineToBas` with `scope: "workArea"` clips the `[In, Out)` window in a compile-only copy, shifts implicit base time across In, and leaves the source timeline unchanged. An empty work area is surfaced by `BasExportDialog.vue` as an explicit empty export state with disabled actions.
