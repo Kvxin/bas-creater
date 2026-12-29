@@ -71,6 +71,11 @@
 
 ## 编辑器交互与渲染性能
 
+**文件读取完成后才确定的选项文案，应在 `SelectValue` 插槽显式绑定。**
+- **原因与证据**：`BilibiliXmlImportDialog.vue` 打开时先挂载选择器，再异步读取文件。只更新 `SelectItem` 时，Reka UI 在值仍为 `auto` 的情况下会保留挂载时的选项文本。实测 UTF-8、GBK 两种文件均可正确预览，触发器却一直显示“自动探测 (…)”。
+- **防护方式**：把当前编码提示绑定到 `SelectValue`，在 `e2e/web/bilibili-xml-import.spec.ts` 中验证初次打开与重新选择文件后的编码名称和实际预览。
+- **Seen**: 1×（2026-12-30）
+
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
 - **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。
@@ -104,6 +109,11 @@
 ---
 
 ## 跨平台桌面端与存储安全
+
+**Windows 同一工作树内，先完成 Tauri 构建，再启动 Web 端到端测试。**
+- **原因与证据**：验证 XML 导入时，`playwright.config.ts` 启动的 Vite 正在监听文件，Cargo 同时写入 `src-tauri/target/debug/deps/` 中的可执行文件。文件锁触发 `EBUSY`，开发服务器退出，后续用例均在 `page.goto` 收到 `ERR_CONNECTION_REFUSED`。
+- **防护方式**：两步串行执行。遇到批量连接失败，先查 Web 服务器首个异常，再重跑完整测试。
+- **Seen**: 1×（2026-12-30）
 
 **修改 Tauri 窗口状态或平台窗口控制时，不要恢复旧版本的 `DECORATIONS | VISIBLE` 状态，且 Linux 须按工作区动态修正最小窗口尺寸。**
 - **原因与证据**：`tauri-plugin-window-state` 默认会恢复旧版本缓存的装饰与可见性导致按钮错乱或首帧闪烁；Linux GTK 在小屏幕或高缩放比下使用固定 `1100x680` 最小尺寸会超出工作区。（见 `src-tauri/src/lib.rs`、`src-tauri/src/window_geometry.rs`、`src-tauri/src/window_preferences.rs`、`#7`、`#8`）

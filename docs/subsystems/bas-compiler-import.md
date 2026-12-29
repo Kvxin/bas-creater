@@ -50,6 +50,15 @@
 
 ---
 
+### 3. B 站弹幕 XML → 编辑器模型
+
+1. `ResourcesHeader.vue` 的文件按钮、`ResourcesPanel.vue` 的 `.xml` 拖放共用 `BilibiliXmlImportDialog.vue`。拖放先于桌面音频路径检查。两端都只读取本地文件的字节，无新增 IPC 或网络请求。文件、编码、筛选或画布变化会使旧预览失效，关闭时丢弃异步读取结果。
+2. `src/core/bilibiliXmlImport.ts` 的 `parseBilibiliXml` 复用 `decodeSubtitleBytes`（BOM、严格 UTF-8、GBK 回退及手动选择），扫描 `<d>` 的 `p` 属性和正文。忽略注释，保留 CDATA 原文，普通文本只解码一次 XML 预定义及数字实体，清理 BAS 禁止的控制字符。缺少结束标签时在下一条恢复。损坏与不支持的模式分别计数，模式 8 不执行。
+3. `prepareXmlImport` 按起播时间的闭区间和模式筛选，稳定排序后只处理前 `MAX_XML_IMPORT_ITEMS`（300）条，截断数量见 `truncatedItems`；达到 `LARGE_XML_IMPORT_THRESHOLD`（100）提示预览负担。默认选存在的模式 9、7；两者皆无时选存在的普通弹幕。四个类别的统计来自文件，预览条目和片段数来自实际转换结果。
+4. 模式 9 每条独立执行 `parseBasDSL` → `convertParsedBas`，用工程尺寸换算坐标，保留 `stime` 的 0.1ms 精度和对象内部 `startTimeOffsetMs`。按条目隔离同名对象和父子关系，先校验临时轨道，语法错误、无对象或工程校验失败只跳过当前脚本，兼容性警告单独汇总。
+5. 模式 7 解析 JSON 数组，兼容字符串内换行、`/n` 和缺省尾项。自动模式按每对坐标绝对值均不超过 1 判为比例，可强制比例或像素；像素参照可选 560×420（默认）、672×438 或工程画布。模式 7 与普通弹幕可按同一参照宽度转换百分比字号。左上锚点、颜色、字体、阴影、Z/Y 旋转及透明度写入标准文本模型。位移按延迟、时长和生命周期截取，折线按舞台像素弧长分配时间；无效折线退回起止坐标并告警。`ease-out` 通过 `sliceEasingRange` 截取，遇并行线性淡变时自适应细分，按段中点透明度误差 0.0005 控制近似精度。
+6. 模式 1/6 在 `100%` 与估算负字宽间反向穿越，4/5 水平居中。共用按字号与行数估高的泳道，底部自下而上，其余自上而下，默认停留 4 秒。超出可用高度会提示可能重叠。轨道打包与事务边界见 [编辑器状态管理](editor-state-audio.md)。
+
 ## 重要不变量、失败语义与边界条件
 
 - **严禁修改 `public/bas.js`**：所有兼容工作（如 `VirtualClock` 解决暂停恢复弹幕消失、`noRefresh: true` 解决拖拽播放双绘制、通道合流规避 `setsIntervals` 冲突）必须在应用层或编译器完成。
@@ -70,6 +79,7 @@
 
 ```sh
 pnpm test:compiler      # 属性注册表、编译器/导入 golden（含真实 public/bas.js）、旧动画迁移、3D 摄像机
+node --import tsx --test tests/bilibili-xml-import.test.ts  # XML 编码、转换、V7 往返和真实 BAS 解析
 pnpm test:architecture  # src/core 与 src/types 纯度边界
 pnpm test:guards        # BAS 默认值与 public/bas.js 一致性、属性与特效互斥等跨层守卫
 pnpm type-check

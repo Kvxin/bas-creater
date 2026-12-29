@@ -22,6 +22,10 @@
 
 ## 核心不变量与状态流转
 
+### XML 批次的时间与引用
+
+`src/core/bilibiliXmlTimeline.ts` 的 `buildXmlTimeline` 按起点顺序将片段放入首条已有片段均结束的新建轨道，保留原轨道。默认分组时用真实外轨 ID，组内起点为相对首条有效 `stime` 的差值加 BAS 对象内部延迟；关闭分组时加回批次起点。批次起点默认是首条有效 `stime`，可改为当前层游标。模式 9 每条独立生成 `parentClipId` 映射，其余模式按字体、字号、颜色和阴影共享文本资产，文案、锚点、位姿和透明度存入实例 `overrides`。入轨 ID 统一使用 `createTimelineId`。
+
 ### 1. 轨道树、子轨道与分组约束
 - **普通轨道与子轨道**：普通轨道 `type` 为 `undefined | "danmu" | "audio"`；只有非音频普通轨道可挂 `subTracks`（目前仅 `kind: "camera"`），子轨道不可再嵌套子轨道。
 - **轨道重排（`moveTrack` / `moveTrackBy`）**：支持在当前层级（根时间轴或已进入的分组内部）通过 `track-header` 右键「上移轨道 / 下移轨道」或 `TimelineTrackHeaders.vue` 本地 `requestAnimationFrame` 合帧拖拽重排普通轨道顺序；重排时普通轨道连同其 `subTracks` 一并移动（不允许将子轨道拖离父轨道），保持 `selectedTrackId`、`expandedTrackChannels` 与选区不变并单步入历史栈；由于 `buildCameraSceneContext` 按轨道索引升序作最后 tie-break，重排后自动触发预览重编译对齐摄像机优先级。

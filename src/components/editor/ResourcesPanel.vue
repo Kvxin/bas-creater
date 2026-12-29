@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
@@ -40,6 +40,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import EffectsLibrary from "./effects/EffectsLibrary.vue";
 import ResourcesSidebar from "./resources/ResourcesSidebar.vue";
 import ResourcesHeader from "./resources/ResourcesHeader.vue";
+import BilibiliXmlImportDialog from "@/components/dialogs/BilibiliXmlImportDialog.vue";
 import ResourcesList from "./resources/ResourcesList.vue";
 import { useContextMenuStore } from "@/stores/contextMenu";
 
@@ -365,6 +366,10 @@ const isSvgFile = (file: File) =>
 
 const isSubtitleFile = (file: File) => /\.(srt|lrc|ass|ssa)$/i.test(file.name);
 
+const isBilibiliXmlFile = (file: File) => /\.xml$/i.test(file.name);
+const xmlFile = shallowRef<File | null>(null);
+watch(() => props.projectId, () => { xmlFile.value = null; });
+
 const subtitleImportStore = useSubtitleImportStore();
 
 const handleSubtitleImport = async (file: File) => {
@@ -470,6 +475,12 @@ const handleDrop = (event: DragEvent) => {
     return;
   }
 
+  const xml = files.find(isBilibiliXmlFile);
+  if (xml) {
+    xmlFile.value = xml;
+    return;
+  }
+
   if (hasDesktopProjectSession(props.projectId)) {
     void appDialog.alert(t("projects.selectAudioInstead"));
     return;
@@ -523,6 +534,7 @@ const toggleResourceLayout = () => {
   >
     <!-- Vertical Tabs -->
     <ResourcesSidebar v-model="activeTab" />
+    <BilibiliXmlImportDialog v-if="xmlFile" :file="xmlFile" :bin-id="currentBin" @close="xmlFile = null" />
 
     <EffectsLibrary v-if="activeTab === 'effects'" />
     <!-- List Content -->
@@ -541,6 +553,7 @@ const toggleResourceLayout = () => {
         @upload-audio="handleAudioUpload"
         @import-svg="handleSvgImport"
         @import-subtitle="handleSubtitleImport"
+        @import-xml="xmlFile = $event"
       />
       <div class="flex flex-wrap items-center gap-1 px-2 py-1 border-b border-border text-xs">
         <Select

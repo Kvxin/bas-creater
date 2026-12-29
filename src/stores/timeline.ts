@@ -147,6 +147,7 @@ import { createTimelineGroups } from "@/stores/timeline/groups";
 import { createTimelineBasImport } from "@/stores/timeline/basImport";
 import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
 import { createTimelineSubtitleImport } from "@/stores/timeline/subtitleImport";
+import { createTimelineXmlImport } from "@/stores/timeline/bilibiliXmlImport";
 import { createTimelineKeyframes } from "@/stores/timeline/keyframes";
 import {
   computeTimelineTextReplace,
@@ -375,6 +376,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const basImport = createTimelineBasImport(context);
   const svgImport = createTimelineSvgImport(context);
   const subtitleImport = createTimelineSubtitleImport(context);
+  const xmlImport = createTimelineXmlImport(context);
   const keyframes = createTimelineKeyframes(context);
   const { clearClipboard } = clipboard;
   const { discardPreview } = preview;
@@ -3073,6 +3075,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     ...basImport,
     ...svgImport,
     ...subtitleImport,
+    ...xmlImport,
     ...keyframes,
     rootTracks,
     rootDuration,
