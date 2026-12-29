@@ -20,6 +20,86 @@ const createFreshProject = async (page: Page, workspaceName: string, projectName
   return editorShell;
 };
 
+test("Issue #130: animated ASS text and vector backgrounds render, export and undo together", async ({ page }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", error => errors.push(error));
+  const editor = await createFreshProject(page, `ass-${Date.now()}`, "动态字幕");
+  const tracks = page.locator('[data-ui="timeline-tracks"]');
+  const rows = tracks.locator("[data-timeline-track-id]");
+  const initialTracks = await rows.count();
+  const assets = page.locator('[data-ui="resources-list"] .resource-item');
+  await page.locator('[data-ui="import-subtitle-input"]').setInputFiles("tests/fixtures/subtitles/dynamic.ass");
+  const dialog = page.locator('[data-ui="subtitle-import-dialog"]');
+  await expect(dialog.locator('[data-ui="subtitle-import-stats"]')).toContainText("4 条");
+  await expect(dialog).toContainText("矢量 1");
+  await expect(dialog).toContainText("动画 3");
+  await expect(dialog.locator('[data-ui="subtitle-preview-list"]')).toContainText("Panel");
+  await expect(dialog).not.toContainText("m 0 0");
+  await pauseForVideo();
+  await dialog.locator('[data-ui="subtitle-import-confirm"]').click();
+  await expect(dialog).toHaveCount(0);
+  await expect(assets).toHaveCount(2);
+  await expect(rows).toHaveCount(initialTracks + 2);
+  await expect(tracks.locator("[data-clip-id]")).toHaveCount(4);
+  const stage = page.locator("#danmaku");
+  const motion = stage.locator(".bas-danmaku-item-text").filter({ hasText: "Motion" });
+  const turn = stage.locator(".bas-danmaku-item-text").filter({ hasText: "Turn" });
+  const panel = stage.locator(".bas-danmaku-item-path");
+  await expect(panel.locator("path")).toHaveAttribute("stroke-width", "2");
+  const seek = async (seconds: number) => {
+    const hit = page.locator(".timeline-playhead__hit-area");
+    const rect = (await hit.boundingBox())!;
+    await page.mouse.move(rect.x + rect.width / 2, rect.y + 20);
+    await page.mouse.down();
+    await page.mouse.move((await tracks.boundingBox())!.x + seconds * 100, rect.y + 20, { steps: 4 });
+    await page.mouse.up();
+  };
+  await seek(0.5);
+  await expect.poll(async () => Number(await motion.evaluate(el => getComputedStyle(el).opacity))).toBeCloseTo(0.5, 1);
+  await expect.poll(async () => Number(await panel.evaluate(el => getComputedStyle(el).opacity))).toBeCloseTo(0.5, 1);
+  const start = (await motion.boundingBox())!.x;
+  const play = page.locator(".preview-play-button");
+  await play.click();
+  await expect.poll(async () => (await motion.boundingBox())!.x).toBeGreaterThan(start + 10);
+  await play.click();
+  await seek(2);
+  await expect(motion).toHaveCSS("opacity", "1");
+  const textBox = (await motion.locator(".bas-danmaku-item-inner").boundingBox())!;
+  const pathBox = (await panel.locator("svg").boundingBox())!;
+  expect(Math.abs(textBox.x + textBox.width / 2 - pathBox.x - pathBox.width / 2)).toBeLessThan(2);
+  expect(Math.abs(textBox.y + textBox.height / 2 - pathBox.y - pathBox.height / 2)).toBeLessThan(2);
+  await expect.poll(() => turn.evaluate(el => {
+    const matrix = new DOMMatrix(getComputedStyle(el).transform);
+    return Math.atan2(matrix.b, matrix.a) * 180 / Math.PI;
+  })).toBeCloseTo(30, 0);
+  const scale = await turn.evaluate(el => {
+    const matrix = new DOMMatrix(getComputedStyle(el).transform);
+    return Math.hypot(matrix.a, matrix.b);
+  });
+  expect(scale).toBeCloseTo(1.15, 2);
+  await expect(turn.locator(".bas-danmaku-item-inner")).toHaveCSS("color", /rgb\(255, 19[01], 19[01]\)/);
+  await pauseForVideo();
+  await seek(3.5);
+  await expect.poll(async () => Number(await motion.evaluate(el => getComputedStyle(el).opacity))).toBeCloseTo(0.5, 1);
+  await expect(page.locator('[data-ui="preview-error-banner"]')).toHaveCount(0);
+  await editor.getByRole("button", { name: "导出", exact: true }).click();
+  const exported = page.locator('[data-ui="bas-export-dialog"]');
+  const bas = await exported.locator('[data-ui="bas-export-preview"]').inputValue();
+  expect(bas).toContain("cubic-bezier");
+  expect(bas).toContain("def path");
+  expect(parseBas(bas).defs).toHaveLength(4);
+  await pauseForVideo();
+  await exported.getByRole("button", { name: "取消" }).click();
+  await expect(exported).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(tracks.locator("[data-clip-id]")).toHaveCount(0);
+  await expect(rows).toHaveCount(initialTracks);
+  await expect(assets).toHaveCount(0);
+  expect(errors).toEqual([]);
+  expect(page.video()).toBeTruthy();
+  await holdEndFrame();
+});
+
 test.describe("DanmakuCut Parent Hierarchy (#28), BAS Export/Diagnostics (#29), and Subtitle Import (#30) E2E", () => {
   test("Issue #28: parent binding badge, lifecycle warning, canvas reference box, locate parent, cascade delete & Undo", async ({
     page
@@ -236,6 +316,8 @@ test.describe("DanmakuCut Parent Hierarchy (#28), BAS Export/Diagnostics (#29), 
     await subDialog.locator('[data-ui="subtitle-start-offset"]').fill("0.5s");
     await expect(subDialog.locator('[data-ui="subtitle-preview-list"]')).toContainText("你好世界");
     await expect(subDialog.locator('[data-ui="subtitle-preview-list"]')).toContainText("00:01.500");
+    await expect(subDialog.locator('[data-ui="subtitle-path-count"]')).toHaveCount(0);
+    await expect(subDialog.locator('[data-ui="subtitle-animation-count"]')).toHaveCount(0);
     await pauseForVideo();
 
     await subDialog.locator('[data-ui="subtitle-import-confirm"]').click();

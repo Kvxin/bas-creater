@@ -69,6 +69,11 @@
 
 ---
 
+**把瞬时跳变与连续运动合并在同一片段时，须为连续通道保留跳变前的值。**
+- **原因与证据**：`src/core/keyframes.ts` 的 `getEffectiveKeyframePropertiesAtTime` 按整帧应用 `step`。ASS 字幕在匀速移动中瞬时改变透明度，若直接把透明度跳变点设为 `step`，位置也会从上一帧起停住。
+- **防护方式**：`src/core/assAnimation.ts` 的 `buildAssAnimation` 在存在并发连续变化时额外采样前一个 0.1 ms 刻度，时间去重后再写跳变。`tests/subtitle-import.test.ts` 同时核对跳变两侧的位置、不透明度与真实 BAS 往返。
+- **Seen**: 1×（2026-12-29，Issue #130）
+
 ## 编辑器交互与渲染性能
 
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**

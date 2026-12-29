@@ -36,6 +36,8 @@
   - 窗口获得焦点或切回前台时，在 `saveChain` 完成后调用 `projectHasExternalChanges` 探测外部编辑，命中时转为 `PROJECT_MODIFIED_EXTERNALLY` 错误态。
   - 退出工程、关闭桌面窗口或安装应用更新前，通过 `flushBeforeLeaving` / `registerUpdatePreparation` 强制停播并刷盘。
 
+- **字幕导入**：`src/components/dialogs/SubtitleImportDialog.vue` 根据当前编码解析的实际片段数显示统计，仅在非零时展示图形与动画计数。矢量预览显示图标与事件名，缺失时回退到样式名或文件名。确认后将素材箱和起始偏移传给 `src/stores/timeline/subtitleImport.ts` 的 `importSubtitleCues`。导入在同一同步操作中写入素材和轨道，成功后选中首个文本片段（纯图形时选首个图形）并关闭弹窗，单步撤销整个批次。失败保留弹窗和已有工程，显示错误。Web 和桌面使用相同入口与现有工程字段。
+
 ### 2. 3D 场景手势和关键帧
 
 `src/components/editor/preview/CameraScene.vue` 在组件内保存观察视角、缩放、指针捕获与拖动草稿，切换观察视角不会触发自动保存或撤销。镜头面板和场景松手通过 `useTimelineStore.editCameraAtPlayhead` 或 `editDepthAtPlayhead` 提交。两者均检查当前层级的片段及父子轨锁定。开启自动关键帧且播放头在片段内并偏离基帧时，由 `upsertClipKeyframeAtTime` 合并变化轴，其余情况调用 `updateClip`。镜头关键帧页显式编辑选中帧的行为保持不变。详见 [3D 场景编辑](camera-3d.md#3d-场景编辑)。

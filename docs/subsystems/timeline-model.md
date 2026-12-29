@@ -35,6 +35,12 @@
 - **剪贴板、框选与快捷键**：`TimelinePanel.vue` 在严格避开可编辑控件与弹窗的前提下提供空白区矩形框选（`> 4px` 拖拽激活 `requestAnimationFrame` 合帧命中判定，按住 `Shift`/`Ctrl`/`Cmd` 叠加选区并抑制松手紧随 `click`，普通单击仍定位播放头并清空选区）；属性通道空白行使用同一框选手势命中所有已展开属性通道的非基态关键帧，跨片段保留 `KeyframeSelectionKey` 选区并过滤锁定轨道。`C` 切换剃刀工具，普通单击只拆分命中的单个片段，`Alt+单击` 才贯穿当前作用域拆分全部跨越该时刻的未锁定非分组片段，空白区不产生拆分，`V` 返回选择工具。`Ctrl/Cmd+A`（全选当前作用域 `trackLanes` 全部片段）、`Ctrl/Cmd+C`（优先复制单选/多选非基态通道关键帧，否则多选片段）、`Ctrl/Cmd+X`（剪切非锁定轨道片段或按通道剥离非基态关键帧）、`Ctrl/Cmd+V`（按最近剪贴板类型将单/多选关键帧批量贴入目标片段播放头或按相对时间/轨道偏移批量粘贴片段）与 `Ctrl/Cmd+D`（同轨紧邻选区末尾复刻，拦截浏览器书签弹窗且不覆盖剪贴板）；关键帧菱形与属性通道行支持 `timeline-keyframe` 右键菜单，且 `PropertiesAnimationTab.vue` / `CameraClipProperties.vue` 提供一键时间反转（`Reverse Keyframes`）；`TimelineToolbar.vue` 为既有快捷键动作在 `title` 附带平台自适应快捷键标识。
 - **成组与解组**：`createGroup` 保留摄像机子轨道在原父轨道并将移出片段写入 `inheritedTargets`；`ungroupClip` 将组内 `composition` 摄像机收敛为 `targets` 并继承 `scopePriority`/`scopeDepth`，保持视觉不变。
 
+#### 字幕批量入轨
+
+- `src/stores/timeline/subtitleImport.ts` 的 `importSubtitleCues` 在当前分组内按需追加图形轨、文字轨，先绘制背景。拒绝锁定分组。文字按静态样式众数共享母版；相同路径、视盒、宽度与填充描边配置在本批内共用一个素材。纯绘图不创建空文字轨或母版。返回按时间排序的 `clipIds`、主片段的 `trackId` 与 `templateResourceId`，存在图形时附 `pathTrackId`。
+- 起始值写入片段 `overrides`，后续帧经 `normalizeKeyframes` 排序，时间相对片段起点，保持 0.1 ms 精度。旧调用方只传 `fade` 时仍可生成两参淡化。导入临时数据 `path` 和 `animation` 不写入工程。
+- 先独立编译本批片段，防止隐藏分组掩盖错误；同步追加素材和轨道、重算组时长后再编译根轨道，按回调的片段 ID 识别本批错误。写入或校验失败撤回本批追加内容并重算时长，校验成功才切换选区。
+
 ### 2. 参考帧率、标尺、缩放适配与播放跟随
 - 默认 `DEFAULT_TIMELINE_FPS = 30`，预设 `TIMELINE_FPS_PRESETS = [24, 25, 30, 60]`，钳制区间 `[1, 240]`。
 - 缩放倍率区间 `[MIN_TIMELINE_ZOOM, MAX_TIMELINE_ZOOM] = [0.1, 1200]`（默认 `DEFAULT_TIMELINE_ZOOM = 50`），保留 `0.01%` 小数精度（`roundTimelineZoom`）并随 `.basproj` `timeline.zoomScale` 持久化恢复；`getRulerTicks` 在低 `pps` 下自动切换 `1s`–`60s` 粗粒度刻度，保证主刻度标签间距不重叠。

@@ -188,6 +188,52 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // #130 桌面项目拖入 ASS 后，直接核对磁盘中的两条新轨、共享资源和关键帧，再单步撤销。
+    const beforeImport = readDiskProjectSnapshot(state.projectFilePath);
+    const subtitle = fs.readFileSync(path.join(rootDir, "tests/fixtures/subtitles/dynamic.ass"), "utf8");
+    await browser.execute((body: string) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([body], "dynamic.ass", { type: "text/plain" }));
+      document.querySelector('[data-ui="resources-panel"]')!.dispatchEvent(
+        new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true })
+      );
+    }, subtitle);
+    await waitForVisible('[data-ui="subtitle-path-count"]');
+    await waitForVisible('[data-ui="subtitle-animation-count"]');
+    await pauseForVideo();
+    await (await $('[data-ui="subtitle-import-confirm"]')).click();
+    const waitForTracks = async (count: number) => {
+      await browser.waitUntil(() => {
+        try {
+          return readDiskProjectSnapshot(state.projectFilePath).tracks.length === count;
+        } catch {
+          return false;
+        }
+      }, { timeout: 15_000, interval: 300, timeoutMsg: `Expected ${count} saved tracks` });
+      return readDiskProjectSnapshot(state.projectFilePath);
+    };
+    const imported = await waitForTracks(beforeImport.tracks.length + 2);
+    assert.equal(imported.assets.length, beforeImport.assets.length + 2);
+    const drawing = imported.assets.find(asset => asset.type === "path");
+    assert.ok(drawing && drawing.type === "path" && drawing.danmu.type === "path");
+    assert.equal(drawing.danmu.viewBox, "-1 -1 162 82");
+    const clips = imported.tracks.slice(beforeImport.tracks.length).flatMap(track => track.clips);
+    assert.equal(clips.length, 4);
+    const panel = clips.find(clip => clip.kind === "resource" && clip.resourceId === drawing.id);
+    assert.ok(panel?.kind === "resource");
+    assert.deepEqual(panel.keyframes?.map(frame => frame.timeMs), [1000, 3000, 4000]);
+    assert.equal(panel.keyframes?.[0]?.properties.x, "27.375%");
+    const rotated = clips.find(clip => clip.name === "Turn");
+    assert.ok(rotated?.kind === "resource");
+    assert.match(rotated.keyframes?.[0]?.easing ?? "", /^cubic-bezier/);
+    await browser.execute(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    const restored = await waitForTracks(beforeImport.tracks.length);
+    assert.deepEqual(restored.assets, beforeImport.assets);
+    assert.deepEqual(restored.tracks, beforeImport.tracks);
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

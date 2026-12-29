@@ -32,6 +32,10 @@
 
 ---
 
+### ASS 双端导入回归
+
+`tests/fixtures/subtitles/dynamic.ass` 含三段文字与一个移动底框。`e2e/web/parent-export-subtitle.spec.ts` 通过文件输入导入，校验预览计数、图形名称、素材与轨道数，拖播放头并播放以核对淡化、位移、文字和图形中心、颜色、角度及缩放，再解析导出 BAS 并单步撤销。`e2e/tauri/editor.spec.ts` 向素材面板发送同一文件的拖放事件，读取自动保存后的临时 `.basproj` 检查轨道、资源、视盒和关键帧，撤销后对照导入前的轨道与素材快照。
+
 ## 重要约束与故障隔离
 
 - **宿主机零污染**：Web 测试只在浏览器临时上下文与 OPFS 独立子目录中运行；Linux Tauri 测试全部落入 `os.tmpdir()` 下的独立 `XDG_CONFIG_HOME`；Windows Tauri 测试将工程放进临时目录、通过 `WEBVIEW2_USER_DATA_FOLDER` 隔离浏览器态，并在 `onComplete` 字节级恢复原 `recent-projects.json`。
