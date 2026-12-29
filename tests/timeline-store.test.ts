@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import type { TimelineClip, TimelineGroupClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import type { BasImportObject } from "../src/core/basImport";
 import { compileTimelineToBas } from "../src/core/compiler";
+import { normalizeProjectData, serializeProjectData } from "../src/core/projectSchema";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
 import { formatFrameTimecode, parseTimelineJumpInput } from "../src/core/timeline";
 import { GLOBAL_COMMANDS, MENU_REGISTRY } from "../src/config/menus";
@@ -12,6 +13,7 @@ import { useAssetsStore } from "../src/stores/assets";
 import { useAudioStore } from "../src/stores/audio";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
+import { parseBas } from "./helpers/basParser";
 
 const setup = () => {
   setActivePinia(createPinia());
@@ -34,6 +36,94 @@ const group = (id: string, trackId: string, startTime: number, tracks: TimelineT
 
 const allIds = (clip: TimelineClip): string[] =>
   clip.kind === "group" ? [clip.id, ...clip.tracks.flatMap((item) => [item.id, ...item.clips.flatMap(allIds)])] : [clip.id];
+
+const roundTripTimeline = (timeline: ReturnType<typeof useTimelineStore>, id: string) => {
+  const assets = useAssetsStore();
+  return normalizeProjectData(serializeProjectData({
+    version: 7, id, name: id, createdAt: 1, updatedAt: 1, canvas: timeline.projectCanvas,
+    assets: assets.assets, bins: assets.bins, danmus: useDanmuStore().danmus, audioMeta: [],
+    tracks: timeline.rootTracks, timeline: { duration: timeline.rootDuration, ...timeline.getTimelineSettings() }
+  }));
+};
+
+test("#147 anchor edit offsets only explicit position axes, ignoring auto-keying and selection", () => {
+  const { timeline, danmu } = setup();
+  const original = JSON.stringify(danmu.danmus);
+  timeline.loadTimeline([track("t", [textClip("a", "t", 0, {
+    threeD: true, z: 200, overrides: { x: "20%", y: "50%", content: "Track" },
+    keyframes: [
+      { id: "x", timeMs: 250, properties: { x: "30%", opacity: 0.4 }, easing: "ease-in" },
+      { id: "s", timeMs: 500, properties: { scale: 2, rotateZ: 90 } },
+      { id: "y", timeMs: 1250, properties: { y: "60%" }, interpolation: "step" }
+    ]
+  }), textClip("other", "t", 1000)])], { canvas: { width: 1000, height: 500 } });
+  timeline.setSelectedClips(["a"]);
+  timeline.setSelectedKeyframe("x");
+  timeline.setCurrentTime(500);
+  timeline.setAutoKeyframe(true);
+  timeline.registerTextSizeHandler(() => ({ width: 120, height: 30 }));
+  const target = { anchorX: 0.5, anchorY: 0.5 };
+  assert.equal(timeline.updateTextClipsAnchor(["a", "a"], target), 1);
+  const [clip, sibling] = timeline.tracks[0]!.clips;
+  assert.deepEqual(clip?.overrides, { ...target, x: "17%", y: "74%", content: "Track" });
+  assert.deepEqual(clip?.keyframes, [
+    { id: "x", timeMs: 250, properties: { x: "27%", opacity: 0.4 }, easing: "ease-in" },
+    { id: "s", timeMs: 500, properties: { scale: 2, rotateZ: 90 } },
+    { id: "y", timeMs: 1250, properties: { y: "84%" }, interpolation: "step" }
+  ]);
+  assert.equal(timeline.updateTextClipsAnchor(["a"], target), 0);
+  assert.equal(timeline.selectedKeyframeId, "x");
+  assert.equal(sibling?.overrides, undefined);
+  assert.equal(JSON.stringify(danmu.danmus), original);
+  assert.equal(parseBas(compileTimelineToBas(timeline.tracks, danmu.danmus)).defs.length, 2);
+  const reopened = roundTripTimeline(timeline, "anchor");
+  assert.equal(reopened.version, 7);
+  assert.deepEqual(reopened.tracks[0]!.clips[0]!.overrides, clip!.overrides);
+  assert.deepEqual(reopened.tracks[0]!.clips[0]!.keyframes, clip!.keyframes);
+  assert.equal(reopened.tracks[0]!.clips[1]!.overrides, undefined);
+});
+
+test("#147 batch anchor edit respects text instances, ancestor locks, parent sizes and missing references", () => {
+  const { timeline, danmu } = setup();
+  useAssetsStore().upsertAsset({ id: "button", binId: null, type: "button", danmu: { id: "button", type: "button" } });
+  timeline.loadTimeline([
+    track("t", [textClip("p", "t", 0), textClip("c", "t", 0, { parentClipId: "p" }),
+      textClip("b", "t", 0, { resourceId: "button" })]),
+    track("locked", [textClip("l", "locked", 0), group("g", "locked", 1000, [track("nested", [textClip("n", "nested", 0)])])], {
+      locked: true, subTracks: [{ ...track("sub", [textClip("s", "sub", 0)]), kind: "camera", subTracks: undefined,
+        subTracksCollapsed: undefined, solo: undefined }]
+    })
+  ]);
+  const target = { anchorX: 0.5, anchorY: 0.5 };
+  timeline.canvasReferenceSize = { width: 1200, height: 600 };
+  timeline.parentReferenceSizes = { p: { width: 300, height: 50 } };
+  timeline.registerTextSizeHandler(id => id === "p" ? { width: 240, height: 60 } : { width: 60, height: 20 });
+  const locked = JSON.stringify(timeline.tracks[1]);
+  assert.equal(timeline.updateTextClipsAnchor(["p", "c", "l", "g", "s", "b", "missing"], target), 2);
+  const [p, c, button] = timeline.tracks[0]!.clips;
+  assert.deepEqual(p?.overrides, { ...target, x: "10%", y: "5%" });
+  assert.deepEqual(c?.overrides, { ...target, x: "10%", y: "20%" });
+  assert.equal(button?.overrides, undefined);
+  assert.equal(danmu.danmus[0]!.anchorX, undefined);
+  timeline.parentReferenceSizes = {};
+  timeline.updateTextClipsAnchor(["c"], { anchorX: 1 });
+  assert.deepEqual(c?.overrides, { ...target, anchorX: 1, x: "10%", y: "20%" });
+  timeline.updateTextClipsAnchor(["p"], { anchorY: 1 }, { keepPosition: false });
+  assert.deepEqual(p?.overrides, { ...target, anchorY: 1, x: "10%", y: "5%" });
+  timeline.enterGroup("g");
+  assert.equal(timeline.effectScopeLocked, true);
+  assert.equal(timeline.updateTextClipsAnchor(["n"], target), 0);
+  assert.equal(JSON.stringify(timeline.rootTracks[1]), locked);
+});
+
+test("#147 inactive multiline text uses its effective size, percent font and project dimensions", () => {
+  const { timeline } = setup();
+  timeline.loadTimeline([track("t", [textClip("a", "t", 5000, { overrides: { content: "ABCD\nZ", fontSize: "5%" } })])]);
+  timeline.updateTextClipsAnchor(["a"], { anchorX: 0.5, anchorY: 0.5 });
+  assert.deepEqual(timeline.tracks[0]!.clips[0]!.overrides, {
+    content: "ABCD\nZ", fontSize: "5%", anchorX: 0.5, anchorY: 0.5, x: "5%", y: "8.8889%"
+  });
+});
 
 test("addClip types empty tracks, rejects mismatched resources, and removing the last clip clears the type", () => {
   const { timeline, danmu, audio } = setup();
@@ -289,7 +379,7 @@ test("disposing timeline drag and playhead scopes cancels active drags without c
   try {
     const { timeline, danmu, audio } = setup();
     const initialClip: TimelineResourceClip = {
-      ...textClip("c1", "t", 0, 1000),
+      ...textClip("c1", "t", 0, { duration: 1000 }),
       keyframes: [{ id: "kf1", timeMs: 200, interpolation: "linear", properties: { x: "10%" } }]
     };
     timeline.loadTimeline([track("t", [initialClip])]);
@@ -499,9 +589,6 @@ test("60fps consecutive single-frame keyframes, sub-frame splits, and timeline m
   );
 
   // 回归校验（#73）：根时间轴含组前/组内/组后节拍时，进组仅映射组内拍点（不把负时间钳为 0），组内删改/重生成/清除节拍均保留组外标记
-  const { normalizeProjectData, serializeProjectData } = await import("../src/core/projectSchema");
-  const { useAssetsStore } = await import("../src/stores/assets");
-  const assets = useAssetsStore();
   timeline.leaveGroup();
   timeline.clearMarkers();
   timeline.loadTimeline([track("r", [group("g", "r", 2000, [track("in", [textClip("ic", "in", 0)])])])]);
@@ -510,17 +597,7 @@ test("60fps consecutive single-frame keyframes, sub-frame splits, and timeline m
     timeline.rootMarkers.map((marker) => marker.timeMs),
     [250, 750, 1250, 1750, 2250, 2750, 3250, 3750, 4250]
   );
-  const roundTripped = normalizeProjectData(
-    serializeProjectData({
-      version: 7,
-      id: "proj_group_beats",
-      name: "group-beats",
-      assets: assets.assets,
-      bins: assets.bins,
-      tracks: timeline.rootTracks,
-      timeline: timeline.getTimelineSettings()
-    })
-  );
+  const roundTripped = roundTripTimeline(timeline, "proj_group_beats");
   timeline.loadTimeline(roundTripped.tracks, roundTripped.timeline);
   timeline.enterGroup("g");
   assert.deepEqual(

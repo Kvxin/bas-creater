@@ -55,7 +55,6 @@ import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import { isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { hasTextContentEffect } from "@/core/effects";
-import { normalizeBasFontFamily } from "@/core/fontFamily";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip } from "@/types/timeline";
 import {
@@ -115,7 +114,7 @@ const refreshParentReferenceSizes = () => {
   const sizes: Record<string, { width: number; height: number }> = {};
   if (canvas && context && canvas.offsetWidth > 0) {
     const names = new Map(
-      timelineStore.tracks
+      timelineStore.trackLanes
         .flatMap(track => track.clips)
         .filter(clip => clip.kind === "resource")
         .map(clip => [basNameForClip(clip.id), clip.id])
@@ -134,12 +133,8 @@ const refreshParentReferenceSizes = () => {
       let width = numeric(attrs.width, canvas.offsetWidth);
       let height = numeric(attrs.height, canvas.offsetHeight);
       if (!width || !height) {
-        const normalizedFontFamily = normalizeBasFontFamily(attrs.fontFamily) ?? "SimHei";
-        const fontStack = normalizedFontFamily
-          .split(",")
-          .map(family => `"${family}"`)
-          .join(", ");
-        context.font = `${numeric(attrs.bold, canvas.offsetWidth) ? "bold " : ""}${fontSize}px ${fontStack}, sans-serif`;
+        // 子坐标参照 BAS defSize 的 Canvas 字体串。只有渲染内层会额外追加 sans-serif。
+        context.font = `${numeric(attrs.bold, canvas.offsetWidth) ? "bold " : ""}${fontSize}px ${attrs.fontFamily}`;
         width = context.measureText(String(attrs.content)).width;
         height = fontSize;
       }
@@ -380,6 +375,12 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
     if (!clip || clip.kind !== "resource") continue;
     const resource = danmuById.value.get(clip.resourceId);
     if (!resource) continue;
+    const { anchorX, anchorY } = update.changes;
+    if (resource.type === "text" && (anchorX !== undefined || anchorY !== undefined)) {
+      // 锚点为片段静态属性，补偿必须覆盖完整位移轨迹，不能按游标写入单帧。
+      timelineStore.updateTextClipsAnchor([clip.id], { anchorX, anchorY });
+      continue;
+    }
     let resolvedChanges = update.changes;
     if (
       timelineStore.cameraPreviewEnabled &&
@@ -1396,7 +1397,7 @@ const handleTimecodeJump = (timeMs: number) => {
         <div
           ref="danmakuRef"
           id="danmaku"
-          class="preview-canvas group relative flex items-center justify-center border select-none"
+          class="preview-canvas group relative flex items-center justify-center select-none"
           :class="backdropMode === 'checkerboard' ? 'preview-canvas--checkerboard' : 'bg-black'"
           :style="{ width: canvasWidth + 'px', height: canvasHeight + 'px' }"
           @click.capture="handleDanmakuClickCapture"
@@ -1549,7 +1550,9 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 .preview-canvas {
-  border-color: color-mix(in oklab, var(--muted-foreground) 40%, var(--preview));
+  /* BAS 按内部绝对定位容器的 offsetWidth/Height 解析百分比，边框不能占用工程画布像素。 */
+  outline: 1px solid color-mix(in oklab, var(--muted-foreground) 40%, var(--preview));
+  outline-offset: -1px;
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.16), 0 8px 24px rgb(0 0 0 / 0.24);
 }
 

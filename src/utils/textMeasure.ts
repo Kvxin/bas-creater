@@ -1,4 +1,5 @@
 import type { TextDanmu } from "@/types/danmu";
+import { normalizeBasFontFamily } from "@/core/fontFamily";
 
 export interface TextMeasureOptions {
   canvas?: HTMLCanvasElement;
@@ -31,3 +32,15 @@ export const createTextMeasure = (resource: TextDanmu, options: TextMeasureOptio
   };
   return { fontSizePx, lineHeightPx: fontSizePx, measureText };
 };
+
+/** 无活动 DOM 的字幕按 BAS 字体栈、最长行及行数估算内层布局盒。 */
+export function estimateTextAnchorSize(text: TextDanmu, referenceWidth: number) {
+  const families = normalizeBasFontFamily(text.fontFamily) ?? "SimHei";
+  const fontFamily = `${families.split(",").map(name => `"${name}"`).join(", ")}, sans-serif`;
+  const { measureText, lineHeightPx } = createTextMeasure({ ...text, fontFamily }, { referenceWidth });
+  const lines = (text.content ?? "").split(/\r\n?|\n/);
+  return {
+    width: lines.reduce((max, line) => Math.max(max, measureText(line)), 0),
+    height: lineHeightPx * lines.length
+  };
+}

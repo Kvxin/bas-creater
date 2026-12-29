@@ -52,6 +52,8 @@
 
 ## 重要不变量、失败语义与边界条件
 
+- **文本锚点与位置**：`src/core/canvasAnchor.ts` 的 `computeAnchorPositionDeltaPercent` 按 `DefText` 内层百分比平移、外层缩放与 Z 轴旋转的顺序计算位移。未投影的弹幕局部尺寸和变换用于计算，摄像机在之后统一投影。独立文本以实际画布为坐标系；子文本以父定义的静态 `defSize` 为坐标系，缺少有效参照时仅改锚点。`PreviewPanel.vue` 的画布轮廓不占布局尺寸，保证 `.bas-danmaku` 的百分比参照与工程宽高相同。`buildAnchorCompensationPatch` 通过 `toPercentCoordinate` 量化到四位小数。仅使用已有的 `anchorX`、`anchorY`、`x`、`y` 字段，不改变 BAS 语法或导入约定。
+
 - **严禁修改 `public/bas.js`**：所有兼容工作（如 `VirtualClock` 解决暂停恢复弹幕消失、`noRefresh: true` 解决拖拽播放双绘制、通道合流规避 `setsIntervals` 冲突）必须在应用层或编译器完成。
 - **对象名碰撞防护**：`basNameForClip` 对合法标识符且不以 `encoded_` 开头的 ID 输出 `obj_<id>`，其余编码为 `obj_encoded_<hex>`，防止不同 clip ID 碰撞。
 - **导入生命周期与通道裁决**：`convertParsedBas` 对省略 `duration` 的对象仅在没有有效 set 时使用 4000ms 默认值；显式时长封口后不保留超界关键帧。不同顶层 group 的重叠属性按 `transform`（x/y/scale/rotateX/rotateY/rotateZ）、`alpha`、`color` 和独立属性通道检测，后组覆盖早组并产生 `channelConflictDropped` 结构化警告。

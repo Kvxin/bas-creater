@@ -19,18 +19,22 @@ import {
   toHtmlColor
 } from "./propertyInputHelpers";
 import FontFamilyPicker from "./FontFamilyPicker.vue";
+import TextAnchorControl from "./TextAnchorControl.vue";
+import type { TextAnchor } from "@/core/canvasAnchor";
 
 const props = defineProps<{
   editableCount: number;
   lockedCount: number;
   totalCount: number;
   summary: BatchClipFieldsSummary;
+  anchor: TextAnchor | null;
   hasCanvasReferenceSize: boolean;
   canvasReferenceSize: CoordinateReferenceSize | null;
   usedFontFamilies: readonly ProjectFontFamily[];
 }>();
 
 const emit = defineEmits<{
+  (e: "update-anchor", anchor: TextAnchor, keepPosition: boolean): void;
   (e: "update-override", key: string, value: unknown): void;
   (e: "update-duration", durationMs: number): void;
 }>();
@@ -156,6 +160,8 @@ const opacityPercentLabel = computed(() => {
     </p>
 
     <div v-else class="space-y-3">
+      <TextAnchorControl v-if="props.summary.commonType === 'text'" :anchor="props.anchor"
+        @change="(target, keep) => emit('update-anchor', target, keep)" />
       <!-- 通用变换、不透明度与时长 -->
       <div class="grid grid-cols-2 gap-2">
         <div class="space-y-1">
