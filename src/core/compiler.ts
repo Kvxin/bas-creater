@@ -56,6 +56,7 @@ import { isDanmuFieldBasDefault, normalizeColor, resolveDanmuDefaults } from "@/
 import {
   COLOR_PROPERTY_KEYS,
   DEFINITION_FIELDS_BY_TYPE,
+  IDENTITY_FIELD_BY_TYPE,
   INSTANT_PROPERTY_KEYS,
   NUMERIC_INTERPOLATION_KEYS,
   NUMERIC_PROPERTY_KEYS,
@@ -69,8 +70,9 @@ import { isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { isValidBvid } from "@/core/buttonTarget";
 import { normalizeViewBoxString } from "@/core/svgPath";
 import { normalizeBasFontFamily } from "@/core/fontFamily";
+import { planBasTemplates, serializeBasDefinition, type BasDefinition, type BasExportFormat } from "@/core/basTemplates";
 
-export type BasExportFormat = "readable" | "compact";
+export type { BasExportFormat };
 type BasFormatOption = BasExportFormat | { format?: BasExportFormat };
 
 const resolveBasExportFormat = (option?: BasFormatOption): BasExportFormat =>
@@ -301,26 +303,44 @@ const formatSetStatement = (
   return `${command} ${varName} ${body} ${formatSeconds(durationMs)}${easingSuffix}\n`;
 };
 
-const getDefType = (resource: AnyDanmu) => {
-  if (resource.type === "button") return "button";
-  if (resource.type === "path") return "path";
-  return "text";
-};
+const collectCompiledDefinitionFields = (
+  resource: AnyDanmu,
+  varName: string,
+  durationMs: number,
+  startTimeMs: number,
+  format: BasExportFormat
+): BasDefinition => {
+  const fields: Record<string, string> = {};
+  const resolved = resolveDanmuDefaults(resource) as unknown as Record<string, unknown>;
+  const raw = format === "compact" ? resolved : (resource as unknown as Record<string, unknown>);
+  const identity = IDENTITY_FIELD_BY_TYPE[resource.type];
+  if (resolved[identity] !== undefined) fields[identity] = formatValue(identity, resolved[identity], format);
+  const rawStrokeWidth = resource.type === "text" ? raw.strokeWidth : undefined;
+  const strokeWidth =
+    typeof rawStrokeWidth === "number"
+      ? rawStrokeWidth
+      : typeof rawStrokeWidth === "string" && rawStrokeWidth.trim() !== ""
+        ? Number(rawStrokeWidth.trim())
+        : 0;
+  const hasVisibleTextStroke = resource.type === "text" && Number.isFinite(strokeWidth) && strokeWidth > 0;
 
-const appendResourceIdentity = (resource: AnyDanmu) => {
-  if (resource.type === "text" && resource.content !== undefined) {
-    return `    content = ${formatValue("content", resource.content)}\n`;
-  }
+  DEFINITION_FIELDS_BY_TYPE[resource.type].forEach(key => {
+    const rawValue = raw[key];
+    if (rawValue === undefined || rawValue === null) return;
+    if (startTimeMs > 0 && key === "opacity") return;
+    // public/bas.js 的 DefText.getStyleIn 以 `e.strokeWidth && e.strokeColor` 判断是否输出 `-webkit-text-stroke`，
+    // 纯黑 0x000000 会因 falsy 导致描边静默消失；仅在编译期钳制为 0x000001，保留编辑器与工程模型原值。
+    const value =
+      hasVisibleTextStroke && key === "strokeColor" && normalizeColor(rawValue) === 0 ? 0x000001 : rawValue;
+    if (isDanmuFieldBasDefault(resource, key, value)) return;
 
-  if (resource.type === "button" && resource.text !== undefined) {
-    return `    text = ${formatValue("text", resource.text)}\n`;
-  }
-
-  if (resource.type === "path" && resource.d !== undefined) {
-    return `    d = ${formatValue("d", resource.d)}\n`;
-  }
-
-  return "";
+    const formatted = formatValue(key, value, format);
+    if (formatted) fields[toBasKey(key)] = formatted;
+  });
+  const lifetime = startTimeMs + durationMs;
+  fields.duration = format === "compact" ? formatCompactTime(lifetime) : `${Number((lifetime / 1000).toFixed(4))}s`;
+  if (startTimeMs > 0) fields.alpha = "0";
+  return { type: resource.type, name: varName, fields };
 };
 
 export const compileDanmuDefinition = (
@@ -331,70 +351,16 @@ export const compileDanmuDefinition = (
   formatOption?: BasFormatOption
 ) => {
   const format = resolveBasExportFormat(formatOption);
-  const startSec = startTimeMs / 1000;
-  const totalDurationSec = (startTimeMs + durationMs) / 1000;
-  const rawResource = resource as unknown as Record<string, unknown>;
-
-  const rawStrokeWidth = resource.type === "text" ? rawResource.strokeWidth : undefined;
-  const strokeWidth =
-    typeof rawStrokeWidth === "number"
-      ? rawStrokeWidth
-      : typeof rawStrokeWidth === "string" && rawStrokeWidth.trim() !== ""
-        ? Number(rawStrokeWidth.trim())
-        : 0;
-  const hasVisibleTextStroke = resource.type === "text" && Number.isFinite(strokeWidth) && strokeWidth > 0;
-
-  if (format === "compact") {
-    const resolved = resolveDanmuDefaults(resource);
-    const raw = resolved as unknown as Record<string, unknown>;
-    const entries: string[] = [];
-    const identityKey = resource.type === "text" ? "content" : resource.type === "button" ? "text" : "d";
-    if (raw[identityKey] !== undefined) {
-      entries.push(`${toBasKey(identityKey)}=${formatValue(identityKey, raw[identityKey], format)}`);
-    }
-    DEFINITION_FIELDS_BY_TYPE[resource.type].forEach(key => {
-      const rawValue = raw[key];
-      if (rawValue === undefined || rawValue === null) return;
-      if (startSec > 0 && key === "opacity") return;
-      const value =
-        hasVisibleTextStroke && key === "strokeColor" && normalizeColor(rawValue) === 0 ? 0x000001 : rawValue;
-      if (isDanmuFieldBasDefault(resource, key, value)) return;
-      const formatted = formatValue(key, value, format);
-      if (formatted) entries.push(`${toBasKey(key)}=${formatted}`);
-    });
-    entries.push(`duration=${formatCompactTime(startTimeMs + durationMs)}`);
-    if (startSec > 0) entries.push("alpha=0");
-    return `def ${getDefType(resource)} ${varName}{${entries.join(" ")}}\n`;
-  }
-
-  let basCode = `def ${getDefType(resource)} ${varName} {\n`;
-  basCode += appendResourceIdentity(resolveDanmuDefaults(resource));
-
-  DEFINITION_FIELDS_BY_TYPE[resource.type].forEach((key) => {
-    const rawValue = rawResource[key];
-    if (rawValue === undefined || rawValue === null) return;
-    if (startSec > 0 && key === "opacity") return;
-    // public/bas.js 的 DefText.getStyleIn 以 `e.strokeWidth && e.strokeColor` 判断是否输出 `-webkit-text-stroke`，
-    // 纯黑 0x000000 会因 falsy 导致描边静默消失；仅在编译期钳制为 0x000001，保留编辑器与工程模型原值。
-    const value =
-      hasVisibleTextStroke && key === "strokeColor" && normalizeColor(rawValue) === 0 ? 0x000001 : rawValue;
-    if (isDanmuFieldBasDefault(resource, key, value)) return;
-
-    const formatted = formatValue(key, value);
-    if (formatted) {
-      basCode += `    ${toBasKey(key)} = ${formatted}\n`;
-    }
-  });
-
-  basCode += `    duration = ${Number(totalDurationSec.toFixed(4))}s\n`;
-
-  if (startSec > 0) {
-    basCode += "    alpha = 0\n";
-  }
-
-  basCode += "}\n";
-  return basCode;
+  const definition = collectCompiledDefinitionFields(resource, varName, durationMs, startTimeMs, format);
+  return serializeBasDefinition(definition, format);
 };
+
+interface CompiledObject extends BasDefinition {
+  animation: string;
+}
+
+const serializeClip = (objects: CompiledObject[], format: BasExportFormat, calls?: Map<BasDefinition, string>) =>
+  objects.map(object => (calls?.get(object) ?? serializeBasDefinition(object, format)) + object.animation).join("");
 
 type SetProperties = Partial<AnyDanmu> | TimelineKeyframeProperties;
 interface BasUnit {
@@ -1420,7 +1386,7 @@ const compileTransformRig = (
   rigName: string,
   keys: readonly string[],
   options: { textShadow?: number; format?: BasExportFormat } = {}
-): string => {
+): CompiledObject => {
   const format = options.format ?? "readable";
   const rig: AnyDanmu = {
     id: `${baked.id}__rig`,
@@ -1449,9 +1415,10 @@ const compileTransformRig = (
   const serialized = chain
     .map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration, unit.easing, format))
     .join(format === "compact" ? " " : "");
-  return (
-    compileDanmuDefinition(rig, rigName, lifetime, 0, format) + serialized + (format === "compact" ? "\n" : "")
-  );
+  return {
+    ...collectCompiledDefinitionFields(rig, rigName, lifetime, 0, format),
+    animation: serialized + (format === "compact" ? "\n" : "")
+  };
 };
 
 const compileTransformRigFromUnits = (
@@ -1460,7 +1427,7 @@ const compileTransformRigFromUnits = (
   rigName: string,
   localUnits: BasUnit[],
   options: { textShadow?: number; format?: BasExportFormat } = {}
-): string => {
+): CompiledObject => {
   const format = options.format ?? "readable";
   const rig: AnyDanmu = {
     id: `${resource.id}__rig`,
@@ -1486,9 +1453,10 @@ const compileTransformRigFromUnits = (
   const serialized = chain
     .map(unit => formatSetStatement(unit.command, rigName, unit.properties, unit.duration, unit.easing, format))
     .join(format === "compact" ? " " : "");
-  return (
-    compileDanmuDefinition(rig, rigName, lifetime, 0, format) + serialized + (format === "compact" ? "\n" : "")
-  );
+  return {
+    ...collectCompiledDefinitionFields(rig, rigName, lifetime, 0, format),
+    animation: serialized + (format === "compact" ? "\n" : "")
+  };
 };
 
 const compileCameraRig = (
@@ -1496,14 +1464,14 @@ const compileCameraRig = (
   baked: AnyDanmu,
   rigName: string,
   format: BasExportFormat = "readable"
-): string => compileTransformRig(clip, baked, rigName, CAMERA_RIG_KEYS, { format });
+): CompiledObject => compileTransformRig(clip, baked, rigName, CAMERA_RIG_KEYS, { format });
 
 const compileButtonScaleRig = (
   clip: TimelineResourceClip,
   resource: AnyDanmu,
   rigName: string,
   format: BasExportFormat = "readable"
-): string => compileTransformRig(clip, resource, rigName, BUTTON_SCALE_RIG_KEYS, { textShadow: 0, format });
+): CompiledObject => compileTransformRig(clip, resource, rigName, BUTTON_SCALE_RIG_KEYS, { textShadow: 0, format });
 
 const quantizeBasSeconds = (milliseconds: number): number =>
   Number((Math.max(0, milliseconds) / 1000).toFixed(4));
@@ -1979,7 +1947,7 @@ const compileResolvedClip = (
   warningContext?: TransienceWarningContext,
   outputStartTimeMs?: number,
   format: BasExportFormat = "readable"
-): string => {
+): CompiledObject[] => {
   const originalClip = clip;
   const originalResource = resource;
   const compiled = resolveCompiledAnimation(clip, resource, reference);
@@ -1987,7 +1955,7 @@ const compileResolvedClip = (
   resource = compiled.resource;
 
   let cameraVisibilityPoints: EffectPoint[] = [];
-  let rigCode = "";
+  let rig: CompiledObject | undefined;
   let usedCameraRig = false;
   let bakedTransformDelta = false;
   if (cameraScene && !cameraScene.disabled && originalClip.threeD && !originalClip.parentClipId) {
@@ -2033,7 +2001,7 @@ const compileResolvedClip = (
       const rigName = `${varName}_cam`;
       const bakedRigClip =
         outputStartTimeMs !== undefined ? { ...baked.clip, startTime: outputStartTimeMs } : baked.clip;
-      rigCode = compileCameraRig(bakedRigClip, baked.resource, rigName, format);
+      rig = compileCameraRig(bakedRigClip, baked.resource, rigName, format);
       usedCameraRig = true;
       const rigKeys: readonly string[] = CAMERA_RIG_KEYS;
       clip = { ...baked.clip, keyframes: filterKeyframeKeys(baked.clip.keyframes, key => !rigKeys.includes(key)) };
@@ -2067,7 +2035,7 @@ const compileResolvedClip = (
       });
     } else {
       const rigName = `${varName}${BUTTON_SCALE_RIG_SUFFIX}`;
-      rigCode = compileButtonScaleRig(clip, resource, rigName, format);
+      rig = compileButtonScaleRig(clip, resource, rigName, format);
       const rigKeys: readonly string[] = BUTTON_SCALE_RIG_KEYS;
       clip = { ...clip, keyframes: filterKeyframeKeys(clip.keyframes, key => !rigKeys.includes(key)) };
       const { zIndex: _zIndex, ...child } = resource;
@@ -2126,7 +2094,7 @@ const compileResolvedClip = (
         });
       } else {
         const rigName = `${varName}${BUTTON_SCALE_RIG_SUFFIX}`;
-        rigCode = compileTransformRigFromUnits(clip, resource, rigName, transformUnits, {
+        rig = compileTransformRigFromUnits(clip, resource, rigName, transformUnits, {
           textShadow: 0,
           format
         });
@@ -2178,7 +2146,7 @@ const compileResolvedClip = (
   if (warningContext) {
     collectTransienceWarnings(finalChains, resource, reference, warningContext);
   }
-  const definition = compileDanmuDefinition(resource, varName, clip.duration, clip.startTime, format);
+  const definition = collectCompiledDefinitionFields(resource, varName, clip.duration, clip.startTime, format);
   const serializedChains = finalChains
     .map(chain =>
       chain
@@ -2187,12 +2155,9 @@ const compileResolvedClip = (
     )
     .filter(Boolean)
     .join(format === "compact" ? "\n" : "");
-  return (
-    rigCode +
-    definition +
-    serializedChains +
-    (format === "compact" && serializedChains ? "\n" : "")
-  );
+  const animation = serializedChains + (format === "compact" && serializedChains ? "\n" : "");
+  const object = { ...definition, animation };
+  return rig ? [rig, object] : [object];
 };
 
 export const compileClipToBas = (
@@ -2208,7 +2173,7 @@ export const compileClipToBas = (
   if (clip.parentClipId || resource.parentId || clip.overrides?.parentId) {
     throw new Error("A parented clip must be compiled in its timeline");
   }
-  return compileResolvedClip(
+  const objects = compileResolvedClip(
     clip,
     { ...resource, ...clip.overrides, id: resource.id, type: resource.type } as AnyDanmu,
     format === "compact" ? createCompactNameAllocator([clip.id]).get(clip.id)! : basNameForClip(clip.id),
@@ -2218,6 +2183,7 @@ export const compileClipToBas = (
     undefined,
     format
   );
+  return serializeClip(objects, format);
 };
 
 function describeClip(tracks: TimelineTrack[], id: string) {
@@ -2492,6 +2458,7 @@ export const compileTimelineToBas = (
     workArea?: TimelineWorkAreaRange | null;
     rebaseToZero?: boolean;
     format?: BasExportFormat;
+    dedupeTemplates?: boolean;
     onError?: (message: string, clipId?: string) => void;
     onDiagnostic?: (diagnostic: BasDiagnostic) => void;
     onRange?: (clipId: string, startLine: number, endLine: number) => void;
@@ -2540,8 +2507,7 @@ export const compileTimelineToBas = (
   for (const resource of resources) {
     if (!resourceById.has(resource.id)) resourceById.set(resource.id, resource);
   }
-  let line = 1;
-  return clips
+  const compiled = clips
     .map(clip => {
       try {
         const resource = resourceById.get(clip.resourceId);
@@ -2563,7 +2529,7 @@ export const compileTimelineToBas = (
         resolved.parentId = clip.parentClipId ? names.get(clip.parentClipId) : undefined;
         const outputStartTimeMs =
           rebaseOffsetMs > 0 ? roundKeyframeTime(Math.max(0, clip.startTime - rebaseOffsetMs)) : undefined;
-        const code = compileResolvedClip(
+        const objects = compileResolvedClip(
           clip,
           resolved,
           names.get(clip.id)!,
@@ -2580,19 +2546,31 @@ export const compileTimelineToBas = (
           outputStartTimeMs,
           format
         );
-        const lineCount =
-          code.split("\n").length - (format === "compact" && code.endsWith("\n") ? 1 : 0);
-        options.onRange?.(clip.id, line, line + lineCount - 1);
-        line += lineCount;
-        return code;
+        return { clipId: clip.id, objects };
       } catch (error) {
         const message = `Clip ${describeClip(tracks, clip.id)}: ${error instanceof Error ? error.message : String(error)}`;
         reportError(message, clip.id);
-        return "";
+        return null;
       }
     })
-    .filter(Boolean)
-    .join(format === "compact" ? "" : "\n");
+    .filter(item => item !== null);
+  const plan = options.dedupeTemplates === true
+    ? planBasTemplates(compiled.flatMap(item => item.objects), format)
+    : undefined;
+  const header = plan?.header ?? "";
+  const separator = format === "compact" ? "" : "\n";
+  let line = header.split("\n").length;
+  const blocks = compiled.map(({ clipId, objects }) => {
+    const code = serializeClip(objects, format, plan?.calls);
+    if (options.onRange) {
+      // 普通可读输出沿用原有范围（含空行）；模板模式只覆盖实例、支架及动画。
+      const last = line + code.split("\n").length - 2;
+      options.onRange(clipId, line, plan ? last : last + separator.length);
+      line = last + 1 + separator.length;
+    }
+    return code;
+  });
+  return header + blocks.join(separator);
 };
 
 export const resolveBasParseError = (
@@ -2613,7 +2591,7 @@ export const resolveBasParseError = (
       ...(sourceLine !== undefined ? { sourceLine } : {})
     };
   }
-  const property = (sourceLine ?? "").match(/\b([A-Za-z_]\w*)\s*=/)?.[1];
+  const property = sourceLine?.startsWith("let ") ? undefined : sourceLine?.match(/\b([A-Za-z_]\w*)\s*=/)?.[1];
   return {
     message: `Clip ${describeClip(tracks, range.clipId)}${property ? `, property ${property}` : ""}: ${rawMessage}`,
     clipId: range.clipId,
@@ -2632,6 +2610,7 @@ export const formatBasParseError = (
 
 export interface BasCodeStats {
   objectCount: number;
+  templateCount?: number;
   lineCount: number;
   charCount: number;
 }
@@ -2642,13 +2621,15 @@ export const computeBasCodeStats = (code: string): BasCodeStats => {
   }
   const lines = code.split(/\r?\n/);
   let objectCount = 0;
+  let templateCount = 0;
   for (const line of lines) {
-    if (/^\s*def\s+(?:text|button|path)\b/.test(line)) {
-      objectCount += 1;
-    }
+    const delimiter = line.match(/^\s*def\s+(?:text|button|path)\s+[A-Za-z_]\w*\s*([({])/)?.[1];
+    if (delimiter === "(") templateCount++;
+    else if (delimiter === "{" || /^\s*let\s+[A-Za-z_]\w*\s*=/.test(line)) objectCount++;
   }
   return {
     objectCount,
+    ...(templateCount ? { templateCount } : {}),
     lineCount: lines.length,
     charCount: code.length
   };

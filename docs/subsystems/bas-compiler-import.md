@@ -36,6 +36,14 @@
    - **DSL 序列化**：`compileDanmuDefinition` 省略等价于 BAS 默认值的属性；`fontFamily` 先经 `normalizeBasFontFamily` 清洗，逗号回退链统一输出为无空格规范串，清洗为空或等价 `SimHei` 时省略；当 `text` 合并特效 `defStyle` 后 `strokeWidth > 0` 且 `strokeColor` 经 `normalizeColor` 归一为 `0` 时，仅在编译期输出 `0x000001`（规避 `public/bas.js` `DefText.getStyleIn` 对 `0` 的 falsy 跳过，不修改编辑器与工程模型）；按钮 `target` 支持 `seek`/`av`（`bvid` 或正整数 `av`）/`bangumi`（`seek.timeMs <= 0` 编译为 `0.001s` 规避 `bas.js` `0s` falsy 丢字段怪癖；`av`/`bangumi` 先过滤 `<= 0` 的 `av`/`seasonId`/`episodeId` 防止 `bas.js` 泄漏 `{ numType, value: 0 }` 对象，仅含 `bvid` 且无正 `av` 时强制输出 `page = <page ?? 1>` 防止被误判为 `seek`，含正 `av` 时仍省略默认 `page = 1`；非法 `bvid` 由编译器抛错拦截；省略 `time <= 0`）；`viewBox` 经 `normalizeViewBoxString` 输出单空格格式；延时片段（`startTime > 0`）写 `alpha = 0` 且 `duration = startTime + duration`，再通过 `set {} <startTime> then set { alpha = <initial> } 0s` 在起点显现；零时长片段补 `set {} 0s` 避免 `bas.js` 默认拉长为 4s；非默认缓动连续段输出 `, "<easing>"`。
 4. 通过 `onRange` 记录每个片段的行号区间，供 `formatBasParseError` 将 `bas.js` 语法/通道错误反查回具体 `clipId` 与属性名。
 
+#### 可选的模板去重导出
+
+- `compileTimelineToBas` 的 `dedupeTemplates` 默认关闭。实时预览、单片段编译和普通导出沿用现有格式。`collectCompiledDefinitionFields` 在上面的处理完成后收集已转义的 BAS 字面量，普通对象、`_scale` 与 `_cam` 支架共用 `src/core/basTemplates.ts` 的 `serializeBasDefinition`。动画链仍按原对象名和原时序输出。
+- 开启时，`planBasTemplates` 只考虑本次范围内编译成功的对象，按类型、字段集合和路径的 `d`/`viewBox` 或文字、按钮样式分组。剩余的文本和按钮还会按兼容字段集合尝试共享模板。仅允许补齐运行时等效的 `x/y/zIndex = 0`、`scale = 1` 和 `alpha = 1`；无 `parent`、`target` 或尺寸的对象不能继承其他实例的这些字段。混合即时和延时的按钮、路径可能在回导时把隐式不透明度写成显式 `opacity: 1`，视觉值相同。
+- 共同字段写为常量，差异字段使用 `p0`、`p1` 等参数，以组内最高频值为默认值（并列取首次出现的值）。每个实例比较省略尾部默认值的位置参数和稀疏具名参数，采用较短写法。`tpl_0` 起顺序分配的模板名避开所有实际对象及支架。每组至少两个实例，按当前排版计算，声明加全部 `let` 必须比原定义至少少 32 个字符，否则保留原定义。
+- 声明集中在脚本顶部。每段的 `onRange` 从首个支架或对象的 `def` / `let` 开始，到最后一个实际代码行结束；共享模板头不归属某个片段。`resolveBasParseError` 对实例行保留片段及原文，不将变量名当作属性。`computeBasCodeStats` 逐行统计独立 `def` 和 `let`，有模板时另返回 `templateCount`，声明本身不计为对象。
+- `BasExportDialog.vue` 每次打开重置开关。切换后调用真实 `parseBasDSL`；错误阻止导出，兼容性警告仍可定位。统计节省比例始终以相同范围、相同归零设置下的未去重可读代码为基准，叠加精简模式时显示合计节省，四舍五入为零时省略百分比。剪贴板和 `saveTextFile` 使用同一份校验过的预览代码。选项不写入工程，导入沿用解析器展开后的 `defs` 与 `sets`。
+
 ### 2. 导入链路（BAS DSL → 编辑器模型）
 1. `parseBasDSL`（浏览器）或 `parseBas`（测试 `node:vm`）执行 `public/bas.js` 输出 `BasParseResult = { defs, sets }`。
 2. `BasImportDialog.vue` 以 `timelineStore.projectCanvas` 作为默认 `referenceSize`，并允许选择固定的 `800×450`、`1280×720`、`1920×1080` 参考画布。`source`、起始时间、参考画布或工程画布尺寸变化时，防抖重新调用 `parseBasDSL` 与 `convertParsedBas`，预览快照记录实际参考尺寸，尺寸切换期间禁止导入旧预览。
@@ -70,6 +78,7 @@
 
 ```sh
 pnpm test:compiler      # 属性注册表、编译器/导入 golden（含真实 public/bas.js）、旧动画迁移、3D 摄像机
+node --import tsx --test tests/bas-templates.test.ts  # 模板、净收益、真实运行时预处理与回导
 pnpm test:architecture  # src/core 与 src/types 纯度边界
 pnpm test:guards        # BAS 默认值与 public/bas.js 一致性、属性与特效互斥等跨层守卫
 pnpm type-check

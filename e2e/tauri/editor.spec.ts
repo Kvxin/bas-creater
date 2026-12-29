@@ -188,6 +188,31 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // #203: 复刻到同一轨道，检查真实桌面解析通过后可导出的模板实例。
+    await browser.execute(() => {
+      for (let i = 0; i < 3; i++) {
+        window.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "d", code: "KeyD", ctrlKey: true, bubbles: true, cancelable: true
+        }));
+      }
+    });
+    await (await $('[data-ui="editor-shell"] [data-ui="title-bar"] button.ui-button-primary')).click();
+    const templateSwitch = '[data-ui="bas-export-dedupe-templates"]';
+    const preview = '[data-ui="bas-export-preview"]';
+    await waitForVisible(preview);
+    assert.equal(await (await $(templateSwitch)).getAttribute("aria-checked"), "false");
+    const plain = await (await $(preview)).getValue();
+    assert.equal(plain.match(/^def text /gm)?.length, 4);
+    await (await $(templateSwitch)).click();
+    await waitForVisible('[data-ui="bas-export-copy"]:not(:disabled)');
+    const templated = await (await $(preview)).getValue();
+    assert.match(templated, /^def text tpl_0\(/);
+    assert.equal(templated.match(/^let /gm)?.length, 4);
+    assert.ok(templated.includes(editedText) && templated.length < plain.length);
+    await pauseForVideo();
+    await (await $('[data-ui="bas-export-dialog"] [data-slot="dialog-close"]')).click();
+    await browser.waitUntil(async () => browser.execute(() => !document.querySelector('[data-ui="bas-export-dialog"]')));
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

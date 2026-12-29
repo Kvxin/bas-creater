@@ -5,6 +5,7 @@ import type { BasParseResult } from "../../src/utils/bas";
 
 type BasDanmakuInstance = {
   workerDisabled: boolean;
+  pretreatDanmaku(dm: BasParseResult): void;
   parse(options: {
     danmaku: { text: string };
     success: (result: BasParseResult) => void;
@@ -69,4 +70,11 @@ export const parseBas = (text: string): BasParseResult => {
   if (failure !== null) throw new Error(failure);
   if (result === null) throw new Error("BAS parser did not return synchronously");
   return result;
+};
+
+/** 直接比较运行时对每个对象生成的动画段（含等待、显现与存活时长）。 */
+export const pretreatBas = (parsed: BasParseResult) => {
+  const dm = { ...parsed, dmid: "test", def2set: {}, duration: 0 };
+  getParser().pretreatDanmaku(dm);
+  return { animations: dm.def2set, duration: dm.duration };
 };
