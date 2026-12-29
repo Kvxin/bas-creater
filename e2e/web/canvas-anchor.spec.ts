@@ -8,7 +8,9 @@ const inner = (page: Page, id = "title") => page.locator(`.bas-danmaku-item--obj
 const anchor = (page: Page) => page.locator(".transform-handle--anchor");
 const grid = (page: Page, index: number) => page.locator('[data-ui="anchor-grid"] button').nth(index);
 
-async function openProject(page: Page, mode: "motion" | "rotated" | "batch") {
+type TextScene = "motion" | "rotated" | "batch";
+
+async function openProject(page: Page, mode: TextScene) {
   const folder = `anchors-${mode}-${Date.now()}`;
   await installWebDirectoryPickerBridge(page, folder);
   await page.goto("./");
@@ -17,6 +19,10 @@ async function openProject(page: Page, mode: "motion" | "rotated" | "batch") {
   await selectProjectFolder(page);
   await expect(page.getByText(folder, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "创建项目" }).click();
+  return seedText(page, mode);
+}
+
+async function seedText(page: Page, mode: TextScene) {
   await page.locator('[data-ui="resources-header"] button[title="添加文本弹幕"]').click();
   const row = page.locator('[data-ui="resources-list"] .resource-item').first();
   await row.hover();
@@ -171,6 +177,42 @@ test("#147 rotated text keeps its center and the toggle also controls precise in
     await expect(page.locator('[data-ui="anchor-keep-position"]')).toHaveAccessibleName(keep);
     await expect(anchor(page)).toHaveAttribute("title", new RegExp(hint));
   }
+  await holdEndFrame();
+});
+
+test("#147 fractional text uses the browser's actual percentage translation box", async ({ page }) => {
+  await page.goto("./?sandbox=1");
+  const { clips, store } = await seedText(page, "rotated");
+  // 固定两轴布局小数，避免依赖测试机字体恰好产生非整数宽度。
+  const style = await page.addStyleTag({ content: `
+    .bas-danmaku-item--obj_title > .bas-danmaku-item-inner { width: 392.875px; height: 32.3125px; }
+  ` });
+  await page.getByRole("tab", { name: "变换" }).click();
+  await expect(inner(page)).toHaveCSS("width", "392.875px");
+  const before = await center(page);
+  for (const [index, value] of [[4, 0.5], [8, 1], [0, 0]] as const) {
+    const old = await inner(page).elementHandle();
+    await grid(page, index).click();
+    await old!.waitForElementState("hidden");
+    expect((await clips())[0]!.overrides).toMatchObject({ anchorX: value, anchorY: value });
+    await expectStill(page, before);
+  }
+
+  // 无活动节点时也要先按 BAS 的 12px 布局，再应用小字号缩放。
+  await style.evaluate(node => { node.parentNode?.removeChild(node); });
+  await store.evaluate(t => {
+    const clip = t.tracks[0]!.clips[0]!;
+    t.updateClip(clip.id, { overrides: { ...clip.overrides, content: "Future", fontSize: 9, scale: 1 } });
+  });
+  await expect(inner(page)).toHaveText("Future");
+  await expect(inner(page)).toHaveCSS("font-size", "12px");
+  const small = await center(page);
+  await store.evaluate(t => { t.tracks[0]!.visible = false; });
+  await expect(inner(page)).toHaveCount(0);
+  await grid(page, 4).click();
+  expect((await clips())[0]!.overrides).toMatchObject({ anchorX: 0.5, anchorY: 0.5 });
+  await store.evaluate(t => { t.tracks[0]!.visible = true; });
+  await expectStill(page, small);
   await holdEndFrame();
 });
 

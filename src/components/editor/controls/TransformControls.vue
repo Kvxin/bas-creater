@@ -15,6 +15,7 @@ import {
 } from '@/core/motionPath'
 import { basNameForClip, buttonScaleRigNameForClip } from '@/core/compiler'
 import { ANCHOR_GRID_PRESETS, snapAnchorToGrid } from '@/core/canvasAnchor'
+import { resolveTextAnchorSize } from '@/utils/textMeasure'
 import {
   computeCanvasAlignment,
   resolveCanvasAlignmentPercentUpdates,
@@ -2659,15 +2660,14 @@ function observeStageMutations() {
   })
 }
 
-// offsetWidth 为整数；保留真实布局小数，并计入 BAS 对小于 12px 字号的内层缩放。
+// offsetWidth 会提前舍去布局小数；在未投影的内层盒上按浏览器实际平移规则换算。
 function readTextSize(clipId: string) {
   const inner = actualInnerElements.get(clipId)
   if (!inner?.isConnected || !itemByClipId.value.has(clipId)) return null
   const style = getComputedStyle(inner)
   const scale = style.transform === 'none' ? 1 : new DOMMatrixReadOnly(style.transform).a
-  const width = Number.parseFloat(style.width) * scale
-  const height = Number.parseFloat(style.height) * scale
-  return width > 0 && height > 0 ? { width, height } : null
+  const size = resolveTextAnchorSize(Number.parseFloat(style.width), Number.parseFloat(style.height), scale)
+  return size.width > 0 && size.height > 0 ? size : null
 }
 
 onMounted(() => {

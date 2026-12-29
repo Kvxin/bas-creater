@@ -71,10 +71,11 @@
 
 ## 编辑器交互与渲染性能
 
-**以文本锚点为基准补偿位置时，必须使用与 BAS 一致的画布内尺寸和未投影的文本布局小数。**
+**补偿文本锚点时，使用 BAS 画布内尺寸，并核对浏览器实际用于百分比平移的未投影参照盒。**
 - **原因与证据**：`public/bas.js` 以内部 `.bas-danmaku` 的 `offsetWidth` / `offsetHeight` 换算坐标。`PreviewPanel.vue` 的 800×450 画布带 1px 内边框时只剩 798×448，`e2e/web/canvas-anchor.spec.ts` 实测旋转 45°、缩放 1.5 倍后居中锚点仍漂移约 0.28px。文本 `offsetWidth` 也会舍去小数。
-- **防护方式**：保持边线不参与布局。`TransformControls.vue` 的 `readTextSize` 从内层样式读取尺寸，`updateTextClipsAnchor` 按局部变换统一补偿基态与稀疏位置轴；用真实 BAS 节点的首尾和当前帧坐标回归。
-- **Seen**: 1×（2026-12-29，Issue #147）
+- **跨端证据**：Ubuntu 桌面用例在居中后超时。复现 392.875px 宽的文本时，WebKit 的计算样式仍给出半宽 196.4375px，实际 `translate(-50%)` 却平移 196.5px（设备像素比 1）；Chromium 保留小数。仅检查计算样式会漏掉偏移。
+- **防护方式**：保持边线不参与布局。`src/utils/textMeasure.ts` 的 `resolveTextAnchorSize` 检测实际平移规则，按需对齐设备像素，再乘内层缩放。`e2e/web/canvas-anchor.spec.ts` 固定两轴小数并检查重绘后的真实中心，`e2e/tauri/editor.spec.ts` 同时核对渲染和磁盘坐标。
+- **Seen**: 2×（2026-12-29，Issue #147 画布内尺寸、PR #240 WebKit 百分比平移）
 
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
