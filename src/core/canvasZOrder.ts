@@ -44,7 +44,8 @@ export const isClipActiveAtPlayhead = (
     return false;
   }
   if (clip.duration <= 0) return false;
-  return currentTimeMs >= clip.startTime && currentTimeMs < clip.startTime + clip.duration;
+  // 先换算到工程的 0.1ms 单位再相加，避免 128.3 + 33.3 在 161.6ms 仍命中结束片段。
+  return currentTimeMs >= clip.startTime && currentTimeMs * 10 < clip.startTime * 10 + clip.duration * 10;
 };
 
 /**

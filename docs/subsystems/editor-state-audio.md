@@ -48,6 +48,14 @@
 - **画布矢量路径节点、拓扑与贝塞尔控制柄编辑（`src/core/svgPath.ts` + `src/components/editor/controls/TransformControls.vue` + `src/components/editor/properties/PropertiesIdentityTab.vue` + `src/components/editor/PreviewPanel.vue`）**：仅对当前播放头半开区间 `[startTime, startTime + duration)` 内可见、未锁定（含父轨锁定检查）、非子级（`!parentClipId`）、非 `cameraRig` 的单选 `path` 片段开放双击或属性面板切换进入节点编辑态。编辑期间保持 `viewBox` 冻结不变；拖拽节点或控制柄时仅在本地更新 `pathEditor` 与预览 DOM `<path d>`，支持 `Shift` 水平/垂直/45° 约束，松手经 `PreviewPanel.handleTransformCommit` 仅写入当前片段 `clip.overrides.d`（不改动共享素材及兄弟片段，生成单步撤销快照）；支持线段中点点击插点、节点/线段选中、双击线段/节点或极简工具栏切换直线/曲线段与闭合 `Z`、以及选中节点按 `Delete`/`Backspace` 优先消费并删点（保护至少 1 条绘制段且不误删时间轴片段，未选中节点时保留片段删除），拖拽中按 `Escape` 或轨道被锁定时取消当前草稿，闲置按 `Escape`/点击画布空白/切换选中退出编辑态并恢复常规变换选框。
 - **画布位移动画轨迹（Motion Path）与路点操控（`src/core/motionPath.ts` + `src/components/editor/controls/TransformControls.vue` + `src/components/editor/PreviewPanel.vue`）**：在暂停态、非 3D 场景、非文本/路径节点编辑且单选非子级（`!parentClipId`）资源片段时，于常规变换选框下层渲染 SVG 运动轨迹（连续折线、等时间隔速度点、`step`/`steps(...)` 跳跃断线与关键帧菱形路点）。单击路点调用 `selectChannelKeyframe(..., "position")` 与 `setCurrentTime` 跳转并高亮该帧；未锁定轨道支持直接拖拽路点（`Shift` 正交约束、`Escape` 取消、开启 `threeD` 摄像机预览时经 `unprojectScreenDanmuChanges` 反投影至弹幕世界平面），拖拽过程仅更新组件本地 `motionPathDragOverride`（播放头命中该帧时同步预览元素草稿），松手经 `handleCommitMotionPathWaypoint` 写入基态 `clip.overrides` 或 `updateClipKeyframe` 生成单步撤销；锁定轨道仅保留只读展示与单击跳转。
 
+#### 洋葱皮：暂停时对照前后帧
+
+- `PreviewPanel.vue` 在构图辅助线旁提供 `OnionSkinSettings.vue` 浮层。`Alt+O` 快速开关；不接管输入、组合输入、滑块或对话框。全屏时通过 `PopoverContent.portalTo` 将浮层放到全屏视口内。窄面板下依次收起相机和场景按钮的文字，保留图标、提示和无障碍名称。设置只在当前编辑器实例中生效，切换辅助层不改工程、历史、BAS 编译或导出。
+- `src/core/onionSkin.ts` 的 `DEFAULT_ONION_SKIN` 默认关闭，按帧、仅选区、前后各两帧、步长一帧、强度 38%、当前帧下方。空选区时浮层提示切换全部图层。`computeOnionSkinSamples` 使用 `stepFrameTimeMs`，步长可取 1、2、3、5；按关键帧时在排序去重的时刻表中二分查找左右邻点。两种模式都跳过当前时刻和越界点，各方向 0–5 帧，最近一帧强度可调 10%–70%，第 n 帧乘以 `1 - (n - 1) / (该方向设置帧数 + 0.6)`。
+- `buildOnionSkinScene` 在文档、编辑层级或作用范围改变时重建索引。展开选中分组，按当前时间轴累加组内起点，过滤音轨、隐藏、非独奏、禁用、缺失素材和无效父链。保留未选中祖先参与 `sortCanvasOverlayItems` 层叠排序；`collectOnionSkinKeyframes` 包括可见期间的基态、多通道、父链和生效镜头。`sampleOnionSkinFrames` 对目标和整条父链校验半开生命周期后经 `sampleClipDanmusAtTime` 复用胶片条的关键帧、特效及父链求值。详见 [摄像机](camera-3d.md) 与 [胶片条](timeline-model.md)。
+- `OnionSkinCanvas.vue` 仅在启用、暂停且处于二维视图时挂载。`#danmaku` 内单张穿透画布与工程画布同尺寸，随视口缩放平移，像素缓冲跟随设备像素比；舞台轮廓不占用布局像素。层级为参考媒体 0、下方残影 5、BAS 10、上方残影 15、变换控件 100。`renderOnionSkinCanvas` 复用一张离屏画布，由远到近逐帧绘制，以 `source-atop` 覆盖 `--onion-skin-prev` / `--onion-skin-next` 后按整帧透明度合成。沿用 Canvas 2D 字体测量及倾斜近似；实际播放以 BAS 为准。
+- 播放头移动经 `requestAnimationFrame` 合帧，相同时刻、尺寸和权重跳过重绘，主题变化更新颜色。`TransformControls.vue` 的 `gesture-change` 通知变换、路径节点和路点手势起止，期间保留静止参照，提交后合并刷新。播放、进入场景、关闭或卸载时取消待绘帧、移除观察并将两张画布宽高归零，不修改 `.bas-danmaku` 子树。
+
 ### 4. 音频播放与波形渲染边界
 - `AudioEngine`（`src/components/editor/PreviewPanel.vue` 经 `scheduleAudioPlayback` 与 `computeAudioClipSchedule` 消费）以 `basService.getCurrentTime()` 为同步时钟，经 `isAudioTrackAudible` 统一跳过静音轨道、被其他音轨 Solo 屏蔽的轨道、隐藏非音频轨道与静音片段，按 `clip.sourceInMs` 与 `timelineStore.getEffectiveVolume`（含实时 `previewOverlay`）调度播放；开启循环播放时将调度窗口裁剪到左闭右开 `[当前位置, loopEndMs)`，防止回跳晚一帧时听到出点外声音，且播放中开关循环、切换轨道 Solo/静音或变更工作区时即时从当前播放位置重排音频；`TimelinePanel.vue` 的 `buildGainSamples` 与 `AudioClipProperties.vue` 同步复用 `isAudioTrackAudible`，确保被 Solo 屏蔽的音轨既不发声且波形高度归零；`loadAudioBuffer` 对同 URL 并发去重并记录失效代次。
 - `WaveformCache`（`src/components/editor/audio/AudioWaveform.vue` 消费）按 `audioUrl` 缓存桶宽 `128` 的 `SourceWaveformSummary` 并合并同 URL 并发解码，解码时新建临时 `AudioContext` 并在 `finally` 关闭，**与 `AudioEngine.bufferCache` 独立不共享**；仅在挂起 Promise 未被 `invalidate`/`clear` 取代时写回缓存，避免并发失效复活幽灵条目。
@@ -74,6 +82,8 @@
 ## Verification
 
 ```sh
+node --import tsx --test tests/onion-skin.test.ts
+pnpm test:e2e:web onion-skin.spec.ts
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
 pnpm test:storage
 pnpm test:architecture

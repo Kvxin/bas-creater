@@ -20,6 +20,9 @@ import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import CameraScene from "./preview/CameraScene.vue";
+import OnionSkinCanvas from "./preview/OnionSkinCanvas.vue";
+import OnionSkinSettings from "./preview/OnionSkinSettings.vue";
+import { DEFAULT_ONION_SKIN, type OnionSkinConfig } from "@/core/onionSkin";
 import basService, { parseBasDSL } from "@/utils/bas";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
@@ -152,6 +155,9 @@ const refreshParentReferenceSizes = () => {
 const isPlaying = computed(() => timelineStore.isPlaying);
 const sceneMode = ref(false);
 const compositionGuidesEnabled = ref(false);
+const onionSkin = ref<OnionSkinConfig>({ ...DEFAULT_ONION_SKIN });
+const onionRevision = ref(0);
+const transforming = ref(false);
 
 const danmuById = computed(() => new Map(danmuStore.danmus.map(item => [item.id, item])));
 
@@ -848,6 +854,7 @@ watch(
   [() => danmuStore.danmus, () => timelineStore.tracks, () => audioStore.audioResources, () => timelineStore.cameraPreviewEnabled],
   () => {
     ++previewRevision;
+    if (onionSkin.value.enabled && !isPlaying.value && !sceneMode.value) ++onionRevision.value;
     timelineStore.parentReferenceSizes = {};
     needsRecompile.value = true;
     if (!timelineStore.isPlaying && basInitialized.value && basService.isReady()) schedulePreview();
@@ -912,13 +919,20 @@ const onVisibilityChange = () => {
 };
 
 const handleGlobalPlaybackKeyDown = (event: KeyboardEvent) => {
-  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.isComposing || event.ctrlKey || event.metaKey) return;
   const target = event.target instanceof Element ? event.target : null;
   if (
     isEditableEventTarget(event.target, "[role='slider'], [role='dialog']") ||
     isEditableEventTarget(document.activeElement, "[role='slider'], [role='dialog']") ||
     document.querySelector("[role='dialog']")
   ) {
+    return;
+  }
+  if (event.altKey) {
+    if (event.code === "KeyO" && !event.shiftKey && !event.repeat && !event.defaultPrevented) {
+      event.preventDefault();
+      onionSkin.value.enabled = !onionSkin.value.enabled;
+    }
     return;
   }
   if (event.code === "ArrowLeft") {
@@ -1168,8 +1182,8 @@ const handleTimecodeJump = (timeMs: number) => {
       <div class="preview-view-tools absolute top-2.5 right-2.5 z-10 flex items-center gap-0.5 rounded-lg border p-0.5" @mousedown.stop @wheel.stop>
         <Button type="button" variant="ghost" size="sm" data-ui="toggle-camera-scene"
           class="px-1.5 text-[11px]" :class="{ 'bg-secondary text-secondary-foreground': sceneMode }"
-          :aria-pressed="sceneMode" :title="t('camera.scene.hint')" @click="toggleScene">
-          <Box />{{ t("camera.scene.title") }}
+          :aria-pressed="sceneMode" :aria-label="t('camera.scene.title')" :title="t('camera.scene.hint')" @click="toggleScene">
+          <Box /><span>{{ t("camera.scene.title") }}</span>
         </Button>
         <button
           v-if="!sceneMode"
@@ -1182,6 +1196,7 @@ const handleTimecodeJump = (timeMs: number) => {
               : 'bg-surface text-muted-foreground hover:bg-accent hover:text-foreground'
           "
           :aria-pressed="timelineStore.cameraPreviewEnabled"
+          :aria-label="timelineStore.cameraPreviewEnabled ? t('camera.preview.activeCamera') : t('camera.preview.orthographic2d')"
           :title="t('camera.preview.toggleTitle')"
           data-ui="toggle-camera-view"
         >
@@ -1208,6 +1223,13 @@ const handleTimecodeJump = (timeMs: number) => {
         >
           <Grid3x3 class="size-3.5" />
         </button>
+
+        <OnionSkinSettings
+          v-if="!sceneMode"
+          v-model="onionSkin"
+          :empty-selection="!timelineStore.selectedClipIds.length"
+          :portal-to="isFullscreen ? containerRef ?? undefined : undefined"
+        />
 
         <div v-if="!sceneMode" ref="referencePopoverRef" class="relative">
           <button
@@ -1396,7 +1418,7 @@ const handleTimecodeJump = (timeMs: number) => {
         <div
           ref="danmakuRef"
           id="danmaku"
-          class="preview-canvas group relative flex items-center justify-center border select-none"
+          class="preview-canvas group relative flex items-center justify-center select-none"
           :class="backdropMode === 'checkerboard' ? 'preview-canvas--checkerboard' : 'bg-black'"
           :style="{ width: canvasWidth + 'px', height: canvasHeight + 'px' }"
           @click.capture="handleDanmakuClickCapture"
@@ -1434,6 +1456,15 @@ const handleTimecodeJump = (timeMs: number) => {
           </div>
 
           <!-- BAS renders danmaku items here -->
+
+          <OnionSkinCanvas
+            v-if="onionSkin.enabled && !sceneMode && !isPlaying"
+            :config="onionSkin"
+            :revision="onionRevision"
+            :frozen="transforming"
+            :resources="danmuById"
+            :camera-scene="previewCameraScene"
+          />
 
           <!-- Safe Area & Rule-of-Thirds Overlay (inside scaled canvas, hidden in playback & 3D scene mode) -->
           <div
@@ -1493,6 +1524,7 @@ const handleTimecodeJump = (timeMs: number) => {
             :current-time-ms="timelineStore.currentTime"
             :keyframe-tolerance-ms="getKeyframeToleranceMs(timelineStore.fps)"
             @select="handleTransformSelection"
+            @gesture-change="transforming = $event"
             @commit="handleTransformCommit"
             @select-motion-path-waypoint="handleSelectMotionPathWaypoint"
             @commit-motion-path-waypoint="handleCommitMotionPathWaypoint"
@@ -1549,7 +1581,8 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 .preview-canvas {
-  border-color: color-mix(in oklab, var(--muted-foreground) 40%, var(--preview));
+  outline: 1px solid color-mix(in oklab, var(--muted-foreground) 40%, var(--preview));
+  outline-offset: -1px;
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.16), 0 8px 24px rgb(0 0 0 / 0.24);
 }
 
@@ -1568,6 +1601,18 @@ const handleTimecodeJump = (timeMs: number) => {
   border-color: var(--border);
   background: var(--panel);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
+}
+
+@container preview-panel (max-width: 480px) {
+  [data-ui="toggle-camera-view"] span {
+    display: none;
+  }
+}
+
+@container preview-panel (max-width: 400px) {
+  [data-ui="toggle-camera-scene"][aria-pressed="false"] span {
+    display: none;
+  }
 }
 
 .preview-reference-popover {

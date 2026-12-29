@@ -33,6 +33,12 @@ const zhCN = {
   guides: {
     toggle: '安全区与三分线参考线',
   },
+  onion: {
+    title: '洋葱皮', toggle: '洋葱皮 (Alt+O)', frames: '按帧', keyframes: '按关键帧',
+    selection: '仅选区', all: '全部图层', empty: '请选择片段，或切换至全部图层。',
+    prevCount: '前帧数', nextCount: '后帧数', step: '帧步长', opacity: '残影强度',
+    below: '当前帧下方', above: '当前帧上方',
+  },
   reference: {
     toggle: '画布背景与参考媒体',
     backdropBlack: '纯黑',
@@ -112,6 +118,12 @@ const en: typeof zhCN = {
   guides: {
     toggle: 'Safe area & rule-of-thirds guides',
   },
+  onion: {
+    title: 'Onion skin', toggle: 'Onion skin (Alt+O)', frames: 'Frames', keyframes: 'Keyframes',
+    selection: 'Selection', all: 'All layers', empty: 'Select clips or switch to all layers.',
+    prevCount: 'Previous', nextCount: 'Next', step: 'Frame step', opacity: 'Opacity',
+    below: 'Below current', above: 'Above current',
+  },
   reference: {
     toggle: 'Canvas backdrop & reference media',
     backdropBlack: 'Black',
@@ -180,6 +192,12 @@ const ja: typeof zhCN = {
   },
   guides: {
     toggle: 'セーフエリアと三分割ガイド',
+  },
+  onion: {
+    title: 'オニオンスキン', toggle: 'オニオンスキン (Alt+O)', frames: 'フレーム', keyframes: 'キーフレーム',
+    selection: '選択範囲のみ', all: '全レイヤー', empty: 'クリップを選択するか、全レイヤーに切り替えてください。',
+    prevCount: '前のコマ数', nextCount: '後のコマ数', step: 'フレーム間隔', opacity: '残像の濃さ',
+    below: '現在のコマの下', above: '現在のコマの上',
   },
   reference: {
     toggle: 'キャンバス背景と参照メディア',

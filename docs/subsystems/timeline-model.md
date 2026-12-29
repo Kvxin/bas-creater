@@ -22,6 +22,10 @@
 
 ## 核心不变量与状态流转
 
+`src/utils/danmuFilmstripRenderer.ts` 的 `drawDanmuItem` 同时供胶片条、摄像机取景小窗和[洋葱皮](editor-state-audio.md)使用。`drawPathDanmu` 对带 `viewBox` 的路径按目标视口裁切，再与节点编辑器共享 `src/core/svgPath.ts` 的 `resolveViewportMapping`，按 SVG 默认 `xMidYMid meet` 等比居中，保留非零原点和单边定尺寸的比例。回归测试见 `tests/onion-skin.test.ts` 和 `e2e/web/onion-skin.spec.ts`。
+
+`src/core/canvasZOrder.ts` 中 `isClipActiveAtPlayhead` 按 0.1ms 单位相加再比较结束时间，防止有小数尾差的切点同时命中相邻两个片段。开始时刻仍包含在活动区间内。
+
 ### 1. 轨道树、子轨道与分组约束
 - **普通轨道与子轨道**：普通轨道 `type` 为 `undefined | "danmu" | "audio"`；只有非音频普通轨道可挂 `subTracks`（目前仅 `kind: "camera"`），子轨道不可再嵌套子轨道。
 - **轨道重排（`moveTrack` / `moveTrackBy`）**：支持在当前层级（根时间轴或已进入的分组内部）通过 `track-header` 右键「上移轨道 / 下移轨道」或 `TimelineTrackHeaders.vue` 本地 `requestAnimationFrame` 合帧拖拽重排普通轨道顺序；重排时普通轨道连同其 `subTracks` 一并移动（不允许将子轨道拖离父轨道），保持 `selectedTrackId`、`expandedTrackChannels` 与选区不变并单步入历史栈；由于 `buildCameraSceneContext` 按轨道索引升序作最后 tie-break，重排后自动触发预览重编译对齐摄像机优先级。
@@ -36,6 +40,7 @@
 - **成组与解组**：`createGroup` 保留摄像机子轨道在原父轨道并将移出片段写入 `inheritedTargets`；`ungroupClip` 将组内 `composition` 摄像机收敛为 `targets` 并继承 `scopePriority`/`scopeDepth`，保持视觉不变。
 
 ### 2. 参考帧率、标尺、缩放适配与播放跟随
+- `getSteppedFrameIndex` 返回非零步进后未钳制的帧序号。播放头仍由 `stepFrameTimeMs` 钳制到时间轴范围；洋葱皮可据负序号排除越过片头的采样，避免重复显示首帧。
 - 默认 `DEFAULT_TIMELINE_FPS = 30`，预设 `TIMELINE_FPS_PRESETS = [24, 25, 30, 60]`，钳制区间 `[1, 240]`。
 - 缩放倍率区间 `[MIN_TIMELINE_ZOOM, MAX_TIMELINE_ZOOM] = [0.1, 1200]`（默认 `DEFAULT_TIMELINE_ZOOM = 50`），保留 `0.01%` 小数精度（`roundTimelineZoom`）并随 `.basproj` `timeline.zoomScale` 持久化恢复；`getRulerTicks` 在低 `pps` 下自动切换 `1s`–`60s` 粗粒度刻度，保证主刻度标签间距不重叠。
 - **适配全长缩放（`computeFitTimelineZoom` / `TimelineToolbar.vue` / `Shift+Z`）**：按视口宽度与全长及片段最小渲染宽度（普通 `2px`、分组 `28px`）向下保留两位小数计算倍率并将 `scrollLeft` 归零，空工程回退 `DEFAULT_TIMELINE_ZOOM`（`50%`）。
