@@ -36,6 +36,14 @@
    - **DSL 序列化**：`compileDanmuDefinition` 省略等价于 BAS 默认值的属性；`fontFamily` 先经 `normalizeBasFontFamily` 清洗，逗号回退链统一输出为无空格规范串，清洗为空或等价 `SimHei` 时省略；当 `text` 合并特效 `defStyle` 后 `strokeWidth > 0` 且 `strokeColor` 经 `normalizeColor` 归一为 `0` 时，仅在编译期输出 `0x000001`（规避 `public/bas.js` `DefText.getStyleIn` 对 `0` 的 falsy 跳过，不修改编辑器与工程模型）；按钮 `target` 支持 `seek`/`av`（`bvid` 或正整数 `av`）/`bangumi`（`seek.timeMs <= 0` 编译为 `0.001s` 规避 `bas.js` `0s` falsy 丢字段怪癖；`av`/`bangumi` 先过滤 `<= 0` 的 `av`/`seasonId`/`episodeId` 防止 `bas.js` 泄漏 `{ numType, value: 0 }` 对象，仅含 `bvid` 且无正 `av` 时强制输出 `page = <page ?? 1>` 防止被误判为 `seek`，含正 `av` 时仍省略默认 `page = 1`；非法 `bvid` 由编译器抛错拦截；省略 `time <= 0`）；`viewBox` 经 `normalizeViewBoxString` 输出单空格格式；延时片段（`startTime > 0`）写 `alpha = 0` 且 `duration = startTime + duration`，再通过 `set {} <startTime> then set { alpha = <initial> } 0s` 在起点显现；零时长片段补 `set {} 0s` 避免 `bas.js` 默认拉长为 4s；非默认缓动连续段输出 `, "<easing>"`。
 4. 通过 `onRange` 记录每个片段的行号区间，供 `formatBasParseError` 将 `bas.js` 语法/通道错误反查回具体 `clipId` 与属性名。
 
+#### 分组预览的时间原点和范围（#134）
+
+`compileTimelineToBas` 接收独立的预览选项 `groupPreview: { path, mode }`。`src/core/groupPreview.ts` 的 `resolveGroupTarget` 沿根轨道树累计分组起点，和局部导出共享路径与祖先可见性判定。预览路径失效或路径上有禁用分组时返回空舞台。`resolveGroupPreviewCompilation` 只选择片段，保持原对象和根起点不变：
+
+- `isolated`：展开本组可见子轨。镜头烘焙完成后，输出时间减去分组根起点，保留首片段前的空白。依赖组外可见父容器的子链随容器一起隐藏；开启上下文后恢复。缺失、隐藏、类型错误或循环的父级引用仍由编译器诊断。
+- `context`：按原顺序保留与组窗 `[offsetMs, offsetMs + duration)` 相交的可见片段，并沿 `parentClipId` 补齐可见祖先，使用集合终止循环引用。保留完整动画及根时间戳，避免截断跨边界的关键帧或特效。祖先轨隐藏或被视觉独奏排除时，按根轨道树中的原位置补回当前组的可见子轨，保持同一 `zIndex` 的图层顺序。
+- 两种模式都排除音频。导出对话框不传 `groupPreview`，工程、分组、选区与工作区导出的范围、裁切和 `rebaseToZero` 含义保持不变。范围、诊断和真实解析见 `tests/compiler-scoped-export.test.ts`、`tests/camera.test.ts`。
+
 ### 2. 导入链路（BAS DSL → 编辑器模型）
 1. `parseBasDSL`（浏览器）或 `parseBas`（测试 `node:vm`）执行 `public/bas.js` 输出 `BasParseResult = { defs, sets }`。
 2. `BasImportDialog.vue` 以 `timelineStore.projectCanvas` 作为默认 `referenceSize`，并允许选择固定的 `800×450`、`1280×720`、`1920×1080` 参考画布。`source`、起始时间、参考画布或工程画布尺寸变化时，防抖重新调用 `parseBasDSL` 与 `convertParsedBas`，预览快照记录实际参考尺寸，尺寸切换期间禁止导入旧预览。

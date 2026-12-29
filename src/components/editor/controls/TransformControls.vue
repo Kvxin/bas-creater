@@ -1005,7 +1005,9 @@ function childDragGeometry(item: TransformOverlayItem, element: HTMLElement | nu
   if (!reference || !canvas ||
     ![reference.width, reference.height, canvas.width, canvas.height].every((value) => Number.isFinite(value) && value > 0)) return null
   const parent = findDanmakuElement(item.parentClipId)
-  const stage = overlayRootRef.value?.parentElement
+  // .bas-danmaku 的 translate(-50%, -50%) 抵消自身 left/top，已与选框原点重合。
+  // 只累乘其内部的父子变换，避免把居中平移再次叠加到父级参照框。
+  const stage = element.closest('.bas-danmaku')
   if (!parent || !parent.contains(element) || !stage) return null
   try {
     const readMatrix = (node: Element) => {

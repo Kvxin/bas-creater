@@ -15,6 +15,8 @@ import {
   projectSessionDirectory
 } from "../src/services/storage/projectStorage";
 import { AudioEngine, getAudioEngine } from "../src/utils/audio/audio-engine";
+import { scheduleAudioPlayback } from "../src/utils/audio/audio-playback";
+import type { TimelineTrack } from "../src/types/timeline";
 import { WaveformCache, waveformCache } from "../src/utils/audio/waveform-cache";
 import { i18n } from "../src/i18n";
 
@@ -272,6 +274,53 @@ function installAudioTestGlobals() {
     }
   };
 }
+
+test("#134 group playback schedules root audio at decode time and cuts at the earlier loop or group end", async () => {
+  const env = installAudioTestGlobals();
+  const engine = new AudioEngine();
+  try {
+    setActivePinia(createPinia());
+    const timeline = useTimelineStore();
+    const bgm: TimelineTrack = {
+      id: "bgm", name: "BGM", type: "audio", visible: true, muted: false, locked: false,
+      clips: [{ kind: "resource", id: "a", trackId: "bgm", resourceId: "music", startTime: 0,
+        duration: 30000, sourceInMs: 2000, params: { volume: -6 } }]
+    };
+    const other: TimelineTrack = { ...bgm, id: "other", clips: [] };
+    const starts: number[][] = [];
+    engine.loadAudioBuffer = async () => ({ duration: 32 }) as AudioBuffer;
+    engine.scheduleClip = (_id, _buffer, when, offset, duration, db = 0) => { starts.push([when, offset, duration, db]); };
+    const play = async (offsetMs: number | null, windowEndMs?: number, now = 1000) => {
+      starts.length = 0;
+      await scheduleAudioPlayback({
+        audioEngine: engine, tracks: [bgm, other], startTimeMs: 1000, windowEndMs,
+        group: offsetMs === null ? undefined : { offsetMs, durationMs: 14000 - offsetMs },
+        audioResources: [{ id: "music", type: "audio-file", url: "blob:test", name: "music.wav",
+          file: new File([], "music.wav"), duration: 32000 }],
+        isStillActive: () => true, isClipMuted: timeline.isClipMuted, getEffectiveVolume: timeline.getEffectiveVolume,
+        getCurrentTimeMs: () => now
+      });
+      return starts;
+    };
+    assert.deepEqual(await play(10000), [[0, 13, 3, -6]]);
+    assert.deepEqual(await play(10000, 2500), [[0, 13, 1.5, -6]]);
+    assert.deepEqual(await play(11500, 6000, 1250), [[0, 14.75, 1.25, -6]]);
+    assert.deepEqual(await play(11500, 2500, 2500), []);
+    assert.deepEqual(await play(0), [[0, 3, 13, -6]]);
+    assert.deepEqual(await play(null), [[0, 3, 29, -6]]);
+    bgm.muted = true;
+    assert.deepEqual(await play(10000), []);
+    bgm.muted = false;
+    other.solo = true;
+    assert.deepEqual(await play(10000), []);
+    bgm.solo = true;
+    bgm.clips[0]!.params = { muted: true };
+    assert.deepEqual(await play(10000), []);
+  } finally {
+    engine.dispose();
+    env.restore();
+  }
+});
 
 function mountComposable<T>(setupFn: () => T) {
   let result!: T;

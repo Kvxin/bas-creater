@@ -188,6 +188,42 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // 成组后在另一条根轨复用素材。上下文应出现两个 BAS 实例，编辑层只留组内一个。
+    console.log("[e2e-tauri] Step 4c: toggling group context with an overlapping root layer");
+    const toggle = '[data-ui="toggle-group-context"]';
+    const group = '[data-ui="timeline-tracks"] [data-clip-kind="group"]';
+    await browser.execute(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "g", code: "KeyG", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    await waitForVisible(group);
+    await browser.execute(() => {
+      document.querySelector<HTMLButtonElement>('[data-ui="resources-list"] button:has(svg.lucide-plus)')?.click();
+    });
+    const waitForStage = async (pressed: string | null, rendered: number) => {
+      await browser.waitUntil(
+        async () => browser.execute((selector: string, state: string | null, count: number) => {
+          const button = document.querySelector(selector);
+          return (state === null ? !button : button?.getAttribute("aria-pressed") === state) &&
+            document.querySelectorAll("#danmaku .bas-danmaku-item-text").length === count &&
+            document.querySelectorAll("#danmaku .transform-target").length === 1;
+        }, toggle, pressed, rendered),
+        { timeout: 15000, timeoutMsg: `Expected ${rendered} text instances, group context ${pressed}` }
+      );
+    };
+    await waitForStage(null, 2);
+    await browser.execute((selector: string) => {
+      document.querySelector(selector)?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    }, group);
+    await waitForVisible(toggle);
+    await waitForStage("false", 1);
+    await (await $(toggle)).click();
+    await waitForStage("true", 2);
+    await pauseForVideo();
+    await (await $(toggle)).click();
+    await waitForStage("false", 1);
+    await (await $('[data-ui="group-breadcrumb"] button[aria-label]')).click();
+    await waitForStage(null, 2);
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

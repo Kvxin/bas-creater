@@ -30,6 +30,7 @@ const zhCN = {
     enter: '全屏',
     exit: '退出全屏',
   },
+  groupContext: '工程上下文',
   guides: {
     toggle: '安全区与三分线参考线',
   },
@@ -109,6 +110,7 @@ const en: typeof zhCN = {
     enter: 'Fullscreen',
     exit: 'Exit fullscreen',
   },
+  groupContext: 'Project context',
   guides: {
     toggle: 'Safe area & rule-of-thirds guides',
   },
@@ -178,6 +180,7 @@ const ja: typeof zhCN = {
     enter: '全画面表示',
     exit: '全画面表示を終了',
   },
+  groupContext: 'グループ外のレイヤーを表示',
   guides: {
     toggle: 'セーフエリアと三分割ガイド',
   },

@@ -17,6 +17,11 @@
 
 ## `public/bas.js` 运行时边界
 
+**画布选框和 BAS 必须共用内容尺寸与原点，父级矩阵只在舞台内部累乘。**
+- **原因与证据**：`PreviewPanel.vue` 的布局边框会缩小百分比坐标使用的内容区；`TransformControls.childDragGeometry` 若只累乘 `.bas-danmaku` 的居中平移而遗漏与其抵消的 `left/top`，父级参照框会偏移半幅画布。#134 的 Web 用例分别测出约 1 和 460 屏幕像素的偏差。
+- **防护方式**：画布边线使用不占布局的 `outline`，从子元素向上累计到 `.bas-danmaku` 为止。`e2e/web/group-preview.spec.ts` 对比真实 BAS 元素、选框、轨迹路点和跨组父框的屏幕坐标。
+- **Seen**: 1×（2026-12-29）
+
 **不要靠 `basService.reset()` 期望重置内部播放时钟，也不要在重编译加载或暂停刷新与播放之间触发多次绘制与 `0s` 时钟归零。**
 - **原因与证据**：`public/bas.js` 的 `reset()`/`clear()` 不重置 `pTime`/`cTime` 且无 DOM 去重；`add()` 默认立刻调用 `refresh()`，若 `BasService.reset()` 先清空舞台并将 `VirtualClock` 归零（`clock.seek(0)`），随后 `addParsed()` 未传 `noRefresh: true` 又在回调中执行 `refreshPausedFrame()`，最后外部再 `seek(currentTime, true)`，会导致单次重编译连续 4 次清空 `#danmaku` 并在 `currentTime > 0` 时肉眼可见闪回一帧 `0s` 画面。此外，预览态中的负 `animation-delay = delay - startTime` 是 BAS 快进到中段状态的刻意特性，绝不可强制归零。（见 `src/utils/bas.ts` 的 `BasService.replaceParsed`、`src/components/editor/PreviewPanel.vue` 的 `compileAndLoad`）
 - **防护方式**：编辑器重编译加载统一走 `BasService.replaceParsed(dm, targetTimeSec)`，内部通过 `addParsedAsync(dm, { noRefresh: true })` 仅在内存中完成 `pretreatDanmaku` 预处理，再以单次 `seek(targetTimeSec, true)` 原子替换舞台 DOM，由 `tests/preview-timeline-regression.test.ts` 与 `e2e/web/preview-playback-scrub-regression.spec.ts` 锁死。
