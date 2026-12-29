@@ -1982,6 +1982,61 @@ export const constrainPathDragPoint = (
   };
 };
 
+/** 钢笔锚点及其入、出控制柄都使用画布逻辑像素。无控制柄的端点为尖角。 */
+export interface PenAnchor extends SvgPathPoint {
+  incoming?: SvgPathPoint;
+  outgoing?: SvgPathPoint;
+}
+
+/** 草稿、下一段预览和最终路径共用同一套曲线端点规则。 */
+export const penPathData = (anchors: readonly PenAnchor[], closed: boolean): string => {
+  const first = anchors[0];
+  if (!first) return "";
+  const segments: SvgPathSegment[] = [{ kind: "M", x: first.x, y: first.y }];
+  // 闭合直边交给 Z；有柄时需要显式的三次曲线回到起点。
+  const curvedClose = closed && anchors.length > 1 && (first.incoming || anchors[anchors.length - 1]!.outgoing);
+  const edgeCount = anchors.length - 1 + (curvedClose ? 1 : 0);
+  for (let i = 1; i <= edgeCount; i++) {
+    const from = anchors[i - 1]!;
+    const to = anchors[i] ?? first;
+    if (from.outgoing || to.incoming) {
+      const a = from.outgoing ?? from;
+      const b = to.incoming ?? to;
+      segments.push({ kind: "C", x1: a.x, y1: a.y, x2: b.x, y2: b.y, x: to.x, y: to.y });
+    } else {
+      segments.push({ kind: "L", x: to.x, y: to.y });
+    }
+  }
+  if (closed && anchors.length > 1) segments.push({ kind: "Z" });
+  return serializeEditableSvgPathSegments(segments);
+};
+
+export const buildPenPath = (anchors: readonly PenAnchor[], closed: boolean, reference: CoordinateReferenceSize) => {
+  const finite = (point: SvgPathPoint) => Number.isFinite(point.x) && Number.isFinite(point.y);
+  if (![reference.width, reference.height].every(size => Number.isFinite(size) && size > 0)) return null;
+  if (anchors.length < 2 || anchors.some(p => !finite(p) || (p.incoming && !finite(p.incoming)) || (p.outgoing && !finite(p.outgoing)))) return null;
+  const first = anchors[0]!;
+  if (!anchors.some(p => formatNum(p.x) !== formatNum(first.x) || formatNum(p.y) !== formatNum(first.y))) return null;
+
+  const borderWidth = 2;
+  // 为 SVG 默认 miterlimit=4 的尖角留边。整数宽高同时避开 bas.js 对隐式宽度的 parseInt 截断。
+  const auto = computeAutoPathViewBox(penPathData(anchors, closed), borderWidth * 4);
+  const box = auto && parseViewBox(auto.viewBox);
+  if (!auto || !box) return null;
+  const [left, top, width, height] = box;
+  return {
+    d: applySimpleTransformToPathD(auto.d, { scale: 1, tx: -left, ty: -top }),
+    viewBox: formatViewBox(0, 0, Math.ceil(width), Math.ceil(height)),
+    x: toPercentCoordinate(left, "x", reference)!,
+    y: toPercentCoordinate(top, "y", reference)!,
+    fillColor: 0xffffff,
+    fillAlpha: closed ? 0.7 : 0,
+    borderColor: 0x007faf,
+    borderWidth,
+    borderAlpha: 1
+  } satisfies Partial<PathDanmu>;
+};
+
 const resolveViewportMapping = (viewport: PathCanvasViewport) => {
   if (viewport.viewBox) {
     const [vbMinX, vbMinY, vbWidth, vbHeight] = viewport.viewBox;

@@ -12,6 +12,7 @@ import { useAssetsStore } from "../src/stores/assets";
 import { useAudioStore } from "../src/stores/audio";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
+import { parseBas } from "./helpers/basParser";
 
 const setup = () => {
   setActivePinia(createPinia());
@@ -34,6 +35,62 @@ const group = (id: string, trackId: string, startTime: number, tracks: TimelineT
 
 const allIds = (clip: TimelineClip): string[] =>
   clip.kind === "group" ? [clip.id, ...clip.tracks.flatMap((item) => [item.id, ...item.clips.flatMap(allIds)])] : [clip.id];
+
+const penPoints = [{ x: 30, y: 25 }, { x: 90, y: 50 }];
+
+test("pen tool prefers the selected free lane and skips hidden, locked, audio, camera and occupied lanes (#115)", () => {
+  const { timeline, danmu } = setup();
+  assert.equal(typeof timeline.addPenPath, "function");
+  const parent = track("parent", [textClip("base", "parent", 0)], {
+    subTracks: [{ id: "camera", name: "camera", visible: true, locked: false, kind: "camera", clips: [] }]
+  });
+  timeline.loadTimeline([track("hidden", [], { visible: false }), track("audio", [], { type: "audio" }),
+    track("locked", [], { locked: true }), track("other"), parent]);
+  timeline.setCurrentTime(1000);
+  timeline.selectTrack("parent");
+  const clip = timeline.addPenPath(penPoints, false)!;
+  assert.deepEqual([clip.trackId, clip.startTime, clip.duration], ["parent", 1000, 2000]);
+  assert.deepEqual(timeline.selectedClipIds, [clip.id]);
+  assert.equal(danmu.selected?.type, "path");
+  assert.equal(danmu.selectedId, clip.resourceId);
+  assert.equal(timeline.addPenPath(penPoints, true)!.trackId, "other");
+  timeline.selectTrack("camera");
+  const third = timeline.addPenPath(penPoints, false)!;
+  assert.equal(timeline.tracks.length, 6);
+  assert.equal(third.trackId, timeline.tracks[5]!.id);
+  assert.equal(danmu.danmus.length, 4);
+  assert.equal(parseBas(compileTimelineToBas(timeline.rootTracks, danmu.danmus)).defs.length, 4);
+});
+
+test("pen tool keeps nested edits local and rejects blocked or degenerate drafts without writing (#115)", () => {
+  const { timeline, danmu } = setup();
+  assert.equal(typeof timeline.addPenPath, "function");
+  const inner = track("inner", [textClip("base", "inner", 0)], { solo: true });
+  timeline.loadTimeline([track("root", [group("g", "root", 2000, [inner])], { locked: true })]);
+  timeline.enterGroup("g");
+  assert.equal(timeline.addPenPath(penPoints, false), null);
+  timeline.rootTracks[0]!.locked = false;
+  timeline.rootTracks[0]!.clips[0]!.disabled = true;
+  assert.equal(timeline.addPenPath(penPoints, false), null);
+  timeline.rootTracks[0]!.clips[0]!.disabled = false;
+  timeline.isPlaying = true;
+  assert.equal(timeline.addPenPath(penPoints, false), null);
+  timeline.isPlaying = false;
+  timeline.setPathNodeEditClip("base");
+  assert.equal(timeline.addPenPath(penPoints, false), null);
+  timeline.setPathNodeEditClip(null);
+  assert.equal(timeline.addPenPath(penPoints.slice(0, 1), false), null);
+  assert.equal(danmu.danmus.length, 1);
+  assert.equal(timeline.tracks.length, 1);
+  timeline.setCurrentTime(500);
+  const clip = timeline.addPenPath(penPoints, false)!;
+  assert.equal(clip.startTime, 500);
+  assert.equal(timeline.tracks.length, 2);
+  assert.equal(timeline.isTrackEffectivelyVisible(clip.trackId), true);
+  assert.equal(timeline.tracks[0]!.solo, true);
+  assert.equal(timeline.rootTracks[0]!.clips[0]!.duration, 2500);
+  assert.equal(timeline.rootTracks.length, 1);
+});
 
 test("addClip types empty tracks, rejects mismatched resources, and removing the last clip clears the type", () => {
   const { timeline, danmu, audio } = setup();

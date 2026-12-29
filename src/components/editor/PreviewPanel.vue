@@ -11,6 +11,7 @@ import {
   Maximize,
   Minimize,
   Minus,
+  PenTool,
   Plus,
   Trash2,
   Upload
@@ -44,6 +45,7 @@ import { scheduleAudioPlayback } from "@/utils/audio/audio-playback";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
 import { isEditableEventTarget } from "@/utils/keyboard";
 import TransformControls from "./controls/TransformControls.vue";
+import PenOverlay from "./controls/PenOverlay.vue";
 import PreviewPlaybackBar from "./preview/PreviewPlaybackBar.vue";
 import {
   PREVIEW_RULE_OF_THIRDS_PERCENTS,
@@ -176,6 +178,24 @@ const previewCameraScene = computed(() =>
     disabled: !timelineStore.cameraPreviewEnabled || timelineStore.activeScopeDisabled
   })
 );
+
+const penActive = ref(false);
+const cameraInView = computed(() => {
+  if (isPlaying.value || !timelineStore.cameraPreviewEnabled) return false;
+  for (const cameras of previewCameraScene.value.camerasByScope.values()) {
+    if (cameras.some(({ absStartMs, absEndMs }) =>
+      timelineStore.currentTime >= absStartMs && timelineStore.currentTime < absEndMs)) return true;
+  }
+  return false;
+});
+const canDraw = computed(() => !isPlaying.value && !sceneMode.value && !cameraInView.value &&
+  !timelineStore.pathNodeEditClipId && !timelineStore.effectScopeLocked && !timelineStore.activeScopeDisabled);
+const finishDrawing = (...args: Parameters<typeof timelineStore.addPenPath>) => {
+  if (penActive.value && canDraw.value && timelineStore.addPenPath(...args)) penActive.value = false;
+};
+watch([canDraw, canvasWidth, canvasHeight, () => timelineStore.navigationRevision, () => timelineStore.rootTracks], () => {
+  penActive.value = false;
+});
 
 const previewEntryMeta = computed(() => {
   if (timelineStore.activeScopeDisabled) return [];
@@ -1168,8 +1188,8 @@ const handleTimecodeJump = (timeMs: number) => {
       <div class="preview-view-tools absolute top-2.5 right-2.5 z-10 flex items-center gap-0.5 rounded-lg border p-0.5" @mousedown.stop @wheel.stop>
         <Button type="button" variant="ghost" size="sm" data-ui="toggle-camera-scene"
           class="px-1.5 text-[11px]" :class="{ 'bg-secondary text-secondary-foreground': sceneMode }"
-          :aria-pressed="sceneMode" :title="t('camera.scene.hint')" @click="toggleScene">
-          <Box />{{ t("camera.scene.title") }}
+          :aria-pressed="sceneMode" :aria-label="t('camera.scene.title')" :title="t('camera.scene.hint')" @click="toggleScene">
+          <Box /><span class="view-label">{{ t("camera.scene.title") }}</span>
         </Button>
         <button
           v-if="!sceneMode"
@@ -1182,14 +1202,31 @@ const handleTimecodeJump = (timeMs: number) => {
               : 'bg-surface text-muted-foreground hover:bg-accent hover:text-foreground'
           "
           :aria-pressed="timelineStore.cameraPreviewEnabled"
+          :aria-label="timelineStore.cameraPreviewEnabled ? t('camera.preview.activeCamera') : t('camera.preview.orthographic2d')"
           :title="t('camera.preview.toggleTitle')"
           data-ui="toggle-camera-view"
         >
           <Camera class="size-3.5" />
-          <span>{{
+          <span class="view-label">{{
             timelineStore.cameraPreviewEnabled ? t("camera.preview.activeCamera") : t("camera.preview.orthographic2d")
           }}</span>
         </button>
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          data-ui="toggle-pen-tool"
+          class="transition-colors"
+          :class="penActive ? 'bg-primary text-primary-foreground hover:bg-primary-hover hover:text-primary-foreground' : 'bg-surface text-muted-foreground'"
+          :disabled="!canDraw"
+          :aria-pressed="penActive"
+          :aria-label="t('preview.pen.title')"
+          :title="cameraInView || sceneMode ? t('preview.pen.requires2d') : t('preview.pen.hint')"
+          @click="penActive = !penActive"
+        >
+          <PenTool />
+        </Button>
 
         <button
           v-if="!sceneMode"
@@ -1479,9 +1516,14 @@ const handleTimecodeJump = (timeMs: number) => {
             />
           </div>
 
-          <!-- Transform Controls Overlay -->
+          <PenOverlay
+            v-if="penActive && canDraw"
+            :scale="scale"
+            @cancel="penActive = false"
+            @finish="finishDrawing"
+          />
           <TransformControls
-            v-if="!isPlaying && !sceneMode && previewTransformItems.length"
+            v-else-if="!isPlaying && !sceneMode && previewTransformItems.length"
             :items="previewTransformItems"
             :selected-clip-id="timelineStore.selectedClipId"
             :selected-clip-ids="timelineStore.selectedClipIds"
@@ -1572,6 +1614,12 @@ const handleTimecodeJump = (timeMs: number) => {
 
 .preview-reference-popover {
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.24);
+}
+
+@container preview-panel (max-width: 480px) {
+  .preview-view-tools .view-label {
+    display: none;
+  }
 }
 
 .preview-view-tools button:focus-visible {

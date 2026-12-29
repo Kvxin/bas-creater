@@ -45,6 +45,7 @@ import { findEffectTimingConflict } from "@/core/compiler";
 import type { CanvasAlignAction, CanvasAlignTarget } from "@/core/canvasAlign";
 import { splitCameraClip, splitClipAnimation, splitTimelineClipParts } from "@/core/splitClip";
 import { planTextSplitLayout, type TextSplitMode } from "@/core/textSplit";
+import { buildPenPath, type PenAnchor } from "@/core/svgPath";
 import { createTextMeasure } from "@/utils/textMeasure";
 import { createDanmuByKey } from "@/core/danmuFactory";
 import {
@@ -786,6 +787,34 @@ export const useTimelineStore = defineStore("timeline", () => {
     setSelectedClip(newClip.id);
     selectedKeyframeId.value = BASE_KEYFRAME_ID;
     return newClip;
+  };
+
+  /** 只在收笔时同步创建素材、可见轨道和选区，让历史记录收为一步。 */
+  const addPenPath = (anchors: readonly PenAnchor[], closed: boolean, reference = projectCanvas.value) => {
+    if (isPlaying.value || pathNodeEditClipId.value || effectScopeLocked.value || activeScopeDisabled.value) return null;
+    const path = buildPenPath(anchors, closed, reference);
+    if (!path) return null;
+
+    const danmu = useDanmuStore();
+    const resource = danmu.add("path", path, { select: false });
+    const start = currentTime.value;
+    const end = start + resource.durationMs!;
+    const solo = hasSoloDanmu.value;
+    const available = (track: TimelineTrack) =>
+      !track.kind && track.type !== "audio" && !track.locked && track.visible && (!solo || track.solo) &&
+      track.clips.every(clip => clip.startTime >= end || clip.startTime + clip.duration <= start);
+    const target = tracks.value.find(track => track.id === selectedTrackId.value && available(track)) ??
+      tracks.value.find(available);
+    const trackId = target?.id ?? addTrack(undefined, "danmu");
+    const clip = trackId && addClip(resource, trackId, start);
+    if (!clip) {
+      if (!target && trackId) removeTrack(trackId);
+      danmu.remove(resource.id);
+      return null;
+    }
+    // addClip 为首次落片的空轨初始化类型，会清除 solo；新轨也应进入已有独奏集合。
+    if (solo) tracks.value.find(track => track.id === trackId)!.solo = true;
+    return clip;
   };
 
   const cleanupCameraTargets = (removedClipIds: Iterable<string>) => {
@@ -3182,6 +3211,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     addTrack,
     removeTrack,
     addClip,
+    addPenPath,
     addCameraClip,
     editCameraAtPlayhead,
     editDepthAtPlayhead,

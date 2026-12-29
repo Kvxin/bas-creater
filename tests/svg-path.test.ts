@@ -5,6 +5,7 @@ import type { PathDanmu } from "../src/types/danmu";
 import type { TimelineResourceClip } from "../src/types/timeline";
 import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { createPathDanmu } from "../src/core/danmuFactory";
+import * as svgPath from "../src/core/svgPath";
 import {
   applySimpleTransformToPathD,
   applyTransformToPathD,
@@ -41,6 +42,59 @@ import { useAssetsStore } from "../src/stores/assets";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
 import { parseBas } from "./helpers/basParser";
+
+test("pen path preserves clicks, symmetric controls, broken tangents and a curved closing edge (#115)", () => {
+  assert.equal(typeof svgPath.penPathData, "function");
+  const first = { x: 10, y: 20, incoming: { x: 0, y: 10 }, outgoing: { x: 20, y: 30 } };
+  const second = { x: 60, y: 50, incoming: { x: 45, y: 50 }, outgoing: { x: 70, y: 40 } };
+  const anchors = [first, second, { x: 70, y: 60 }, { x: 30, y: 60 }];
+  const open = "M10 20 C20 30 45 50 60 50 C70 40 70 60 70 60 L30 60";
+  assert.equal(svgPath.penPathData(anchors, false), open);
+  assert.equal(svgPath.penPathData(anchors, true), `${open} C30 60 0 10 10 20 Z`);
+  assert.equal(svgPath.penPathData(anchors.slice(2), true), "M70 60 L30 60 Z");
+});
+
+test("pen path rebases to an integer viewBox without moving fractional, narrow or horizontal/vertical strokes (#115)", () => {
+  assert.equal(typeof svgPath.buildPenPath, "function");
+  const reference = { width: 1280, height: 720 };
+  const start = { x: 0.125, y: 10.875 };
+  const end = { x: 110.75, y: 45.625 };
+  for (const anchors of [
+    [start, { ...start, x: 45.9 }],
+    [start, { ...start, y: 95 }],
+    [start, { x: 0.13, y: 23.5 }],
+    [start, { x: 12, y: 39, incoming: { x: 2, y: 100 }, outgoing: { x: 22, y: -22 } }, end]
+  ]) {
+    const closed = anchors.length > 2;
+    const path = svgPath.buildPenPath(anchors, closed, reference);
+    assert.ok(path);
+    assert.match(path.viewBox, /^0 0 [1-9]\d* [1-9]\d*$/);
+    assert.match(path.x, /%$/);
+    assert.match(path.y, /%$/);
+    assert.ok(path.borderWidth > 0 && path.borderAlpha > 0);
+    assert.equal(path.fillAlpha > 0, closed);
+    const dx = parseFloat(path.x) * reference.width / 100;
+    const dy = parseFloat(path.y) * reference.height / 100;
+    const { nodes } = parseEditableSvgPath(path.d);
+    assert.equal(nodes.length, anchors.length);
+    anchors.forEach(({ x, y }, index) => {
+      assert.ok(Math.abs(nodes[index]!.x + dx - x) < 0.002);
+      assert.ok(Math.abs(nodes[index]!.y + dy - y) < 0.002);
+    });
+    const bounds = computePathBoundingBox(path.d)!;
+    const [, , width, height] = svgPath.parseViewBox(path.viewBox)!;
+    assert.ok(bounds.minX >= 1 && bounds.minY >= 1 && bounds.maxX <= width - 1 && bounds.maxY <= height - 1);
+    const resource = createPathDanmu(path);
+    const parsed = parseBas(compileClipToBas({ kind: "resource", id: "pen", trackId: "t", resourceId: resource.id,
+      startTime: 0, duration: 2000 }, resource));
+    assert.equal(parsed.defs[0]!.attrs.d, path.d);
+    assert.equal(parsed.defs[0]!.attrs.viewBox, path.viewBox);
+  }
+  for (const points of [[], [start], [start, start], [start, { x: NaN, y: 0 }]]) {
+    assert.equal(svgPath.buildPenPath(points, false, reference), null);
+  }
+  assert.equal(svgPath.buildPenPath([start, end], true, { width: 0, height: 1 }), null);
+});
 
 test("createPathDanmu sets default single-space viewBox matching default path geometry", () => {
   const pathDanmu = createPathDanmu();

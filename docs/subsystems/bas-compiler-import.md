@@ -62,6 +62,10 @@
 
 ---
 
+### 钢笔路径与 BAS 几何
+
+`src/core/svgPath.ts` 的 `penPathData` 按画布锚点先后顺序连接 `L` 或 `C`，有出柄或入柄时使用三次贝塞尔，另一侧缺柄时用端点本身。闭合时有柄的末段显式回到起点，再写 `Z`。`buildPenPath` 忽略无效坐标、无效画布尺寸及按路径精度取整后不足两个不同点的草稿。用 `computeAutoPathViewBox` 包含曲线极值和尖角描边，平移 `d` 至原点为零的局部空间，宽高向上取整，避免 `DefPath` 隐式宽度截断引起的缩放。移出的原点经 `toPercentCoordinate` 保存为 `x`/`y`。开放路径只描边，闭合路径另加半透明填充。输出沿用现有 `PathDanmu`、编译和节点编辑链路；回归验证见 `tests/svg-path.test.ts`。
+
 ## Work-area export contract
 
 `compileTimelineToBas` with `scope: "workArea"` clips the `[In, Out)` window in a compile-only copy, shifts implicit base time across In, and leaves the source timeline unchanged. An empty work area is surfaced by `BasExportDialog.vue` as an explicit empty export state with disabled actions.

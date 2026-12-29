@@ -14,6 +14,11 @@
  * Dev-only console output does not need translation.
  */
 const zhCN = {
+  pen: {
+    title: '钢笔绘制',
+    hint: '钢笔绘制：单击落点，拖出曲线，Alt 调整单侧手柄，Shift 约束角度。点击起点闭合，双击或 Enter 完成，退格删点，Esc 取消。',
+    requires2d: '请切换到 2D 正交视图绘制路径',
+  },
   zoom: {
     /** Tooltip of the "+" button in the stage overlay. */
     in: '放大',
@@ -98,6 +103,11 @@ const zhCN = {
 }
 
 const en: typeof zhCN = {
+  pen: {
+    title: 'Pen tool',
+    hint: 'Pen tool: click to add a point, drag for curves, Alt to split handles, Shift to constrain angles. Click the first point to close, double-click or press Enter to finish, Backspace to remove a point, Esc to cancel.',
+    requires2d: 'Switch to 2D Front to draw a path',
+  },
   zoom: {
     in: 'Zoom in',
     out: 'Zoom out',
@@ -167,6 +177,11 @@ const en: typeof zhCN = {
 }
 
 const ja: typeof zhCN = {
+  pen: {
+    title: 'ペンツール',
+    hint: 'ペンツール：クリックで点を追加、ドラッグで曲線、Alt で片側のハンドルを調整、Shift で角度を固定。始点で閉じ、ダブルクリックまたは Enter で確定、Backspace で点を削除、Esc で中止。',
+    requires2d: 'パスを描くには 2D 正面ビューに切り替えてください',
+  },
   zoom: {
     in: '拡大',
     out: '縮小',

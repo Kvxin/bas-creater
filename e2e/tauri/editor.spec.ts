@@ -188,6 +188,38 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // 4c. 在已有片段上方绘制开放路径；检查 BAS 实际渲染与工程落盘，并单步撤销（#115）。
+    console.log("[e2e-tauri] Step 4c: drawing, saving and undoing a pen path");
+    const pen = '[data-ui="toggle-pen-tool"]';
+    await waitForVisible(pen);
+    await (await $(pen)).click();
+    const center = await browser.execute(() => {
+      const rect = document.querySelector('[data-ui="pen-overlay"]')!.getBoundingClientRect();
+      return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+    });
+    await browser.action("pointer").move({ x: center.x - 48, y: center.y }).down().up()
+      .move({ x: center.x + 48, y: center.y }).down().up().perform();
+    await browser.keys("Enter");
+    await browser.waitUntil(async () => browser.execute(() => {
+      const d = document.querySelector("#danmaku .bas-danmaku-item-path path")?.getAttribute("d");
+      return !!d && /^M[^A-Z]+ L[^A-Z]+$/.test(d);
+    }), { timeoutMsg: "Expected an open pen stroke in the BAS stage" });
+    const findPathOnDisk = () => readDiskProjectSnapshot(state.projectFilePath).assets.find(asset => asset.type === "path");
+    await browser.waitUntil(() => !!findPathOnDisk(), { timeoutMsg: "Pen stroke was not saved" });
+    const saved = readDiskProjectSnapshot(state.projectFilePath);
+    const pathAsset = saved.assets.find(asset => asset.type === "path");
+    assert.ok(pathAsset && pathAsset.type === "path" && pathAsset.danmu.type === "path");
+    assert.match(pathAsset.danmu.viewBox!, /^0 0 [1-9]\d* [1-9]\d*$/);
+    assert.match(pathAsset.danmu.d!, /^M[^A-Z]+ L[^A-Z]+$/);
+    assert.equal(saved.tracks.length, 2);
+    const penClip = saved.tracks[1]!.clips[0];
+    assert.ok(penClip?.kind === "resource" && penClip.resourceId === pathAsset.id);
+    await browser.execute(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, cancelable: true }));
+    });
+    await browser.waitUntil(() => !findPathOnDisk(), { timeoutMsg: "Undo did not remove the pen stroke" });
+    assert.equal(readDiskProjectSnapshot(state.projectFilePath).tracks.length, 1);
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

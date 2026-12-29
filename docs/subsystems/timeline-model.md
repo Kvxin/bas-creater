@@ -23,6 +23,8 @@
 ## 核心不变量与状态流转
 
 ### 1. 轨道树、子轨道与分组约束
+
+- `useTimelineStore.addPenPath` 在当前层级播放头插入一条普通路径，复用路径工厂的时长与 `addClip` 的选中、基帧和分组时长更新。优先使用目标主轨，其次按顺序找有完整空档的可见弹幕轨或空轨；跳过锁定、隐藏、未参与当前独奏、音频、摄像机和重叠轨。没有空档时新建轨道，若正在独奏则新轨同步加入独奏。播放、路径节点编辑、锁定祖先、禁用分组和无效几何均不落地。素材、必要的新轨道与片段同步写入，可一步撤销；见 `tests/timeline-store.test.ts`。
 - **普通轨道与子轨道**：普通轨道 `type` 为 `undefined | "danmu" | "audio"`；只有非音频普通轨道可挂 `subTracks`（目前仅 `kind: "camera"`），子轨道不可再嵌套子轨道。
 - **轨道重排（`moveTrack` / `moveTrackBy`）**：支持在当前层级（根时间轴或已进入的分组内部）通过 `track-header` 右键「上移轨道 / 下移轨道」或 `TimelineTrackHeaders.vue` 本地 `requestAnimationFrame` 合帧拖拽重排普通轨道顺序；重排时普通轨道连同其 `subTracks` 一并移动（不允许将子轨道拖离父轨道），保持 `selectedTrackId`、`expandedTrackChannels` 与选区不变并单步入历史栈；由于 `buildCameraSceneContext` 按轨道索引升序作最后 tie-break，重排后自动触发预览重编译对齐摄像机优先级。
 - **音频轨道独奏（Solo）**：`TimelineTrack.solo?: boolean` 作为可选布尔字段写入 `.basproj`（兼容既有 `PROJECT_VERSION = 7` 工程，子轨道禁止设置 `solo`），通过 `toggleTrackSolo` 切换；同一层级存在任意 `solo === true` 的音频轨道时，由 `isAudioTrackAudible` 统一判定仅 `solo && !muted` 的音频轨出声，同时驱动 `scheduleAudioPlayback` 播放调度、`TimelinePanel.vue` 波形增益归零以及 `AudioClipProperties.vue` 静音状态提示。当音轨被清空恢复为空轨道时自动清除 `solo`。
