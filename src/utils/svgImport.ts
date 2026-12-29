@@ -1,9 +1,12 @@
 import type { CoordinateReferenceSize } from "@/core/coordinates";
+import { cascadeSvgStyle, inheritSvgStyle, parseSvgStyleSheets, resolveSvgPaint, type SvgStyle } from "@/core/svgStyle";
 import {
   composeSvgTransforms,
   IDENTITY_SVG_TRANSFORM,
   isSvgTransformMatrixInvertible,
+  MAX_SVG_IMPORT_PATHS,
   normalizeSvgImportElements,
+  parseViewBox,
   parseSvgTransform,
   type RawSvgShapeDescriptor,
   type SvgImportResult,
@@ -33,44 +36,14 @@ const UNSUPPORTED_VISUAL_TAGS = new Set([
   "image",
   "text",
   "tspan",
-  "use",
   "mask",
   "clippath",
   "foreignobject"
 ]);
 
-interface InheritedSvgStyle {
-  fill?: string;
-  fillOpacity?: string;
-  stroke?: string;
-  strokeOpacity?: string;
-  strokeWidth?: string;
-  opacity?: string;
-}
-
-const parseInlineStyle = (raw: string | null): Record<string, string> => {
-  const result: Record<string, string> = {};
-  if (!raw) return result;
-  for (const part of raw.split(";")) {
-    const colon = part.indexOf(":");
-    if (colon === -1) continue;
-    const key = part.slice(0, colon).trim().toLowerCase();
-    const value = part.slice(colon + 1).trim();
-    if (key && value) result[key] = value;
-  }
-  return result;
-};
-
-const readPresentationValue = (
-  el: Element,
-  inlineStyle: Record<string, string>,
-  attrName: string
-): string | undefined => {
-  const styled = inlineStyle[attrName];
-  if (styled !== undefined) return styled;
-  const attr = el.getAttribute(attrName);
-  return attr !== null && attr.trim() !== "" ? attr.trim() : undefined;
-};
+const MAX_REFERENCE_DEPTH = 16;
+// Empty and hidden subtrees can also fan out exponentially without reaching the path limit.
+const MAX_INSTANCE_NODES = MAX_SVG_IMPORT_PATHS * 64;
 
 const parseLengthNumber = (raw: string | null): number | undefined => {
   if (!raw) return undefined;
@@ -80,26 +53,28 @@ const parseLengthNumber = (raw: string | null): number | undefined => {
   return Number.isFinite(num) && num > 0 ? num : undefined;
 };
 
-const mergeInheritedStyle = (parent: InheritedSvgStyle, el: Element): InheritedSvgStyle => {
-  const inline = parseInlineStyle(el.getAttribute("style"));
-  const ownOpacity = readPresentationValue(el, inline, "opacity");
-  let combinedOpacity = parent.opacity;
-  if (ownOpacity !== undefined) {
-    const parentVal = parent.opacity !== undefined ? Number.parseFloat(parent.opacity) : 1;
-    const ownVal = Number.parseFloat(ownOpacity);
-    if (Number.isFinite(parentVal) && Number.isFinite(ownVal)) {
-      combinedOpacity = String(Math.min(1, Math.max(0, parentVal * ownVal)));
-    } else {
-      combinedOpacity = ownOpacity;
-    }
-  }
+const lengthInUnits = (raw: string | null, extent: number, fallback: number) => {
+  const value = Number.parseFloat(raw ?? "");
+  if (!Number.isFinite(value)) return fallback;
+  return raw?.trim().endsWith("%") ? extent * value / 100 : value;
+};
+
+const usePlacement = (use: Element, target: Element, viewport: CoordinateReferenceSize) => {
+  const x = lengthInUnits(use.getAttribute("x"), viewport.width, 0);
+  const y = lengthInUnits(use.getAttribute("y"), viewport.height, 0);
+  const translate = { ...IDENTITY_SVG_TRANSFORM, e: x, f: y };
+  if (target.localName.toLowerCase() !== "symbol") return { transform: translate, viewport };
+  const vb = parseViewBox(target.getAttribute("viewBox") ?? undefined);
+  const width = lengthInUnits(use.getAttribute("width") ?? target.getAttribute("width"), viewport.width, viewport.width);
+  const height = lengthInUnits(use.getAttribute("height") ?? target.getAttribute("height"), viewport.height, viewport.height);
+  if (width <= 0 || height <= 0) return null;
+  if (!vb) return { transform: translate, viewport: { width, height } };
+  const [left, top, w, h] = vb;
+  const scale = Math.min(width / w, height / h);
   return {
-    fill: readPresentationValue(el, inline, "fill") ?? parent.fill,
-    fillOpacity: readPresentationValue(el, inline, "fill-opacity") ?? parent.fillOpacity,
-    stroke: readPresentationValue(el, inline, "stroke") ?? parent.stroke,
-    strokeOpacity: readPresentationValue(el, inline, "stroke-opacity") ?? parent.strokeOpacity,
-    strokeWidth: readPresentationValue(el, inline, "stroke-width") ?? parent.strokeWidth,
-    opacity: combinedOpacity
+    transform: { a: scale, b: 0, c: 0, d: scale, e: x + (width - w * scale) / 2 - left * scale,
+      f: y + (height - h * scale) / 2 - top * scale },
+    viewport: { width: w, height: h }
   };
 };
 
@@ -116,7 +91,7 @@ export const parseSvgMarkup = (
 ): SvgImportResult => {
   const warnings: SvgImportWarning[] = [];
   const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
-  if (doc.querySelector("parsererror")) {
+  if (doc.getElementsByTagName("parsererror").length) {
     return { paths: [], warnings: [{ code: "invalidSvg" }] };
   }
 
@@ -135,87 +110,120 @@ export const parseSvgMarkup = (
     warnings.push({ code: "unsupportedElement", params: { element: `<${tag}>` } });
   };
 
-  const scanDefsForUnsupported = (el: Element) => {
-    for (const child of Array.from(el.children)) {
-      const tag = child.localName.toLowerCase();
-      if (UNSUPPORTED_VISUAL_TAGS.has(tag)) {
-        warnUnsupportedElement(tag);
-      } else {
-        scanDefsForUnsupported(child);
-      }
-    }
+  const ids = new Map<string, Element>();
+  const sheets: string[] = [];
+  for (const node of Array.from(doc.getElementsByTagName("*"))) {
+    const id = node.getAttribute("id");
+    if (id && !ids.has(id)) ids.set(id, node);
+    if (node.localName.toLowerCase() === "style") sheets.push(node.textContent ?? "");
+  }
+  const rules = parseSvgStyleSheets(sheets);
+  const declarations = new WeakMap<Element, ReturnType<typeof cascadeSvgStyle>>();
+  const attributes = new WeakMap<Element, RawSvgShapeDescriptor["attrs"]>();
+  const activeRefIds = new Set<string>();
+  let instanceNodes = 0;
+
+  const rootViewBox = root.getAttribute("viewBox") ?? undefined;
+  const vb = parseViewBox(rootViewBox);
+  const rootWidth = parseLengthNumber(root.getAttribute("width"));
+  const rootHeight = parseLengthNumber(root.getAttribute("height"));
+
+  // A short chain of references may still contain thousands of nested groups.
+  // Each frame owns a sibling cursor; only reference frames enter/leave activeRefIds.
+  type Frame = {
+    elements: ArrayLike<Element>;
+    index: number;
+    style: SvgStyle;
+    transform: SvgTransformMatrix;
+    viewport: CoordinateReferenceSize;
+    refId?: string;
   };
-
-  const walk = (el: Element, inherited: InheritedSvgStyle, parentTransform: SvgTransformMatrix) => {
-    const tag = el.localName.toLowerCase();
-    const inline = parseInlineStyle(el.getAttribute("style"));
-    if (inline.display === "none" || el.getAttribute("display") === "none") return;
-    if (inline.visibility === "hidden" || el.getAttribute("visibility") === "hidden") return;
-
-    if (IGNORED_META_TAGS.has(tag)) {
-      if (tag === "defs") scanDefsForUnsupported(el);
-      return;
+  const stack: Frame[] = [{
+    elements: [root], index: 0, style: {}, transform: IDENTITY_SVG_TRANSFORM,
+    viewport: { width: vb?.[2] ?? rootWidth ?? 300, height: vb?.[3] ?? rootHeight ?? 150 }
+  }];
+  while (stack.length) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.index >= frame.elements.length) {
+      if (frame.refId) activeRefIds.delete(frame.refId);
+      stack.pop();
+      continue;
     }
+    if (activeRefIds.size && ++instanceNodes > MAX_INSTANCE_NODES) {
+      warnUnsupportedElement("use");
+      frame.index = frame.elements.length;
+      continue;
+    }
+    const el = frame.elements[frame.index++]!;
+    const tag = el.localName.toLowerCase();
+    if (IGNORED_META_TAGS.has(tag) || (tag === "symbol" && !frame.refId)) continue;
+    const own = declarations.get(el) ?? cascadeSvgStyle(el, rules);
+    declarations.set(el, own);
+    const nextStyle = inheritSvgStyle(frame.style, own);
+    if (!nextStyle) continue;
+    const hidden = nextStyle.visibility === "hidden" || nextStyle.visibility === "collapse";
 
     if (UNSUPPORTED_VISUAL_TAGS.has(tag)) {
-      warnUnsupportedElement(tag);
-      return;
+      if (!hidden) warnUnsupportedElement(tag);
+      continue;
     }
 
     const parsedTransform = parseSvgTransform(el.getAttribute("transform") ?? undefined);
-    if (!parsedTransform.supported) {
+    const nextTransform = parsedTransform.supported ? composeSvgTransforms(frame.transform, parsedTransform.transform) : null;
+    if (!nextTransform || !isSvgTransformMatrixInvertible(nextTransform)) {
       if (!reportedUnsupportedTransform) {
         reportedUnsupportedTransform = true;
         warnings.push({ code: "unsupportedTransform" });
       }
-      return;
+      continue;
     }
-
-    const nextTransform = composeSvgTransforms(parentTransform, parsedTransform.transform);
-    if (!isSvgTransformMatrixInvertible(nextTransform)) {
-      if (!reportedUnsupportedTransform) {
-        reportedUnsupportedTransform = true;
-        warnings.push({ code: "unsupportedTransform" });
+    if (tag === "use") {
+      const href = (el.getAttribute("href") ?? el.getAttributeNS("http://www.w3.org/1999/xlink", "href"))?.trim();
+      const id = href?.startsWith("#") ? href.slice(1) : "";
+      const target = ids.get(id);
+      if (!target || activeRefIds.has(id) || activeRefIds.size >= MAX_REFERENCE_DEPTH) {
+        warnUnsupportedElement("use");
+        continue;
       }
-      return;
+      const placement = usePlacement(el, target, frame.viewport);
+      if (!placement) continue;
+      activeRefIds.add(id);
+      stack.push({
+        elements: [target], index: 0, refId: id, style: nextStyle,
+        transform: composeSvgTransforms(nextTransform, placement.transform), viewport: placement.viewport
+      });
+      continue;
     }
-    const nextStyle = mergeInheritedStyle(inherited, el);
 
     if (SHAPE_TAGS.has(tag as RawSvgShapeDescriptor["tag"])) {
-      const attrs: Record<string, string> = {};
-      for (const attr of Array.from(el.attributes)) {
-        attrs[attr.name] = attr.value;
+      if (hidden) continue;
+      let attrs = attributes.get(el);
+      if (!attrs) {
+        attrs = Object.fromEntries(Array.from(el.attributes, attr => [attr.name, attr.value]));
+        attributes.set(el, attrs);
       }
-      const idOrLabel = el.getAttribute("id")?.trim() || el.getAttribute("data-name")?.trim() || undefined;
       shapes.push({
         tag: tag as RawSvgShapeDescriptor["tag"],
-        name: idOrLabel,
+        name: attrs.id?.trim() || attrs["data-name"]?.trim() || undefined,
         attrs,
-        fill: nextStyle.fill,
+        fill: resolveSvgPaint(nextStyle.fill, nextStyle.color),
         fillOpacity: nextStyle.fillOpacity,
-        stroke: nextStyle.stroke,
+        stroke: resolveSvgPaint(nextStyle.stroke, nextStyle.color),
         strokeOpacity: nextStyle.strokeOpacity,
         strokeWidth: nextStyle.strokeWidth,
         opacity: nextStyle.opacity,
         transform: nextTransform
       });
-      return;
+    } else if (CONTAINER_TAGS.has(tag) || tag === "symbol") {
+      stack.push({ elements: el.children, index: 0, style: nextStyle, transform: nextTransform, viewport: frame.viewport });
     }
-
-    if (CONTAINER_TAGS.has(tag)) {
-      for (const child of Array.from(el.children)) {
-        walk(child, nextStyle, nextTransform);
-      }
-    }
-  };
-
-  walk(root, {}, IDENTITY_SVG_TRANSFORM);
+  }
 
   return normalizeSvgImportElements({
     shapes,
-    rootViewBox: root.getAttribute("viewBox") ?? undefined,
-    rootWidth: parseLengthNumber(root.getAttribute("width")),
-    rootHeight: parseLengthNumber(root.getAttribute("height")),
+    rootViewBox,
+    rootWidth,
+    rootHeight,
     baseName: options.baseName,
     referenceSize: options.referenceSize,
     maxPaths: options.maxPaths,

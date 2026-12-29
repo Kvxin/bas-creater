@@ -188,6 +188,29 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // #129: exercise the real desktop drop path before the audio-only file gate.
+    await browser.execute(() => {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <style>.shape { fill: currentColor; stroke: dodgerblue; stroke-width: 2 }</style>
+        <defs><path id="mark" class="shape" d="M0 0 L20 0 L0 20 Z"/></defs>
+        <use href="#mark" x="5" y="10" transform="scale(2)" color="hsl(120 100% 50%)"/>
+      </svg>`;
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File([svg], "badge.svg", { type: "image/svg+xml" }));
+      document.querySelector('[data-ui="resources-panel"]')?.dispatchEvent(
+        new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer })
+      );
+    });
+    await browser.waitUntil(() => {
+      const snapshot = readDiskProjectSnapshot(state.projectFilePath);
+      return snapshot.assets.some(asset => asset.type === "path" && asset.danmu.type === "path" &&
+        asset.danmu.d === "M10 20 L50 20 L10 60 Z" && asset.danmu.fillColor === 0x00ff00 &&
+        asset.danmu.borderColor === 0x1e90ff && asset.danmu.borderWidth === 4);
+    }, { timeout: 15_000, interval: 300, timeoutMsg: "Expected the styled SVG instance in the saved project" });
+    // The channel shortcuts above leave the Animation tab selected.
+    await (await $('[aria-controls="properties-tab-identity"]')).click();
+    await waitForVisible('[data-ui="path-export-svg"]');
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

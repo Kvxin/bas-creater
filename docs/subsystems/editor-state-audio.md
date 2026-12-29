@@ -63,6 +63,10 @@
 - `src/stores/timeline/preview.ts`（`isClipMuted`）将禁用片段视为静音，`src/components/editor/TimelinePanel.vue`（`buildGainSamples`）同步把禁用片段的波形增益降为零。启用片段时原有音量、静音和 `sourceInMs` 数据保持不变。
 - 禁用态属于时间轴片段持久化字段，工程自动保存与历史快照继续沿用时间轴树监听，不新增音频资源或会话级 URL。
 
+### 单路径 SVG 导出与素材隔离
+
+`PropertiesIdentityTab.vue` 的 `path-export-svg` 按钮读取 `PropertiesPanel.vue` 已合并 `overrides` 的 `selected`。`ResourcesPanel.vue` 的 `resource.exportSvg` 仅对路径素材显示；执行时重新读取素材，并由 `findClipLocation` 和 `resolveBoundResourceClip` 核对当前层级的选区。单选引用同一素材的片段时，两处均导出该片段的静态覆盖（包括已提交的节点与配色）；选中其他素材、多选、分组或无片段时，右键导出目标母版。导出不写素材、片段或历史，不采集拖动中的瞬态草稿。导入保持 `importSvgPaths` 同步批量提交，多个图元和分组可一次撤销。详见 [SVG 解析与序列化](bas-compiler-import.md)。
+
 ## 重要约束与已知演进点
 
 - **持久化字段三方同步**：凡新增需持久化的时间轴/资产字段，必须同时检查 `src/core/projectSchema.ts`、`src/composables/useProjectAutoSave.ts`（watch 与快照构建）和 `src/composables/useProjectHistory.ts`（`Snapshot` 与 `projectData`），避免出现“修改后不能撤销”或“修改后不触发自动保存”。

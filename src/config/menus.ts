@@ -491,6 +491,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       { id: "add", labelKey: "menus.addToTrack", action: "resource.addToTrack", disabled: (item) => item?.type === "audio-file" && useTimelineStore().activeGroupPath.length > 0 },
       { id: "rename", labelKey: "common.rename", action: "resource.rename" },
       { id: "duplicate", labelKey: "common.copy", action: "resource.duplicate" },
+      { id: "exportSvg", labelKey: "resources.exportSvg", action: "resource.exportSvg", hidden: item => item?.type !== "path" },
       { id: "sep2", separator: true, labelKey: "" },
       {
         id: "del",

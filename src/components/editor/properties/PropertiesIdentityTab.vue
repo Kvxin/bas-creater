@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import {
   CornerUpRight,
   Crosshair,
+  Download,
   Square,
   Circle,
   Triangle,
@@ -21,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useSvgExport } from "@/composables/useSvgExport";
 import { formatStartTimeInput, parseStartTimeInput } from "@/core/basImport";
 import {
   formatVideoTargetId,
@@ -70,6 +72,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const exportSvg = useSvgExport();
 
 const NO_PARENT_VALUE = "__none__";
 
@@ -708,6 +711,18 @@ const updateTextField = (key: "content" | "text", value: unknown) => {
             >
               <component :is="action.icon" class="size-3.5" />
             </button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              data-ui="path-export-svg"
+              class="size-7 shrink-0 rounded-sm bg-surface text-muted-foreground"
+              :title="t('resources.exportSvg')"
+              :aria-label="t('resources.exportSvg')"
+              @click="props.selected.type === 'path' && exportSvg(props.selected)"
+            >
+              <Download class="size-3.5" />
+            </Button>
           </div>
         </div>
       </template>

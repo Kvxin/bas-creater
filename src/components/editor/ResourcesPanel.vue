@@ -14,6 +14,9 @@ import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 import { pickBrowserAudio } from "@/services/storage/browserMediaFile";
 import { getItemName } from "@/utils/resourceUtils";
 import { parseSvgMarkup } from "@/utils/svgImport";
+import { useSvgExport } from "@/composables/useSvgExport";
+import { resolveBoundResourceClip } from "@/core/batchClipProperties";
+import { findClipLocation } from "@/core/timelineTracks";
 import type { SvgImportWarning } from "@/core/svgPath";
 import { isAbortError, toStructuredError } from "@/core/errors";
 import { formatErrorMessage } from "@/utils/errorMessage";
@@ -50,6 +53,7 @@ const timelineStore = useTimelineStore();
 const audioStore = useAudioStore();
 const assetsStore = useAssetsStore();
 const appDialog = useAppDialogStore();
+const exportSvg = useSvgExport();
 const ROOT_BIN_VALUE = "__root__";
 const currentBin = ref<string | null>(null);
 const binDialogMode = ref<"create" | "rename" | "delete" | null>(null);
@@ -164,7 +168,15 @@ const handleContextMenu = (item: AnyDanmu | AudioResource, event: MouseEvent) =>
   contextMenu.show(event, "resource-item", item, {
     "resource.delete": data => handleDelete(data),
     "resource.rename": data => openRenameResource(data),
-    "resource.duplicate": data => duplicateAsset(data)
+    "resource.duplicate": data => duplicateAsset(data),
+    "resource.exportSvg": () => {
+      const resource = danmuStore.danmus.find(d => d.id === item.id);
+      if (resource?.type !== "path") return;
+      const { selectedClipId, selectedClipIds, tracks } = timelineStore;
+      const selected = selectedClipId ? findClipLocation(tracks, selectedClipId)?.clip : null;
+      const clip = resolveBoundResourceClip(selected, resource.id, selectedClipIds.length);
+      void exportSvg({ ...resource, ...clip?.overrides, id: resource.id, type: "path" });
+    }
   });
 };
 

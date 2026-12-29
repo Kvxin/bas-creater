@@ -71,6 +71,11 @@
 
 ## 编辑器交互与渲染性能
 
+**SVG 引用深度、展开的节点总数和遍历所需的调用栈要分别控制。**
+- **原因与证据**：`src/utils/svgImport.ts` 的 `parseSvgMarkup` 在 16 层引用之间各夹数百层普通分组时，递归遍历会在节点限额以内耗尽调用栈；重复引用空分组时又可能始终达不到路径数量上限。
+- **防护方式**：用显式栈按文档顺序遍历，引用 ID 只在当前分支活跃，空节点也计入展开预算。`tests/svg-path.test.ts` 同时验证深分组、空分支扇出、循环、同一图形多次引用和正常兄弟图元。
+- **Seen**: 1×（2026-12-29，Issue #129）
+
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
 - **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。

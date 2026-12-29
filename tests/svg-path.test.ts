@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DOMParser as XmlParser } from "@xmldom/xmldom";
+import { parseSvgMarkup } from "../src/utils/svgImport";
 import { createPinia, setActivePinia } from "pinia";
 import type { PathDanmu } from "../src/types/danmu";
 import type { TimelineResourceClip } from "../src/types/timeline";
@@ -30,6 +32,7 @@ import {
   projectPathPointToCanvas,
   rectToPathD,
   removeSvgPathNode,
+  serializePathDanmuToSvg,
   SVG_PATH_PRESETS,
   toggleSvgPathClosed,
   toggleSvgPathSegmentCurve,
@@ -41,6 +44,204 @@ import { useAssetsStore } from "../src/stores/assets";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
 import { parseBas } from "./helpers/basParser";
+
+const importXml = (xml: string) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "DOMParser");
+  Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: XmlParser });
+  try {
+    return parseSvgMarkup(xml);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "DOMParser", previous);
+    else Reflect.deleteProperty(globalThis, "DOMParser");
+  }
+};
+
+test("SVG CSS: Illustrator groups, specificity, source order, important and balanced at-rules", () => {
+  const result = importXml(`<svg>
+    <style>/* } #icon {fill:red} */ @import 'ignored';
+      * {fill:teal} path {fill:red} rect, .cls-1 {fill:#00a1d6;stroke:white}
+      .layer > path.cls-1 {stroke:orange;} .cls-1.b {fill:green}
+      g .b {stroke-width:3} #icon {fill:gold;stroke:tomato !important}
+      @media print { #icon {fill:red !important} @media screen { * {stroke:black} } }
+      @keyframes fade { from {opacity:0} to {opacity:0} } @font-face {font-family:'}'}
+    </style>
+    <g class="layer">
+      <rect width="2" height="3" fill="black"/>
+      <path class="cls-1 b" d="M0 0L1 1"/>
+      <g><path class="cls-1 b" d="M0 0L1 1"/></g>
+      <path class="cls-1 b" id="icon" style="stroke:pink;fill:indigo" d="M0 0L1 1"/>
+      <path class="cls-1" id="other" style="fill:blue !important; fill:lime" d="M0 0L1 1"/>
+      <circle r="1" fill="red"/>
+    </g>
+    <style>.b.cls-1 {fill:purple} #other {fill:gold !important} #icon {stroke:blue}</style>
+  </svg>`);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.paths.map(({ resource: r }) => [r.fillColor, r.borderColor, r.borderWidth]), [
+    [0x00a1d6, 0xffffff, 1], [0x800080, 0xffa500, 3], [0x800080, 0xffffff, 3],
+    [0x4b0082, 0xff6347, 3], [0x0000ff, 0xffa500, 1], [0x008080, 0, 0]
+  ]);
+});
+
+test("SVG CSS: quoted delimiters inside an at-rule cannot swallow later rules", () => {
+  const result = importXml(`<svg><style>
+    @font-face { font-family: "/*"; src: local('};') }
+    /* ignored */ .cls-1 { fill: dodgerblue }
+  </style><circle class="cls-1" r="4"/></svg>`);
+  assert.equal(result.paths[0]!.resource.fillColor, 0x1e90ff);
+});
+
+test("SVG CSS: non-ASCII names, child chains within descendants, ID specificity and inline important", () => {
+  const result = importXml(`<svg><style>
+    #标志 {fill:gold} .层 > g path.形状 {stroke:lime; fill:red} .形状 {stroke:blue}
+    #inline {fill:red !important} .形状 {stroke-width:2}
+  </style><g class="层"><g><g>
+    <path class="形状" id="标志" d="M1 1 L2 2"/>
+    <path class="形状" id="inline" d="M2 2 L4 4" style="fill:/*data*/green ! IMPORTANT"/>
+  </g></g></g></svg>`);
+  assert.deepEqual(result.paths.map(({ resource: r }) => [r.fillColor, r.borderColor, r.borderWidth]), [
+    [0xffd700, 0x00ff00, 2], [0x008000, 0x00ff00, 2]
+  ]);
+});
+
+test("SVG CSS: display prunes, visibility can recover, opacity multiplies, currentColor resolves at paint time", () => {
+  const result = importXml(`<svg fill="currentColor" opacity="50%">
+    <style>.hide {display:none} .show {visibility:visible} g .color {color:hsla(240,100%,50%,50%)}</style>
+    <g class="hide"><circle r="2" class="show"/></g>
+    <circle r="3"/>
+    <g visibility="hidden" opacity=".5" fill-opacity="40%" color="red" stroke="CURRENTCOLOR" stroke-opacity="80%" stroke-width="2">
+      <circle r="4"/><g class="show color"><circle r="5"/><circle r="6" color="lime"/></g>
+    </g>
+  </svg>`);
+  assert.deepEqual(result.paths.map(({ resource: r }) => [r.fillColor, r.fillAlpha, r.borderColor, r.borderAlpha, r.borderWidth]), [
+    [0, 0.5, 0, 1, 0], [0x0000ff, 0.05, 0x0000ff, 0.1, 2], [0x00ff00, 0.1, 0x00ff00, 0.2, 2]
+  ]);
+});
+
+test("SVG colors: modern and legacy HSL with hue units, alpha, named colors and currentColor", () => {
+  for (const hue of ["180", "-180deg", "200grad", "3.141592653589793rad", "1.5turn"]) {
+    for (const value of [`hsla(${hue}, 100%, 50%, 0.4)`, `HSL(${hue} 100% 50% / 40%)`]) {
+      assert.deepEqual(parseSvgColor(value), { kind: "color", color: 0x00ffff, alpha: 0.4 }, value);
+    }
+  }
+  assert.deepEqual(parseSvgColor("hsl(0,0%,50%)"), { kind: "color", color: 0x808080, alpha: 1 });
+  assert.deepEqual(parseSvgColor("CurrentColor"), { kind: "currentColor" });
+  for (const [name, color] of Object.entries({
+    rebeccapurple: 0x663399, CornflowerBlue: 0x6495ed, dodgerblue: 0x1e90ff, darkslategray: 0x2f4f4f,
+    darkslategrey: 0x2f4f4f, yellowgreen: 0x9acd32, aliceblue: 0xf0f8ff
+  })) assert.deepEqual(parseSvgColor(name), { kind: "color", color, alpha: 1 });
+  for (const value of ["constructor", "hsl(bad 50% 50%)", "hsl(0 50%/30%)", "hsl(0,20%,50%,bad)"]) {
+    assert.equal(parseSvgColor(value), null);
+  }
+});
+
+test("SVG use: forward references, xlink, ordinary layers, symbol meet and inherited vs explicit paints", () => {
+  const result = importXml(`<svg xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 300 100">
+    <g transform="translate(5 2)"><use href="#glyph" transform="scale(2)" x="10" y="4" fill="#ff6699"/></g>
+    <defs><linearGradient id="unused"/><g id="glyph" transform="translate(1 1)">
+      <path d="M0 0 L2 3"/><path fill="blue" d="M0 0 L2 3"/>
+    </g></defs>
+    <symbol id="star" viewBox="-5 5 10 20"><path class="stroke" d="M-5 5 L5 25"/></symbol>
+    <use xlink:href="#star" x="10" y="5" width="60" height="40" color="green"/>
+    <use href="#star" width="0"/><use href="#star" height="0"/>
+    <path id="live" d="M1 2 L3 4" fill="orange"/><use href="#live" x="-1" fill="red"/>
+    <style>.stroke {stroke:currentColor; fill:none; stroke-width:1.5}</style>
+  </svg>`);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.paths.map(({ resource: r }) => [r.d, r.fillColor, r.fillAlpha, r.borderColor, r.borderWidth]), [
+    ["M27 12 L31 18", 0xff6699, 1, 0, 0], ["M27 12 L31 18", 0x0000ff, 1, 0, 0],
+    ["M30 5 L50 45", 0, 0, 0x008000, 3], ["M1 2 L3 4", 0xffa500, 1, 0, 0], ["M0 2 L2 4", 0xffa500, 1, 0, 0]
+  ]);
+});
+
+test("SVG use: skips cycles, external and missing targets without suppressing valid siblings", () => {
+  for (const href of ["#self", "#a", "#missing", "sprite.svg#self", "https://example.invalid/#self", ""]) {
+    const result = importXml(`<svg><defs><use id="self" href="#self"/><use id="a" href="#b"/>
+      <use id="b" href="#a"/><linearGradient id="grad"/></defs><use href="${href}"/>
+      <circle r="3" fill="url(#grad)"/></svg>`);
+    assert.equal(result.paths.length, 1);
+    assert.deepEqual(result.warnings, [
+      { code: "unsupportedElement", params: { element: "<use>" } }, { code: "unsupportedPaint" }
+    ]);
+  }
+});
+
+test("SVG use: sibling instances resolve separate current colors, IDs and percentage offsets", () => {
+  const result = importXml(`<svg viewBox="0 0 100 200" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <defs><path id="p" fill="currentColor" d="M0 0 L5 5"/><use id="one" href="#p" x="1"/></defs>
+    <use href="#one" xlink:href="#missing" color="red" x="20%"/>
+    <use href="#one" color="lime" y="20%"/>
+  </svg>`);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.paths.map(({ resource: r }) => [r.d, r.fillColor]), [
+    ["M21 0 L26 5", 0xff0000], ["M1 40 L6 45", 0x00ff00]
+  ]);
+});
+
+test("SVG use: allows 16 nested instances, caps fan-out and still terminates on empty branches", () => {
+  const tree = (depth: number, copies: number, leaf: string) => `<svg><defs><g id="n0">${leaf}</g>${
+    Array.from({ length: depth }, (_, i) => `<g id="n${i+1}">${`<use href="#n${i}"/>`.repeat(copies)}</g>`).join("")
+  }</defs><use href="#n${depth}"/></svg>`;
+  const circle = '<circle r="3"/>';
+  assert.equal(importXml(tree(15, 1, circle)).paths.length, 1);
+  assert.equal(importXml(tree(16, 1, circle)).warnings[0]?.code, "unsupportedElement");
+  const many = importXml(tree(10, 3, circle));
+  assert.equal(many.paths.length, 64);
+  assert.ok(many.warnings.some(w => w.code === "pathLimitExceeded"));
+  const icons = importXml(`<svg><defs><path id="p" d="M0 0 H1"/></defs>${'<use href="#p"/>'.repeat(100)}</svg>`);
+  assert.deepEqual(icons.warnings, [{ code: "pathLimitExceeded", params: { max: 64, total: 100 } }]);
+  assert.equal(importXml(tree(15, 4, "")).warnings[0]?.code, "unsupportedElement");
+});
+
+test("SVG use: deep ordinary groups between references cannot exhaust the call stack", () => {
+  const chain = Array.from({ length: 15 }, (_, i) =>
+    `<g id="n${i}">${"<g>".repeat(260)}<use href="#n${i + 1}"/>${"</g>".repeat(260)}</g>`
+  ).join("");
+  const result = importXml(`<svg><defs>${chain}<circle id="n15" r="2"/></defs>
+    <use href="#n0" fill="red"/><circle r="3" fill="lime"/></svg>`);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.paths.map(p => p.resource.fillColor), [0xff0000, 0x00ff00]);
+});
+
+test("SVG export: round trip independent path paints and precision, infer bounds, escape XML", () => {
+  const path: PathDanmu = {
+    id: "p", type: "path", d: "M3 4 H23 V14 Z", viewBox: "-1, 1, 30.12345, 20",
+    fillColor: 0x001abc, fillAlpha: 0.32109, borderColor: 0xff0000, borderWidth: 2.12345, borderAlpha: 0.75
+  };
+  const xml = serializePathDanmuToSvg(path);
+  const root = new XmlParser().parseFromString(xml, "image/svg+xml").documentElement!;
+  assert.equal(root.namespaceURI, "http://www.w3.org/2000/svg");
+  assert.equal(root.getAttribute("width"), "30.12345");
+  assert.equal(root.getAttribute("height"), "20");
+  const imported = importXml(xml);
+  assert.deepEqual(imported.warnings, []);
+  const resource = imported.paths[0]!.resource;
+  assert.equal(resource.viewBox, "-1 1 30.12345 20");
+  for (const field of ["d", "fillColor", "fillAlpha", "borderColor", "borderAlpha", "borderWidth"] as const) {
+    assert.equal(resource[field], path[field], field);
+  }
+  for (const viewBox of [undefined, "0 0 10 0", "not0 0 3 4"]) {
+    const auto = serializePathDanmuToSvg({ ...path, viewBox, borderWidth: 2 });
+    assert.equal(importXml(auto).paths[0]!.resource.viewBox, "2 3 22 12");
+  }
+  for (const off of [{ borderWidth: 0 }, { borderAlpha: -1 }]) {
+    const empty = serializePathDanmuToSvg({ ...path, fillAlpha: 0, ...off });
+    assert.match(empty, /fill="none"/);
+    assert.match(empty, /stroke="none"/);
+    assert.doesNotMatch(empty, /-opacity=/);
+  }
+  const d = `M0 0 L1 1"/><desc>&'</desc>`;
+  const escaped = serializePathDanmuToSvg({ ...path, d });
+  const doc = new XmlParser().parseFromString(escaped, "image/svg+xml");
+  assert.equal(doc.getElementsByTagName("desc").length, 0);
+  assert.equal(doc.getElementsByTagName("path")[0]?.getAttribute("d"), d);
+  const tiny = serializePathDanmuToSvg({ ...path, viewBox: undefined, d: "M0 0 H0.2 V0.4 Z", borderWidth: 0.05 });
+  const expanded = importXml(tiny).paths[0]!.resource;
+  assert.equal(expanded.viewBox, "-10 -10 100 180");
+  assert.equal(expanded.borderWidth, 20);
+  const defaults = importXml(serializePathDanmuToSvg({ id: "def", type: "path", d: path.d })).paths[0]!.resource;
+  assert.equal(defaults.fillColor, 0xffffff);
+  assert.equal(defaults.borderWidth, 0);
+});
 
 test("createPathDanmu sets default single-space viewBox matching default path geometry", () => {
   const pathDanmu = createPathDanmu();
