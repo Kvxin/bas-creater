@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { ArrowLeft, ExternalLink, Github, Languages, Monitor, Moon, Sun } from "lucide-vue-next";
+import { ref } from "vue";
+import { ArrowLeft, ExternalLink, Github, Keyboard, Languages, Monitor, Moon, Sun } from "lucide-vue-next";
+import { Button } from "@/components/ui/button";
+import ShortcutsDialog from "@/components/dialogs/ShortcutsDialog.vue";
 import { useI18n } from "vue-i18n";
 import { SUPPORTED_LOCALES } from "@/i18n";
 import { openExternalUrl } from "@/utils/desktop";
@@ -13,6 +16,7 @@ defineEmits<{ close: [] }>();
 const { t, locale } = useI18n();
 const repositoryUrl = "https://github.com/Kvxin/bas-creater";
 const windowPreferences = useWindowPreferencesStore();
+const shortcutsOpen = ref(false);
 </script>
 
 <template>
@@ -27,7 +31,13 @@ const windowPreferences = useWindowPreferencesStore();
       </button>
       <div class="mb-8">
         <p class="mb-2 text-xs font-medium text-muted-foreground">DanmakuCut</p>
-        <h2 class="text-2xl font-semibold tracking-tight">{{ t("app.settings") }}</h2>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-2xl font-semibold tracking-tight">{{ t("app.settings") }}</h2>
+          <Button type="button" variant="outline" data-ui="open-shortcuts" @click="shortcutsOpen = true">
+            <Keyboard />{{ t("commands.shortcuts") }}
+          </Button>
+        </div>
+        <ShortcutsDialog v-model:open="shortcutsOpen" />
         <p class="mt-2 text-sm text-muted-foreground">{{ t("app.settingsDescription") }}</p>
       </div>
 

@@ -1,4 +1,5 @@
 import app from "./app";
+import commands from "./commands";
 import projects from "./projects";
 import errors from "./errors";
 import audio from "./audio";
@@ -29,6 +30,7 @@ import updates from "./updates";
  */
 export const messages = {
   "zh-CN": {
+    commands: commands["zh-CN"],
     updates: updates["zh-CN"],
     effects: effects["zh-CN"],
     groups: groups["zh-CN"],
@@ -47,6 +49,7 @@ export const messages = {
     dialogs: dialogs["zh-CN"]
   },
   en: {
+    commands: commands.en,
     updates: updates.en,
     effects: effects.en,
     groups: groups.en,
@@ -65,6 +68,7 @@ export const messages = {
     dialogs: dialogs.en
   },
   ja: {
+    commands: commands.ja,
     updates: updates.ja,
     effects: effects.ja,
     groups: groups.ja,

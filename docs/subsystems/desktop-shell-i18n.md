@@ -11,7 +11,7 @@
 | **窗口偏好与 Linux 几何约束** | `src-tauri/src/window_preferences.rs`、`src-tauri/src/window_geometry.rs`、`src/stores/windowPreferences.ts`（`useWindowPreferencesStore`）、`src/components/editor/WindowControls.vue`、`src/composables/useTitleBarDrag.ts` | Windows 固定应用内按钮，macOS 保留原生 Overlay 交通灯，Linux 默认应用内按钮并可切换持久化，动态按屏幕工作区修正最小窗口尺寸 |
 | **签名自动更新** | `src-tauri/src/app_update.rs`（`UpdateState`、`auto_install_supported`）、`src/stores/appUpdate.ts`（`useAppUpdateStore`）、`src/services/updatePreparation.ts`、`scripts/generate-updater-manifest.mjs`（`generateUpdaterManifest`） | 后端推送事件 `"app-update-progress"`；安装前强制停播并等待工程保存完成 |
 | **构建双基路径与单路由** | `vite.config.ts`、`src/router/index.ts`、`src-tauri/tauri.conf.json`、`package.json`、`src-tauri/Cargo.toml` | `TAURI_ENV_PLATFORM` 控制 `base` 在 `/` 与 `/bas-creater/` 间切换；固定端口 `5173`（`strictPort: true`）；路由仅注册 `/` 避免子路径刷新 404 |
-| **三语国际化** | `src/i18n/index.ts`（`Locale`、`SUPPORTED_LOCALES`、`FALLBACK_LOCALE`、`i18n`、`locale`、`setLocale`）、`src/i18n/messages/index.ts`、`src/i18n/messages/*.ts` | 16 个命名空间模块，支持 `zh-CN`、`en`、`ja`；三语 key 与 `{param}` 占位符由 `pnpm test:guards` 全量守卫 |
+| **三语国际化** | `src/i18n/index.ts`（`Locale`、`SUPPORTED_LOCALES`、`FALLBACK_LOCALE`、`i18n`、`locale`、`setLocale`）、`src/i18n/messages/index.ts`、`src/i18n/messages/*.ts` | 支持 `zh-CN`、`en`、`ja`；三语 key 与 `{param}` 占位符由 `pnpm test:guards` 全量守卫，动态命令和快捷键名称由 `tests/shortcuts.test.ts` 遍历目录检查 |
 
 ---
 

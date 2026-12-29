@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, nextTick } from "vue";
+import { usePanelCommands } from "@/composables/useEditorCommands";
+import { useBasImportStore } from "@/stores/basImport";
 import { useI18n } from "vue-i18n";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
@@ -487,6 +489,33 @@ const handleAddDanmu = (type: DanmuType) => {
   console.log(`[ResourcesPanel] 添加新弹幕:`, newDanmu);
 };
 
+const header = ref<InstanceType<typeof ResourcesHeader>>();
+const basImport = useBasImportStore();
+const showResources = () => {
+  activeTab.value = "all";
+  searchQuery.value = "";
+};
+const pickFile = async (method: "triggerAudioUpload" | "triggerSvgImport" | "triggerSubtitleImport") => {
+  showResources();
+  // The effects tab replaces the file inputs; let Vue mount the header first.
+  await nextTick();
+  await header.value?.[method]();
+};
+const addResource = (type: DanmuType) => {
+  showResources();
+  handleAddDanmu(type);
+};
+const importReason = () => timelineStore.effectScopeLocked ? t("commands.locked") : "";
+usePanelCommands({
+  newText: { run: () => addResource("text") },
+  newButton: { run: () => addResource("button") },
+  newPath: { run: () => addResource("path") },
+  importBas: { run: () => basImport.open(), reason: importReason },
+  importSvg: { run: () => pickFile("triggerSvgImport"), reason: importReason },
+  importSubtitle: { run: () => pickFile("triggerSubtitleImport"), reason: importReason },
+  importAudio: { run: () => pickFile("triggerAudioUpload") }
+});
+
 // 处理拖拽开始
 const handleDragStart = (item: AnyDanmu | AudioResource, event: DragEvent) => {
   if (event.dataTransfer) {
@@ -535,6 +564,7 @@ const toggleResourceLayout = () => {
       </div>
       <!-- Header -->
       <ResourcesHeader
+        ref="header"
         :use-desktop-references="hasDesktopProjectSession(props.projectId)"
         v-model:searchQuery="searchQuery"
         @add-danmu="handleAddDanmu"

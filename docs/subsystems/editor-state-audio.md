@@ -22,6 +22,14 @@
 
 ## 核心运行路径与协同契约
 
+### 命令面板与快捷键速查
+
+- 两个对话框在输入框和按钮上隔离工程撤销、重做，保留搜索输入框自身的编辑历史。新建轨道命令会选中新轨，方便继续添加轨道摄像机。当前作用域时长为零时禁用工作区入、出点。
+- `src/core/shortcuts.ts` 的 `SHORTCUT_REGISTRY` 按操作上下文登记键盘及指针手势，通道键从 `KEYFRAME_CHANNEL_SPECS` 派生。`editorShortcut` 解析物理键，问号按键盘布局产出的字符匹配；`projectShortcut` 保留历史操作按输入字符、保存同时接受物理键的规则。`Shift+E` 切换片段启用状态，叠加通道为 `Shift+P/S/R/T`。`formatShortcutCombo` 把 `Mod` 转为平台键帽，macOS 不展示 `Ctrl+Y`。时间轴工具栏、命令结果和速查共用同一组组合键。
+- `EditorLayout.vue` 就绪后，顶栏搜索按钮或 `Ctrl/Cmd+K` 打开 `CommandPaletteDialog.vue`，再次按组合键关闭。输入法合成、离开工程、设置页和其他模态窗口阻止打开。`?` 仅在非编辑控件打开 `ShortcutsDialog.vue`，也可从命令面板或两处设置页进入。全屏画布先退出全屏以显示对话框。上下键循环定位，禁用项显示原因，回车执行前再次校验，取消时归还焦点。
+- `EDITOR_COMMANDS` 定义命令顺序、分类和检索词；`useCommandLabels` 从 `src/i18n/messages/commands.ts` 取得当前语言、英文名称与分类。`filterAndRankCommands` 要求所有词命中，按前缀、词首、子串、顺序模糊匹配计分，同分优先最近使用，再沿用登记顺序。最近 5 条按执行去重，仅保留到退出编辑器。
+- `src/composables/useEditorCommands.ts` 通过 `provideEditorCommands` 与 `usePanelCommands` 将布局和子面板动作限定在当前编辑器实例，卸载时移除。命令直接调用原有保存、退出、导入、预览与剪辑动作；素材面板从特效页返回全部素材后再调用 `ResourcesHeader` 的文件选择入口，桌面音频仍使用原生选择器。选区、轨道锁、分组和工作区变化会刷新禁用原因；工作区循环复用 `loopEnabled`，仅在有工作区时可切换。时间轴自动跟随和画布智能参考线默认开启，独立开关仅保存在面板内，横向滚动临时让位与 Shift 临时取消吸附继续有效。命令和速查本身不写入历史、工程、快捷键偏好或 BAS。
+
 ### 1. 水合、撤销重做与自动保存协同（`isHydrating` 护栏）
 - `useProjectAutoSave` 内部持有 `isHydrating: Ref<boolean>` 并实例化 `useProjectHistory(isHydrating, projectId)`。
 - **水合期隔离**：加载/切换工程或执行撤销/重做时将 `isHydrating = true`，屏蔽自动保存监听并重置/冻结历史基线；水合结束置为 `false` 后采样初始 `baseline`。
@@ -74,6 +82,8 @@
 ## Verification
 
 ```sh
+node --import tsx --test tests/shortcuts.test.ts
+pnpm test:e2e:web editor-commands.spec.ts
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
 pnpm test:storage
 pnpm test:architecture

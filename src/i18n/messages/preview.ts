@@ -50,12 +50,12 @@ const zhCN = {
     fromStart: '从头播放',
     /** Seek back to time 0, keeping the paused state. */
     seekToStart: '回到开头',
-    prevFrame: '上一帧 (←)',
-    nextFrame: '下一帧 (→)',
+    prevFrame: '上一帧 ({shortcut})',
+    nextFrame: '下一帧 ({shortcut})',
     /** Jump forward by a fixed step. */
     skipForward: '快进',
     /** Toggle loop playback (L). */
-    loop: '循环播放 (L)',
+    loop: '循环播放 ({shortcut})',
   },
   timecode: {
     /** Tooltip on the preview timecode button. */
@@ -127,10 +127,10 @@ const en: typeof zhCN = {
     pause: 'Pause',
     fromStart: 'Play from start',
     seekToStart: 'Back to start',
-    prevFrame: 'Previous frame (←)',
-    nextFrame: 'Next frame (→)',
+    prevFrame: 'Previous frame ({shortcut})',
+    nextFrame: 'Next frame ({shortcut})',
     skipForward: 'Skip forward',
-    loop: 'Loop playback (L)',
+    loop: 'Loop playback ({shortcut})',
   },
   timecode: {
     triggerTitle: 'Click to toggle timecode format, double-click to jump to time',
@@ -196,10 +196,10 @@ const ja: typeof zhCN = {
     pause: '一時停止',
     fromStart: '最初から再生',
     seekToStart: '先頭に戻る',
-    prevFrame: '前のフレーム (←)',
-    nextFrame: '次のフレーム (→)',
+    prevFrame: '前のフレーム ({shortcut})',
+    nextFrame: '次のフレーム ({shortcut})',
     skipForward: '早送り',
-    loop: 'ループ再生 (L)',
+    loop: 'ループ再生 ({shortcut})',
   },
   timecode: {
     triggerTitle: 'クリックでタイムコード形式を切替、ダブルクリックで指定時刻へ移動',

@@ -2,7 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEventListener, useDark } from "@vueuse/core";
-import { MessageSquareText, Check, Cloud, Loader2, Settings, ArrowLeft } from "lucide-vue-next";
+import { MessageSquareText, Check, Cloud, Loader2, Settings, ArrowLeft, Search } from "lucide-vue-next";
+import { Button } from "@/components/ui/button";
+import CommandPaletteDialog from "@/components/dialogs/CommandPaletteDialog.vue";
+import ShortcutsDialog from "@/components/dialogs/ShortcutsDialog.vue";
+import { provideEditorCommands, useCommandLabels } from "@/composables/useEditorCommands";
 import ResourcesPanel from "./ResourcesPanel.vue";
 import PreviewPanel from "./PreviewPanel.vue";
 import PropertiesPanel from "./PropertiesPanel.vue";
@@ -146,6 +150,18 @@ const closeProject = async () => {
 
 // Theme
 const isDark = useDark({ initialValue: "dark" });
+const { paletteTitle } = useCommandLabels();
+const commandsAvailable = computed(() => isReady.value && !isLeaving.value && !isSettingsOpen.value);
+const { paletteOpen, shortcutsOpen, openPalette } = provideEditorCommands(() => commandsAvailable.value, {
+  save: { run: async () => {
+    if (!(await autoSave.saveNow()) && !unmounted) await appDialog.alert(saveErrorMessage.value);
+  } },
+  exportBas: { run: openExportDialog },
+  bundle: { run: () => { isBundleDialogOpen.value = true; } },
+  settings: { run: () => { isSettingsOpen.value = true; } },
+  projects: { run: closeProject },
+  theme: { run: () => { isDark.value = !isDark.value; } }
+});
 
 // Layout State
 const leftWidth = ref(300);
@@ -295,6 +311,11 @@ useEventListener("mouseleave", stopResize);
         <button type="button" @click="exportProjectBackup" class="ui-button">
           {{ t("projects.exportProject") }}
         </button>
+        <Button v-if="!isSettingsOpen" type="button" variant="ghost" size="icon" class="size-8"
+          data-ui="open-command-palette" :title="paletteTitle" :aria-label="t('commands.palette')"
+          :disabled="!commandsAvailable" @click="openPalette">
+          <Search class="size-4" />
+        </Button>
         <button
           type="button"
           @click="isSettingsOpen = !isSettingsOpen"
@@ -312,6 +333,8 @@ useEventListener("mouseleave", stopResize);
 
     <BasExportDialog v-model:open="isExportDialogOpen" :audio-resource-ids="exportAudioResourceIds" />
     <AssetBundleDialog v-model:open="isBundleDialogOpen" :bundle="collectProject" />
+    <CommandPaletteDialog v-model:open="paletteOpen" />
+    <ShortcutsDialog v-model:open="shortcutsOpen" />
 
     <!-- Main Content -->
     <div v-if="loadFailed" class="flex-1 flex items-center justify-center px-6 text-center text-destructive">

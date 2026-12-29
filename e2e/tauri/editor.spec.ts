@@ -143,7 +143,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
         try {
           const snapshot = readDiskProjectSnapshot(state.projectFilePath);
           return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.content === editedText
+            (asset) => asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText
           );
         } catch {
           return false;
@@ -188,6 +188,28 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // #151: verify interception, focus and keyboard dispatch inside the desktop WebView.
+    console.log("[e2e-tauri] Step 4c: command palette interception, focus and theme");
+    const backgrounds = new Set<string>();
+    for (let i = 0; i < 2; i++) {
+      if (i === 0 && process.platform === "win32") {
+        await browser.keys(["Control", "k"]);
+      } else {
+        const intercepted = await browser.execute(() => !window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true, cancelable: true })
+        ));
+        assert.equal(intercepted, true);
+      }
+      await waitForVisible('[data-ui="command-palette"] input:focus');
+      backgrounds.add(await browser.execute(() => getComputedStyle(document.querySelector('[data-ui="command-palette"]')!).backgroundColor));
+      const search = await $('[data-ui="command-palette"] input');
+      await search.setValue("theme");
+      await waitForVisible('[data-command="theme"][aria-selected="true"]');
+      await browser.execute(() => document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+      await browser.waitUntil(async () => browser.execute(() => !document.querySelector('[role="dialog"]')));
+    }
+    assert.equal(backgrounds.size, 2);
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';
@@ -199,6 +221,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible("#settings-language", 10_000);
     await pauseForVideo();
     const langSelect = await $("#settings-language");
+    const saveLabels = new Set<string>();
     for (const targetLang of ["ja", "en", "zh-CN"] as const) {
       await langSelect.click();
       const optionSelector = `[role="option"][data-value="${targetLang}"]`;
@@ -208,8 +231,16 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
         async () => (await browser.execute(() => document.documentElement.getAttribute("lang"))) === targetLang,
         { timeout: 10_000, interval: 200, timeoutMsg: `Expected <html lang="${targetLang}">` }
       );
+      await (await $('[data-ui="open-shortcuts"]')).click();
+      await waitForVisible('[data-ui="shortcuts-dialog"] input:focus');
+      const saveLabel = await browser.execute(() => document.querySelector('[data-shortcut="save"] dt')?.textContent);
+      assert.ok(saveLabel && !saveLabel.startsWith("commands."));
+      saveLabels.add(saveLabel);
+      await (await $('[data-ui="shortcuts-dialog"] [data-slot="dialog-close"]')).click();
+      await browser.waitUntil(async () => browser.execute(() => !document.querySelector('[role="dialog"]')));
       await pauseForVideo();
     }
+    assert.equal(saveLabels.size, 3);
     await holdEndFrame();
     console.log("[e2e-tauri] All steps passed");
   });

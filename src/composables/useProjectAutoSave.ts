@@ -4,6 +4,7 @@ import { useTimelineStore } from "@/stores/timeline";
 import { useAudioStore } from "@/stores/audio";
 import { useAssetsStore } from "@/stores/assets";
 import { useProjectHistory } from "@/composables/useProjectHistory";
+import { projectShortcut } from "@/core/shortcuts";
 import type { StructuredError } from "@/types/error";
 import type { AutoSaveStatus, BasProjectData, ProjectAsset, SerializedAudioMetadata } from "@/types/storage";
 import { toStructuredError } from "@/core/errors";
@@ -332,7 +333,7 @@ export function useProjectAutoSave(projectId: string) {
 
   // 拦截全局快捷键 Ctrl+S / Cmd+S 触发保存
   const handleKeyDown = (e: KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && (e.key?.toLowerCase() === "s" || e.code === "KeyS")) {
+    if (projectShortcut(e) === "save") {
       e.preventDefault();
       e.stopPropagation();
       void saveNow();
