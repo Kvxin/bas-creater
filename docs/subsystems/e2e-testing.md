@@ -50,6 +50,8 @@
 
 ---
 
+`pnpm test:e2e:web motion-path.spec.ts` 同时覆盖路点操作（#99）与沿路径运动（#126）：对照真实 SVG 屏幕坐标、圆周播放的位置与角度、生成后的路点调整、撤销和 BAS 导出。`e2e/tauri/editor.spec.ts` 在预置工程中校验临时轨迹、应用后的百分比位置与角度落盘，以及单步撤销后的磁盘快照。
+
 ## Verification
 
 ```sh

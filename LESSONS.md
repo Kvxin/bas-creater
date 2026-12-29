@@ -71,6 +71,11 @@
 
 ## 编辑器交互与渲染性能
 
+**工程画布的外观描边不能占用 BAS 舞台的内容尺寸。**
+- **原因与证据**：`PreviewPanel.vue` 按 `#danmaku.offsetWidth/offsetHeight` 记录基准，`public/bas.js` 的 `drawDanmaku` 则把内部 `.bas-danmaku` 传给 `percentObj2Num`。外层 `border-box` 加 1px 边框时，800×450 的工程实际按 798×448 换算；百分比路点、像素路径和切线朝向会出现位置偏差。
+- **防护方式**：用不占布局的内偏 `outline` 表示边缘。`childDragGeometry` 在 `.bas-danmaku` 处停止累乘：该层的 `left/top: 50%` 与 `translate(-50%, -50%)` 相消，单独计入变换会将父级参照框和子级轨迹移走半个画布。`e2e/web/motion-path.spec.ts` 对比引擎与预览层尺寸、SVG 屏幕矩阵、子片段真实起点及播放中的实际变换。
+- **Seen**: 1×（2026-12-29，#126）
+
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
 - **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。

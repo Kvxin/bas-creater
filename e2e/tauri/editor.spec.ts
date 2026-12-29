@@ -138,13 +138,13 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
 
     // 4. 等待真实磁盘 `.basproj` 落盘包含新内容（覆盖 Ctrl+S 与自动保存链路）
     console.log("[e2e-tauri] Step 4: waiting for disk .basproj persistence");
+    const containsEditedText = (snapshot: ReturnType<typeof readDiskProjectSnapshot>) => snapshot.assets.some(
+      asset => asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText
+    );
     await browser.waitUntil(
       () => {
         try {
-          const snapshot = readDiskProjectSnapshot(state.projectFilePath);
-          return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.content === editedText
-          );
+          return containsEditedText(readDiskProjectSnapshot(state.projectFilePath));
         } catch {
           return false;
         }
@@ -187,6 +187,41 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     });
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
+
+    console.log("[e2e-tauri] Step 4c: follow-path preview, disk keyframes and undo (#126)");
+    const before = readDiskProjectSnapshot(state.projectFilePath);
+    await (await $('[aria-controls="properties-tab-animation"]')).click();
+    await waitForVisible('[data-ui="follow-path"]');
+    await (await $('[data-ui="follow-path"]')).click();
+    await waitForVisible('[data-ui="follow-orient"]');
+    await (await $('[data-ui="follow-orient"]')).click();
+    await browser.waitUntil(() => browser.execute(() => document.querySelectorAll('[data-ui="follow-heading"]').length === 2));
+    await (await $('[data-ui="follow-apply"]')).click();
+    await waitForVisible('[data-ui="motion-path-waypoint"]');
+    const diskMatches = (undo: boolean) => {
+      try {
+        const project = readDiskProjectSnapshot(state.projectFilePath);
+        const clip = project.tracks[0]?.clips[0];
+        if (clip?.kind !== "resource" || project.version !== before.version || !containsEditedText(project)) return false;
+        assert.deepEqual(project.assets, before.assets);
+        if (undo) {
+          assert.deepEqual(project.tracks, before.tracks);
+          return true;
+        }
+        const frames = clip.keyframes ?? [];
+        return frames.length > 8 && frames[frames.length - 1]?.timeMs === clip.duration && frames.every(frame =>
+          String(frame.properties.x).endsWith("%") && String(frame.properties.y).endsWith("%") &&
+          Number.isFinite(frame.properties.rotateZ));
+      } catch {
+        return false;
+      }
+    };
+    await browser.waitUntil(() => diskMatches(false), { timeout: 15_000, interval: 300 });
+    await browser.execute(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    await browser.waitUntil(() => diskMatches(true), { timeout: 15_000, interval: 300 });
 
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");

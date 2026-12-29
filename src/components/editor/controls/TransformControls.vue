@@ -6,10 +6,11 @@ import type { TimelineClip } from '@/types/timeline'
 import { useI18n } from 'vue-i18n'
 import { Pentagon, RotateCw, Spline, Trash2 } from "lucide-vue-next";
 import { unprojectScreenDanmuChanges, type CameraSceneContext } from '@/core/camera'
-import { KEYFRAME_TOLERANCE_MS } from '@/core/keyframes'
+import { evaluateClipZAtTime, KEYFRAME_TOLERANCE_MS } from '@/core/keyframes'
 import {
   buildClipMotionPath,
   constrainMotionPathDragPoint,
+  projectWorldPositionToCanvas,
   type MotionPathWaypoint,
   type MotionPathWaypointOverride
 } from '@/core/motionPath'
@@ -840,9 +841,30 @@ const pathToolbarStyle = computed<CSSProperties | null>(() => {
   }
 })
 
+const followGhost = computed(() => {
+  const plan = timelineStore.followPreview;
+  if (!plan || plan.clipId !== props.selectedClipId || props.selectedClipIds.length !== 1) return null;
+  const child = plan.parentClipId;
+  if (child && !parentReferenceBoxStyle.value) return null;
+  const context = props.motionPathContext;
+  const points = plan.points.map(point => {
+    if (!context?.clip.threeD || context.clip.kind !== "resource" || !context.cameraScene) return point;
+    const pos = projectWorldPositionToCanvas({
+      ...point, clip: context.clip, reference: plan.reference, cameraScene: context.cameraScene,
+      localTimeMs: point.timeMs, z: evaluateClipZAtTime(context.clip, point.timeMs)
+    });
+    return { ...point, ...pos };
+  });
+  return {
+    line: points.map(p => `${p.x},${p.y}`).join(" "),
+    ends: [points[0]!, points[points.length - 1]!],
+    matrix: child ? parentReferenceBoxStyle.value?.transform : undefined
+  };
+});
+
 const motionPathView = computed(() => {
   const context = props.motionPathContext
-  if (!context || textEditor.value || pathNodeView.value) return null
+  if (!context || followGhost.value || textEditor.value || pathNodeView.value) return null
   if (props.selectedClipIds.length !== 1 || props.selectedClipId !== context.clip.id) return null
   if (context.clip.parentClipId) return null
 
@@ -1005,7 +1027,8 @@ function childDragGeometry(item: TransformOverlayItem, element: HTMLElement | nu
   if (!reference || !canvas ||
     ![reference.width, reference.height, canvas.width, canvas.height].every((value) => Number.isFinite(value) && value > 0)) return null
   const parent = findDanmakuElement(item.parentClipId)
-  const stage = overlayRootRef.value?.parentElement
+  // BAS 舞台用 left/top: 50% 抵消自身的居中平移，只累乘舞台内部的变换。
+  const stage = element.closest('.bas-danmaku')
   if (!parent || !parent.contains(element) || !stage) return null
   try {
     const readMatrix = (node: Element) => {
@@ -2791,6 +2814,20 @@ watch(
       </div>
     </div>
 
+    <svg v-if="followGhost" data-ui="follow-ghost" aria-hidden="true"
+      class="absolute inset-0 z-30 pointer-events-none overflow-visible text-primary"
+      :width="containerWidth" :height="containerHeight" fill="none" stroke="currentColor">
+      <g :transform="followGhost.matrix">
+        <polyline :points="followGhost.line" stroke-dasharray="5 4" stroke-width="2" vector-effect="non-scaling-stroke" />
+        <g v-for="(p, i) in followGhost.ends" :key="i" :transform="`translate(${p.x} ${p.y}) scale(${1 / (canvasScale || 1)})`">
+          <circle v-if="!i" r="4" class="fill-panel" stroke-width="2" />
+          <path :d="i ? 'M-13 -5 L-4 0 L-13 5 Z' : 'M5 -4 L12 0 L5 4'" :transform="`rotate(${p.angle})`"
+            :fill="i ? 'currentColor' : 'none'" stroke-width="2" />
+          <path v-if="p.rotateZ !== undefined" data-ui="follow-heading" d="M0 0 H19 M15 -3 L19 0 L15 3"
+            :transform="`rotate(${p.rotateZ})`" class="stroke-caution" stroke-width="2" />
+        </g>
+      </g>
+    </svg>
     <svg
       v-if="motionPathView"
       data-ui="motion-path-overlay"

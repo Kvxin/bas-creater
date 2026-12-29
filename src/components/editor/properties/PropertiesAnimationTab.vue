@@ -34,6 +34,7 @@ import { formatEasingBadge, getClipChannelLabel, translateChannelLabelKey } from
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
 import KeyframeEasingControls from "./KeyframeEasingControls.vue";
 import KeyframeRepeatPopover from "./KeyframeRepeatPopover.vue";
+import FollowPathPopover from "./FollowPathPopover.vue";
 import MarkerBeatPopover from "./MarkerBeatPopover.vue";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
@@ -551,9 +552,13 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
       </div>
 
       <div class="space-y-2">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs text-muted-foreground font-medium">{{ t("properties.animation.keyframes") }}</span>
-          <div class="flex items-center gap-1.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-xs text-muted-foreground font-medium">
+            {{ t("properties.animation.keyframes") }} <span class="font-mono tabular-nums">{{ keyframeRows.length }}</span>
+          </span>
+          <div class="flex flex-wrap items-center gap-1">
+            <FollowPathPopover v-if="props.selectedClip.kind === 'resource'" :key="props.selectedClip.id"
+              :clip="props.selectedClip" :resource="props.selected" />
             <KeyframeRepeatPopover
               :disabled="!canRepeatKeyframes"
               :max-fill-count="repeatInspection?.maxFillCount ?? 0"
@@ -604,7 +609,6 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
             >
               <ArrowLeftRight class="size-3.5" />
             </button>
-            <span class="text-xs text-muted-foreground font-mono tabular-nums">{{ keyframeRows.length }}</span>
           </div>
         </div>
         <p v-if="reverseError" role="alert" class="text-xs text-destructive">

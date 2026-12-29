@@ -1396,7 +1396,7 @@ const handleTimecodeJump = (timeMs: number) => {
         <div
           ref="danmakuRef"
           id="danmaku"
-          class="preview-canvas group relative flex items-center justify-center border select-none"
+          class="preview-canvas group relative flex items-center justify-center select-none"
           :class="backdropMode === 'checkerboard' ? 'preview-canvas--checkerboard' : 'bg-black'"
           :style="{ width: canvasWidth + 'px', height: canvasHeight + 'px' }"
           @click.capture="handleDanmakuClickCapture"
@@ -1549,7 +1549,9 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 .preview-canvas {
-  border-color: color-mix(in oklab, var(--muted-foreground) 40%, var(--preview));
+  /* BAS 按内部绝对定位容器的 offsetWidth/Height 解析百分比，边框不能占用工程画布像素。 */
+  outline: 1px solid color-mix(in oklab, var(--muted-foreground) 40%, var(--preview));
+  outline-offset: -1px;
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.16), 0 8px 24px rgb(0 0 0 / 0.24);
 }
 

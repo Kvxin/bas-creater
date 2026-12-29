@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
+import { mergeFollowPath, planFollowPath, type FollowPathOptions, type FollowPreview } from "@/core/followPath";
 import type {
   CameraModel,
   CameraScopeMode,
@@ -207,6 +208,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const canvasReferenceSize = ref<{ width: number; height: number } | null>(null);
   // BAS 在生成父子动画时按父文本定义基态计算局部尺寸，而非 DOM 的实时尺寸。
   const parentReferenceSizes = ref<Record<string, { width: number; height: number }>>({});
+  const followPreview = shallowRef<FollowPreview | null>(null);
   // 运行时画布多选对齐桥接与路径节点编辑态（不写入工程文件）。
   const canvasAlignTargetIds = ref<string[]>([]);
   const pathNodeEditClipId = ref<string | null>(null);
@@ -412,6 +414,24 @@ export const useTimelineStore = defineStore("timeline", () => {
   });
 
   type EffectTarget = { track: TimelineTrack; clip: TimelineResourceClip; resource: AnyDanmu };
+
+  const applyFollowPath = (clipId: string, options: FollowPathOptions) => {
+    if (selectedClipIds.value.length !== 1 || selectedClipId.value !== clipId) return false;
+    const target = getEffectTarget(clipId);
+    if (!target) return false;
+    const { clip, resource } = target;
+    const parent = clip.parentClipId ? parentReferenceSizes.value[clip.parentClipId] : null;
+    if (clip.parentClipId && !parent) return false;
+    const plan = planFollowPath(clip, resource, parent ?? projectCanvas.value, options);
+    if (typeof plan === "string") return false;
+    Object.assign(clip, mergeFollowPath(clip, resource, plan));
+    selectedKeyframeId.value = BASE_KEYFRAME_ID;
+    selectedKeyframeKeys.value = [];
+    selectedKeyframeChannel.value = "position";
+    pathNodeEditClipId.value = null;
+    followPreview.value = null;
+    return true;
+  };
 
   function getEffectTarget(clipId: string | null): EffectTarget | null {
     const location = clipId ? findClipLocation(clipId) : null;
@@ -2447,6 +2467,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const clearEditingState = () => {
+    followPreview.value = null;
     isPlaying.value = false;
     pathNodeEditClipId.value = null;
     clearWorkArea();
@@ -3124,6 +3145,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     setProjectCanvas,
     canvasReferenceSize,
     parentReferenceSizes,
+    followPreview,
+    applyFollowPath,
     canvasAlignTargetIds,
     setCanvasAlignTargetIds,
     pathNodeEditClipId,

@@ -66,6 +66,12 @@
 
 `compileTimelineToBas` with `scope: "workArea"` clips the `[In, Out)` window in a compile-only copy, shifts implicit base time across In, and leaves the source timeline unchanged. An empty work area is surfaced by `BasExportDialog.vue` as an explicit empty export state with disabled actions.
 
+## 沿路径运动（#126）
+
+`src/core/svgPath.ts` 的 `getSvgSubpathCurves` 复用节点编辑的绝对段、反射控制柄和弧心参数。`src/core/followPath.ts` 的 `vectorArcTables` 按 `DefPath` 的宽高、比例和单边尺寸回推规则，经 `projectPathPointToCanvas` 做 `xMidYMid meet` 映射，在画布像素空间累计弧长。零长度段跳过，闭合边参与，保留原始子路径编号。未给宽高时按整数 viewBox 宽度；无 viewBox 时按原点缩放。
+
+`planFollowPath` 让曲线预设和工程路径共用弧长采样，先用 `evaluateEasing` 计算整体进度，再映射到正向或逆向的弧长区间。切线按像素计算并展开连续角度；只对 `ANIMATABLE_KEYS_BY_TYPE` 含 `rotateZ` 的目标写入朝向。固定 4–60 段，自适应同时控制同一时刻的像素偏差与转角偏差，保留变速直线上的必要点。最终输出标准的百分比坐标、线性微段和可选角度，BAS 编译、导入与 v7 格式沿用现有契约。`node --import tsx --test tests/follow-path.test.ts` 通过真实解析器校验圆周和贝塞尔的时间、位置与旋转往返。
+
 ## Verification
 
 ```sh

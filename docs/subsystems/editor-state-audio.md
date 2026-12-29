@@ -63,6 +63,12 @@
 - `src/stores/timeline/preview.ts`（`isClipMuted`）将禁用片段视为静音，`src/components/editor/TimelinePanel.vue`（`buildGainSamples`）同步把禁用片段的波形增益降为零。启用片段时原有音量、静音和 `sourceInMs` 数据保持不变。
 - 禁用态属于时间轴片段持久化字段，工程自动保存与历史快照继续沿用时间轴树监听，不新增音频资源或会话级 URL。
 
+### 沿路径运动的预览与提交
+
+`PropertiesAnimationTab.vue` 中的 `FollowPathPopover.vue` 仅绑定单选弹幕。`collectFollowSources` 遍历工程根轨道树（含隐藏、子轨与嵌套分组），先列出合并实例覆盖的路径，再列母版。引用的是静态几何快照，不建立持续跟随关系。预设支持以窗口起点的片段位置对齐首个采样点或以参照框中心布局。子片段只用预设，按父级定义尺寸生成局部百分比，缺少父级尺寸时禁止应用并提示。纯 2D 父级的预览和参照框共用 `childDragGeometry` 从子级到 `.bas-danmaku` 内部的变换矩阵，排除舞台自身的居中定位；不能得到可靠矩阵时不画错位的轨迹。
+
+`timeline.followPreview` 只传递临时轨迹，`TransformControls.vue` 在暂停态渲染虚线、起止箭头及朝向标记，不触发编译、历史或自动保存。关闭浮层、取消、卸载或切换作用域时清除。`applyFollowPath` 复查单选、资源和祖先锁，空路径、跨父级引用、无效时间与进度、精度不足时拒绝写入；成功后单次应用[路径关键帧](timeline-model.md)，退出路径节点编辑，交回 Motion Path 选点及拖动。`PreviewPanel.vue` 的轮廓线不占用逻辑画布尺寸，确保百分比和像素投影一致。密集短段按整段等时距显示速度点。
+
 ## 重要约束与已知演进点
 
 - **持久化字段三方同步**：凡新增需持久化的时间轴/资产字段，必须同时检查 `src/core/projectSchema.ts`、`src/composables/useProjectAutoSave.ts`（watch 与快照构建）和 `src/composables/useProjectHistory.ts`（`Snapshot` 与 `projectData`），避免出现“修改后不能撤销”或“修改后不触发自动保存”。
