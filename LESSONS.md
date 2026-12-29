@@ -71,6 +71,11 @@
 
 ## 编辑器交互与渲染性能
 
+**向已有轨道批量导入时，分组的 `trackId` 必须取自实际落点，只有新建轨道才分配 ID。**
+- **原因与证据**：`src/stores/timeline/basImport.ts` 的 `importBasObjects` 曾无条件分配外层轨道 ID。多对象在 BAS 预览可正确解析，插入已有轨道后却在工程快照校验时报 `Invalid timeline clip`。
+- **防护方式**：保持 `clip.trackId === track.id`，分别验证新轨与已有轨道。`tests/timeline-store.test.ts` 检查分组、子片段和返回值，`src/core/projectSchema.ts` 的 `validateTracks` 继续严格校验归属。
+- **Seen**: 1×（2026-12-30，#203）
+
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
 - **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。

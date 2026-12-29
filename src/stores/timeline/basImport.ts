@@ -127,7 +127,7 @@ export const createTimelineBasImport = (ctx: TimelineStoreContext) => {
             expanded: false,
           };
         });
-        const groupTrackId = createTimelineId("track");
+        const groupTrackId = targetTrack?.id ?? createTimelineId("track");
         const group: TimelineGroupClip = {
           kind: "group",
           id: createTimelineId("clip"),
