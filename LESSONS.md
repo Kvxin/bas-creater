@@ -110,6 +110,11 @@
 
 ## 跨平台桌面端与存储安全
 
+**桌面测试校验复合行内的文字时，先等待目标节点可见，再直接读取该节点的 `innerText`。**
+- **原因与证据**：PR #237 的 Ubuntu 桌面录像中，导出体量排行已显示完整的素材名和编辑内容，但 WebKitWebDriver 对整行调用 `getText()` 后的子串断言失败。同一提交在 Windows 上通过。
+- **防护方式**：`e2e/tauri/editor.spec.ts` 通过 `waitForVisible` 和串行 `browser.execute` 读取名称，分别校验渲染文本与 `title` 的完整值，失败时展示实际差异。
+- **Seen**: 1×（2026-12-29，PR #237）
+
 **修改 Tauri 窗口状态或平台窗口控制时，不要恢复旧版本的 `DECORATIONS | VISIBLE` 状态，且 Linux 须按工作区动态修正最小窗口尺寸。**
 - **原因与证据**：`tauri-plugin-window-state` 默认会恢复旧版本缓存的装饰与可见性导致按钮错乱或首帧闪烁；Linux GTK 在小屏幕或高缩放比下使用固定 `1100x680` 最小尺寸会超出工作区。（见 `src-tauri/src/lib.rs`、`src-tauri/src/window_geometry.rs`、`src-tauri/src/window_preferences.rs`、`#7`、`#8`）
 - **防护方式**：窗口默认 `visible: false`，由 Rust `window_preferences::initialize` 与 `window_geometry::initialize` 配置就绪后再 `show()`；前端 `src/main.ts` 在挂载前等待 `useWindowPreferencesStore().initialize()`；Web 端全部门控回退。

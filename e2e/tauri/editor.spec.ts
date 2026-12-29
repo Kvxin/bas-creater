@@ -170,7 +170,16 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     assert.equal(await (await $('[data-ui="profile-peak"]')).getText(), "1");
     assert.equal(await (await $('[data-ui="profile-defs"]')).getText(), "1");
     assert.equal(await browser.execute(() => document.querySelectorAll('[data-ui="profile-bucket"]').length), 60);
-    assert.ok((await (await $('[data-ui="profile-row"]')).getText()).includes(editedText));
+    // WebKitWebDriver 的整行 getText() 可能漏掉已显示的名称。单独读取名称和悬停提示。
+    const textAsset = beforeProfile.assets.find(asset => asset.type === "text");
+    assert.ok(textAsset?.type === "text" && textAsset.danmu.name);
+    const expectedLabel = `${textAsset.danmu.name} · ${editedText}`;
+    const labelSelector = '[data-ui="profile-row"] span[title]';
+    await waitForVisible(labelSelector);
+    const labels = await browser.execute((selector: string) => {
+      return Array.from(document.querySelectorAll<HTMLElement>(selector), el => ({ text: el.innerText, title: el.title }));
+    }, labelSelector);
+    assert.deepEqual(labels, [{ text: expectedLabel, title: expectedLabel }]);
     await pauseForVideo();
     await (await $('[data-ui="bas-export-dialog"] [role="tab"]:first-child')).click();
     await waitForVisible(codeSelector);
