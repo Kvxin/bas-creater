@@ -65,6 +65,8 @@
 
 ### 路径片段替换
 
+进入分组后，`isTrackLocked` 和 `TimelinePanel.vue` 的 `trackLockMap` 同时检查 `effectScopeLocked`，使嵌套分组的主轨与摄像机子轨继承祖先锁。路径片段替换后，属性栏、画布节点编辑和 `updateClip` 继续遵守同一锁定状态，不能绕过简化、合并或拆分入口直接改写路径。
+
 `src/stores/timeline/pathEditing.ts` 的 `createTimelinePathEditing` 仅操作当前作用域的弹幕主轨，受本轨和祖先分组锁保护。`mergeSelectedPathClips` 要求至少两个独立的 2D 路径片段，按选择顺序取首项作为样式、轨道、时段、层级、动画与特效来源。`splitPathClipSubpaths` 在原轨放第一段，其余段插入紧邻新轨，保留轨道可见性、独奏状态与片段启用态；父文本测量不可用时返回 `parent`。两者均保留原素材，在首项素材箱新建独立资产，使用 `cloneClip` 重建片段、关键帧、特效 ID，按基点差只平移关键帧中显式存在的 `x`、`y`。失败不写入，成功同步替换并选中新片段。
 
 合并清理被移除片段的父级和摄像机引用。拆分时将显式目标和继承目标扩展到全部部件，原轨摄像机对相邻新轨的部件通过 `inheritedTargets` 继续生效。`cleanupRemovedClipReferences` 在根轨道树递归清理旧 ID。撤销重做仍走工程快照，使用 V7 既有字段。验证：`node --import tsx --test tests/svg-path.test.ts`。

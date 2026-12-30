@@ -213,6 +213,10 @@ export const useTimelineStore = defineStore("timeline", () => {
   const canvasAlignTargetIds = ref<string[]>([]);
   const pathNodeEditClipId = ref<string | null>(null);
   const setPathNodeEditClip = (clipId: string | null) => {
+    if (clipId) {
+      const location = findClipLocation(clipId);
+      if (!location || isTrackLocked(location.track.id)) return;
+    }
     pathNodeEditClipId.value = clipId;
   };
   let canvasAlignHandler: ((action: CanvasAlignAction, target: CanvasAlignTarget) => boolean) | null = null;
@@ -366,10 +370,10 @@ export const useTimelineStore = defineStore("timeline", () => {
   /** 当前层级按显示顺序展开的普通轨道与子轨道。 */
   const trackLanes = computed(() => getTrackLanes(tracks.value));
 
-  /** 子轨道随父轨道一起锁定。 */
+  /** 当前作用域的主轨和子轨都继承外层分组所在轨道的锁。 */
   const isTrackLocked = (trackId: string | null | undefined) => {
     const location = trackId ? findTrackLocation(tracks.value, trackId) : null;
-    return Boolean(location?.track.locked || location?.parentTrack?.locked);
+    return Boolean(location && (location.track.locked || location.parentTrack?.locked || effectScopeLocked.value));
   };
   const clipboard = createTimelineClipboard(context);
   const preview = createTimelinePreview(context);

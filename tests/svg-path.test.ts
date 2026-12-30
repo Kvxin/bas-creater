@@ -91,6 +91,28 @@ test("#131 guards nested scopes, mixed targets, locked tracks, child and 3D merg
   assert.equal(snapshot(), before);
 });
 
+test("#115 #131 a locked ancestor also protects node edits and geometry changes after a split", () => {
+  const { store, source, snapshot } = setupPaths();
+  source.overrides = { d: "M0 0H2V5ZM2 2H3V4Z" };
+  const camera = store.addCameraClip({ trackId: source.trackId })!;
+  const split = store.splitPathClipSubpaths(source.id);
+  assert.ok(split.ok);
+  const root = store.rootTracks.find(t => t.clips.some(c => c.kind === "group"))!;
+  root.locked = true;
+  const before = snapshot();
+  for (const id of split.clipIds) {
+    store.setPathNodeEditClip(id);
+    store.updateClip(id, { overrides: { d: "M1 1L2 3" } });
+  }
+  assert.equal(snapshot(), before);
+  assert.equal(store.pathNodeEditClipId, null);
+  assert.equal(store.isTrackLocked(camera.trackId), true);
+  root.locked = false;
+  assert.equal(store.isTrackLocked(camera.trackId), false);
+  store.setPathNodeEditClip(split.clipIds[0]!);
+  assert.equal(store.pathNodeEditClipId, split.clipIds[0]);
+});
+
 test("#131 compound replacement keeps primary track, sparse motion, effects, bins and camera references", () => {
   const { store, assets, danmus, source, bin, clipIds } = setupPaths();
   const master = JSON.stringify(danmus.danmus);
