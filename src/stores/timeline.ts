@@ -340,17 +340,6 @@ export const useTimelineStore = defineStore("timeline", () => {
   const navigationRevision = ref(0);
   const timelineScroll = ref({ left: 0, top: 0 });
   const viewStates = new Map<string, { zoom: number; minimap: number | null; left: number; top: number }>();
-  const rememberView = () => {
-    viewStates.set(activeGroupPath.value.join("/"), {
-      zoom: projectZoom.value, minimap: minimapZoom.value, ...timelineScroll.value
-    });
-  };
-  const restoreView = () => {
-    const view = viewStates.get(activeGroupPath.value.join("/"));
-    projectZoom.value = view?.zoom ?? 50;
-    minimapZoom.value = view?.minimap ?? null;
-    timelineScroll.value = { left: view?.left ?? 0, top: view?.top ?? 0 };
-  };
 
   const findClipLocation = (clipId: string) => findClipLocationIn(tracks.value, clipId);
 
@@ -406,9 +395,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const recalculateDuration = () => {
     updateGroupDurations(rootTracks.value);
     if (activeGroups.value.length !== activeGroupPath.value.length) {
-      activeGroupPath.value = activeGroups.value.map((group) => group.id);
-      clearEditingState();
-      navigationRevision.value += 1;
+      switchGroupView(activeGroups.value.map((group) => group.id));
     }
     if (selectedClipIds.value.length) {
       setSelectedClips(selectedClipIds.value, selectedClipId.value);
@@ -2512,30 +2499,39 @@ export const useTimelineStore = defineStore("timeline", () => {
     discardPreview();
   };
 
+  // 撤销、重做也会切换分组。历史只保存路径，各层的倍率与滚动位置始终取当前会话的视图。
+  const switchGroupView = (path: string[]) => {
+    const current = activeGroupPath.value;
+    if (path.length === current.length && path.every((id, index) => current[index] === id)) return false;
+    viewStates.set(JSON.stringify(current), {
+      zoom: projectZoom.value, minimap: minimapZoom.value, ...timelineScroll.value
+    });
+    clearEditingState();
+    activeGroupPath.value = path;
+    const view = viewStates.get(JSON.stringify(path));
+    projectZoom.value = view?.zoom ?? 50;
+    minimapZoom.value = view?.minimap ?? null;
+    timelineScroll.value = { left: view?.left ?? 0, top: view?.top ?? 0 };
+    navigationRevision.value += 1;
+    return true;
+  };
+
   const navigateToGroup = (depth: number) => {
     if (depth < 0 || depth >= activeGroupPath.value.length) return;
-    rememberView();
     let parentTime = currentTime.value;
     const leavingGroup = activeGroups.value[depth];
     for (const group of activeGroups.value.slice(depth)) parentTime += group.startTime;
-    clearEditingState();
-    activeGroupPath.value = activeGroupPath.value.slice(0, depth);
+    switchGroupView(activeGroupPath.value.slice(0, depth));
     currentTime.value = Math.min(parentTime, duration.value);
-    restoreView();
     if (leavingGroup) setSelectedClip(leavingGroup.id);
-    navigationRevision.value += 1;
   };
 
   const enterGroup = (id: string) => {
     const location = findClipLocation(id);
     if (!location || location.clip.kind !== "group") return;
-    rememberView();
     const localTime = Math.max(0, currentTime.value - location.clip.startTime);
-    clearEditingState();
-    activeGroupPath.value = [...activeGroupPath.value, id];
+    switchGroupView([...activeGroupPath.value, id]);
     currentTime.value = Math.min(localTime, duration.value);
-    restoreView();
-    navigationRevision.value += 1;
   };
 
   const leaveGroup = () => navigateToGroup(activeGroupPath.value.length - 1);
@@ -2544,16 +2540,8 @@ export const useTimelineStore = defineStore("timeline", () => {
   const locateAndSelectClip = (clipId: string): boolean => {
     const targetPath = findClipGroupPath(rootTracks.value, clipId);
     if (targetPath === null) return false;
-    const sameGroup =
-      targetPath.length === activeGroupPath.value.length &&
-      targetPath.every((groupId, index) => groupId === activeGroupPath.value[index]);
-    if (!sameGroup) {
-      rememberView();
-      clearEditingState();
-      activeGroupPath.value = [...targetPath];
-      restoreView();
+    if (switchGroupView(targetPath)) {
       currentTime.value = Math.min(currentTime.value, duration.value);
-      navigationRevision.value += 1;
     }
     setSelectedClip(clipId);
     return selectedClipId.value === clipId;
@@ -3167,6 +3155,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     enterGroup,
     leaveGroup,
     navigateToGroup,
+    switchGroupView,
     loadTimeline,
     applyTimelineSettings,
     getTimelineSettings,

@@ -91,7 +91,10 @@ test("explicit labels survive split and copy, without changing BAS", () => {
 
 test("track and batch clip labels are separate history steps; minimap navigation adds no step", async () => {
   const { timeline } = setup();
-  timeline.loadTimeline([track("a", [textClip("a1", "a", 0)]), track("b", [textClip("b1", "b", 0)])]);
+  timeline.loadTimeline([
+    track("a", [textClip("a1", "a", 0)]),
+    track("b", [textClip("b1", "b", 0), group("g", "b", 1000, [track("inner", [textClip("i", "inner", 0)])])])
+  ], { zoomScale: 80 });
   const hydrating = ref(true);
   const noop = () => {};
   const renderer = createRenderer<object, object>({
@@ -139,6 +142,25 @@ test("track and batch clip labels are separate history steps; minimap navigation
     assert.deepEqual(labels(), ["green", "green"]);
     assert.equal(timeline.tracks[0]!.labelColor, "pink");
     assert.equal(timeline.zoomScale, 375);
+
+    timeline.timelineScroll = { left: 401, top: 29 };
+    timeline.enterGroup("g");
+    timeline.setMinimapZoom(700);
+    timeline.timelineScroll = { left: 222, top: 10 };
+    timeline.setTrackLabelColor("inner", "blue");
+    await nextTick();
+    const revision = timeline.navigationRevision;
+    await keypress("z");
+    assert.deepEqual(timeline.activeGroupPath, []);
+    assert.equal(timeline.zoomScale, 375, "undo returning to the root must restore the root minimap zoom");
+    assert.equal(timeline.getTimelineSettings().zoomScale, 80);
+    assert.deepEqual(timeline.timelineScroll, { left: 401, top: 29 });
+    assert.equal(timeline.navigationRevision, revision + 1);
+    await keypress("y");
+    assert.deepEqual(timeline.activeGroupPath, ["g"]);
+    assert.equal(timeline.zoomScale, 700);
+    assert.deepEqual(timeline.timelineScroll, { left: 222, top: 10 });
+    assert.equal(timeline.tracks[0]!.labelColor, "blue");
   } finally {
     app.unmount();
     for (const [key, descriptor] of descriptors) {

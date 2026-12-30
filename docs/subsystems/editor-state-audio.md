@@ -34,7 +34,7 @@
 ### 1. 水合、撤销重做与自动保存协同（`isHydrating` 护栏）
 
 - 时间轴 `setTrackLabelColor`、`setClipsLabelColor` 经过分组作用域和父子轨道锁检查，修改 `rootTracks`，沿用自动保存与历史快照。多选同一次操作的变更在同一步撤销，清除用删除字段表示。选择同色片段只改变选区。
-- 缩略导览拖动期间 `TimelinePanel.vue` 只更新视图草稿和滚动位置，松手由 `setMinimapZoom` 写入当前层级临时倍率。`zoomScale` 反映生效倍率；`getTimelineSettings` 仍返回上一次普通缩放的 `projectZoom`。`rememberView` 和 `restoreView` 按分组路径保留两种倍率与滚动位置。工具栏、滚轮和 `Shift+Z` 使用普通缩放，清除临时倍率。导览与调高不改工程树、不排队保存或重编译，也不进入历史。
+- 缩略导览拖动期间 `TimelinePanel.vue` 只更新视图草稿和滚动位置，松手由 `setMinimapZoom` 写入当前层级临时倍率。`zoomScale` 反映生效倍率；`getTimelineSettings` 仍返回上一次普通缩放的 `projectZoom`。进入、退出、跨组定位、失效路径回退及历史恢复均经 `switchGroupView` 按分组路径保留两种倍率与滚动位置，切换层级时递增 `navigationRevision` 使导览条与滚动容器同步。历史仅记录路径，同层撤销保留当前视口。工具栏、滚轮和 `Shift+Z` 使用普通缩放，清除临时倍率。导览与调高不改工程树、不排队保存或重编译，也不进入历史。
 - `useProjectAutoSave` 内部持有 `isHydrating: Ref<boolean>` 并实例化 `useProjectHistory(isHydrating, projectId)`。
 - **水合期隔离**：加载/切换工程或执行撤销/重做时将 `isHydrating = true`，屏蔽自动保存监听并重置/冻结历史基线；水合结束置为 `false` 后采样初始 `baseline`。
 - **历史快照边界（`useProjectHistory`）**：
