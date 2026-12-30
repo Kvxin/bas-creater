@@ -333,6 +333,31 @@ test("#136: applying a fixed interval preserves preceding steps and later sparse
   assert.deepEqual(next.keyframes.at(-1)!.properties, { rotateZ: 12 });
 });
 
+test("#136: moving the base to the preset start keeps earlier steps, cuts and easing intact", () => {
+  for (const incoming of [
+    { easing: "steps(3, end)" }, { easing: "steps(3, start)" }, { easing: "steps(3, jump-both)" },
+    { easing: "steps(3, jump-none)" }, { interpolation: "step" as const }, { easing: "ease-in-out" }
+  ]) {
+    const clip = makeCameraClip("clip", "camera", { baseKeyframeTimeMs: 1500, camera: { camX: 50 }, keyframes: [
+      { id: "prior", timeMs: 0, properties: { camX: 0 } },
+      { id: "middle", timeMs: 1000, properties: { camX: 30 }, ...incoming }
+    ] });
+    for (const startMs of [666.7, 800, 1000]) {
+      const plan = buildCameraMovePresetKeyframes({ clip, move: "truck", startMs, durationMs: 1000, aspect: 1 })!;
+      const next = { ...clip, ...plan.patch };
+      assert.equal(next.baseKeyframeTimeMs, startMs);
+      assert.equal(new Set(next.keyframes.map(k => k.timeMs)).size, next.keyframes.length);
+      for (const time of [0, 0.1, 200, 333.3, 333.4, 500, 666.6, startMs - 0.1, startMs]) {
+        const actual = getEffectiveCameraTransformAtTime(next, time).camX;
+        const expected = getEffectiveCameraTransformAtTime(clip, time).camX;
+        assert.ok(Math.abs(actual - expected) < 0.001, `${JSON.stringify(incoming)} at ${time}: ${actual} vs ${expected}`);
+      }
+      assert.equal(getEffectiveCameraTransformAtTime(next, startMs + 1000).camX,
+        getEffectiveCameraTransformAtTime(clip, startMs).camX + 20);
+    }
+  }
+});
+
 test("#136: preset rejects invalid ranges, tiny steps, invalid parameters and inherited locks without writing", () => {
   setActivePinia(createPinia());
   const timeline = useTimelineStore();

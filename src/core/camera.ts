@@ -1097,35 +1097,42 @@ export const buildCameraMovePresetKeyframes = ({ clip, move, aspect, startMs = 0
   for (const [index, properties] of poses.entries()) {
     const progress = index / (poses.length - 1);
     const t = move === "orbit" ? orbitTime(easing, progress) : progress;
-    const timeMs = roundTenths(start + (end - start) * t);
+    let timeMs = roundTenths(start + (end - start) * t);
     if (timeMs <= previousTime || !Object.values(properties).every(Number.isFinite)) return null;
     previousTime = timeMs;
-    if (timeMs === baseKeyframeTimeMs) continue;
+    let pose = properties;
+    if (timeMs === baseKeyframeTimeMs) {
+      // 基态不携带入段缓动。若将它前移到非线性段内，用前一个 0.1ms 网格点承接原曲线。
+      if (!previous || !incoming || (incoming.interpolation !== "step" && isDefaultLinearEasing(incoming.easing))) continue;
+      timeMs = roundTenths(start - 0.1);
+      if (timeMs <= previous.timeMs) continue;
+      pose = getEffectiveCameraTransformAtTime(clip, timeMs);
+    }
     let curve: string | undefined = move === "orbit" ? undefined : easing;
     let interpolation: TimelineCameraKeyframe["interpolation"] = "linear";
     if (index === 0) {
       interpolation = incoming?.interpolation ?? "linear";
       curve = incoming?.easing;
-      if (previous && incoming && start < incoming.timeMs && curve && interpolation !== "step") {
+      if (previous && incoming && timeMs < incoming.timeMs && curve && interpolation !== "step") {
         const steps = parseStepsEasing(curve);
         if (steps) {
           // 截短 steps 会挪动既有跳点；按原 0.1ms 时间格展开左侧阶梯。
           if (steps.count > 1024) return null;
           for (const time of getStepsJumpTimesMs(steps, previous.timeMs, incoming.timeMs)) {
-            if (time >= start) break;
+            if (time >= timeMs) break;
             keyframes.push({ id: makeId(time), timeMs: time, interpolation: "step",
               properties: getEffectiveCameraTransformAtTime(clip, time) });
           }
           curve = undefined;
           interpolation = "step";
         } else {
-          const split = splitEasingAtTime(curve, (start - previous.timeMs) / (incoming.timeMs - previous.timeMs));
+          const split = splitEasingAtTime(curve, (timeMs - previous.timeMs) / (incoming.timeMs - previous.timeMs));
           if (split.left.fallbackLinear && !isDefaultLinearEasing(curve)) return null;
           curve = split.left.easing;
         }
       }
     }
-    keyframes.push({ id: makeId(timeMs), timeMs, properties, interpolation,
+    keyframes.push({ id: makeId(timeMs), timeMs, properties: pose, interpolation,
       ...(curve && curve !== "linear" ? { easing: curve } : {}) });
   }
   const cameraModel: CameraModel = move === "orbit" ? "two-node" : model;
