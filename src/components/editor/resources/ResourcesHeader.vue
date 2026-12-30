@@ -6,21 +6,25 @@ import {
   MessageSquareText,
   SquareMousePointer,
   Waypoints,
+  Shapes,
   AudioLines,
   FileCode2,
   Captions
 } from "lucide-vue-next";
 import type { DanmuType } from "@/types/danmu";
+import { Button } from "@/components/ui/button";
 import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 
 const props = defineProps<{
   searchQuery?: string;
   useDesktopReferences?: boolean;
+  shapeLocked?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "update:searchQuery", value: string): void;
   (e: "add-danmu", type: DanmuType): void;
+  (e: "new-shape"): void;
   (e: "upload-audio", file: File, path?: string): void;
   (e: "import-svg", file: File): void;
   (e: "import-subtitle", file: File): void;
@@ -82,11 +86,11 @@ const handleSubtitleUpload = (event: Event) => {
 </script>
 
 <template>
-  <div class="flex flex-col bg-background shrink-0" data-ui="resources-header">
-    <div class="panel-heading flex items-center justify-between gap-2 pl-3 pr-2">
-      <span class="truncate">{{ t("resources.title") }}</span>
+  <div class="@container flex flex-col bg-background shrink-0" data-ui="resources-header">
+    <div class="panel-heading flex items-center justify-between gap-2 pl-3 pr-2 @max-[240px]:h-auto @max-[240px]:py-1 @max-[164px]:justify-center">
+      <span class="truncate @max-[164px]:hidden">{{ t("resources.title") }}</span>
       <!-- 快捷添加按钮 -->
-      <div class="flex gap-0.5">
+      <div class="flex shrink-0 gap-0.5 [&>button]:size-6 @max-[240px]:grid @max-[240px]:grid-cols-4">
         <button
           @click="emit('add-danmu', 'text')"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
@@ -108,6 +112,11 @@ const handleSubtitleUpload = (event: Event) => {
         >
           <Waypoints class="size-3.5" />
         </button>
+        <Button data-ui="new-shape" variant="ghost" size="icon" class="text-muted-foreground"
+          :title="t('shapes.title')" :aria-label="t('shapes.title')" :disabled="props.shapeLocked"
+          @click="emit('new-shape')">
+          <Shapes />
+        </Button>
         <button
           @click="triggerSvgImport"
           data-ui="import-svg-btn"

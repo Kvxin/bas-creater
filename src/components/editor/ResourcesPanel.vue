@@ -3,6 +3,7 @@ import { ref, computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
+import { useParametricShapesStore } from "@/stores/parametricShapes";
 import { useAudioStore } from "@/stores/audio";
 import { useAssetsStore } from "@/stores/assets";
 import { useAppDialogStore } from "@/stores/appDialog";
@@ -50,6 +51,7 @@ const props = defineProps<{ projectId: string; offlineAudio?: SerializedAudioMet
 
 const danmuStore = useDanmuStore();
 const timelineStore = useTimelineStore();
+const shapes = useParametricShapesStore();
 const audioStore = useAudioStore();
 const assetsStore = useAssetsStore();
 const appDialog = useAppDialogStore();
@@ -550,6 +552,8 @@ const toggleResourceLayout = () => {
         :use-desktop-references="hasDesktopProjectSession(props.projectId)"
         v-model:searchQuery="searchQuery"
         @add-danmu="handleAddDanmu"
+        :shape-locked="shapes.locked"
+        @new-shape="shapes.open({ binId: currentBin })"
         @upload-audio="handleAudioUpload"
         @import-svg="handleSvgImport"
         @import-subtitle="handleSubtitleImport"

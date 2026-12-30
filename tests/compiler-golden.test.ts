@@ -9,6 +9,55 @@ import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
 import { normalizeProjectData, PROJECT_VERSION, serializeProjectData } from "../src/core/projectSchema";
 import { parseBas } from "./helpers/basParser";
 import { assertGolden, stabilizeImport, toGoldenJson } from "./helpers/golden";
+import { createPathDanmu } from "../src/core/danmuFactory";
+import {
+  buildParametricShapePath, buildScreenCutoutMaskPath, invertPathDanmuToCutoutMask, type ParametricShapeSpec
+} from "../src/core/parametricShapes";
+
+test("#181: all shape families and single-path masks round trip through the BAS runtime", () => {
+  const reference = { width: 1920, height: 1080 };
+  const size = { width: 100, height: 40 };
+  const specs: ParametricShapeSpec[] = [
+    { kind: "roundedRect", ...size, rx: [0, 10, 20, 5] },
+    { kind: "polygonStar", sides: 7, innerRatio: 0.4, rotationDeg: -80 },
+    { kind: "ringSector", innerRatio: 0.65, startAngleDeg: -90, sweepAngleDeg: 360 },
+    { kind: "speechBubble", ...size, tailSide: "top", tailOffset: 0.25, tailLength: 15, tailWidth: 10, cornerRadius: 6 },
+    { kind: "parametricArrow", ...size, shaftRatio: 0.6, headLengthRatio: 0.2, bidirectional: true },
+    { kind: "cornerFrame", ...size, armRatio: 0.7, thickness: 2, crosshair: false }
+  ];
+  const paths = specs.map(spec => buildParametricShapePath(spec, reference));
+  const inverted = invertPathDanmuToCutoutMask(createPathDanmu(paths[2]), reference, { pannable: false });
+  assert.ok(inverted);
+  paths.push(inverted, buildScreenCutoutMaskPath({ kind: "letterbox", ratio: 2.35, pannable: false }, reference),
+    buildScreenCutoutMaskPath({ kind: "circle", pannable: true, cxPct: 50, cyPct: 50, widthPct: 25, heightPct: 25,
+      cornerRadius: 0, sides: 5, innerRatio: 0.5 }, reference));
+  const danmus = paths.map((path, i) => createPathDanmu({ ...path, id: `p${i}` }));
+  const tracks: TimelineTrack[] = danmus.map((danmu, i) => ({
+    id: `track${i}`, name: "", visible: true, locked: false, type: "danmu",
+    clips: [{ kind: "resource", id: `c${i}`, trackId: `track${i}`, resourceId: danmu.id, startTime: 0, duration: 3000,
+      keyframes: i === 8 ? [{ id: "move", timeMs: 2000, properties: { x: "-80%", y: "-90%" }, easing: "ease-in-out" }] : [] }]
+  }));
+  const diagnostics: unknown[] = [];
+  const code = compileTimelineToBas(tracks, danmus, { onDiagnostic: d => diagnostics.push(d) });
+  assert.deepEqual(diagnostics, []);
+  const parsed = parseBas(code);
+  assert.equal(parsed.defs.length, 9);
+  const { objects, warnings } = convertParsedBas(parsed, { startTimeMs: 0, referenceSize: reference });
+  assert.deepEqual(warnings, []);
+  assert.equal(objects.length, 9);
+  paths.forEach((path, i) => {
+    const { resource, keyframes } = objects.find(o => o.name === `obj_c${i}`)!;
+    assert.ok(resource.type === "path");
+    for (const key of ["d", "viewBox", "width", "height", "x", "y"] as const) {
+      assert.equal(resource[key] ?? (key === "x" || key === "y" ? "0%" : undefined), path[key], `${i}: ${key}`);
+    }
+    if (i === 8) {
+      const move = keyframes.find(k => k.timeMs === 2000)!;
+      assert.deepEqual(move.properties, { x: "-80%", y: "-90%" });
+      assert.equal(move.easing, "ease-in-out");
+    }
+  });
+});
 
 type CompilerFixture = { danmus: AnyDanmu[]; tracks: TimelineTrack[] };
 

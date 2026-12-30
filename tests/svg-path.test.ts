@@ -44,6 +44,33 @@ import { useAssetsStore } from "../src/stores/assets";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
 import { parseBas } from "./helpers/basParser";
+import * as svg from "../src/core/svgPath";
+
+test("subpath reversal preserves smooth handles, arcs, winding and open ends", () => {
+  for (const d of [
+    "m10 20h40v50l-40 0z",
+    "M10 20c2 -4 3 -6 10 1s5 8 10 0q6 8 7 3t9 2a8 5 30 1 1 9 3Z",
+    "M1 3 S5 9 8 10 T9 20 A10 20 15 0 0 19 30"
+  ]) {
+    const commands = parseEditableSvgPath(d).segments;
+    const reversed = svg.reverseSvgSubpathCommands(commands);
+    assert.equal(reversed.at(-1)?.kind === "Z", /z$/i.test(d));
+    for (const seg of commands) {
+      if (seg.kind !== "A") continue;
+      const arc = reversed.find((item) => item.kind === "A")!;
+      assert.equal(arc.sweep, 1 - seg.sweep);
+      assert.deepEqual([arc.rx, arc.ry, arc.rot, arc.largeArc], [seg.rx, seg.ry, seg.rot, seg.largeArc]);
+    }
+    assert.ok(Math.abs(svg.computeSvgSubpathSignedArea(commands) + svg.computeSvgSubpathSignedArea(reversed)) < 1e-8);
+    const original = svg.sampleSvgSubpath(commands);
+    const opposite = svg.sampleSvgSubpath(reversed).reverse();
+    assert.equal(original.length, opposite.length);
+    original.forEach(({ x, y }, i) => {
+      assert.ok(Math.hypot(x - opposite[i]!.x, y - opposite[i]!.y) < 1e-7);
+    });
+  }
+  assert.equal(svg.computeSvgSubpathSignedArea(parseEditableSvgPath("M1 2h6v4h-6z").segments), 24);
+});
 
 const importXml = (xml: string) => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "DOMParser");

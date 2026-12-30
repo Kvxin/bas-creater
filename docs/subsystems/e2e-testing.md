@@ -21,12 +21,15 @@
 
 ### 1. Web 端（Playwright）
 - `pnpm test:e2e:web svg-roundtrip.spec.ts` 验证带内嵌样式和符号实例的 SVG 在真实舞台的几何、颜色与描边，单次撤销多图元导入，节点与配色编辑后的双入口下载、母版隔离、重导入及下载失败重试（#129）。
+- `pnpm test:e2e:web parametric-shapes.spec.ts` 验证图形与遮罩参数、描边与填充、固定画幅、无面积路径提示、新建与覆盖、单步撤销、锁定、普通缩放及复合岛屿。聚光灯用例从拖动预览中心、画布平移到添加位置帧，播放期间逐帧将四角映射到 SVG 检查填充，再刷新重开并跳转验证位移。
 - `e2e/web/camera-scene.spec.ts` 使用三条不同 Z 深度的文本轨道与全局摄像机，覆盖环绕、拖动取消、单步撤销、侧视深度拖动、逐帧自动关键帧、瞄准、返回 BAS 播放、导出解析及重开工程。可用 `pnpm test:e2e:web camera-scene.spec.ts` 单独运行。
 - 自动拉起 Vite 开发服务器（`127.0.0.1:5173/bas-creater/`），在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
+- CI 使用两个 Playwright worker 按文件并行，同一文件内的用例仍按顺序执行。本地默认单 worker，可设置 `CI=true` 复现并行模式。每个用例使用隔离的浏览器上下文，所有录像汇入同一份报告，给 15 分钟作业内的索引生成与上传留出时间。
 - 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。
 
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
 - `e2e/tauri/editor.spec.ts` 向资源栏投递内存 SVG 文件，检查单路径导出按钮可见及样式、坐标和描边实际写入临时 `.basproj`；自动化套件不操作系统保存对话框。
+- `pnpm test:e2e:tauri` 的 `e2e/tauri/editor.spec.ts` 通过资源栏新建聚光灯，比较实际 SVG 与舞台尺寸，核实磁盘工程内的单条路径、百分比位置、宽度、省略高度及片段引用。
 - **Linux 无 GUI 环境**：`pnpm test:e2e:tauri` 执行 `e2e/shared/tauriRunner.ts`，检测到 `platform === "linux"` 且未设置 `DISPLAY` 时，自动通过 `xvfb-run`（或在缺少 `xauth` 时直接拉起 `Xvfb`）提供 `1440x900x24` 虚拟 X11 显示并启动 WDIO；`wdio.conf.ts` 在无头 Xvfb 下若检测到 `openbox` 会一并拉起轻量窗口管理器以确保 GTK 窗口正确居中与获焦，在 `beforeTest` 启动 `ffmpeg -f x11grab -i $DISPLAY` 全程录屏，在 `afterTest` 向 `ffmpeg.stdin` 发送 `q` 优雅落盘 MP4（含 `+faststart` 索引）。
 - **Windows 本地与 CI**：直接启动 WDIO 与 `tauri-driver`（依赖与本机 WebView2 Runtime 主版本匹配的 `msedgedriver`，微软官方下载地址为 `https://msedgedriver.microsoft.com/`），`recorder.ts` 自动切换为 `ffmpeg -f gdigrab -i desktop` 全程录制 MP4。由于 WebView2 Runtime 150+ 会对提权进程忽略 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`（`--remote-debugging-port`），Windows CI 通过 `e2e/tauri/helpers/runMediumIntegrity.ps1` 将测试步骤降权至标准用户（Medium Integrity）运行；本地非管理员开发机无需降权，直接运行 `pnpm test:e2e:tauri` 即可。
 - **WebDriver Classic 与串行查询约束**：`wdio.conf.ts` 显式设置 `"wdio:enforceWebDriverClassic": true`，且桌面用例通过串行 `waitForVisible` 替代 WDIO v10 内置的 `waitForDisplayed()`（其内部 `Promise.all` 并发 `executeScript` 会在单线程 `WebKitWebDriver` 下死锁）；Linux 失败时直接依靠全程 MP4 录像而不调用在软件渲染下会阻塞的 `WebKitWebDriver` `GET /screenshot`。
