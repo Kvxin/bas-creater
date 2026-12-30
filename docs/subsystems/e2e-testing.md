@@ -24,6 +24,7 @@
 - `pnpm test:e2e:web canvas-pen.spec.ts` 验证参考底图上三档缩放落点与真实 BAS 路径的屏幕投影、对称与单侧控制柄、退点和取消、起点吸附、双击与键盘收笔、播放和场景互斥、节点拓扑与镜像、导出及单步撤销（#115）。
 - `e2e/web/camera-scene.spec.ts` 使用三条不同 Z 深度的文本轨道与全局摄像机，覆盖环绕、拖动取消、单步撤销、侧视深度拖动、逐帧自动关键帧、瞄准、返回 BAS 播放、导出解析及重开工程。可用 `pnpm test:e2e:web camera-scene.spec.ts` 单独运行。
 - 自动拉起 Vite 开发服务器（`127.0.0.1:5173/bas-creater/`），在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
+- CI 使用两个 Playwright worker 按文件并行，同一文件内的用例仍按顺序执行。本地默认单 worker，可设置 `CI=true` 复现并行模式。每个用例使用隔离的浏览器上下文，所有录像汇入同一份报告，给 15 分钟作业内的索引生成与上传留出时间。
 - 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。
 
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
@@ -52,6 +53,12 @@
 索引页同时展示本次 Actions 运行的 PR、分支、提交 SHA、运行链接和测试源位置。`e2e/web/`、`e2e/shared/` 与 `playwright.config.ts` 会随产物保留，`playwright-report/web/index.html` 仍是原始 Playwright 报告，`test-results/web/` 保存原始录像。Playwright JSON reporter 输出的 `test-results/web/results.json` 作为索引数据源，避免被 HTML reporter 清理报告目录时删除。
 
 ---
+
+### 自由手绘回归（#208）
+
+`freehand-pencil.spec.ts` 也覆盖钢笔与铅笔往返切换时仅保留已抬笔的铅笔笔画、各工具互斥且未提交不创建片段。
+
+`pnpm test:e2e:web freehand-pencil.spec.ts` 用实际鼠标拖动检查 50%、100%、200% 单笔与多笔。该文件默认连续输入，保留全程录像与末帧停留；显式指定 `E2E_SLOW_MO` 仍可慢放操作。通过 `getScreenCTM` 将运行时路径首尾映回屏幕，并检查描边留白、原生双击、控制柄编辑、合并、撤回、取消不清空重做。另在真实捕获期间派发合并采样，覆盖平滑度重拟合、自动闭合、失焦、播放与 3D 切换及窄屏入口。`pnpm test:e2e:tauri` 在临时工程使用 WebDriver 指针绘制，核对落盘路径、轨道引用以及一步撤销后原字幕编辑仍保留。
 
 ## Verification
 

@@ -136,15 +136,15 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       );
     });
 
+    const hasEditedText = (project: ReturnType<typeof readDiskProjectSnapshot>) =>
+      project.assets.some(asset => asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText);
+
     // 4. 等待真实磁盘 `.basproj` 落盘包含新内容（覆盖 Ctrl+S 与自动保存链路）
     console.log("[e2e-tauri] Step 4: waiting for disk .basproj persistence");
     await browser.waitUntil(
       () => {
         try {
-          const snapshot = readDiskProjectSnapshot(state.projectFilePath);
-          return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.content === editedText
-          );
+          return hasEditedText(readDiskProjectSnapshot(state.projectFilePath));
         } catch {
           return false;
         }
@@ -219,6 +219,42 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     });
     await browser.waitUntil(() => !findPathOnDisk(), { timeoutMsg: "Undo did not remove the pen stroke" });
     assert.equal(readDiskProjectSnapshot(state.projectFilePath).tracks.length, 1);
+
+    // #208: use the native WebDriver pointer so setPointerCapture runs with a live pointer ID.
+    await (await $(clipSelector)).click();
+    await (await $('[data-ui="toggle-freehand"]')).click();
+    const { x, y } = await browser.execute(() => {
+      const box = document.querySelector('[data-ui="freehand-ink"]')!.getBoundingClientRect();
+      return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+    });
+    await browser.performActions([
+      {
+        type: "pointer", id: "pencil", parameters: { pointerType: "mouse" },
+        actions: [
+          { type: "pointerMove", x: x - 50, y, duration: 0 },
+          { type: "pointerDown", button: 0 },
+          { type: "pointerMove", x, y: y - 35, duration: 180 },
+          { type: "pointerMove", x: x + 50, y, duration: 180 },
+          { type: "pointerUp", button: 0 }
+        ]
+      }
+    ]);
+    await browser.releaseActions();
+    await waitForVisible("#danmaku .bas-danmaku-item-path");
+    await browser.waitUntil(() => {
+      const project = readDiskProjectSnapshot(state.projectFilePath);
+      const paths = project.danmus.filter(item => item.type === "path");
+      return paths.length === 1 && /^M.+C/.test(paths[0]!.d ?? "") &&
+        project.tracks[0]!.clips.some(clip => clip.kind === "resource" && clip.resourceId === paths[0]!.id);
+    }, { timeout: 15_000, timeoutMsg: "Freehand path and clip were not saved together" });
+    await browser.execute(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, cancelable: true }));
+    });
+    await browser.waitUntil(() => {
+      const project = readDiskProjectSnapshot(state.projectFilePath);
+      return hasEditedText(project) && project.assets.length === 1 && project.tracks.length === 1 &&
+        project.tracks[0]!.clips.length === 1;
+    }, { timeout: 15_000, timeoutMsg: "Undo did not restore the project after drawing" });
 
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");

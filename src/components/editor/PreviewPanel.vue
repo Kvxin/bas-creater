@@ -12,6 +12,7 @@ import {
   Minimize,
   Minus,
   PenTool,
+  Pencil,
   Plus,
   Trash2,
   Upload
@@ -21,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import CameraScene from "./preview/CameraScene.vue";
+import FreehandPencil from "./preview/FreehandPencil.vue";
 import basService, { parseBasDSL } from "@/utils/bas";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
@@ -179,7 +181,7 @@ const previewCameraScene = computed(() =>
   })
 );
 
-const penActive = ref(false);
+const drawingTool = ref<"pen" | "pencil" | null>(null);
 const cameraInView = computed(() => {
   if (isPlaying.value || !timelineStore.cameraPreviewEnabled) return false;
   for (const cameras of previewCameraScene.value.camerasByScope.values()) {
@@ -188,13 +190,12 @@ const cameraInView = computed(() => {
   }
   return false;
 });
-const canDraw = computed(() => !isPlaying.value && !sceneMode.value && !cameraInView.value &&
-  !timelineStore.pathNodeEditClipId && !timelineStore.effectScopeLocked && !timelineStore.activeScopeDisabled);
+const canDraw = computed(() => timelineStore.canDrawPath && !sceneMode.value && !cameraInView.value);
 const finishDrawing = (...args: Parameters<typeof timelineStore.addPenPath>) => {
-  if (penActive.value && canDraw.value && timelineStore.addPenPath(...args)) penActive.value = false;
+  if (drawingTool.value === "pen" && canDraw.value && timelineStore.addPenPath(...args)) drawingTool.value = null;
 };
 watch([canDraw, canvasWidth, canvasHeight, () => timelineStore.navigationRevision, () => timelineStore.rootTracks], () => {
-  penActive.value = false;
+  drawingTool.value = null;
 });
 
 const previewEntryMeta = computed(() => {
@@ -1217,17 +1218,32 @@ const handleTimecodeJump = (timeMs: number) => {
           variant="ghost"
           size="icon"
           data-ui="toggle-pen-tool"
-          class="transition-colors"
-          :class="penActive ? 'bg-primary text-primary-foreground hover:bg-primary-hover hover:text-primary-foreground' : 'bg-surface text-muted-foreground'"
+          class="size-7 p-0"
+          :class="{ 'bg-secondary text-secondary-foreground': drawingTool === 'pen' }"
           :disabled="!canDraw"
-          :aria-pressed="penActive"
+          :aria-pressed="drawingTool === 'pen'"
           :aria-label="t('preview.pen.title')"
           :title="cameraInView || sceneMode ? t('preview.pen.requires2d') : t('preview.pen.hint')"
-          @click="penActive = !penActive"
+          @click="drawingTool = drawingTool === 'pen' ? null : 'pen'"
         >
           <PenTool />
         </Button>
 
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          data-ui="toggle-freehand"
+          class="size-7 p-0"
+          :class="{ 'bg-secondary text-secondary-foreground': drawingTool === 'pencil' }"
+          :disabled="!canDraw"
+          :aria-pressed="drawingTool === 'pencil'"
+          :aria-label="t('preview.pencil.tool')"
+          :title="cameraInView || sceneMode ? t('preview.pen.requires2d') : t('preview.pencil.tool')"
+          @click="drawingTool = drawingTool === 'pencil' ? null : 'pencil'"
+        >
+          <Pencil />
+        </Button>
         <button
           v-if="!sceneMode"
           type="button"
@@ -1516,14 +1532,21 @@ const handleTimecodeJump = (timeMs: number) => {
             />
           </div>
 
-          <PenOverlay
-            v-if="penActive && canDraw"
+          <FreehandPencil
+            v-if="containerRef"
+            :active="drawingTool === 'pencil' && canDraw"
+            :viewport="containerRef"
             :scale="scale"
-            @cancel="penActive = false"
+            @cancel="drawingTool = null"
+          />
+          <PenOverlay
+            v-if="drawingTool === 'pen' && canDraw"
+            :scale="scale"
+            @cancel="drawingTool = null"
             @finish="finishDrawing"
           />
           <TransformControls
-            v-else-if="!isPlaying && !sceneMode && previewTransformItems.length"
+            v-if="!drawingTool && !isPlaying && !sceneMode && previewTransformItems.length"
             :items="previewTransformItems"
             :selected-clip-id="timelineStore.selectedClipId"
             :selected-clip-ids="timelineStore.selectedClipIds"
@@ -1607,6 +1630,9 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 .preview-view-tools {
+  max-width: calc(100% - 1.25rem);
+  flex-wrap: wrap;
+  justify-content: flex-end;
   border-color: var(--border);
   background: var(--panel);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
