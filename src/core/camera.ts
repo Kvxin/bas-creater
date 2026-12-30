@@ -16,6 +16,8 @@ import type {
 import { DEFAULT_COORDINATE_REFERENCE, type CoordinateReferenceSize } from "@/core/coordinates";
 import {
   type CubicBezierPoints,
+  EASING_PRESETS,
+  type EasingPreset,
   evaluateCubicBezierAtU,
   evaluateEasing,
   formatCubicBezier,
@@ -81,7 +83,7 @@ const CAMERA_SAMPLE_STEP_MS = 1000 / 30;
 const SCALE_TOLERANCE = 0.008;
 const ROTATION_TOLERANCE = 0.5;
 const CAMERA_NEAR_CLIP_NORM = 2;
-const CAMERA_FADE_END_NORM = 5;
+export const CAMERA_FADE_END_NORM = 5;
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 
@@ -242,7 +244,12 @@ export const getEffectiveCameraTransformAtTime = (
 
   // 不对缓动输出做 [0, 1] 截断，以完整保留过冲曲线的弹性表现，仅对 fov 做物理边界钳制。
   const progress = evaluateEasing(next.easing, rawProgress);
+  return interpolateCameraPose(previous, next, progress);
+};
 
+export const interpolateCameraPose = (
+  previous: CameraKeyframeTimelinePoint, next: CameraKeyframeTimelinePoint, progress: number
+) => {
   const result = { ...previous.properties };
   for (const key of CAMERA_TRANSFORM_KEYS) {
     const start = previous.properties[key];
@@ -962,6 +969,167 @@ export const cameraFrustum = (camera: ActiveCameraSample, aspect: number) => {
   const h = w * aspect;
   const target: Vec3 = model === "two-node" ? [cam.poiX - 50, (cam.poiY - 50) * aspect, cam.poiZ] : at(0, 0);
   return { origin, target, corners: [at(-w, -h), at(w, -h), at(w, h), at(-w, h)] };
+};
+
+export const CAMERA_MOVES = ["orbit", "dollyIn", "dollyOut", "truck", "pedestal", "drift"] as const;
+export interface CameraMoveOptions {
+  move: (typeof CAMERA_MOVES)[number];
+  aspect: number;
+  startMs?: number;
+  durationMs?: number;
+  easing?: EasingPreset;
+  distance?: number;
+  fixedTarget?: boolean;
+  target?: Vec3;
+  angle?: number;
+  pitch?: number;
+  stepDegrees?: number;
+}
+
+/** 沿等角度路点反求时刻，缓动作用于整段圆弧，避免每个小段反复启停。 */
+const orbitTime = (easing: EasingPreset, progress: number) => {
+  if (easing === "linear" || progress === 0 || progress === 1) return progress;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    if (evaluateEasing(easing, mid) < progress) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+};
+
+/** 预演只产生确定性局部 ID；写入时由 Store 提供工程关键帧 ID。 */
+export const buildCameraMovePresetKeyframes = ({ clip, move, aspect, startMs = 0, durationMs = clip.duration,
+  easing = "linear", distance = move === "drift" ? 1 : 20, fixedTarget = true, target,
+  angle = 90, pitch, stepDegrees = 0, makeId = (time: number) => `preview_${time}`
+}: CameraMoveOptions & { clip: TimelineCameraClip; makeId?: (time: number) => string }) => {
+  const start = roundTenths(startMs);
+  const end = roundTenths(startMs + durationMs);
+  if (![aspect, startMs, durationMs, end, distance, angle, pitch ?? 0, stepDegrees].every(Number.isFinite) ||
+      aspect <= 0 || startMs < 0 || start >= end || end > roundTenths(clip.duration) ||
+      !CAMERA_MOVES.includes(move) || !EASING_PRESETS.includes(easing)) return null;
+  const first = getEffectiveCameraTransformAtTime(clip, start);
+  const model = clip.cameraModel ?? "one-node";
+  const { origin, target: aim } = cameraFrustum({ cameraClipId: clip.id, model, transform: first }, aspect);
+  const poses: Required<CameraTransformProperties>[] = [];
+  let chordError = 0;
+  if (move === "orbit") {
+    if (!angle || Math.abs(angle) > 360 || Math.abs(pitch ?? 0) > 89 || stepDegrees < 0 || stepDegrees > 30) return null;
+    const [x, y, z] = target ?? [first.poiX - 50, (first.poiY - 50) * aspect, first.poiZ];
+    const radius = Math.hypot(origin[0] - x, origin[1] - y, origin[2] - z);
+    if (!Number.isFinite(radius) || radius < 1e-4) return null;
+    const elevation = pitch === undefined ? Math.asin((y - origin[1]) / radius) : pitch * DEG_TO_RAD;
+    const azimuth = Math.atan2(origin[0] - x, z - origin[2]);
+    const horizontal = radius * Math.cos(elevation);
+    // 笛卡尔插值的最大半径误差不超过弦高 r(1-cos(Δθ/2))。
+    const autoStep = 2 * Math.acos(1 - Math.min(1, 0.009 / radius)) * RAD_TO_DEG;
+    const count = Math.ceil(Math.abs(angle) / (stepDegrees || Math.min(15, autoStep)));
+    if (count > 720 || horizontal < 1e-6) return null;
+    chordError = radius * (1 - Math.cos(angle * DEG_TO_RAD / (2 * count)));
+    for (let i = 0; i <= count; i++) {
+      const a = azimuth + angle * DEG_TO_RAD * i / count;
+      poses.push({ ...first, poiX: x + 50, poiY: y / aspect + 50, poiZ: z,
+        camX: x + horizontal * Math.sin(a), camY: (y - radius * Math.sin(elevation)) / aspect,
+        camZ: z + getFocalLengthFromFov() - horizontal * Math.cos(a) });
+    }
+  } else if (move === "drift") {
+    if (distance <= 0) return null;
+    const count = clamp(Math.ceil(durationMs / 900), 4, 64);
+    for (let i = 0; i <= count; i++) {
+      const phase = Math.PI * 2 * i / count;
+      const amplitude = i === count ? 0 : distance * Math.sin(phase / 2);
+      poses.push({ ...first, camX: first.camX + amplitude * Math.sin(i * 1.7),
+        camY: first.camY + amplitude * Math.cos(i * 1.3), rotateZ: first.rotateZ + amplitude * Math.sin(i * 2.2) / 2 });
+    }
+  } else {
+    if (!distance) return null;
+    const last = { ...first };
+    if (move === "truck" || move === "pedestal") {
+      last[move === "truck" ? "camX" : "camY"] += distance;
+      if (model === "two-node" && !fixedTarget) last[move === "truck" ? "poiX" : "poiY"] += distance;
+    } else {
+      const direction = normalizeVec3([aim[0] - origin[0], aim[1] - origin[1], aim[2] - origin[2]]);
+      if (distance <= 0 || !direction) return null;
+      const amount = move === "dollyIn" ? distance : -distance;
+      last.camX += direction[0] * amount;
+      last.camY += direction[1] * amount / aspect;
+      last.camZ += direction[2] * amount;
+    }
+    poses.push(first, last);
+  }
+
+  const oldBase = getCameraBaseKeyframeTimeMs(clip);
+  const replaceBase = oldBase >= start && oldBase <= end;
+  const baseKeyframeTimeMs = replaceBase ? start : oldBase;
+  const points = getCameraKeyframeTimelinePoints(clip);
+  const nextIndex = points.findIndex(p => p.timeMs >= start);
+  const incoming = points[nextIndex];
+  const previous = points[nextIndex - 1];
+  // 保留区间外的稀疏通道。只有新基态或新终点改变继承值时，才把受影响的轴补到衔接帧。
+  const original = new Map(clip.keyframes?.map(k => [k.id, k.properties]));
+  const base = replaceBase ? poses[0]! : resolveCameraTransformDefaults(clip.camera);
+  const keyframes: TimelineCameraKeyframe[] = [];
+  let inherited = base;
+  let passedEnd = false;
+  for (const p of points) {
+    if (p.timeMs >= start && p.timeMs <= end) continue;
+    if (p.timeMs > end && !passedEnd) {
+      inherited = poses[poses.length - 1]!;
+      passedEnd = true;
+    }
+    if (p.isBase) {
+      inherited = base;
+      continue;
+    }
+    const properties = { ...original.get(p.id) };
+    for (const key of CAMERA_TRANSFORM_KEYS) {
+      if (p.properties[key] !== inherited[key]) properties[key] = p.properties[key];
+    }
+    keyframes.push({ id: p.id, timeMs: p.timeMs, properties, interpolation: p.interpolation, easing: p.easing });
+    inherited = p.properties;
+  }
+  let previousTime = -1;
+  for (const [index, properties] of poses.entries()) {
+    const progress = index / (poses.length - 1);
+    const t = move === "orbit" ? orbitTime(easing, progress) : progress;
+    const timeMs = roundTenths(start + (end - start) * t);
+    if (timeMs <= previousTime || !Object.values(properties).every(Number.isFinite)) return null;
+    previousTime = timeMs;
+    if (timeMs === baseKeyframeTimeMs) continue;
+    let curve: string | undefined = move === "orbit" ? undefined : easing;
+    let interpolation: TimelineCameraKeyframe["interpolation"] = "linear";
+    if (index === 0) {
+      interpolation = incoming?.interpolation ?? "linear";
+      curve = incoming?.easing;
+      if (previous && incoming && start < incoming.timeMs && curve && interpolation !== "step") {
+        const steps = parseStepsEasing(curve);
+        if (steps) {
+          // 截短 steps 会挪动既有跳点；按原 0.1ms 时间格展开左侧阶梯。
+          if (steps.count > 1024) return null;
+          for (const time of getStepsJumpTimesMs(steps, previous.timeMs, incoming.timeMs)) {
+            if (time >= start) break;
+            keyframes.push({ id: makeId(time), timeMs: time, interpolation: "step",
+              properties: getEffectiveCameraTransformAtTime(clip, time) });
+          }
+          curve = undefined;
+          interpolation = "step";
+        } else {
+          const split = splitEasingAtTime(curve, (start - previous.timeMs) / (incoming.timeMs - previous.timeMs));
+          if (split.left.fallbackLinear && !isDefaultLinearEasing(curve)) return null;
+          curve = split.left.easing;
+        }
+      }
+    }
+    keyframes.push({ id: makeId(timeMs), timeMs, properties, interpolation,
+      ...(curve && curve !== "linear" ? { easing: curve } : {}) });
+  }
+  const cameraModel: CameraModel = move === "orbit" ? "two-node" : model;
+  return {
+    patch: { camera: replaceBase ? poses[0]! : { ...clip.camera }, cameraModel, baseKeyframeTimeMs,
+      keyframes: normalizeCameraKeyframes(keyframes) },
+    generatedCount: poses.length, chordError,
+    replacedCount: points.filter(p => !p.isBase && p.timeMs >= start && p.timeMs <= end).length
+  };
 };
 
 /** 弹幕平面在世界空间的两个单位方向，用于场景正交观察。非文本弹幕不应用残留旋转角。 */

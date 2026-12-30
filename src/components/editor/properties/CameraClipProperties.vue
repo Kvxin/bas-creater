@@ -36,6 +36,7 @@ import { formatEasingBadge, getClipChannelLabel } from "@/utils/keyframeChannelU
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
 import KeyframeEasingControls from "./KeyframeEasingControls.vue";
 import KeyframeRepeatPopover from "./KeyframeRepeatPopover.vue";
+import CameraMovePopover from "./CameraMovePopover.vue";
 import { clampKeyframeTime } from "@/core/keyframes";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
@@ -110,7 +111,13 @@ const normalizedKeyframes = computed(() => normalizeCameraKeyframes(props.clip.k
 const visibleKeyframes = computed(() => {
   const channel = activeChannel.value;
   if (!channel) return normalizedKeyframes.value;
-  return normalizedKeyframes.value.filter(kf => keyframeHasChannel(kf.properties, props.clip, channel));
+  // 场景路点可能只记录旋转或 FOV。仍显示选中帧的继承位置，避免数值输入误写基态。
+  const waypoint = channel === "position" && props.selectedKeyframeKeys?.some(key =>
+    key.clipId === props.clip.id && key.keyframeId === props.selectedKeyframeId && key.channel === channel
+  );
+  return normalizedKeyframes.value.filter(kf =>
+    (waypoint && kf.id === props.selectedKeyframeId) || keyframeHasChannel(kf.properties, props.clip, channel)
+  );
 });
 
 const activeKeyframeId = computed(() => {
@@ -700,6 +707,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs text-muted-foreground font-medium">{{ t("properties.animation.keyframes") }}</span>
             <div class="flex items-center gap-1.5">
+              <CameraMovePopover :clip="clip" :disabled="locked" />
               <KeyframeRepeatPopover
                 :disabled="!canRepeatKeyframes"
                 :max-fill-count="repeatInspection?.maxFillCount ?? 0"
@@ -778,7 +786,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
               }}
             </Label>
             <button
-              v-if="isBatchInterpolationMode || activeKeyframeId !== CAMERA_BASE_KEYFRAME_ID"
+              v-if="isBatchInterpolationMode || (activeKeyframeRecord && (!activeChannel || keyframeHasChannel(activeKeyframeRecord.properties, clip, activeChannel)))"
               type="button"
               :disabled="props.locked"
               class="text-destructive hover:bg-destructive/10 size-7 rounded-sm inline-flex items-center justify-center transition-colors"
@@ -942,7 +950,7 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
           <div
             v-if="cameraModel === 'two-node' && (isChannelVisible('position') || isChannelVisible('rotation'))"
             class="grid gap-2"
-            :class="isChannelVisible('position') && isChannelVisible('rotation') ? 'grid-cols-3' : isChannelVisible('position') ? 'grid-cols-2' : 'grid-cols-1'"
+            :class="isChannelVisible('position') ? 'grid-cols-3' : 'grid-cols-1'"
           >
             <div v-if="isChannelVisible('position')" class="space-y-1">
               <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiX") }}</span>
@@ -972,6 +980,20 @@ const displayValues = computed<Required<CameraTransformProperties>>(() =>
                 class="h-7 text-xs font-mono"
               />
             </div>
+            <label v-if="isChannelVisible('position')" class="space-y-1">
+              <span class="text-[11px] text-muted-foreground">{{ t("camera.params.poiZ") }}</span>
+              <Input
+                type="number"
+                step="1"
+                :disabled="props.locked || timelineStore.effectScopeLocked"
+                :model-value="displayValues.poiZ"
+                data-kf-input="poiZ"
+                @focus="handleNumericInputFocus"
+                @keydown="handleNumericInputKeydown"
+                @change="(e: Event) => handleNumericInputChange(e, v => updateCameraParam('poiZ', v))"
+                class="h-7 text-xs font-mono tabular-nums"
+              />
+            </label>
             <div v-if="isChannelVisible('rotation')" class="space-y-1">
               <span class="text-[11px] text-muted-foreground">{{ t("camera.params.rotateZ") }}</span>
               <Input
