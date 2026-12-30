@@ -116,19 +116,35 @@ function installAudioTestGlobals() {
 
   const listeners = new Map<string, Set<(event: unknown) => void>>();
   const docListeners = new Map<string, Set<(event: unknown) => void>>();
+  const starts: number[][] = [];
+  const envelope: number[][] = [];
+  const disconnected: string[] = [];
+  const ended: Array<() => void> = [];
+  const stopsAt: number[] = [];
+  const heldAt: number[] = [];
+  let context: MockAudioContext;
 
   class MockAudioContext {
     state: AudioContextState = "running";
     currentTime = 0;
     destination = {};
     constructor() {
+      context = this;
       createdContexts += 1;
+    }
+    createAnalyser() {
+      return { connect() {}, disconnect() {}, getFloatTimeDomainData() {} };
     }
     createGain() {
       return {
-        gain: { value: 1, linearRampToValueAtTime: () => {} },
+        gain: {
+          value: 1,
+          cancelAndHoldAtTime: (at: number) => heldAt.push(at),
+          setValueAtTime: (value: number, at: number) => envelope.push([value, at]),
+          linearRampToValueAtTime: (value: number, at: number) => envelope.push([value, at])
+        },
         connect: () => {},
-        disconnect: () => {}
+        disconnect: () => disconnected.push("gain")
       };
     }
     createBufferSource() {
@@ -137,12 +153,14 @@ function installAudioTestGlobals() {
         playbackRate: { value: 1 },
         onended: null as (() => void) | null,
         connect: () => {},
-        disconnect: () => {},
-        start: () => {},
-        stop: () => {
+        disconnect: () => disconnected.push("source"),
+        start: (...args: number[]) => starts.push(args),
+        stop: (at = 0) => {
+          stopsAt.push(at);
           stoppedClips.push((node.buffer as unknown as { _label?: string })?._label ?? "unknown");
         }
       };
+      ended.push(() => node.onended?.());
       return node;
     }
     async resume() {
@@ -227,6 +245,13 @@ function installAudioTestGlobals() {
   });
 
   return {
+    starts,
+    context: () => context,
+    stopsAt,
+    heldAt,
+    ended,
+    envelope,
+    disconnected,
     fetchedUrls,
     revokedUrls,
     stoppedClips,
@@ -418,6 +443,289 @@ test("WaveformCache invalidates, clears, and prevents stale in-flight decodes fr
     assert.equal(cache.has("blob:wave-cleared"), false);
     assert.equal(cache.size, 0);
   } finally {
+    env.restore();
+  }
+});
+
+function monitorContext() {
+  const connection = () => ({
+    output: null as unknown,
+    connect(target: unknown) { this.output = target; },
+    disconnect() { this.output = null; }
+  });
+  const gain = () => ({
+    ...connection(),
+    gain: {
+      value: 1,
+      points: [] as number[][],
+      setValueAtTime(v: number, t: number) { this.points.push([v, t]); },
+      linearRampToValueAtTime(v: number, t: number) { this.points.push([v, t]); },
+      exponentialRampToValueAtTime(v: number, t: number) { this.points.push([v, t]); }
+    }
+  });
+  const oscillator = () => ({
+    ...connection(),
+    type: "sine",
+    frequency: { value: 0 },
+    onended: null as (() => void) | null,
+    when: -1,
+    stops: [] as number[],
+    start(time: number) { this.when = time; },
+    stop(time = 0) { this.stops.push(time); }
+  });
+  const gains: ReturnType<typeof gain>[] = [];
+  const oscillators: ReturnType<typeof oscillator>[] = [];
+  const reads: Float32Array[] = [];
+  const meter = {
+    ...connection(), fftSize: 2048,
+    getFloatTimeDomainData(buffer: Float32Array) {
+      reads.push(buffer);
+      buffer[255] = -1.25;
+    }
+  };
+  const destination = {};
+  class Context {
+    state = "running";
+    currentTime = 1;
+    destination = destination;
+    createGain() { const node = gain(); gains.push(node); return node; }
+    createAnalyser() { return meter; }
+    createOscillator() { const node = oscillator(); oscillators.push(node); return node; }
+    createBufferSource() { return { ...connection(), playbackRate: { value: 1 }, start() {}, stop() {} }; }
+    close() { this.state = "closed"; }
+  }
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "AudioContext");
+  Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: Context });
+  return { gains, oscillators, reads, meter, destination, restore() {
+    if (previous) Object.defineProperty(globalThis, "AudioContext", previous);
+    else Reflect.deleteProperty(globalThis, "AudioContext");
+  } };
+}
+
+test("monitor gain set before first playback survives lazy context creation", async t => {
+  const env = monitorContext();
+  const engine = new AudioEngine();
+  t.after(() => { engine.dispose(); env.restore(); });
+  engine.setMasterVolume(0.37);
+  assert.equal(env.gains.length, 0);
+  await engine.ensureResumed();
+  assert.ok(env.gains.some(node => node.gain.value === 0.37), "initial playback ignored monitor volume");
+});
+
+test("monitor has independent pre-mute tracks, a shared mute and reusable peak samples", async t => {
+  const env = monitorContext();
+  const engine = new AudioEngine();
+  t.after(() => { engine.dispose(); env.restore(); });
+  engine.setMasterMuted(true);
+  engine.setMetronomeVolume(0.45);
+  assert.equal(env.gains.length, 0);
+  await engine.ensureResumed();
+  const mute = env.gains.find(node => node.output === env.destination)!;
+  const clicks = env.gains.find(node => node.output === mute)!;
+  const master = env.gains.find(node => node.output === env.meter)!;
+  assert.equal(env.meter.output, mute);
+  assert.equal(env.meter.fftSize, 256);
+  assert.deepEqual([master.gain.value, clicks.gain.value, mute.gain.value], [1, 0.45, 0]);
+  engine.setMasterVolume(0.1);
+  engine.setMasterMuted(false);
+  assert.deepEqual([master.gain.value, clicks.gain.value, mute.gain.value], [0.1, 0.45, 1]);
+  assert.equal(engine.readOutputPeak(), 0);
+  assert.equal(env.reads.length, 0);
+  engine.scheduleClip("monitor", {} as AudioBuffer, 1, 0, 5);
+  assert.equal(env.gains[env.gains.length - 1]?.output, master);
+  assert.equal(engine.readOutputPeak(), 1.25);
+  assert.equal(engine.readOutputPeak(), 1.25);
+  assert.equal(env.reads[0]?.length, 256);
+  assert.equal(env.reads[0], env.reads[1]);
+  engine.stopAll();
+  assert.equal(engine.readOutputPeak(), 0);
+});
+
+test("scheduled clicks have timed envelopes and disconnect on end, stop, stopAll and dispose", async t => {
+  const env = monitorContext();
+  const engine = new AudioEngine();
+  t.after(() => { engine.dispose(); env.restore(); });
+  await engine.ensureResumed();
+  const batch = (["downbeat", "beat", "manual"] as const).map((kind, i) => ({
+    kind, markerId: `m${i}`, timeMs: i * 500, whenSec: 2 + i * 0.5
+  }));
+  for (const stop of ["stopMetronome", "stopAll", "dispose"] as const) {
+    engine.scheduleMetronomeClicks(batch);
+    const nodes = env.oscillators.slice(-3);
+    const envelopes = nodes.map(node => env.gains.find(g => g === node.output)!);
+    assert.deepEqual(nodes.map(n => n.frequency.value), [1000, 720, 1320]);
+    assert.equal(nodes[0]!.type, "triangle");
+    assert.deepEqual(nodes.map(n => n.when), [2, 2.5, 3]);
+    assert.deepEqual(nodes.map(n => n.stops), [[2.025], [2.52], [3.018]]);
+    for (const [i, envGain] of envelopes.entries()) {
+      assert.equal(envGain.output, env.gains.find(g => g.gain.value === 0.6));
+      const points = envGain.gain.points;
+      assert.deepEqual(points.map(p => p[1]), [nodes[i]!.when, nodes[i]!.when + 0.0015, nodes[i]!.stops[0]]);
+      assert.ok(points[0]![0]! < points[1]![0]! && points[1]![0]! > points[2]![0]! && points[2]![0]! > 0);
+    }
+    nodes[0]!.onended!();
+    assert.equal(nodes[0]!.output, null);
+    assert.equal(envelopes[0]!.output, null);
+    engine[stop]();
+    assert.deepEqual(nodes.map(n => n.stops.length), [1, 2, 2]);
+    assert.ok(nodes.every(n => !n.output && !n.onended) && envelopes.every(n => !n.output));
+  }
+  assert.ok(env.gains.every(n => !n.output) && !env.meter.output);
+});
+
+const grain = {
+  url: "blob:grain", clipId: "clip", resourceId: "a", offsetSec: 0.4, durationSec: 0.055, volumeDb: 0, fadeSec: 0.006
+};
+
+test("scrubbing degrades silently without Web Audio", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "AudioContext");
+  Reflect.deleteProperty(globalThis, "AudioContext");
+  const engine = new AudioEngine();
+  t.after(() => { engine.dispose(); if (previous) Object.defineProperty(globalThis, "AudioContext", previous); });
+  await engine.playScrubGrains([grain]);
+  assert.equal(engine.getState(), "closed");
+});
+
+test("scrubbing uses the same master volume and mute as playback without stopping metronome clicks", async t => {
+  const env = monitorContext();
+  const engine = new AudioEngine();
+  t.after(() => { engine.dispose(); env.restore(); });
+  t.mock.method(engine, "loadAudioBuffer", async () => ({ duration: 2 } as AudioBuffer));
+  engine.setMasterVolume(0.25);
+  engine.setMasterMuted(true);
+  engine.scheduleMetronomeClicks([{ markerId: "m", timeMs: 0, whenSec: 2, kind: "beat" }]);
+  await engine.playScrubGrains([grain]);
+  const mute = env.gains.find(node => node.output === env.destination)!;
+  const master = env.gains.find(node => node.output === env.meter)!;
+  const envelope = env.gains.at(-1)!;
+  assert.equal(envelope.output, master);
+  assert.equal(master.gain.value, 0.25);
+  assert.equal(env.meter.output, mute);
+  assert.equal(mute.gain.value, 0);
+  engine.stopScrub();
+  assert.equal(envelope.output, null);
+  assert.ok(env.oscillators[0]?.output);
+  engine.stopAll();
+  assert.equal(env.oscillators[0]?.output, null);
+});
+
+test("a play-around decode shared with scrubbing cannot start either voice after URL invalidation", async t => {
+  const env = installAudioTestGlobals();
+  const engine = new AudioEngine();
+  t.after(() => { engine.dispose(); env.restore(); });
+  env.setDeferDecode(true);
+  const scrub = engine.playScrubGrains([grain]);
+  await scheduleAudioPlayback({
+    audioEngine: engine, startTimeMs: 400, playbackRate: 2, windowEndMs: 1400,
+    isStillActive: () => true, isClipMuted: () => false, getEffectiveVolume: () => 0, getCurrentTimeMs: () => 400,
+    audioResources: [{ id: "a", name: "a.wav", type: "audio-file", url: grain.url, duration: 2000, file: new File([], "a.wav") }],
+    tracks: [{ id: "t", type: "audio", name: "t", visible: true, muted: false, locked: false,
+      clips: [{ kind: "resource", id: "clip", trackId: "t", resourceId: "a", startTime: 0, duration: 2000 }] }]
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(env.fetchedUrls, [grain.url]);
+  engine.invalidateBuffer(grain.url);
+  env.resolveNextDecode();
+  await scrub;
+  assert.deepEqual(env.starts, []);
+});
+
+test("scrub uses a tapered envelope, replaces grains, and never steals the matching playback voice", async () => {
+  const env = installAudioTestGlobals();
+  const engine = new AudioEngine();
+  try {
+    const buffer = await engine.loadAudioBuffer("blob:normal");
+    engine.scheduleClip("clip", buffer, 0, 0, 2);
+    await engine.loadAudioBuffer(grain.url);
+    await engine.playScrubGrains([grain]);
+    assert.deepEqual(env.starts, [[0, 0, 2], [0, 0.4, 0.055]]);
+    assert.deepEqual(env.envelope, [[0, 0], [1, 0.006], [1, 0.049], [0, 0.055]]);
+    await engine.playScrubGrains([{ ...grain, offsetSec: 1.99 }]);
+    assert.equal(env.starts[2]![2], 2 - 1.99);
+    assert.equal(env.envelope[5]![1], (2 - 1.99) / 3);
+    engine.stopScrub();
+    assert.deepEqual(env.stoppedClips, [grain.url, grain.url]);
+    assert.deepEqual(env.disconnected, ["source", "gain", "source", "gain"]);
+    assert.deepEqual(env.fetchedUrls, ["blob:normal", grain.url]);
+    engine.stopAll();
+    assert.equal(env.stoppedClips[env.stoppedClips.length - 1], "blob:normal");
+  } finally {
+    engine.dispose();
+    env.restore();
+  }
+});
+
+for (const action of ["stopScrub", "stopAll", "invalidateBuffer", "clearBufferCache", "dispose"] as const) {
+  test(`${action} disconnects scrub voices and invalidates a concurrent decode`, async () => {
+    const env = installAudioTestGlobals();
+    const engine = new AudioEngine();
+    try {
+      await engine.loadAudioBuffer(grain.url);
+      env.setDeferDecode(true);
+      const cold = { ...grain, url: "blob:cold" };
+      const first = engine.playScrubGrains([cold]);
+      const second = engine.playScrubGrains([grain, cold]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.equal(env.starts.length, 1);
+      assert.deepEqual(env.fetchedUrls, [grain.url, cold.url]);
+      if (action === "invalidateBuffer") engine.invalidateBuffer(cold.url);
+      else engine[action]();
+      assert.deepEqual(env.stoppedClips, [grain.url]);
+      // dispose also releases master volume, output mute and metronome gain.
+      assert.deepEqual(env.disconnected, action === "dispose"
+        ? ["source", "gain", "gain", "gain", "gain"] : ["source", "gain"]);
+      env.resolveNextDecode();
+      await Promise.all([first, second]);
+      assert.equal(env.starts.length, 1);
+      assert.equal(engine.hasCachedBuffer(cold.url), action === "stopScrub" || action === "stopAll");
+    } finally {
+      engine.dispose();
+      env.restore();
+    }
+  });
+}
+
+test("a grain interrupted at full gain has a short release, and ended voices detach only once", async () => {
+  const env = installAudioTestGlobals();
+  const engine = new AudioEngine();
+  try {
+    await engine.loadAudioBuffer(grain.url);
+    await engine.playScrubGrains([grain]);
+    const ctx = env.context();
+    ctx.currentTime = 0.045;
+    await engine.playScrubGrains([grain]);
+    assert.deepEqual(env.heldAt, [0.045]);
+    assert.ok(env.stopsAt[0]! > 0.045 && env.stopsAt[0]! <= 0.049);
+    assert.deepEqual(env.envelope[4], [0, env.stopsAt[0]]);
+    env.ended[0]!();
+    env.ended[1]!();
+    engine.stopScrub();
+    assert.deepEqual(env.stoppedClips, [grain.url]);
+    assert.deepEqual(env.disconnected, ["source", "gain", "source", "gain"]);
+  } finally {
+    engine.dispose();
+    env.restore();
+  }
+});
+
+test("a superseded decode, expired session or stale URL cannot sound over the latest scrub", async () => {
+  const env = installAudioTestGlobals();
+  const engine = new AudioEngine();
+  try {
+    await engine.loadAudioBuffer(grain.url);
+    env.setDeferDecode(true);
+    const cold = { ...grain, url: "blob:cold" };
+    const old = engine.playScrubGrains([cold]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await engine.playScrubGrains([grain]);
+    env.resolveNextDecode();
+    await old;
+    assert.deepEqual(env.starts, [[0, 0.4, 0.055]]);
+    await engine.playScrubGrains([cold], () => false);
+    assert.equal(env.starts.length, 1);
+    assert.deepEqual(env.stoppedClips, [grain.url]);
+  } finally {
+    engine.dispose();
     env.restore();
   }
 });

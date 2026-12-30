@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   ArrowLeft,
+  AudioLines,
   Bookmark,
   Camera,
   Check,
@@ -403,11 +404,12 @@ useEventListener("keydown", (event: KeyboardEvent) => {
     cancelInlineMarkerEdit();
   }
 });
-useEventListener("resize", () => {
+const positionOpenPopovers = () => {
   if (isTimebaseOpen.value) updatePopoverPosition();
   if (isBeatPopoverOpen.value) updateBeatPopoverPosition();
   if (isMarkerPopoverOpen.value) updateMarkerPopoverPosition();
-});
+};
+useEventListener("resize", positionOpenPopovers);
 
 onUnmounted(() => {
   isTimebaseOpen.value = false;
@@ -467,7 +469,7 @@ const cancelJumpTimeInput = () => {
   <div
     class="toolbar h-10 bg-panel flex items-center justify-between px-2 py-1 text-xs text-muted-foreground gap-3 shrink-0"
   >
-    <div class="flex min-w-0 items-center gap-1">
+    <div class="flex min-w-0 items-center gap-1 overflow-x-auto scrollbar-hidden" @scroll="positionOpenPopovers">
       <!-- 时间码与参考帧率触发器 -->
       <button
         ref="triggerRef"
@@ -500,6 +502,20 @@ const cancelJumpTimeInput = () => {
       >
         <Magnet class="size-3.5" />
       </button>
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="size-7 shrink-0 aria-pressed:bg-secondary aria-pressed:text-secondary-foreground"
+        :aria-pressed="audioStore.scrubEnabled"
+        :title="t('audio.scrub')"
+        :aria-label="t('audio.scrub')"
+        data-ui="audio-scrub-toggle"
+        @click="audioStore.toggleScrub()"
+      >
+        <AudioLines class="size-3.5" />
+      </Button>
 
       <button
         type="button"

@@ -1,4 +1,12 @@
 import { dBToLinear } from "./audio-math";
+import type { AudioScrubGrain } from "@/core/audioScrub";
+import { DEFAULT_AUDIO_MONITOR_PREFERENCES, type MetronomeEvent } from "@/core/metronomeSchedule";
+
+const clickSounds = {
+  downbeat: { hz: 1000, type: "triangle", seconds: 0.025 },
+  beat: { hz: 720, type: "sine", seconds: 0.020 },
+  manual: { hz: 1320, type: "square", seconds: 0.018 }
+} as const;
 
 // ============================================================
 // 类型定义
@@ -25,11 +33,21 @@ export interface GainAutomationPoint {
 export class AudioEngine {
   private audioContext: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterMuteGain: GainNode | null = null;
+  private metronomeGain: GainNode | null = null;
+  private outputAnalyser: AnalyserNode | null = null;
+  private peakSamples = new Float32Array(256);
+  private masterVolume = DEFAULT_AUDIO_MONITOR_PREFERENCES.masterVolume;
+  private masterMuted = DEFAULT_AUDIO_MONITOR_PREFERENCES.masterMuted;
+  private metronomeVolume = DEFAULT_AUDIO_MONITOR_PREFERENCES.metronomeVolume;
+  private activeMetronomeNodes = new Map<OscillatorNode, GainNode>();
   private activeSourceNodes: Map<
     string,
     { source: AudioBufferSourceNode; gainNode: GainNode }
   > = new Map();
   private bufferCache = new Map<string, AudioBuffer>();
+  private activeScrubNodes = new Map<AudioBufferSourceNode, { node: GainNode; start: number; end: number }>();
+  private scrubEpoch = 0;
   private pendingLoads = new Map<string, Promise<AudioBuffer>>();
   private clearEpoch = 0;
   private urlEpochs = new Map<string, number>();
@@ -39,8 +57,12 @@ export class AudioEngine {
     return this._isDisposed;
   }
 
-  hasCachedBuffer(url: string): boolean {
-    return this.bufferCache.has(url);
+  hasCachedBuffer(url: string, expected?: AudioBuffer): boolean {
+    return expected === undefined ? this.bufferCache.has(url) : this.bufferCache.get(url) === expected;
+  }
+
+  cachedDurationSec(url: string): number | undefined {
+    return this.bufferCache.get(url)?.duration;
   }
 
   get cachedBufferCount(): number {
@@ -51,9 +73,20 @@ export class AudioEngine {
 
   private getContext(): AudioContext {
     if (!this.audioContext || this.audioContext.state === "closed") {
-      this.audioContext = new AudioContext();
-      this.masterGain = this.audioContext.createGain();
-      this.masterGain.connect(this.audioContext.destination);
+      const ctx = new AudioContext();
+      this.audioContext = ctx;
+      this.masterMuteGain = ctx.createGain();
+      this.masterMuteGain.gain.value = this.masterMuted ? 0 : 1;
+      this.masterMuteGain.connect(ctx.destination);
+      this.masterGain = ctx.createGain();
+      this.masterGain.gain.value = this.masterVolume;
+      this.outputAnalyser = ctx.createAnalyser();
+      this.outputAnalyser.fftSize = this.peakSamples.length;
+      this.masterGain.connect(this.outputAnalyser);
+      this.outputAnalyser.connect(this.masterMuteGain);
+      this.metronomeGain = ctx.createGain();
+      this.metronomeGain.gain.value = this.metronomeVolume;
+      this.metronomeGain.connect(this.masterMuteGain);
     }
     return this.audioContext;
   }
@@ -65,6 +98,7 @@ export class AudioEngine {
 
   /** 确保 AudioContext 处于运行状态（需要在用户手势后调用） */
   async ensureResumed(): Promise<void> {
+    if (this._isDisposed || typeof AudioContext === "undefined") return;
     const ctx = this.getContext();
     if (ctx.state === "suspended") {
       await ctx.resume();
@@ -220,8 +254,79 @@ export class AudioEngine {
 
   // ---- 控制 ----
 
+  /** 热缓存直接调度。冷缓存共用解码，超过当前试听窗口后只预热，不补放。 */
+  async playScrubGrains(
+    grains: readonly (AudioScrubGrain & { url: string })[],
+    isActive: () => boolean = () => true
+  ): Promise<void> {
+    this.endScrubBatch(true);
+    if (this._isDisposed || !grains.length || typeof AudioContext === "undefined") return;
+    const epoch = this.scrubEpoch;
+    const requestedAt = performance.now();
+    const ctx = this.getContext();
+    if (ctx.state === "suspended") await this.ensureResumed();
+    if (this.scrubEpoch !== epoch || !isActive()) return;
+    await Promise.all(grains.map(async grain => {
+      const buffer = this.bufferCache.get(grain.url) ?? await this.loadAudioBuffer(grain.url);
+      if (this.scrubEpoch !== epoch || !isActive() || performance.now() - requestedAt > grain.durationSec * 1000) return;
+      const duration = Math.min(grain.durationSec, buffer.duration - grain.offsetSec);
+      if (!(duration > 0) || !Number.isFinite(grain.volumeDb) || grain.offsetSec < 0) return;
+      const fade = Math.min(grain.fadeSec, duration / 3);
+      const gain = dBToLinear(grain.volumeDb);
+      const source = ctx.createBufferSource();
+      const node = ctx.createGain();
+      source.buffer = buffer;
+      source.connect(node);
+      node.connect(this.getMasterGain());
+      const at = ctx.currentTime;
+      node.gain.setValueAtTime(0, at);
+      node.gain.linearRampToValueAtTime(gain, at + fade);
+      node.gain.setValueAtTime(gain, at + duration - fade);
+      node.gain.linearRampToValueAtTime(0, at + duration);
+      source.onended = () => this.disconnectScrub(source, node);
+      this.activeScrubNodes.set(source, { node, start: at, end: at + duration });
+      try {
+        source.start(at, grain.offsetSec, duration);
+      } catch (error) {
+        this.disconnectScrub(source, node);
+        throw error;
+      }
+    }));
+  }
+
+  private disconnectScrub(source: AudioBufferSourceNode, node: GainNode): void {
+    source.onended = null;
+    source.disconnect();
+    node.disconnect();
+    this.activeScrubNodes.delete(source);
+  }
+
+  stopScrub(): void {
+    this.endScrubBatch(false);
+  }
+
+  private endScrubBatch(replacing: boolean): void {
+    this.scrubEpoch++;
+    const now = this.getCurrentTime();
+    for (const [source, voice] of this.activeScrubNodes) {
+      const { node, start, end } = voice;
+      // 连续擦洗时从当前增益快速淡出。仍跟踪至 onended，松手或失效时可立即断开。
+      if (replacing && start < now && now < end && typeof node.gain.cancelAndHoldAtTime === "function") {
+        voice.end = Math.min(end, now + 0.003);
+        node.gain.cancelAndHoldAtTime(now);
+        node.gain.linearRampToValueAtTime(0, voice.end);
+        source.stop(voice.end);
+        continue;
+      }
+      source.stop();
+      this.disconnectScrub(source, node);
+    }
+  }
+
   /** 停止所有播放 */
   stopAll(): void {
+    this.stopMetronome();
+    this.stopScrub();
     for (const [clipId] of this.activeSourceNodes) {
       this.stopClip(clipId);
     }
@@ -244,9 +349,64 @@ export class AudioEngine {
 
   /** 设置主音量（线性增益） */
   setMasterVolume(gain: number): void {
-    const mg = this.masterGain;
-    if (mg) {
-      mg.gain.value = gain;
+    this.masterVolume = gain;
+    if (this.masterGain) this.masterGain.gain.value = gain;
+  }
+
+  setMasterMuted(muted: boolean): void {
+    this.masterMuted = muted;
+    if (this.masterMuteGain) this.masterMuteGain.gain.value = muted ? 0 : 1;
+  }
+
+  setMetronomeVolume(gain: number): void {
+    this.metronomeVolume = gain;
+    if (this.metronomeGain) this.metronomeGain.gain.value = gain;
+  }
+
+  /** 仅测量参考音轨，位置在主音量之后、总静音之前。 */
+  readOutputPeak(): number {
+    if (!this.outputAnalyser || !this.activeSourceNodes.size) return 0;
+    const samples = this.peakSamples;
+    this.outputAnalyser.getFloatTimeDomainData(samples);
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]!));
+    return peak;
+  }
+
+  scheduleMetronomeClicks(events: readonly MetronomeEvent[]): void {
+    if (this._isDisposed || !events.length || typeof AudioContext === "undefined") return;
+    const ctx = this.getContext();
+    for (const { kind, whenSec } of events) {
+      const sound = clickSounds[kind];
+      const start = Math.max(ctx.currentTime, whenSec);
+      const end = start + sound.seconds;
+      const oscillator = ctx.createOscillator();
+      oscillator.type = sound.type;
+      oscillator.frequency.value = sound.hz;
+      const envelope = ctx.createGain();
+      envelope.gain.setValueAtTime(0, start);
+      envelope.gain.linearRampToValueAtTime(kind === "downbeat" ? 0.7 : 0.45, start + 0.0015);
+      envelope.gain.exponentialRampToValueAtTime(0.0001, end);
+      oscillator.connect(envelope);
+      envelope.connect(this.metronomeGain!);
+      this.activeMetronomeNodes.set(oscillator, envelope);
+      oscillator.onended = () => this.releaseClick(oscillator, envelope);
+      oscillator.start(start);
+      oscillator.stop(end);
+    }
+  }
+
+  private releaseClick(oscillator: OscillatorNode, envelope: GainNode): void {
+    oscillator.onended = null;
+    oscillator.disconnect();
+    envelope.disconnect();
+    this.activeMetronomeNodes.delete(oscillator);
+  }
+
+  stopMetronome(): void {
+    for (const [oscillator, envelope] of this.activeMetronomeNodes) {
+      oscillator.stop();
+      this.releaseClick(oscillator, envelope);
     }
   }
 
@@ -262,6 +422,7 @@ export class AudioEngine {
 
   /** 清除缓冲区缓存 */
   clearBufferCache(): void {
+    this.stopScrub();
     this.clearEpoch += 1;
     this.urlEpochs.clear();
     this.pendingLoads.clear();
@@ -270,6 +431,7 @@ export class AudioEngine {
 
   /** 移除指定 URL 的缓冲区缓存并停止该缓冲对应的在播片段 */
   invalidateBuffer(url: string): void {
+    this.stopScrub();
     const cached = this.bufferCache.get(url);
     if (cached) {
       for (const [clipId, entry] of [...this.activeSourceNodes.entries()]) {
@@ -288,6 +450,13 @@ export class AudioEngine {
     this._isDisposed = true;
     this.stopAll();
     this.clearBufferCache();
+    this.masterGain?.disconnect();
+    this.outputAnalyser?.disconnect();
+    this.masterMuteGain?.disconnect();
+    this.metronomeGain?.disconnect();
+    this.outputAnalyser = null;
+    this.masterMuteGain = null;
+    this.metronomeGain = null;
     if (this.audioContext && this.audioContext.state !== "closed") {
       void this.audioContext.close();
     }

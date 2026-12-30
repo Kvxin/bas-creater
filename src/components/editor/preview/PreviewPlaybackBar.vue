@@ -4,6 +4,7 @@ import { onClickOutside } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import {
   Check,
+  BetweenHorizontalStart,
   ChevronDown,
   Pencil,
   Play,
@@ -18,6 +19,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DEFAULT_PREVIEW_PLAYBACK_RATE, PREVIEW_PLAYBACK_RATES, parseTimelineJumpInput } from "@/core/timeline";
+import AudioMonitorControls from "./AudioMonitorControls.vue";
+import type { AudioMonitorPreferences, computePeakMeterState } from "@/core/metronomeSchedule";
 import type { TimelineDisplayMode } from "@/types/timeline";
 import {
   CANVAS_MAX_SIZE,
@@ -29,6 +32,9 @@ import {
 } from "./previewConstants";
 
 const props = defineProps<{
+  monitorPrefs: AudioMonitorPreferences;
+  meter: ReturnType<typeof computePeakMeterState>;
+  hasMonitorMarkers: boolean;
   currentTimecode: string;
   durationTimecode: string;
   isPlaying: boolean;
@@ -45,10 +51,12 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: "update-monitor", patch: Partial<AudioMonitorPreferences>): void;
   (e: "play-from-start"): void;
   (e: "seek-to-start"): void;
   (e: "step-prev-frame"): void;
   (e: "toggle-play"): void;
+  (e: "play-around"): void;
   (e: "step-next-frame"): void;
   (e: "skip-forward"): void;
   (e: "toggle-loop"): void;
@@ -220,7 +228,7 @@ const applyCustomResolution = () => {
     </div>
 
     <!-- Center: Transport -->
-    <div class="preview-transport flex items-center gap-0.5">
+    <div class="preview-transport flex flex-wrap items-center justify-center gap-0.5">
       <button @click="emit('play-from-start')" class="transport-button" :title="t('preview.playback.fromStart')">
         <RotateCcw class="size-3.5" />
       </button>
@@ -254,6 +262,19 @@ const applyCustomResolution = () => {
       <button @click="emit('skip-forward')" class="transport-button" :title="t('preview.playback.skipForward')">
         <SkipForward class="size-3.5 fill-current" />
       </button>
+      <Button
+        type="button"
+        size="icon"
+        variant="ghost"
+        class="transport-button"
+        data-ui="play-around"
+        :disabled="!props.durationMs"
+        :title="t('audio.playAround')"
+        :aria-label="t('audio.playAround')"
+        @click="emit('play-around')"
+      >
+        <BetweenHorizontalStart class="size-3.5" />
+      </Button>
       <button
         type="button"
         @click="emit('toggle-loop')"
@@ -270,6 +291,12 @@ const applyCustomResolution = () => {
       >
         <Repeat class="size-3.5" />
       </button>
+      <AudioMonitorControls
+        :preferences="props.monitorPrefs"
+        :meter="props.meter"
+        :has-markers="props.hasMonitorMarkers"
+        @update="emit('update-monitor', $event)"
+      />
     </div>
 
     <!-- Right: Playback speed, zoom and resolution -->
@@ -515,7 +542,7 @@ const applyCustomResolution = () => {
   outline-offset: -2px;
 }
 
-@container preview-panel (width < 41rem) {
+@container preview-panel (width < 52rem) {
   .preview-playback {
     grid-template-columns: minmax(0, 1fr) max-content;
     grid-template-areas:
@@ -526,7 +553,26 @@ const applyCustomResolution = () => {
   }
 }
 
-@container preview-panel (width < 25rem) {
+@container preview-panel (width < 22rem) {
+  .preview-playback {
+    padding-inline: 0.25rem;
+  }
+
+  .preview-transport .transport-button {
+    width: 1.5rem;
+  }
+
+  .preview-timecode > span {
+    display: none;
+  }
+
+  .preview-menu-trigger {
+    gap: 0.125rem;
+    padding-inline: 0.25rem;
+  }
+}
+
+@container preview-panel (width < 28rem) {
   .preview-playback {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "transport" "time" "settings";

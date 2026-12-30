@@ -90,6 +90,40 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       }
     );
 
+    // #197: 监听偏好不依赖宿主提供音频输出设备。
+    const clickSelector = '[data-ui="metronome-toggle"]';
+    await waitForVisible(clickSelector);
+    const clickTrack = await $(clickSelector);
+    assert.equal(await clickTrack.getAttribute("aria-pressed"), "false");
+    await clickTrack.click();
+    await waitForVisible('[data-ui="monitor-popover"] [role="status"]');
+    assert.equal(await clickTrack.getAttribute("aria-pressed"), "true");
+    await $("#monitor-click").click();
+    assert.equal(await clickTrack.getAttribute("aria-pressed"), "false");
+    await $('[data-ui="monitor-settings"]').click();
+    const mute = await $('[data-ui="monitor-mute"]');
+    await mute.click();
+    assert.equal(await mute.getAttribute("aria-pressed"), "true");
+    await mute.click();
+    assert.equal(await mute.getAttribute("aria-pressed"), "false");
+
+    // #182：桌面 WebView 通过窗口快捷键切换试听，再从零点试播并回位。
+    await waitForVisible('[data-ui="audio-scrub-toggle"]');
+    const scrubState = () => browser.execute(() =>
+      document.querySelector('[data-ui="audio-scrub-toggle"]')?.getAttribute("aria-pressed"));
+    const initial = await scrubState();
+    assert.ok(initial === "true" || initial === "false");
+    await browser.execute(() => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyS", altKey: true })));
+    await browser.waitUntil(async () => await scrubState() === String(initial !== "true"));
+    await browser.execute(() => document.querySelector<HTMLButtonElement>('[data-ui="audio-scrub-toggle"]')?.click());
+    await browser.waitUntil(async () => await scrubState() === initial);
+    const timecode = () => browser.execute(() => document.querySelector('[data-ui="preview-timecode-mode"]')?.textContent);
+    const anchor = await timecode();
+    assert.ok(anchor);
+    await browser.execute(() => document.querySelector<HTMLButtonElement>('[data-ui="play-around"]')?.click());
+    await browser.waitUntil(async () => await timecode() !== anchor, { interval: 50, timeout: 3000 });
+    await browser.waitUntil(async () => await timecode() === anchor, { interval: 100, timeout: 4000 });
+
     // 3. 选中预置文本弹幕并在右侧属性面板修改内容（点击首个 <td> 单元格避免 WebKitWebDriver 对 <tr> 点击报不可交互，且满足 WDIO v10 strictSelectors）
     console.log("[e2e-tauri] Step 3: selecting seeded resource & editing danmaku content");
     const resourceCellSelector = '[data-ui="resources-list"] .resource-item td:first-child';

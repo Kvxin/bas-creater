@@ -14,6 +14,12 @@
  * Dev-only console output does not need translation.
  */
 const zhCN = {
+  monitor: {
+    metronome: '节拍器', settings: '监听设置', mute: '全部静音', unmute: '取消全部静音',
+    volume: '主监听音量', clickVolume: '节拍器音量', signature: '拍号', noAccent: '无重音',
+    source: '触发源', beat: '仅节拍', all: '全部标记', manual: '仅手动',
+    noMarkers: '当前时间轴没有匹配的标记。',
+  },
   zoom: {
     /** Tooltip of the "+" button in the stage overlay. */
     in: '放大',
@@ -100,6 +106,12 @@ const zhCN = {
 }
 
 const en: typeof zhCN = {
+  monitor: {
+    metronome: 'Metronome', settings: 'Monitor settings', mute: 'Mute all', unmute: 'Unmute all',
+    volume: 'Monitor volume', clickVolume: 'Metronome volume', signature: 'Time signature', noAccent: 'No accent',
+    source: 'Source', beat: 'Beats only', all: 'All markers', manual: 'Manual only',
+    noMarkers: 'No matching markers in this timeline.',
+  },
   zoom: {
     in: 'Zoom in',
     out: 'Zoom out',
@@ -171,6 +183,12 @@ const en: typeof zhCN = {
 }
 
 const ja: typeof zhCN = {
+  monitor: {
+    metronome: 'メトロノーム', settings: 'モニター設定', mute: 'すべてミュート', unmute: 'すべてのミュートを解除',
+    volume: 'モニター音量', clickVolume: 'メトロノーム音量', signature: '拍子', noAccent: '強拍なし',
+    source: '対象', beat: 'ビートのみ', all: '全マーカー', manual: '手動のみ',
+    noMarkers: '現在のタイムラインに該当するマーカーがありません。',
+  },
   zoom: {
     in: '拡大',
     out: '縮小',

@@ -14,6 +14,19 @@ export function releaseAudioResourceUrl(url: string): void {
 
 export const useAudioStore = defineStore("audio", () => {
   const audioResources = ref<AudioResource[]>([]);
+  const scrubEnabled = ref(false);
+  const preferenceKey = "danmakucut.audioScrub";
+  try {
+    scrubEnabled.value = localStorage.getItem(preferenceKey) === "true";
+  } catch { /* 存储被禁用时保留默认静音。 */ }
+
+  const toggleScrub = () => {
+    scrubEnabled.value = !scrubEnabled.value;
+    if (!scrubEnabled.value) getAudioEngine().stopScrub();
+    try {
+      localStorage.setItem(preferenceKey, String(scrubEnabled.value));
+    } catch { /* 本次编辑仍可使用。 */ }
+  };
 
   const resourceMap = computed(() => {
     const map = new Map<string, AudioResource>();
@@ -70,6 +83,8 @@ export const useAudioStore = defineStore("audio", () => {
 
   return {
     audioResources,
+    scrubEnabled,
+    toggleScrub,
     resourceMap,
     add,
     updateName,
