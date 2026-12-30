@@ -11,6 +11,7 @@ import {
   Maximize,
   Minimize,
   Minus,
+  Pencil,
   Plus,
   Trash2,
   Upload
@@ -20,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import CameraScene from "./preview/CameraScene.vue";
+import FreehandPencil from "./preview/FreehandPencil.vue";
 import basService, { parseBasDSL } from "@/utils/bas";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
@@ -152,6 +154,13 @@ const refreshParentReferenceSizes = () => {
 const isPlaying = computed(() => timelineStore.isPlaying);
 const sceneMode = ref(false);
 const compositionGuidesEnabled = ref(false);
+const drawing = ref(false);
+const pencilDisabled = computed(() =>
+  isPlaying.value || sceneMode.value || !!timelineStore.pathNodeEditClipId || timelineStore.effectScopeLocked
+);
+watch(pencilDisabled, disabled => {
+  if (disabled) drawing.value = false;
+});
 
 const danmuById = computed(() => new Map(danmuStore.danmus.map(item => [item.id, item])));
 
@@ -1191,6 +1200,12 @@ const handleTimecodeJump = (timeMs: number) => {
           }}</span>
         </button>
 
+        <Button v-if="!sceneMode" type="button" variant="ghost" size="sm" data-ui="toggle-freehand"
+          class="size-7 p-0" :class="{ 'bg-secondary text-secondary-foreground': drawing }"
+          :disabled="pencilDisabled" :aria-pressed="drawing" :aria-label="t('preview.pencil.tool')"
+          :title="t('preview.pencil.tool')" @click="drawing = !drawing">
+          <Pencil class="size-3.5" />
+        </Button>
         <button
           v-if="!sceneMode"
           type="button"
@@ -1480,8 +1495,9 @@ const handleTimecodeJump = (timeMs: number) => {
           </div>
 
           <!-- Transform Controls Overlay -->
+          <FreehandPencil v-if="containerRef" v-model:active="drawing" :viewport="containerRef" :scale="scale" />
           <TransformControls
-            v-if="!isPlaying && !sceneMode && previewTransformItems.length"
+            v-if="!drawing && !isPlaying && !sceneMode && previewTransformItems.length"
             :items="previewTransformItems"
             :selected-clip-id="timelineStore.selectedClipId"
             :selected-clip-ids="timelineStore.selectedClipIds"
@@ -1565,6 +1581,9 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 .preview-view-tools {
+  max-width: calc(100% - 1.25rem);
+  flex-wrap: wrap;
+  justify-content: flex-end;
   border-color: var(--border);
   background: var(--panel);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);

@@ -71,6 +71,11 @@
 
 ## 编辑器交互与渲染性能
 
+**画布绘制的坐标原点和百分比参照要与实际 BAS 容器一致，原生双击测试还需覆盖指针捕获。**
+- **原因与证据**：`#danmaku` 的 `offsetWidth` 含边框，`.bas-danmaku` 填满内框。800×450 工程中实测运行时为 798×448，按外框反算会使 200% 视图中央的笔迹偏移约 2 个屏幕像素。路径拖拽在覆盖层根节点捕获指针还会让浏览器把 `dblclick` 派发给根节点，直接向路径派发合成双击无法复现。
+- **防护方式**：`FreehandPencil.vue` 使用填满内框的 SVG 读取 `clientWidth` / `clientHeight` 和 `getBoundingClientRect`。`TransformControls.vue` 在路径命中节点捕获拖拽。`e2e/web/freehand-pencil.spec.ts` 以 `getScreenCTM` 核验实际落点，通过浏览器原生双击后拖动控制柄。
+- **Seen**: 1×（2026-12-30，Issue #208）
+
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
 - **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。

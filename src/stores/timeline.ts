@@ -17,7 +17,7 @@ import type {
   TimelineSettings,
   TimelineSubTrack
 } from "@/types/timeline";
-import type { AnyDanmu } from "@/types/danmu";
+import type { AnyDanmu, PathDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import {
   DEFAULT_CAMERA_TRANSFORM,
@@ -786,6 +786,28 @@ export const useTimelineStore = defineStore("timeline", () => {
     setSelectedClip(newClip.id);
     selectedKeyframeId.value = BASE_KEYFRAME_ID;
     return newClip;
+  };
+
+  const insertFreehandPath = (path: Omit<PathDanmu, "id">) => {
+    if (effectScopeLocked.value || !path.d) return null;
+    const selected = tracks.value.find(track => track.id === selectedTrackId.value);
+    const canReuse = selected && selected.type !== "audio" && !isTrackLocked(selected.id) &&
+      isDanmuTrackEffectivelyVisible(tracks.value, selected);
+    const solo = hasSoloDanmuTrack(tracks.value);
+    const trackId = canReuse ? selected.id : addTrack(path.name, "danmu");
+    if (!trackId) return null;
+    const danmus = useDanmuStore();
+    const resource = danmus.add("path", path, { select: false });
+    const clip = addClip(resource, trackId, currentTime.value);
+    if (!clip) {
+      danmus.remove(resource.id);
+      if (!canReuse) removeTrack(trackId);
+      return null;
+    }
+    // A new track must participate in an existing solo set to keep the stroke visible.
+    if (solo) tracks.value.find(track => track.id === trackId)!.solo = true;
+    danmus.select(resource.id);
+    return clip;
   };
 
   const cleanupCameraTargets = (removedClipIds: Iterable<string>) => {
@@ -3182,6 +3204,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     addTrack,
     removeTrack,
     addClip,
+    insertFreehandPath,
     addCameraClip,
     editCameraAtPlayhead,
     editDepthAtPlayhead,

@@ -14,6 +14,12 @@
  * Dev-only console output does not need translation.
  */
 const zhCN = {
+  pencil: {
+    tool: '自由手绘（铅笔）', name: '手绘路径', stroke: '描边色', width: '线宽', smooth: '平滑度',
+    fill: '填充色', opacity: '填充不透明度', close: '靠近起点时闭合', multi: '多笔连绘',
+    undo: '撤回上一笔 (Backspace)', apply: '合并成片 (Enter)', cancel: '取消绘制 (Esc)',
+    stats: '{anchors} 点 · {curves} 段 · 约 {chars} 字符'
+  },
   zoom: {
     /** Tooltip of the "+" button in the stage overlay. */
     in: '放大',
@@ -98,6 +104,12 @@ const zhCN = {
 }
 
 const en: typeof zhCN = {
+  pencil: {
+    tool: 'Freehand pencil', name: 'Freehand path', stroke: 'Stroke color', width: 'Width', smooth: 'Smoothing',
+    fill: 'Fill color', opacity: 'Fill opacity', close: 'Close near start', multi: 'Multiple strokes',
+    undo: 'Undo stroke (Backspace)', apply: 'Combine into one clip (Enter)', cancel: 'Cancel drawing (Esc)',
+    stats: 'Points: {anchors} · Curves: {curves} · ~{chars} chars'
+  },
   zoom: {
     in: 'Zoom in',
     out: 'Zoom out',
@@ -167,6 +179,12 @@ const en: typeof zhCN = {
 }
 
 const ja: typeof zhCN = {
+  pencil: {
+    tool: 'フリーハンド（鉛筆）', name: '手描きパス', stroke: '線の色', width: '線幅', smooth: '滑らかさ',
+    fill: '塗りの色', opacity: '塗りの不透明度', close: '始点の近くで閉じる', multi: '複数のストローク',
+    undo: '最後の線を取り消す (Backspace)', apply: '一つのクリップにまとめる (Enter)', cancel: '描画を中止 (Esc)',
+    stats: '{anchors} 点 · {curves} 曲線 · 約 {chars} 文字'
+  },
   zoom: {
     in: '拡大',
     out: '縮小',

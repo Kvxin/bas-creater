@@ -62,6 +62,12 @@
 
 ---
 
+## 手绘复合路径
+
+`src/core/freehandPath.ts` 的 `fitFreehandStrokesToPath` 接收画布坐标与每笔抬笔时的缩放倍率。先剔除距离过近的点，在转向至少 60° 处保留折角，其余点用三点加权平均预滤波。`fitSpan` 按弦长参数化，在端点切向上解两个控制柄长度，用保留一位小数的三次贝塞尔对照未平滑的采样点；超过 1–12 画布像素的容差预算则从最大误差处拆分，递归过深时改为二分。无有效线段时返回 `null`。启用闭合时，每笔至少三个点、累计长度至少 24 屏幕像素且终点距起点小于 8 屏幕像素，才追加 `Z`。
+
+多笔共用一条 `M/C/Z` 路径。`strokeBounds` 在曲线极值外预留 `ceil(borderWidth / 2 + 1)`，无描边时为零；锐角另计 SVG 默认斜接尖端。将边界向外取整，平移路径至局部原点，`viewBox` 宽高至少 1。`x`、`y`、`width` 按与 BAS 一致的舞台尺寸调用 `toPercentCoordinate`。按当前起点及标准短名调用 `compileClipToBas` 估算单对象可读代码字符数，结果同时返回锚点和三次曲线段数。仅标准 `PathDanmu` 进入工程，后续节点编辑、镜像、旋转、导出与回导复用普通路径链路。
+
 ## Work-area export contract
 
 `compileTimelineToBas` with `scope: "workArea"` clips the `[In, Out)` window in a compile-only copy, shifts implicit base time across In, and leaves the source timeline unchanged. An empty work area is surfaced by `BasExportDialog.vue` as an explicit empty export state with disabled actions.
