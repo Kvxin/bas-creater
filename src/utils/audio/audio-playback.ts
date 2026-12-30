@@ -1,4 +1,5 @@
 import { computeAudioClipSchedule } from "@/core/audioSchedule";
+import { normalizePlaybackRate } from "@/core/timeline";
 import { isAudioTrackAudible } from "@/core/timelineTracks";
 import type { AudioResource } from "@/types/resource";
 import type { TimelineClip, TimelineTrack } from "@/types/timeline";
@@ -9,6 +10,7 @@ export interface ScheduleAudioPlaybackOptions {
   tracks: TimelineTrack[];
   audioResources: AudioResource[];
   startTimeMs: number;
+  playbackRate?: number;
   windowEndMs?: number | null;
   /** 有分组时，起点、循环出点和播放时钟均为组内时间，轨道始终来自根工程。 */
   group?: { offsetMs: number; durationMs: number };
@@ -35,7 +37,9 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
     onLoadError
   } = options;
 
+  const playbackRate = normalizePlaybackRate(options.playbackRate);
   audioEngine.stopAll();
+  if (!audioResources.length) return;
   await audioEngine.ensureResumed();
 
   if (!isStillActive()) return;
@@ -76,6 +80,7 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
               bufferDurationSec: buffer.duration,
               playbackTimeMs: originMs + getCurrentTimeMs(),
               audioContextTimeSec: audioEngine.getCurrentTime(),
+              playbackRate,
               windowEndMs
             });
             if (!schedule) return;
@@ -85,7 +90,8 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
               schedule.whenSec,
               schedule.offsetSec,
               schedule.durationSec,
-              volumeDb
+              volumeDb,
+              playbackRate
             );
           })
           .catch((error) => {

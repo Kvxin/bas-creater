@@ -36,6 +36,8 @@
 - **成组与解组**：`createGroup` 保留摄像机子轨道在原父轨道并将移出片段写入 `inheritedTargets`；`ungroupClip` 将组内 `composition` 摄像机收敛为 `targets` 并继承 `scopePriority`/`scopeDepth`，保持视觉不变。
 
 ### 2. 参考帧率、标尺、缩放适配与播放跟随
+
+- **预览倍速**：`src/core/timeline.ts` 的 `PREVIEW_PLAYBACK_RATES` 定义 `0.25× / 0.5× / 0.75× / 1× / 1.5× / 2×`。`normalizePlaybackRate` 将非预设输入回退到 `1×`，`stepPlaybackRate` 在首尾停止。预览栏和 `Shift+,` / `Shift+.` 共用 `useTimelineStore.setPlaybackRate`，快捷键避开输入控件、滑块与弹窗。`playbackRate` 随 `loadTimeline` 重置，组间导航和撤销重做保留；不改变帧率、片段时长、工程文件或 BAS 导出时间。时间码、逐帧步进和循环边界始终使用工程时间。
 - 默认 `DEFAULT_TIMELINE_FPS = 30`，预设 `TIMELINE_FPS_PRESETS = [24, 25, 30, 60]`，钳制区间 `[1, 240]`。
 - 缩放倍率区间 `[MIN_TIMELINE_ZOOM, MAX_TIMELINE_ZOOM] = [0.1, 1200]`（默认 `DEFAULT_TIMELINE_ZOOM = 50`），保留 `0.01%` 小数精度（`roundTimelineZoom`）并随 `.basproj` `timeline.zoomScale` 持久化恢复；`getRulerTicks` 在低 `pps` 下自动切换 `1s`–`60s` 粗粒度刻度，保证主刻度标签间距不重叠。
 - **适配全长缩放（`computeFitTimelineZoom` / `TimelineToolbar.vue` / `Shift+Z`）**：按视口宽度与全长及片段最小渲染宽度（普通 `2px`、分组 `28px`）向下保留两位小数计算倍率并将 `scrollLeft` 归零，空工程回退 `DEFAULT_TIMELINE_ZOOM`（`50%`）。

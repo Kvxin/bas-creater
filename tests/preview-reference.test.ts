@@ -61,6 +61,7 @@ function createMockVideoElement(durationSec = 20): PreviewReferenceVideoElement 
   const video = {
     readyState: 1,
     duration: durationSec,
+    playbackRate: 1,
     paused: true,
     muted: false,
     currentTimeWrites,
@@ -275,13 +276,16 @@ test("playback uses publishingClock without per-frame currentTime writes, resync
   )!;
 
   refCtrl.setReferenceFile({ type: "video/webm", name: "a.webm" } as File);
+  timeline.playbackRate = 0.5;
   refCtrl.referenceVideoRef.value = mockVideo;
   refCtrl.handleReferenceVideoLoadedMetadata();
+  assert.equal(mockVideo.playbackRate, 0.5);
 
   // Start playback at t=1000ms
   timeline.setCurrentTime(1000);
   const writesBeforePlay = mockVideo.currentTimeWrites.length;
   timeline.isPlaying = true;
+  assert.equal(mockVideo.playbackRate, 0.5);
   assert.equal(mockVideo.paused, false);
   assert.equal(mockVideo.currentTime, 1);
   assert.equal(mockVideo.currentTimeWrites.length, writesBeforePlay + 1);
@@ -295,9 +299,16 @@ test("playback uses publishingClock without per-frame currentTime writes, resync
   publishingClock = false;
   assert.equal(mockVideo.currentTimeWrites.length, writesAfterPlayStart);
 
+  timeline.playbackRate = 2;
+  assert.equal(mockVideo.playbackRate, 2);
+  assert.equal(mockVideo.currentTime, 1.05);
+  assert.equal(mockVideo.currentTimeWrites.length, writesAfterPlayStart + 1);
+  assert.equal(mockVideo.playCalls, 1);
+
   // Simulate active seek / loop-back (outside publishingClock): MUST resync video.currentTime
   timeline.setCurrentTime(500);
   assert.equal(mockVideo.currentTime, 0.5);
+  assert.equal(mockVideo.playbackRate, 2);
   assert.equal(mockVideo.paused, false);
 
   // Shorter video freezes at end without looping when timeline advances past 5000ms

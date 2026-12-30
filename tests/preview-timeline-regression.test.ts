@@ -12,6 +12,7 @@ import { useAudioStore } from "../src/stores/audio";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
 import basService from "../src/utils/bas";
+import { loadBasDanmaku } from "./helpers/basParser";
 import type { TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
@@ -111,6 +112,92 @@ test("basService.replaceParsed reloads parsed BAS data at target time in a singl
   } finally {
     if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
     else (globalThis as { window?: unknown }).window = prevWindow;
+  }
+});
+
+test("BAS virtual time, native updateTime and stage animations keep their position across rate changes", t => {
+  const globals = globalThis as { window?: unknown; MutationObserver?: unknown };
+  const { window, MutationObserver } = globals;
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const updateTime = loadBasDanmaku().prototype.updateTime;
+  let stage!: Stage;
+  let notify: (() => void) | undefined;
+  let refreshes = 0;
+  const animations = [{ playbackRate: 1 }, { playbackRate: 1 }];
+  class Stage {
+    cTime = 0;
+    pTime = 0;
+    time0 = 0;
+    startTime = Date.now();
+    wrap = {
+      getAnimations(options: GetAnimationsOptions) {
+        assert.equal(options.subtree, true);
+        return animations;
+      }
+    };
+    constructor(readonly options: { timeSyncFunc: () => number }) { stage = this; }
+    refresh() { refreshes++; }
+    play() {}
+    pause() {}
+    seek() { animations[0]!.playbackRate = 1; }
+    resize() { animations[0]!.playbackRate = 1; }
+    visible() { animations[0]!.playbackRate = 1; }
+  }
+  globals.window = { BasDanmaku: Stage };
+  globals.MutationObserver = class {
+    constructor(private callback: (changes: { addedNodes: number[] }[]) => void) {}
+    observe(target: unknown, options: MutationObserverInit) {
+      assert.equal(target, stage.wrap);
+      assert.equal(options.childList, true);
+      notify = () => this.callback([{ addedNodes: [1] }]);
+    }
+    disconnect() { notify = undefined; }
+    takeRecords() { return []; }
+  };
+  try {
+    basService.init({ container: {} as HTMLElement });
+    basService.setPlaybackRate(0.5);
+    basService.play();
+    now = 2400;
+    assert.equal(basService.getCurrentTime(), 1200);
+    updateTime.call(stage);
+    assert.equal(stage.cTime, 1200);
+    assert.equal(stage.time0, 1200);
+    assert.equal(stage.pTime, 0);
+    assert.deepEqual(animations.map(a => a.playbackRate), [0.5, 0.5]);
+    basService.setPlaybackRate(2);
+    assert.equal(basService.getCurrentTime(), 1200);
+    now += 2500;
+    updateTime.call(stage);
+    assert.equal(stage.pTime, 1200);
+    assert.equal(stage.cTime, 6200);
+    assert.equal(refreshes, 0);
+    animations.push({ playbackRate: 1 });
+    assert.ok(notify);
+    notify();
+    assert.deepEqual(animations.map(a => a.playbackRate), [2, 2, 2]);
+    basService.pause();
+    now += 2000;
+    assert.equal(basService.getCurrentTime(), 6200);
+    basService.seek(1.5);
+    assert.equal(animations[0]!.playbackRate, 2);
+    basService.resize(800, 450);
+    assert.equal(animations[0]!.playbackRate, 2);
+    basService.visible(true);
+    assert.equal(animations[0]!.playbackRate, 2);
+    basService.setPlaybackRate(1);
+    assert.deepEqual(animations.map(a => a.playbackRate), [1, 1, 1]);
+    basService.setPlaybackRate(2);
+    basService.reset();
+    assert.equal(notify, undefined);
+    assert.equal(basService.getCurrentTime(), 0);
+  } finally {
+    basService.dispose();
+    if (window === undefined) delete globals.window;
+    else globals.window = window;
+    if (MutationObserver === undefined) delete globals.MutationObserver;
+    else globals.MutationObserver = MutationObserver;
   }
 });
 

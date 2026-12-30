@@ -52,7 +52,7 @@ import {
   PREVIEW_SAFE_AREA_INSETS,
   toPreviewTimecode
 } from "./preview/previewConstants";
-import { getFrameDurationMs, getKeyframeToleranceMs, getPlaybackLoopEpsilonMs } from "@/core/timeline";
+import { getFrameDurationMs, getKeyframeToleranceMs, getPlaybackLoopEpsilonMs, stepPlaybackRate } from "@/core/timeline";
 import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import { isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
@@ -506,6 +506,19 @@ let previewRequestedAt: number | undefined;
 let loadedCode: string | undefined;
 let loadedScope: string | undefined;
 
+// 先发布切速瞬间的精确位置，再由参考视频的同步监听器校时。
+watch(
+  () => timelineStore.playbackRate,
+  rate => {
+    if (!basInitialized.value) return;
+    basService.setPlaybackRate(rate);
+    if (!timelineStore.isPlaying) return;
+    const now = localClockMs();
+    if (publishPlaybackTime(now)) void startAudioPlayback(now);
+  },
+  { flush: "sync" }
+);
+
 const {
   backdropMode,
   referenceMedia,
@@ -615,6 +628,7 @@ async function startAudioPlayback(startTimeMs: number) {
       : undefined,
     audioResources: audioStore.audioResources,
     startTimeMs,
+    playbackRate: timelineStore.playbackRate,
     windowEndMs: loopBounds?.endMs ?? null,
     isStillActive: () => requestId === audioPlaybackRequestId && timelineStore.isPlaying,
     isClipMuted: clip => timelineStore.isClipMuted(clip),
@@ -631,30 +645,32 @@ function stopAudioPlayback() {
   audioEngine.stopAll();
 }
 
+// 切速也可能跨过出点；回跳和片尾已自行重排或停止音频。
+function publishPlaybackTime(currentTime: number): boolean {
+  const bounds = activeLoopBounds.value;
+  if (bounds && currentTime >= bounds.endMs - getPlaybackLoopEpsilonMs(timelineStore.fps, bounds)) {
+    seekTimeline(bounds.startMs);
+    return false;
+  }
+  if (!bounds && isAtTimelineEnd(currentTime)) {
+    finishPlaybackAtEnd();
+    return false;
+  }
+  publishingClock = true;
+  try {
+    timelineStore.setCurrentTime(currentTime);
+  } finally {
+    publishingClock = false;
+  }
+  return true;
+}
+
 const startSyncLoop = () => {
   if (animationFrameId) cancelAnimationFrame(animationFrameId);
   const loop = () => {
-    if (timelineStore.isPlaying) {
-      const currentTime = localClockMs();
-      const loopBounds = activeLoopBounds.value;
-
-      if (loopBounds) {
-        const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
-        if (currentTime >= loopBounds.endMs - epsilonMs) {
-          seekTimeline(loopBounds.startMs);
-          animationFrameId = requestAnimationFrame(loop);
-          return;
-        }
-      } else if (isAtTimelineEnd(currentTime)) {
-        finishPlaybackAtEnd();
-        return;
-      }
-
-      publishingClock = true;
-      timelineStore.setCurrentTime(currentTime);
-      publishingClock = false;
-      animationFrameId = requestAnimationFrame(loop);
-    }
+    if (!timelineStore.isPlaying) return;
+    publishPlaybackTime(localClockMs());
+    if (timelineStore.isPlaying) animationFrameId = requestAnimationFrame(loop);
   };
   animationFrameId = requestAnimationFrame(loop);
 };
@@ -950,6 +966,11 @@ const handleGlobalPlaybackKeyDown = (event: KeyboardEvent) => {
   ) {
     return;
   }
+  if (event.shiftKey && !event.repeat && (event.code === "Comma" || event.code === "Period")) {
+    event.preventDefault();
+    timelineStore.setPlaybackRate(stepPlaybackRate(timelineStore.playbackRate, event.code === "Comma" ? -1 : 1));
+    return;
+  }
   if (event.code === "ArrowLeft") {
     event.preventDefault();
     stepByFrames(event.shiftKey ? -10 : -1);
@@ -1000,11 +1021,10 @@ onMounted(() => {
   window.addEventListener("keydown", handleGlobalPlaybackKeyDown);
 
   nextTick(() => {
+    if (previewUnmounted) return;
     const danmakuEl = document.getElementById("danmaku");
     if (danmakuEl) {
       try {
-        basService.pause();
-        basService.clear();
         basService.init({
           container: danmakuEl,
           player: {
@@ -1012,6 +1032,7 @@ onMounted(() => {
             pause: () => stopPlayback()
           }
         });
+        basService.setPlaybackRate(timelineStore.playbackRate);
         basInitialized.value = true;
         console.log("[PreviewPanel] BAS initialized");
       } catch (err) {
@@ -1033,7 +1054,17 @@ onUnmounted(() => {
   window.removeEventListener("keydown", handleGlobalPlaybackKeyDown);
   disposeReference();
   stopPlayback();
+  basService.dispose();
 });
+
+const beginPlayback = () => {
+  sceneMode.value = false;
+  // 首次创建 AudioContext 可能同步阻塞首帧。先启动音频准备，在其异步调度前开启共用时钟。
+  void startAudioPlayback(timelineStore.currentTime);
+  basService.play();
+  timelineStore.isPlaying = true;
+  startSyncLoop();
+};
 
 const togglePlay = async () => {
   if (!basInitialized.value) return;
@@ -1069,11 +1100,7 @@ const togglePlay = async () => {
       if (!compiled || requestId !== playbackRequestId) return;
     }
 
-    sceneMode.value = false;
-    basService.play();
-    timelineStore.isPlaying = true;
-    void startAudioPlayback(timelineStore.currentTime);
-    startSyncLoop();
+    beginPlayback();
   }
 };
 
@@ -1107,11 +1134,7 @@ const playFromStart = async () => {
     if (!compiled || requestId !== playbackRequestId) return;
   }
 
-  sceneMode.value = false;
-  basService.play();
-  timelineStore.isPlaying = true;
-  void startAudioPlayback(timelineStore.currentTime);
-  startSyncLoop();
+  beginPlayback();
 };
 
 const seekToStart = () => {
@@ -1558,6 +1581,7 @@ const handleTimecodeJump = (timeMs: number) => {
       :current-timecode="currentTimecode"
       :duration-timecode="durationTimecode"
       :is-playing="isPlaying"
+      :playback-rate="timelineStore.playbackRate"
       :loop-enabled="timelineStore.loopEnabled"
       :zoom-display-label="displayZoom"
       :is-at-fit="sceneMode ? false : isAtFit"
@@ -1574,6 +1598,7 @@ const handleTimecodeJump = (timeMs: number) => {
       @step-next-frame="stepByFrames(1)"
       @skip-forward="skipForward"
       @toggle-loop="timelineStore.toggleLoop()"
+      @set-playback-rate="timelineStore.setPlaybackRate"
       @cycle-time-mode="timelineStore.cycleTimeDisplayMode()"
       @seek-to-time="handleTimecodeJump"
       @fit-to-screen="fitView"

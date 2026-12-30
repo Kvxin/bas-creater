@@ -15,8 +15,9 @@ import {
   StepForward,
   RotateCcw
 } from "lucide-vue-next";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { parseTimelineJumpInput } from "@/core/timeline";
+import { DEFAULT_PREVIEW_PLAYBACK_RATE, PREVIEW_PLAYBACK_RATES, parseTimelineJumpInput } from "@/core/timeline";
 import type { TimelineDisplayMode } from "@/types/timeline";
 import {
   CANVAS_MAX_SIZE,
@@ -31,6 +32,7 @@ const props = defineProps<{
   currentTimecode: string;
   durationTimecode: string;
   isPlaying: boolean;
+  playbackRate: number;
   loopEnabled: boolean;
   zoomDisplayLabel: string;
   isAtFit: boolean;
@@ -50,6 +52,7 @@ const emit = defineEmits<{
   (e: "step-next-frame"): void;
   (e: "skip-forward"): void;
   (e: "toggle-loop"): void;
+  (e: "set-playback-rate", rate: number): void;
   (e: "cycle-time-mode"): void;
   (e: "seek-to-time", timeMs: number): void;
   (e: "fit-to-screen"): void;
@@ -59,10 +62,13 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
-const isZoomMenuOpen = ref(false);
-const isResolutionMenuOpen = ref(false);
-const zoomMenuRef = ref<HTMLElement | null>(null);
+type PreviewMenu = "rate" | "zoom" | "resolution";
+const activeMenu = ref<PreviewMenu | null>(null);
+const settingsRef = ref<HTMLElement | null>(null);
 const resolutionMenuRef = ref<HTMLElement | null>(null);
+const toggleMenu = (menu: PreviewMenu) => {
+  activeMenu.value = activeMenu.value === menu ? null : menu;
+};
 
 const isEditingTimecode = ref(false);
 const timecodeDraft = ref(props.currentTimecode);
@@ -139,11 +145,8 @@ watch(
   }
 );
 
-onClickOutside(zoomMenuRef, () => {
-  isZoomMenuOpen.value = false;
-});
-onClickOutside(resolutionMenuRef, () => {
-  isResolutionMenuOpen.value = false;
+onClickOutside(settingsRef, () => {
+  activeMenu.value = null;
 });
 
 const currentPresetLabel = computed(() => {
@@ -167,7 +170,7 @@ const applyCustomResolution = () => {
     document.activeElement.blur();
   }
   emit("set-canvas-resolution", w, h);
-  isResolutionMenuOpen.value = false;
+  activeMenu.value = null;
 };
 </script>
 
@@ -269,30 +272,64 @@ const applyCustomResolution = () => {
       </button>
     </div>
 
-    <!-- Right: Zoom + Resolution -->
-    <div class="preview-settings flex items-center gap-1.5 justify-self-end">
+    <!-- Right: Playback speed, zoom and resolution -->
+    <div ref="settingsRef" class="preview-settings flex items-center gap-1.5 justify-self-end" @keydown.esc="activeMenu = null">
+      <div class="relative">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          class="preview-menu-trigger min-w-16 font-mono tabular-nums"
+          :class="{ 'border-secondary-border bg-secondary text-secondary-foreground': playbackRate !== DEFAULT_PREVIEW_PLAYBACK_RATE }"
+          :title="t('preview.playback.rate', { rate: playbackRate })"
+          :aria-label="t('preview.playback.rate', { rate: playbackRate })"
+          :aria-expanded="activeMenu === 'rate'"
+          data-ui="preview-rate-trigger"
+          @click.stop="toggleMenu('rate')"
+        >
+          <span>{{ playbackRate }}×</span>
+          <ChevronDown class="size-3.5" />
+        </Button>
+        <div
+          v-if="activeMenu === 'rate'"
+          class="preview-menu absolute bottom-full left-0 z-50 mb-2 w-24 overflow-y-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground"
+          data-ui="preview-rate-menu"
+        >
+          <Button
+            v-for="rate in PREVIEW_PLAYBACK_RATES"
+            :key="rate"
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="w-full justify-between font-mono tabular-nums transition-colors"
+            :class="{ 'bg-accent text-accent-foreground': rate === playbackRate }"
+            :aria-pressed="rate === playbackRate"
+            @click.stop="emit('set-playback-rate', rate); activeMenu = null"
+          >
+            {{ rate }}×
+            <Check v-if="rate === playbackRate" class="size-3.5" />
+          </Button>
+        </div>
+      </div>
       <!-- Zoom Select -->
-      <div class="relative" ref="zoomMenuRef">
+      <div class="relative">
         <button
-          @click.stop="
-            isZoomMenuOpen = !isZoomMenuOpen;
-            isResolutionMenuOpen = false;
-          "
+          @click.stop="toggleMenu('zoom')"
           class="preview-menu-trigger"
-          :aria-expanded="isZoomMenuOpen"
+          :aria-expanded="activeMenu === 'zoom'"
           :title="t('preview.zoom.menu')"
         >
           <span>{{ props.zoomDisplayLabel }}</span>
           <ChevronDown class="size-3.5 text-muted-foreground" />
         </button>
         <div
-          v-if="isZoomMenuOpen"
+          v-if="activeMenu === 'zoom'"
           class="preview-menu absolute right-0 bottom-full z-50 mb-2 w-44 overflow-hidden rounded-lg border border-border bg-popover p-1.5 text-popover-foreground"
         >
           <button
             @click.stop="
               emit('fit-to-screen');
-              isZoomMenuOpen = false;
+              activeMenu = null;
             "
             :class="[
               'flex h-8 w-full items-center justify-between rounded-sm px-2.5 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground',
@@ -308,7 +345,7 @@ const applyCustomResolution = () => {
             :key="preset"
             @click.stop="
               emit('set-viewport-percent', preset);
-              isZoomMenuOpen = false;
+              activeMenu = null;
             "
             :class="[
               'flex h-8 w-full items-center justify-between rounded-sm px-2.5 text-left font-mono text-sm tabular-nums transition-colors hover:bg-accent hover:text-accent-foreground',
@@ -324,12 +361,9 @@ const applyCustomResolution = () => {
       <!-- Resolution -->
       <div class="relative" ref="resolutionMenuRef">
         <button
-          @click.stop="
-            isResolutionMenuOpen = !isResolutionMenuOpen;
-            isZoomMenuOpen = false;
-          "
+          @click.stop="toggleMenu('resolution')"
           class="preview-menu-trigger"
-          :aria-expanded="isResolutionMenuOpen"
+          :aria-expanded="activeMenu === 'resolution'"
           :title="t('preview.resolution.menu')"
           data-ui="preview-resolution-trigger"
         >
@@ -337,7 +371,7 @@ const applyCustomResolution = () => {
           <ChevronDown class="size-3.5 text-muted-foreground" />
         </button>
         <div
-          v-if="isResolutionMenuOpen"
+          v-if="activeMenu === 'resolution'"
           class="preview-menu absolute right-0 bottom-full z-50 mb-2 w-72 overflow-hidden rounded-lg border border-border bg-popover p-2 text-popover-foreground"
         >
           <!-- 快捷预设 -->
@@ -347,7 +381,7 @@ const applyCustomResolution = () => {
               :key="preset.label"
               @click.stop="
                 emit('set-canvas-resolution', preset.width, preset.height);
-                isResolutionMenuOpen = false;
+                activeMenu = null;
               "
               :class="[
                 'flex h-10 w-full items-center gap-3 rounded-sm px-2.5 text-left transition-colors hover:bg-accent hover:text-accent-foreground',
@@ -465,7 +499,8 @@ const applyCustomResolution = () => {
   background: var(--accent);
 }
 
-.preview-menu-trigger[aria-expanded="true"] {
+.preview-menu-trigger[aria-expanded="true"],
+.preview-menu-trigger.bg-secondary {
   border-color: var(--secondary-border);
   background: var(--secondary);
 }
@@ -480,7 +515,7 @@ const applyCustomResolution = () => {
   outline-offset: -2px;
 }
 
-@container preview-panel (width < 28rem) {
+@container preview-panel (width < 41rem) {
   .preview-playback {
     grid-template-columns: minmax(0, 1fr) max-content;
     grid-template-areas:
@@ -488,6 +523,16 @@ const applyCustomResolution = () => {
       "time settings";
     gap: 0.25rem 0.5rem;
     padding-block: 0.25rem;
+  }
+}
+
+@container preview-panel (width < 25rem) {
+  .preview-playback {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "transport" "time" "settings";
+  }
+  .preview-settings, .preview-timecode {
+    justify-self: center;
   }
 }
 </style>

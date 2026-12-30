@@ -60,6 +60,8 @@
 
 ## 重要不变量、失败语义与边界条件
 
+- **变速预览**：`src/utils/bas.ts` 的 `VirtualClock.setRate` 用同一次单调时间采样结算旧速度，再按新速度推进。运行中的 `timeSyncFunc` 同步外部引擎的 `cTime`、`time0` 和 `startTime`，保留 `updateTime` 维护的 `pTime`，避免墙钟与工程时间相差超过一秒时清屏。`BasService.setPlaybackRate` 仅更新 BAS 舞台子树的 Web Animations 播放速率，正负延迟、寿命与瞬时属性切换仍由原动画处理。变速时起播、跳转、调整尺寸、恢复可见后立即同步，`MutationObserver` 补齐后续插入的弹幕；恢复原速、`reset` 或 `dispose` 时断开观察器。原速下拖动播放头不扫描动画列表。
+
 - **严禁修改 `public/bas.js`**：所有兼容工作（如 `VirtualClock` 解决暂停恢复弹幕消失、`noRefresh: true` 解决拖拽播放双绘制、通道合流规避 `setsIntervals` 冲突）必须在应用层或编译器完成。
 - **对象名碰撞防护**：`basNameForClip` 对合法标识符且不以 `encoded_` 开头的 ID 输出 `obj_<id>`，其余编码为 `obj_encoded_<hex>`，防止不同 clip ID 碰撞。
 - **导入生命周期与通道裁决**：`convertParsedBas` 对省略 `duration` 的对象仅在没有有效 set 时使用 4000ms 默认值；显式时长封口后不保留超界关键帧。不同顶层 group 的重叠属性按 `transform`（x/y/scale/rotateX/rotateY/rotateZ）、`alpha`、`color` 和独立属性通道检测，后组覆盖早组并产生 `channelConflictDropped` 结构化警告。

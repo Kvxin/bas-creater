@@ -52,10 +52,14 @@
 
 - `PreviewPanel.vue` 的「工程上下文」仅在分组内出现，默认关闭，切换层级时重置。开关只存于组件，不写入工程或撤销历史。切换时使旧编译请求失效，播放中先停止旧音源，编译成功后从同一组内位置继续。预览错误由 `preview-error-banner` 提示；同范围编译失败保留上次成功帧，切换分组或模式后失败则清空旧舞台与父级测量，避免误显示外部对象。
 - 时间轴、时间码与工作区始终使用组内毫秒。隔离模式下 BAS 时钟也从分组起点计时；上下文模式下 `stageSeconds` 加上 `activeGroupOffsetMs` 后换算为秒，`localClockMs` 和 BAS 按钮跳转扣回偏移。循环、进度回写和到尾停播均按组内时间判定，参考视频仍单独按根时刻同步。播放期祖先起点改变时，`refreshGroupPreview` 使用组内播放头重编译并重排根音源，避免用新偏移反算旧时钟。
+- 每帧和切速时均将 `localClockMs()` 传给 `publishPlaybackTime`；重排根轨音频只在 `scheduleAudioPlayback` 加一次分组偏移。
 - 选框、框选、拖拽和轨迹候选来自当前 `trackLanes`。上下文只增加原生 BAS 舞台中的参照对象。`refreshParentReferenceSizes` 用编译区间对应的片段 ID 测量文本定义，包含组外父级；`TransformControls.childDragGeometry` 在 `.bas-danmaku` 内部累乘父级局部矩阵。外部容器随隔离模式隐藏时，依赖它的子链也退出画布命中范围。
 
 ### 4. 音频播放与波形渲染边界
 - `startAudioPlayback` 始终传入 `rootTracks`。`scheduleAudioPlayback` 收到 `group` 时，将起播位置与解码完成时的组内时钟分别加上累计偏移，调度上界为偏移加上组尾和循环出点中的较早者。根时间轴仍只在循环时限制出点。播放中监听根轨、分组偏移、音频素材与循环边界，跳转、暂停、重排时取消旧请求，避免迟到的解码结果重新发声。组内循环播放跳到窗外时先回到入点，再调度音源。
+
+- **预览变速同步**：`PreviewPanel.vue` 监听 [会话倍速](timeline-model.md)，通过 `BasService.setPlaybackRate` 连续切速。`publishPlaybackTime` 在每帧和切速瞬间共用出点回跳与片尾停播逻辑。播放中从新时钟位置重排音频，使用 `audioPlaybackRequestId` 拦截过期解码结果。`computeAudioClipSchedule` 仅将入场等待时间除以倍速，`sourceInMs`、已播放偏移、源文件时长与工作区裁剪均按内容时间计算；`scheduleAudioPlayback` 将相同的倍速传给 `AudioEngine.scheduleClip`，Web Audio 变速会改变音高。`usePreviewReference` 在元数据就绪、起播、切速和回跳时同步视频速率及含分组与偏移的根时间，正常帧不重复定位或改速。
+
 - `AudioEngine`（`src/components/editor/PreviewPanel.vue` 经 `scheduleAudioPlayback` 与 `computeAudioClipSchedule` 消费）以 `basService.getCurrentTime()` 为同步时钟，经 `isAudioTrackAudible` 统一跳过静音轨道、被其他音轨 Solo 屏蔽的轨道、隐藏非音频轨道与静音片段，按 `clip.sourceInMs` 与 `timelineStore.getEffectiveVolume`（含实时 `previewOverlay`）调度播放；开启循环播放时将调度窗口裁剪到左闭右开 `[当前位置, loopEndMs)`，防止回跳晚一帧时听到出点外声音，且播放中开关循环、切换轨道 Solo/静音或变更工作区时即时从当前播放位置重排音频；`TimelinePanel.vue` 的 `buildGainSamples` 与 `AudioClipProperties.vue` 同步复用 `isAudioTrackAudible`，确保被 Solo 屏蔽的音轨既不发声且波形高度归零；`loadAudioBuffer` 对同 URL 并发去重并记录失效代次。
 - `WaveformCache`（`src/components/editor/audio/AudioWaveform.vue` 消费）按 `audioUrl` 缓存桶宽 `128` 的 `SourceWaveformSummary` 并合并同 URL 并发解码，解码时新建临时 `AudioContext` 并在 `finally` 关闭，**与 `AudioEngine.bufferCache` 独立不共享**；仅在挂起 Promise 未被 `invalidate`/`clear` 取代时写回缓存，避免并发失效复活幽灵条目。
 - **音频节拍检测桥**：`src/utils/audio/audio-beats.ts` 复用 `AudioEngine.loadAudioBuffer` 的并发缓存并在检测期间只读 `AudioBuffer` 通道；`src/core/audioBeats.ts` 在纯函数层完成 RMS 包络、能量通量和自适应峰值拾取，检测范围严格按音频片段 `sourceInMs` 与时长映射到时间轴，不能加载音频时不写入标记。检测结果仍由时间轴 Store 单次合并，撤销/重做和持久化沿用 `rootMarkers` 现有链路。
@@ -83,6 +87,7 @@
 ```sh
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
 pnpm test:storage
+node --import tsx --test tests/preview-loop.test.ts tests/preview-timeline-regression.test.ts tests/preview-reference.test.ts
 pnpm test:architecture
 pnpm type-check
 ```

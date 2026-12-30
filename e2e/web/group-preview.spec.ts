@@ -123,6 +123,27 @@ test("#134 isolates a group with the root camera and audio, then previews read-o
     await expect(background).toBeVisible();
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
     expect((await center(target)).x).toBeCloseTo(root.x, 0);
+    // #128 + #134: the BAS stage now runs 2s ahead of the local playhead.
+    // Changing speed must publish local time and schedule root audio exactly once.
+    const transport = await page.evaluate(async () => {
+      const { timeline, starts } = window.groupTest;
+      starts.length = 0;
+      const button = document.querySelector<HTMLButtonElement>(".preview-play-button")!;
+      button.click();
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+      timeline.setPlaybackRate(0.5);
+      const localTime = timeline.currentTime;
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+      const latest = starts.at(-1);
+      if (timeline.isPlaying) button.click();
+      timeline.setPlaybackRate(1);
+      timeline.setCurrentTime(1000);
+      return { localTime, latest };
+    });
+    expect(transport.localTime).toBeGreaterThanOrEqual(1000);
+    expect(transport.localTime).toBeLessThan(2000);
+    expect(transport.latest![0]).toBeCloseTo(4 + transport.localTime / 1000, 1);
+    expect(transport.latest![0]! + transport.latest![1]!).toBeCloseTo(8, 3);
     const bg = await center(background.locator(".bas-danmaku-item-inner"));
     await page.mouse.click(bg.x, bg.y);
     await page.mouse.move(bg.x - 70, bg.y - 35);

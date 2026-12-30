@@ -5,6 +5,7 @@ import type { BasParseResult } from "../../src/utils/bas";
 
 type BasDanmakuInstance = {
   workerDisabled: boolean;
+  updateTime(): void;
   parse(options: {
     danmaku: { text: string };
     success: (result: BasParseResult) => void;
@@ -23,9 +24,8 @@ const createDomStub = (): unknown =>
 
 let parserInstance: BasDanmakuInstance | null = null;
 
-/** 在 Node 中加载 public/bas.js，用真实 BAS 解析器校验编译输出。 */
-const getParser = (): BasDanmakuInstance => {
-  if (parserInstance) return parserInstance;
+/** 在 Node 中加载 public/bas.js，供解析器和运行时时钟回归共用。 */
+export const loadBasDanmaku = () => {
   const source = fs.readFileSync(path.resolve(import.meta.dirname, "../../public/bas.js"), "utf8");
   const document = createDomStub();
   const navigator = { userAgent: "node" };
@@ -34,7 +34,12 @@ const getParser = (): BasDanmakuInstance => {
   window.self = window;
   const context = vm.createContext({ window, document, navigator, self: window, Worker: undefined, console });
   vm.runInContext(source, context);
-  const BasDanmaku = window.BasDanmaku as new (options: Record<string, unknown>) => BasDanmakuInstance;
+  return window.BasDanmaku as new (options: Record<string, unknown>) => BasDanmakuInstance;
+};
+
+const getParser = (): BasDanmakuInstance => {
+  if (parserInstance) return parserInstance;
+  const BasDanmaku = loadBasDanmaku();
   parserInstance = new BasDanmaku({
     container: createDomStub(),
     easing: "linear",
