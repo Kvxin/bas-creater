@@ -233,20 +233,55 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     });
     await (await $('[data-ui="editor-shell"] [data-ui="title-bar"] button.ui-button-primary')).click();
     const templateSwitch = '[data-ui="bas-export-dedupe-templates"]';
-    const preview = '[data-ui="bas-export-preview"]';
-    await waitForVisible(preview);
+    await waitForVisible(codeSelector);
     assert.equal(await (await $(templateSwitch)).getAttribute("aria-checked"), "false");
-    const plain = await (await $(preview)).getValue();
+    const plain = await (await $(codeSelector)).getValue();
     assert.equal(plain.match(/^def text /gm)?.length, 4);
     await (await $(templateSwitch)).click();
     await waitForVisible('[data-ui="bas-export-copy"]:not(:disabled)');
-    const templated = await (await $(preview)).getValue();
+    const templated = await (await $(codeSelector)).getValue();
     assert.match(templated, /^def text tpl_0\(/);
     assert.equal(templated.match(/^let /gm)?.length, 4);
     assert.ok(templated.includes(editedText) && templated.length < plain.length);
+    await (await $('[data-ui="bas-export-profile"]')).click();
+    await waitForVisible('[data-ui="profile-defs"]');
+    assert.equal(await (await $('[data-ui="profile-defs"]')).getText(), "4");
     await pauseForVideo();
     await (await $('[data-ui="bas-export-dialog"] [data-slot="dialog-close"]')).click();
     await browser.waitUntil(async () => browser.execute(() => !document.querySelector('[data-ui="bas-export-dialog"]')));
+
+    // #198：真实桌面上生成转场，校验磁盘内的三个路径、分组及单步撤销。
+    await waitForVisible('[data-ui="insert-transition"]');
+    await $('[data-ui="insert-transition"]').click();
+    await waitForVisible('[data-ui="transition-dialog"] canvas');
+    await pauseForVideo();
+    await $('[data-ui="transition-confirm"]').click();
+    await waitForVisible('[data-ui="timeline-tracks"] [data-clip-kind="group"]');
+    const checkTransition = async (inserted: boolean) => {
+      await browser.waitUntil(() => {
+        try {
+          const project = readDiskProjectSnapshot(state.projectFilePath);
+          const paths = project.assets.filter(asset => asset.type === "path");
+          const groups = project.tracks.flatMap(track => track.clips).filter(clip => clip.kind === "group");
+          if (!inserted) return !paths.length && !groups.length && project.assets.length === 1;
+          return paths.length === 3 && groups.length === 1 && groups[0]!.tracks.length === 3 &&
+            groups[0]!.tracks.every(track => {
+              const clip = track.clips[0];
+              return clip?.kind === "resource" && paths.some(p => p.id === clip.resourceId) &&
+                clip.keyframes?.length === 3 && clip.keyframes[0]?.easing?.startsWith("cubic-bezier");
+            });
+        } catch {
+          return false;
+        }
+      }, { timeout: 15000, interval: 250, timeoutMsg: `Transition persistence mismatch: inserted=${inserted}` });
+    };
+    await checkTransition(true);
+    await browser.execute(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true
+      }));
+    });
+    await checkTransition(false);
 
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");

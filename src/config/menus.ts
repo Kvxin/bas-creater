@@ -438,6 +438,12 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       { id: "add", labelKey: "menus.addTrack", action: "track.add" },
       { id: "addCamera", labelKey: "menus.addCamera", action: "camera.add" },
       {
+        id: "transition",
+        labelKey: "transitions.title",
+        action: "timeline.transition",
+        disabled: data => useTimelineStore().effectScopeLocked || useTimelineStore().isTrackLocked(data?.trackId)
+      },
+      {
         id: "paste",
         labelKey: "common.paste",
         action: "track.paste",

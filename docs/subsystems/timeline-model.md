@@ -79,6 +79,15 @@
 - **自适应胶片条与双入口单选特效时间条**：轨道高度超过 `CLIP_FILMSTRIP_HEIGHT_THRESHOLD`（`56px`）时展开胶片条与 `[data-effect-rail]`（`TimelineClipFilmstrip.vue` 按可见瓦片 `layoutKey` 去重水平平移重绘，并仅在片段含 3D 内容时订阅摄像机子轨道变更）；同时按 `E` 或通过轨道头 / 特效子轨头 `FX` 菜单可在任意轨高（含默认紧凑轨高）下展开 `[data-timeline-channel="effects"]`。两处统一经 `useTimelineStore.getVisibleClipEffects`（`resolveVisibleClipEffects`）在每条轨道内**严格单选渲染单个激活特效区间（绝不重叠多个特效条）**：新挂载特效或加载多特效工程时默认优先展示最后添加的特效（`effects[effects.length - 1]`），在轨道 `FX`「片段特效」菜单或右侧属性面板 `EffectProperties.vue` 中点击/聚焦任意动态或静态特效即同步切换为当前显示项，删除激活项后自动回退至剩余最后添加项；工程含特效时在 `TimelinePanel.vue` 自动调用 `loadEffects()` 显示正式插件名。
 - 60fps 拖拽与音量线编辑必须经 `src/composables/useTimelineInteractions.ts`（含 `draggedKeyframeChannel` 单通道拖拽隔离、跨片段关键帧本地 `tempKeyframeTimes` 平移与 `Alt` 等比时间拉伸预览、多选未锁定片段同轨水平平移与松手后 `consumeSuppressedClipClick` 选区保留）与 `src/stores/timeline/preview.ts` 的 `previewOverlay` / 本地瞬态状态，松手后一次性提交 Store；销毁作用域时取消进行中拖拽并清理点击抑制定时器，防止 `mouseup` 漏提交。
 
+### 7. 全屏矢量转场
+
+- `TimelineToolbar.vue` 和 `src/config/menus.ts` 的 `timeline-bg` 打开 `ScreenTransitionDialog.vue`。右键指定目标轨道，时间锚点始终取当前层播放头。打开时暂停工程，`ScreenTransitionPreview.vue` 在弹窗内独立循环或拖动定位，按工程比例用 `sampleClipDanmusAtTime`、`drawDanmuItem` 绘制，切镜时交换两块背景色。参数改变后用 `compileTimelineToBas` 和 `computeBasCodeStats` 统计本次新增对象的可读 BAS，计入祖先分组时间偏移；预演逐帧刷新不编译、不写工程。
+- `src/core/screenTransitions.ts` 的 `planScreenTransition` 计算斜切扫屏、双开合幕、交错百叶窗、故障横条与阶梯格幕。水平运动对应横条，垂直运动对应竖条；故障条高度和错峰次序由 Mulberry32 种子复现。按运动轴抵消斜边位移，外沿出血 2%，相邻条带与门缝重叠分别为 0.5% 和 0.6%。路径内部以画布宽度的百分之一为单位，`viewBox` 宽至少为 1，只设百分比宽度；超宽画布保留路径纵向精度、外框高度向外取整。
+- 双门方向决定第一种颜色从哪侧进入，以及同向退场的方向。百叶窗支持单色或交替双色，其余家族可逐层配色，颜色不足时循环。故障条的最小权重保证首尾条带不会全部落入出血区域。
+- 最后一层入场至第一层退场为全屏驻留区间。默认 `center-cut` 将中点对齐播放头；起点早于零时整体平移至零，返回 `startClamped` 和实际切镜时间。`from-playhead` 从播放头开始。`resolveSuggestedTransitionZIndex` 按当前作用域可见片段（含嵌套、独奏和覆盖值）最高层加 10，至少为 100；可修改起始层级。
+- `buildTransitionTracks` 复用本次同几何同色的 `PathDanmu`，位移、层级和原生缓动保存在各实例。`src/stores/timeline/screenTransitions.ts` 的 `insertScreenTransition` 在确认时重新检查目标及祖先锁，目标失效、锁定或参数非法时不写入。优先把组放入可见、区间空闲的普通弹幕轨或空轨，其余情况新建弹幕轨；也可将各层展开到独立轨道。当前已有弹幕独奏时新轨加入独奏。预编译通过后同步写入 `useAssetsStore` 和当前层轨道，重算祖先时长并选中新组或全部展开片段。一次撤销同时恢复轨道和素材；工程仍为 v7，生成后修改画布宽高比需重新生成才能保证覆盖。
+- `node --import tsx --test tests/screen-transitions.test.ts` 验证峰值几何覆盖、时序、锁定、母版和真实 BAS 往返，也由 `pnpm test:compiler` 执行。选中百叶窗分组并归零、去重导出时，可读版和精简版均按实际条带数量统计并发，模板声明分摊规则见[导出体检](bas-compiler-import.md)。
+
 ---
 
 ## Verification

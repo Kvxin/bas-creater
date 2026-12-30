@@ -22,8 +22,8 @@
 **BAS 导出体检（#138）**：`e2e/web/bas-profiler.spec.ts` 导入含嵌套分组、长路径、跨父文本起止范围的子片段、无目标按钮与自定义字体的工程，校验默认代码、指标、活跃列表、预检、定位与跳帧。覆盖完整工程、分组、选区、工作区、归零、精简、空范围和编译错误，并逐字比对剪贴板和下载文件。`e2e/tauri/editor.spec.ts` 在真实磁盘工程上往返切换页签并跳到峰值，对照操作前后的脚本、轨道和资产。桌面用例等待排行中的片段名称可见，再逐字核对名称的 `innerText` 和 `title`，两者均须包含完整的素材名、分隔符和编辑后的文本。
 
 ### 1. Web 端（Playwright）
-- `e2e/web/bas-templates.spec.ts` 在体检页切换模板去重，核对 8 条路径的实例数、并发峰值及排行字符总和与相应预览一致。
-- `pnpm test:e2e:web bas-templates.spec.ts` 验证 #203：将八条路径导入已有轨道，核对模板实例、对象数、节省比例、精简开关叠加及重新打开后的默认值。逐字核对剪贴板（含 Windows 换行）与两种下载格式，实际粘贴并回导后重新导出，对比每个对象的位置、路径和时长。
+- `pnpm test:e2e:web bas-templates.spec.ts` 验证 #203：将八条路径导入已有轨道，核对模板实例、对象数、节省比例、精简开关叠加及重新打开后的默认值。在体检页切换模板去重，核对实例数、并发峰值及排行字符总和与相应预览一致。逐字核对剪贴板（含 Windows 换行）与两种下载格式，实际粘贴并回导后重新导出，对比每个对象的位置、路径和时长。
+- `pnpm test:e2e:web screen-transitions.spec.ts` 覆盖 #198 的工具栏与空白菜单、窄屏布局、参数和调色、快速拖动预演滑块、切镜像素、预算与导出一致性，以及组内独立轨道和嵌套分组的单步撤销重做。对应桌面用例在 `e2e/tauri/editor.spec.ts` 检查真实临时工程中转场分组、路径、缓动与撤销后的资产回收。
 - `e2e/web/camera-scene.spec.ts` 使用三条不同 Z 深度的文本轨道与全局摄像机，覆盖环绕、拖动取消、单步撤销、侧视深度拖动、逐帧自动关键帧、瞄准、返回 BAS 播放、导出解析及重开工程。可用 `pnpm test:e2e:web camera-scene.spec.ts` 单独运行。
 - 自动拉起 Vite 开发服务器（`127.0.0.1:5173/bas-creater/`），在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
 - 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。

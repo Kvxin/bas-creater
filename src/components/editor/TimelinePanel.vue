@@ -6,6 +6,7 @@ import { Camera, EyeOff, FolderOpen, Link2, Lock, Sparkles } from "lucide-vue-ne
 import { ArrowDown, ArrowUp, Search, X } from "lucide-vue-next";
 import TimeRuler from "./TimeRuler.vue";
 import TimelineToolbar from "./timeline/TimelineToolbar.vue";
+import ScreenTransitionDialog from "@/components/dialogs/ScreenTransitionDialog.vue";
 import TimelineTrackHeaders from "./timeline/TimelineTrackHeaders.vue";
 import TimelineTrackResizeHandle, { DEFAULT_TRACK_HEIGHT } from "./timeline/TimelineTrackResizeHandle.vue";
 import TimelineClipFilmstrip from "./timeline/TimelineClipFilmstrip.vue";
@@ -96,6 +97,13 @@ const timelineStore = useTimelineStore();
 const danmuStore = useDanmuStore();
 const audioStore = useAudioStore();
 const contextMenu = useContextMenuStore();
+
+const transitionTarget = ref<{ trackId: string | null } | null>(null);
+function openTransition(trackId?: string | null) {
+  if (timelineStore.effectScopeLocked || timelineStore.isTrackLocked(trackId)) return;
+  timelineStore.isPlaying = false;
+  transitionTarget.value = { trackId: trackId ?? null };
+}
 
 const isTimelineSearchOpen = ref(false);
 const isTimelineReplaceOpen = ref(false);
@@ -574,7 +582,9 @@ const handleContextMenu = (e: MouseEvent, type: "track" | "clip" | "background",
     const rect = timelineContentRef.value!.getBoundingClientRect();
     const clickX = e.clientX - rect.left + scrollLeft.value;
     const clickTime = Math.max(0, (clickX / pixelsPerSecond.value) * 1000);
-    contextMenu.show(e, "timeline-bg", { trackId, time: clickTime });
+    contextMenu.show(e, "timeline-bg", { trackId, time: clickTime }, {
+      "timeline.transition": () => openTransition(trackId)
+    });
   }
 };
 
@@ -2052,6 +2062,12 @@ function handleVolumeSelect(clipId: string) {
       @zoom-fit="zoomToFit"
       @edit-marker="beginMarkerEdit"
       @search="openTimelineSearch(false)"
+      @transition="openTransition(timelineStore.selectedTrackId)"
+    />
+    <ScreenTransitionDialog
+      v-if="transitionTarget"
+      :track-id="transitionTarget.trackId"
+      @close="transitionTarget = null"
     />
 
     <div
