@@ -14,6 +14,8 @@ import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 import { pickBrowserAudio } from "@/services/storage/browserMediaFile";
 import { getItemName } from "@/utils/resourceUtils";
 import { parseSvgMarkup } from "@/utils/svgImport";
+import { isRasterImage } from "@/utils/rasterImage";
+import RasterToPathDialog from "@/components/dialogs/RasterToPathDialog.vue";
 import type { SvgImportWarning } from "@/core/svgPath";
 import { isAbortError, toStructuredError } from "@/core/errors";
 import { formatErrorMessage } from "@/utils/errorMessage";
@@ -52,6 +54,7 @@ const assetsStore = useAssetsStore();
 const appDialog = useAppDialogStore();
 const ROOT_BIN_VALUE = "__root__";
 const currentBin = ref<string | null>(null);
+const rasterImport = ref<{ file?: File } | null>(null);
 const binDialogMode = ref<"create" | "rename" | "delete" | null>(null);
 const binDialogName = ref("");
 const renameTarget = ref<AnyDanmu | AudioResource | null>(null);
@@ -470,6 +473,12 @@ const handleDrop = (event: DragEvent) => {
     return;
   }
 
+  const raster = files.find(isRasterImage);
+  if (raster) {
+    rasterImport.value = { file: raster };
+    return;
+  }
+
   if (hasDesktopProjectSession(props.projectId)) {
     void appDialog.alert(t("projects.selectAudioInstead"));
     return;
@@ -513,6 +522,12 @@ const toggleResourceLayout = () => {
 </script>
 
 <template>
+  <RasterToPathDialog
+    v-if="rasterImport"
+    :initial-file="rasterImport.file"
+    :bin-id="currentBin"
+    @close="rasterImport = null"
+  />
   <div
     class="panel workbench-panel h-full w-full overflow-hidden flex text-sm select-none"
     data-ui="resources-panel"
@@ -540,6 +555,7 @@ const toggleResourceLayout = () => {
         @add-danmu="handleAddDanmu"
         @upload-audio="handleAudioUpload"
         @import-svg="handleSvgImport"
+        @import-raster="rasterImport = {}"
         @import-subtitle="handleSubtitleImport"
       />
       <div class="flex flex-wrap items-center gap-1 px-2 py-1 border-b border-border text-xs">

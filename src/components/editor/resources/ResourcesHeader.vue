@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
+import { Button } from "@/components/ui/button";
 import {
   Search,
   MessageSquareText,
@@ -8,6 +9,7 @@ import {
   Waypoints,
   AudioLines,
   FileCode2,
+  ImagePlus,
   Captions
 } from "lucide-vue-next";
 import type { DanmuType } from "@/types/danmu";
@@ -23,6 +25,7 @@ const emit = defineEmits<{
   (e: "add-danmu", type: DanmuType): void;
   (e: "upload-audio", file: File, path?: string): void;
   (e: "import-svg", file: File): void;
+  (e: "import-raster"): void;
   (e: "import-subtitle", file: File): void;
 }>();
 
@@ -82,11 +85,11 @@ const handleSubtitleUpload = (event: Event) => {
 </script>
 
 <template>
-  <div class="flex flex-col bg-background shrink-0" data-ui="resources-header">
-    <div class="panel-heading flex items-center justify-between gap-2 pl-3 pr-2">
-      <span class="truncate">{{ t("resources.title") }}</span>
+  <div class="@container flex flex-col bg-background shrink-0" data-ui="resources-header">
+    <div class="panel-heading flex h-auto! min-h-[var(--panel-header-height)] items-center justify-between gap-1 px-2">
+      <span class="min-w-0 truncate @max-[239px]:hidden" :title="t('resources.title')">{{ t("resources.title") }}</span>
       <!-- 快捷添加按钮 -->
-      <div class="flex gap-0.5">
+      <div class="flex w-fit max-w-full shrink-0 flex-wrap justify-end gap-0.5 @max-[300px]:[&>button]:size-6">
         <button
           @click="emit('add-danmu', 'text')"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
@@ -117,6 +120,17 @@ const handleSubtitleUpload = (event: Event) => {
         >
           <FileCode2 class="size-3.5" />
         </button>
+        <Button
+          data-ui="import-raster-btn"
+          variant="ghost"
+          size="icon"
+          class="text-muted-foreground hover:text-foreground"
+          :title="t('resources.raster.title')"
+          :aria-label="t('resources.raster.title')"
+          @click="emit('import-raster')"
+        >
+          <ImagePlus />
+        </Button>
         <button
           @click="triggerSubtitleImport"
           data-ui="import-subtitle-btn"
