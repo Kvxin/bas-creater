@@ -179,11 +179,17 @@ test.describe("Preview Backdrop & Local Reference Media (#77)", () => {
     expect(Math.abs(timeInGroupA - 2)).toBeLessThan(0.2);
     await pauseForVideo();
 
-    // 组内父引用不可用时沿用 BAS 诊断，试播失败不能把游标留在预滚起点。
+    // 隔离模式隐藏组外父级与其子链，但参考媒体仍能试播。等待真正回位，避免在途步进打断试播。
+    await expect(page.locator('[data-ui="preview-error-banner"]')).toHaveCount(0);
     await page.locator('[data-ui="preview-next-frame"]').click();
     await page.keyboard.press("Shift+k");
+    await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => !el.paused && el.currentTime > 2.1),
+      { intervals: [50] }).toBe(true);
+    await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
+    await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(2.0333, 2);
     await expect(page.locator('[data-ui="preview-timecode-mode"]')).toHaveText("00:00:00:01", { timeout: 2000 });
     await page.locator('[data-ui="preview-prev-frame"]').click();
+    await expect(page.locator('[data-ui="preview-timecode-mode"]')).toHaveText("00:00:00:00");
 
     // 6. 在 Group A 内选中子按钮并点击「跳转并选中父片段」（locateAndSelectClip）直达 Group B（7000ms）
     // 两次局部时间均为 0，参考视频必须从 2s 跳至 7s

@@ -239,6 +239,16 @@ test("#134 isolates a group with the root camera and audio, then previews read-o
     await toggle.click({ timeout: 5000 });
     await expect(banner).toContainText("Missing or hidden parent clip bg");
     await expect(background).toHaveCount(0);
+    // A genuinely hidden parent blocks compilation; pre-roll must not move the playhead or start audio.
+    await page.evaluate(() => {
+      window.groupTest.timeline.setCurrentTime(1250);
+      window.groupTest.starts.length = 0;
+    });
+    await page.keyboard.press("Shift+k");
+    expect(await page.evaluate(() => [window.groupTest.timeline.currentTime, window.groupTest.timeline.isPlaying]))
+      .toEqual([1250, false]);
+    expect(await starts()).toHaveLength(0);
+    await expect(banner).toContainText("Missing or hidden parent clip bg");
     await page.evaluate(() => { window.groupTest.timeline.rootTracks.find(t => t.id === "behind")!.visible = true; });
     await expect(banner).toHaveCount(0);
     await expect(front).toHaveCount(0);
