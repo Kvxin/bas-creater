@@ -41,6 +41,7 @@ import { useDanmuStore } from "@/stores/danmu";
 import { useAudioStore } from "@/stores/audio";
 import { useContextMenuStore } from "@/stores/contextMenu";
 import { useTimelinePlayhead } from "@/composables/useTimelinePlayhead";
+import { useAudioScrub } from "@/composables/useAudioScrub";
 import { useTimelineInteractions } from "@/composables/useTimelineInteractions";
 import { BASE_KEYFRAME_ID } from "@/core/keyframes";
 import {
@@ -95,6 +96,7 @@ const { t, locale } = useI18n();
 const timelineStore = useTimelineStore();
 const danmuStore = useDanmuStore();
 const audioStore = useAudioStore();
+const { triggerAudioScrub, stopScrub } = useAudioScrub();
 const contextMenu = useContextMenuStore();
 
 const isTimelineSearchOpen = ref(false);
@@ -454,7 +456,10 @@ const {
   scrollLeft,
   timelineContentRef,
   setCurrentTime: timeMs => timelineStore.setCurrentTime(timeMs),
+  onScrub: triggerAudioScrub,
+  onDragEnd: stopScrub,
   onDragStart: () => {
+    stopScrub();
     if (timelineStore.isPlaying) {
       timelineStore.isPlaying = false;
     }
@@ -1683,6 +1688,11 @@ const handleKeyDown = (e: KeyboardEvent) => {
   ) {
     return;
   }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyS") {
+    e.preventDefault();
+    if (!e.repeat) audioStore.toggleScrub();
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
     if (e.shiftKey && e.code === "KeyC" && !e.repeat) {
       if (timelineStore.selectedClipId) {
@@ -1928,12 +1938,15 @@ const handleKeyDown = (e: KeyboardEvent) => {
 
 onMounted(() => {
   window.addEventListener("keydown", handleKeyDown);
+  window.addEventListener("blur", stopScrub);
   window.addEventListener("mousedown", handleDocumentMouseDown);
 });
 
 onUnmounted(() => {
   isUnmounted = true;
   window.removeEventListener("keydown", handleKeyDown);
+  window.removeEventListener("blur", stopScrub);
+  stopScrub();
   window.removeEventListener("mousedown", handleDocumentMouseDown);
   clearProgrammaticScrollGuard();
   cancelTimelineMarquee();
@@ -2369,7 +2382,8 @@ function handleVolumeSelect(clipId: string) {
                   :clip-duration-ms="getDisplayClipDurationMs(clip)"
                   :source-start-sec="
                     clip.kind === 'resource'
-                      ? ((clip.sourceInMs ?? 0) + getDisplayClipTimeOffsetMs(clip)) / 1000
+                      ? ((timelineStore.slipPreview?.clipId === clip.id ? timelineStore.slipPreview.sourceInMs : clip.sourceInMs ?? 0)
+                        + getDisplayClipTimeOffsetMs(clip)) / 1000
                       : 0
                   "
                   :clip-start-ms="getDisplayClipStartMs(clip)"
@@ -2578,7 +2592,7 @@ function handleVolumeSelect(clipId: string) {
                   v-if="isAudioClip(clip)"
                   :clip-id="clip.id"
                   :current-volume="getClipVolume(clip)"
-                  :locked="isTrackLocked(track.id)"
+                  :locked="timelineStore.effectScopeLocked || isTrackLocked(track.id)"
                   @volume-change="(db: number) => handleVolumeChange(clip.id, db)"
                   @volume-commit="(db: number) => handleVolumeCommit(clip.id, db)"
                   @volume-discard="handleVolumeDiscard()"

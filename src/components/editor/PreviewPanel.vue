@@ -41,6 +41,8 @@ import {
 } from "@/core/compiler";
 import { getAudioEngine } from "@/utils/audio/audio-engine";
 import { scheduleAudioPlayback } from "@/utils/audio/audio-playback";
+import { computePlayAroundRange } from "@/core/audioScrub";
+import { useAudioScrub } from "@/composables/useAudioScrub";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
 import { isEditableEventTarget } from "@/utils/keyboard";
 import TransformControls from "./controls/TransformControls.vue";
@@ -581,9 +583,11 @@ const schedulePreview = () => {
 // ---- Audio Engine 播放 ----
 
 const audioEngine = getAudioEngine();
+const { triggerAudioScrub } = useAudioScrub();
 let audioPlaybackRequestId = 0;
 
-const activeLoopBounds = computed(() => timelineStore.playbackLoopBounds);
+const playAround = ref<ReturnType<typeof computePlayAroundRange>>(null);
+const activeLoopBounds = computed(() => playAround.value ? null : timelineStore.playbackLoopBounds);
 
 const isAtTimelineEnd = (timeMs = timelineStore.currentTime) => {
   const epsilonMs = Math.min(1000 / 60, getFrameDurationMs(timelineStore.fps) * 0.5);
@@ -591,19 +595,21 @@ const isAtTimelineEnd = (timeMs = timelineStore.currentTime) => {
 };
 
 async function startAudioPlayback(startTimeMs: number) {
-  if (timelineStore.activeScopeDisabled) return;
+  const around = playAround.value;
+  if (!around && timelineStore.activeScopeDisabled) return;
   const requestId = ++audioPlaybackRequestId;
   const loopBounds = activeLoopBounds.value;
+  const offset = around ? timelineStore.activeGroupOffsetMs : 0;
   await scheduleAudioPlayback({
     audioEngine,
-    tracks: timelineStore.tracks,
+    tracks: around ? timelineStore.rootTracks : timelineStore.tracks,
     audioResources: audioStore.audioResources,
-    startTimeMs,
-    windowEndMs: loopBounds?.endMs ?? null,
+    startTimeMs: startTimeMs + offset,
+    windowEndMs: around ? around.endMs + offset : loopBounds?.endMs ?? null,
     isStillActive: () => requestId === audioPlaybackRequestId && timelineStore.isPlaying,
     isClipMuted: clip => timelineStore.isClipMuted(clip),
     getEffectiveVolume: clip => timelineStore.getEffectiveVolume(clip),
-    getCurrentTimeMs: () => basService.getCurrentTime(),
+    getCurrentTimeMs: () => basService.getCurrentTime() + offset,
     onLoadError: (clipId, err) => {
       console.warn(`[PreviewPanel] Failed to load audio for clip ${clipId}:`, err);
     }
@@ -622,7 +628,12 @@ const startSyncLoop = () => {
       const currentTime = basService.getCurrentTime();
       const loopBounds = activeLoopBounds.value;
 
-      if (loopBounds) {
+      if (playAround.value) {
+        if (currentTime >= Math.min(playAround.value.endMs, timelineStore.duration)) {
+          stopPlayback(playAround.value.anchorMs);
+          return;
+        }
+      } else if (loopBounds) {
         const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
         if (currentTime >= loopBounds.endMs - epsilonMs) {
           seekTimeline(loopBounds.startMs);
@@ -651,6 +662,7 @@ const stopSyncLoop = () => {
 };
 
 function stopPlayback(seekTimeMs?: number) {
+  playAround.value = null;
   playbackRequestId++;
   stopAudioPlayback();
   basService.pause();
@@ -856,11 +868,11 @@ watch(
 );
 
 watch(
-  [() => timelineStore.tracks, () => audioStore.audioResources, activeLoopBounds, () => timelineStore.activeScopeDisabled],
+  [() => timelineStore.tracks, () => audioStore.audioResources, () => timelineStore.playbackLoopBounds, () => timelineStore.activeScopeDisabled],
   ([, , loopBounds]) => {
     if (!timelineStore.isPlaying) return;
     const currentMs = basService.getCurrentTime();
-    if (loopBounds) {
+    if (!playAround.value && loopBounds) {
       const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
       if (currentMs >= loopBounds.endMs - epsilonMs) {
         seekTimeline(loopBounds.startMs);
@@ -891,13 +903,15 @@ watch(
     }
 
     if (!isPlayingNow) {
+      playAround.value = null;
       playbackRequestId++;
       stopAudioPlayback();
       basService.pause();
       stopSyncLoop();
       if (needsRecompile.value) schedulePreview();
     }
-  }
+  },
+  { flush: "sync" }
 );
 
 watch(
@@ -936,7 +950,12 @@ const handleGlobalPlaybackKeyDown = (event: KeyboardEvent) => {
     timelineStore.toggleLoop();
     return;
   }
-  if (event.code === "Space" && !event.repeat && !target?.closest("button, [role='button']")) {
+  if (event.code === "KeyK" && event.shiftKey && !event.repeat) {
+    event.preventDefault();
+    void playAroundPlayhead();
+    return;
+  }
+  if (event.code === "Space" && !event.repeat && (playAround.value || !target?.closest("button, [role='button']"))) {
     event.preventDefault();
     void togglePlay();
   }
@@ -1048,22 +1067,33 @@ const togglePlay = async () => {
   }
 };
 
-const playFromStart = async () => {
+const playFromStart = () => playWindow(null);
+
+const playAroundPlayhead = () => {
+  const range = computePlayAroundRange({ playheadMs: timelineStore.currentTime, durationMs: timelineStore.duration });
+  if (range) return playWindow(range);
+};
+
+const playWindow = async (range: ReturnType<typeof computePlayAroundRange>) => {
   if (!basInitialized.value) return;
   if (timelineStore.duration <= 0) {
     stopPlayback(0);
     return;
   }
-  stopPlayback();
+  // 试播先在锚点完成编译；失败或被用户操作取代时保持当前落点。
+  stopPlayback(range?.anchorMs ?? 0);
   const requestId = ++playbackRequestId;
-
-  seekTimeline(0);
 
   if (needsRecompile.value) {
     const compiled = await compileAndLoad(true);
     if (!compiled || requestId !== playbackRequestId) return;
   }
 
+  if (range) {
+    if (timelineStore.currentTime !== range.anchorMs) return;
+    seekTimeline(range.startMs);
+  }
+  playAround.value = range;
   sceneMode.value = false;
   basService.play();
   timelineStore.isPlaying = true;
@@ -1082,6 +1112,7 @@ const stepByFrames = (deltaFrames: number) => {
     stopPlayback(timelineStore.currentTime);
   }
   timelineStore.stepFrames(deltaFrames);
+  triggerAudioScrub("frame");
 };
 
 const skipForward = () => {
@@ -1518,6 +1549,7 @@ const handleTimecodeJump = (timeMs: number) => {
       :time-display-mode="timelineStore.timeDisplayMode"
       :duration-ms="timelineStore.duration"
       @play-from-start="playFromStart"
+      @play-around="playAroundPlayhead"
       @seek-to-start="seekToStart"
       @step-prev-frame="stepByFrames(-1)"
       @toggle-play="togglePlay"

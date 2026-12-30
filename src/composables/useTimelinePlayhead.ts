@@ -21,6 +21,8 @@ export type UseTimelinePlayheadParams = {
   timelineContentRef: Ref<HTMLElement | null>;
   setCurrentTime: (timeMs: number) => void;
   onDragStart?: () => void;
+  onScrub?: (mode: "drag" | "jump") => void;
+  onDragEnd?: () => void;
   translate: (key: string) => string;
   markers?: Ref<TimelineMarker[]>;
   mode?: Ref<TimelineDisplayMode>;
@@ -116,6 +118,7 @@ export function useTimelinePlayhead(params: UseTimelinePlayheadParams) {
     const resolved = resolvePlayheadPosition(time, disableSnap);
     playheadSnapKind.value = resolved.kind;
     setCurrentTime(resolved.timeMs);
+    params.onScrub?.("jump");
   };
 
   const cancelPendingDragFrame = () => {
@@ -139,6 +142,7 @@ export function useTimelinePlayhead(params: UseTimelinePlayheadParams) {
     playheadSnapKind.value = resolved.kind;
     playheadTooltipClientX.value = input.clientX;
     setCurrentTime(resolved.timeMs);
+    params.onScrub?.("drag");
   };
 
   const flushPendingDragFrame = () => {
@@ -183,7 +187,9 @@ export function useTimelinePlayhead(params: UseTimelinePlayheadParams) {
     if (typeof window !== "undefined") {
       window.removeEventListener("mousemove", onDragPlayhead);
       window.removeEventListener("mouseup", stopDragPlayhead);
+      window.removeEventListener("blur", clearDragListeners);
     }
+    if (wasActive) params.onDragEnd?.();
     if (wasActive && typeof document !== "undefined") {
       document.body.style.cursor = "";
     }
@@ -207,6 +213,7 @@ export function useTimelinePlayhead(params: UseTimelinePlayheadParams) {
     document.body.style.cursor = "ew-resize";
     window.addEventListener("mousemove", onDragPlayhead);
     window.addEventListener("mouseup", stopDragPlayhead);
+    window.addEventListener("blur", clearDragListeners);
   };
 
   if (getCurrentScope()) {

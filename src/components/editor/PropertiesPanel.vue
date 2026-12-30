@@ -143,7 +143,7 @@ const selectedAudioClip = computed(() => {
   if (!timelineStore.selectedClipId) return null;
   for (const track of timelineStore.trackLanes) {
     const clip = track.clips.find(c => c.id === timelineStore.selectedClipId);
-    if (clip && audioStore.audioResources.some(r => r.id === clip.resourceId)) {
+    if (clip?.kind === "resource" && audioStore.resourceMap.has(clip.resourceId)) {
       return clip;
     }
   }
@@ -152,7 +152,7 @@ const selectedAudioClip = computed(() => {
 
 const selectedAudioResource = computed(() => {
   if (!selectedAudioClip.value) return null;
-  return audioStore.getById(selectedAudioClip.value.kind === "resource" ? selectedAudioClip.value.resourceId : "");
+  return audioStore.getById(selectedAudioClip.value.resourceId);
 });
 
 const audioVolumeDb = computed(() => {
@@ -1194,6 +1194,10 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
     <!-- 音频片段编辑模式 -->
     <AudioClipProperties
       v-else-if="selectedAudioClip"
+      :key="selectedAudioClip.id"
+      :locked="isSelectedTrackLocked || timelineStore.effectScopeLocked"
+      :fps="timelineStore.fps"
+      :min-duration-ms="minClipDurationMs"
       :clip="selectedAudioClip"
       :resource="selectedAudioResource"
       :volume-db="audioVolumeDb"

@@ -16,14 +16,38 @@
 const zhCN = {
   /** Tooltip of the draggable volume line over an audio clip. */
   volumeDrag: '拖动调整片段音量',
+  scrub: '音频擦洗试听 (Alt+S)',
+  playAround: '播放头周边试播 (Shift+K)',
+  timing: '时间轴对轨',
+  start: '起点 (ms)',
+  length: '时长 (ms)',
+  offset: '源偏移 (ms)',
+  reset: '重置裁剪',
+  align: '对齐播放头',
 }
 
 const en: typeof zhCN = {
   volumeDrag: 'Drag to adjust clip volume',
+  scrub: 'Audio scrubbing (Alt+S)',
+  playAround: 'Play around playhead (Shift+K)',
+  timing: 'Clip timing',
+  start: 'Start (ms)',
+  length: 'Duration (ms)',
+  offset: 'Source in (ms)',
+  reset: 'Reset trim',
+  align: 'To playhead',
 }
 
 const ja: typeof zhCN = {
   volumeDrag: 'ドラッグしてクリップの音量を調整',
+  scrub: '音声スクラブ (Alt+S)',
+  playAround: '再生ヘッドの前後を再生 (Shift+K)',
+  timing: 'タイミング調整',
+  start: '開始位置 (ms)',
+  length: '長さ (ms)',
+  offset: 'ソース開始 (ms)',
+  reset: 'トリムをリセット',
+  align: 'ヘッドに揃える',
 }
 
 export default { 'zh-CN': zhCN, en, ja }

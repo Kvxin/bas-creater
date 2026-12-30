@@ -143,6 +143,12 @@ import {
 import type { TimelineStoreContext } from "@/stores/timeline/context";
 import { createTimelineClipboard } from "@/stores/timeline/clipboard";
 import { createTimelinePreview } from "@/stores/timeline/preview";
+import {
+  clampAudioClipTimingPatch,
+  computeAudioClipSlip,
+  computeAudioClipTrimReset,
+  type AudioTimingPatch
+} from "@/core/audioScrub";
 import { createTimelineGroups } from "@/stores/timeline/groups";
 import { createTimelineBasImport } from "@/stores/timeline/basImport";
 import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
@@ -1787,6 +1793,32 @@ export const useTimelineStore = defineStore("timeline", () => {
     return { isAudio, audioDurationMs };
   };
 
+  const applyAudioTiming = (clipId: string, edit: AudioTimingPatch | "reset" | { slipTo: number }) => {
+    const location = findClipLocation(clipId);
+    if (!location || effectScopeLocked.value || isTrackLocked(location.track.id)) return false;
+    const { clip, track } = location;
+    if (clip.kind !== "resource") return false;
+    const { isAudio, audioDurationMs } = resolveAudioTrimMeta(clip, track);
+    if (!isAudio || !audioDurationMs) return false;
+    const limits = { audioDurationMs, minDurationMs: getMinClipDurationMs(fps.value) };
+    const next = edit === "reset"
+      ? computeAudioClipTrimReset(clip, limits)
+      : "slipTo" in edit
+        ? computeAudioClipSlip(clip, edit.slipTo - (clip.sourceInMs ?? 0), limits)
+        : clampAudioClipTimingPatch(clip, edit, limits);
+    if (!next || (clip.startTime === next.startTime && clip.duration === next.duration &&
+      (clip.sourceInMs ?? 0) === next.sourceInMs)) return false;
+    const moved = clip.startTime !== next.startTime;
+    Object.assign(clip, next);
+    if (moved) track.clips.sort((a, b) => a.startTime - b.startTime);
+    recalculateDuration();
+    return true;
+  };
+
+  const updateAudioClipTiming = (clipId: string, patch: AudioTimingPatch) => applyAudioTiming(clipId, patch);
+  const slipAudioClipSource = (clipId: string, nextSourceInMs: number) => applyAudioTiming(clipId, { slipTo: nextSourceInMs });
+  const resetAudioClipTrim = (clipId: string) => applyAudioTiming(clipId, "reset");
+
   const buildTrimClipPatch = (
     clip: TimelineClip,
     startTime: number,
@@ -3207,6 +3239,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     clearUnlockedStyleOverrides,
     shiftClipsStartTime,
     alignClipsStartToPlayhead,
+    updateAudioClipTiming,
+    slipAudioClipSource,
+    resetAudioClipTrim,
     setClipsEqualDuration,
     staggerClips,
     arrangeClipsToMarkers,
