@@ -44,9 +44,11 @@ import { getItemName } from "@/utils/resourceUtils";
 import { useDanmuStore } from "@/stores/danmu";
 import { findEffectTimingConflict } from "@/core/compiler";
 import type { CanvasAlignAction, CanvasAlignTarget } from "@/core/canvasAlign";
+import { buildAnchorCompensationPatch, type TextAnchor } from "@/core/canvasAnchor";
+import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { splitCameraClip, splitClipAnimation, splitTimelineClipParts } from "@/core/splitClip";
 import { planTextSplitLayout, type TextSplitMode } from "@/core/textSplit";
-import { createTextMeasure } from "@/utils/textMeasure";
+import { createTextMeasure, estimateTextAnchorSize } from "@/utils/textMeasure";
 import { createDanmuByKey } from "@/core/danmuFactory";
 import {
   filterCompatibleBatchOverrides,
@@ -67,7 +69,7 @@ import {
   clampCanvasDimension,
   type CoordinateReferenceSize
 } from "@/core/coordinates";
-import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, roundKeyframeTime } from "@/core/keyframes";
+import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, getEffectiveDanmuAtTime, roundKeyframeTime } from "@/core/keyframes";
 import {
   DEFAULT_EXPANDED_CAMERA_CHANNELS,
   DEFAULT_EXPANDED_DANMU_CHANNELS,
@@ -226,6 +228,10 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
   const alignCanvasSelection = (action: CanvasAlignAction, target: CanvasAlignTarget = "selection"): boolean => {
     return canvasAlignHandler ? canvasAlignHandler(action, target) : false;
+  };
+  let textSizeHandler: ((clipId: string) => CoordinateReferenceSize | null) | null = null;
+  const registerTextSizeHandler = (handler: typeof textSizeHandler) => {
+    textSizeHandler = handler;
   };
   const isPlaying = ref(false);
   // 纯运行时预览循环与入/出点工作区状态，不写入 .basproj Schema，也不进入撤销栈。
@@ -1581,6 +1587,34 @@ export const useTimelineStore = defineStore("timeline", () => {
       }
     }
     return entries;
+  };
+
+  const updateTextClipsAnchor = (
+    clipIds: readonly string[],
+    target: Partial<TextAnchor>,
+    { keepPosition = true }: { keepPosition?: boolean } = {}
+  ): number => {
+    const canvas = canvasReferenceSize.value ?? projectCanvas.value;
+    const resources = new Map(useDanmuStore().danmus.map(resource => [resource.id, resource]));
+    const updates = [];
+    for (const { clip } of collectUnlockedTimingEntries(clipIds)) {
+      if (clip.kind !== "resource") continue;
+      const resource = resources.get(clip.resourceId);
+      if (resource?.type !== "text") continue;
+      const reference = clip.parentClipId ? parentReferenceSizes.value[clip.parentClipId] : canvas;
+      let geometry;
+      if (keepPosition && reference) {
+        // 只求值宿主及其特效；透视由摄像机在局部补偿完成后应用一次。
+        const local = resolveDanmuDefaults(getEffectiveDanmuAtTime(resource, clip, currentTime.value, null, canvas));
+        if (local.type !== "text") continue;
+        const size = textSizeHandler?.(clip.id) ?? estimateTextAnchorSize(local, canvas.width);
+        geometry = { size, reference, scale: local.scale, rotateZ: local.rotateZ ?? 0 };
+      }
+      const patch = buildAnchorCompensationPatch(clip, resource, target, canvas, geometry);
+      if (patch) updates.push({ clip, patch });
+    }
+    for (const { clip, patch } of updates) Object.assign(clip, patch);
+    return updates.length;
   };
 
   /** 同步将所选未锁定片段的起点统一对齐到播放头，保持多选状态并生成单步撤销。 */
@@ -3152,6 +3186,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     pathNodeEditClipId,
     setPathNodeEditClip,
     registerCanvasAlignHandler,
+    registerTextSizeHandler,
+    updateTextClipsAnchor,
     alignCanvasSelection,
     isPlaying,
     loopEnabled,

@@ -15,6 +15,8 @@ import {
   type MotionPathWaypointOverride
 } from '@/core/motionPath'
 import { basNameForClip, buttonScaleRigNameForClip } from '@/core/compiler'
+import { ANCHOR_GRID_PRESETS, snapAnchorToGrid } from '@/core/canvasAnchor'
+import { resolveTextAnchorSize } from '@/utils/textMeasure'
 import {
   computeCanvasAlignment,
   resolveCanvasAlignmentPercentUpdates,
@@ -196,7 +198,10 @@ interface AnchorGesture extends CapturedGesture {
   clipId: string
   startDraft: DraftTransform
   center: Point
-  pointerOffset: Point
+  handle: Point
+  startClient: Point
+  snappedIndex: number
+  moved: boolean
 }
 
 interface PathNodeGesture extends CapturedGesture {
@@ -309,6 +314,8 @@ let observedStageElement: HTMLElement | null = null
 let mounted = false
 let syncFrame = 0
 let waypointMoveFrame = 0
+let anchorMoveFrame = 0
+let pendingAnchorMove: PointerEvent | null = null
 let pendingWaypointMove: { pointerId: number; clientX: number; clientY: number; shiftKey: boolean } | null = null
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max)
@@ -915,6 +922,8 @@ const anchorHandlePoint = computed(() => {
   const draft = selectedDraft.value
   const point = anchorPoint.value
   if (!draft || !point || textEditor.value || pathNodeView.value || !selectedSupportsTextTransform.value || !selectedTransformSupported.value) return null
+  if (timelineStore.effectScopeLocked) return null
+  if (activeGesture.value?.type === 'anchor' && activeGesture.value.moved) return point
 
   const corners = Object.values(getDraftCorners(draft))
   const overlapThreshold = HANDLE_HIT_SCREEN_SIZE * getInverseCanvasScale()
@@ -934,6 +943,15 @@ const anchorHandlePoint = computed(() => {
     x: point.x + (dx / length) * offset,
     y: point.y + (dy / length) * offset,
   }
+})
+
+const anchorPoints = computed(() => {
+  const gesture = activeGesture.value
+  if (gesture?.type !== 'anchor' || !gesture.moved) return []
+  return ANCHOR_GRID_PRESETS.map(({ anchorX, anchorY }, index) => ({
+    position: getDraftPoint(gesture.startDraft, anchorX, anchorY),
+    snapped: index === gesture.snappedIndex
+  }))
 })
 
 const rotationHandlePoint = computed(() => {
@@ -1202,6 +1220,9 @@ const syncStageState = async () => {
       : ((danmakuElement?.querySelector('.bas-danmaku-item-inner') as HTMLElement | null) ?? danmakuElement)
     const currentDraft = drafts.value[item.clipId]
     const rect = resolveElementRect(item, measurementTarget, currentDraft)
+    if (item.danmu.type === 'text' && measurementTarget) {
+      nextActualInnerElements.set(item.clipId, measurementTarget)
+    }
 
     const childGeometry = item.parentClipId ? childDragGeometry(item, danmakuElement) : null
     const unsupported = isDanmuCanvasTransformUnsupported(item.danmu, {
@@ -1239,10 +1260,6 @@ const syncStageState = async () => {
 
     if (actualElement) {
       nextActualElements.set(item.clipId, actualElement)
-    }
-    // 仅 text 弹幕需要记录 actualInnerElements 应用 anchorX/anchorY 相对偏移
-    if (item.danmu.type === 'text' && measurementTarget instanceof HTMLElement) {
-      nextActualInnerElements.set(item.clipId, measurementTarget)
     }
 
     const shouldPreserveDraft = !!activeGesture.value && activeSelectedClipIdSet.value.has(item.clipId)
@@ -1909,24 +1926,31 @@ function onRotatePointerDown(event: PointerEvent) {
 function onAnchorPointerDown(event: PointerEvent) {
   const clipId = primarySelectedClipId.value
   const draft = clipId ? getDraft(clipId) : null
-  const pointer = screenToCanvas(event.clientX, event.clientY)
-  if (!clipId || !draft || !pointer || isClipLocked(clipId)) return
+  const handle = anchorHandlePoint.value
+  if (event.button !== 0 || activeGesture.value || !clipId || !draft || !handle || isClipLocked(clipId)) return
 
   event.preventDefault()
   event.stopPropagation()
 
+  const startDraft = { ...draft, ...readTextSize(clipId) }
   activeGesture.value = {
     type: 'anchor',
     pointerId: event.pointerId,
     clipId,
-    startDraft: cloneDraft(draft),
-    center: getDraftCenter(draft),
-    pointerOffset: {
-      x: pointer.x - draft.x,
-      y: pointer.y - draft.y,
-    },
+    startDraft,
+    center: getDraftCenter(startDraft),
+    handle,
+    startClient: { x: event.clientX, y: event.clientY },
+    snappedIndex: -1,
+    moved: false,
   }
-  capturePointer(event.pointerId)
+}
+
+function centerAnchor() {
+  const clipId = primarySelectedClipId.value
+  if (clipId && anchorHandlePoint.value && !isClipLocked(clipId)) {
+    emit('commit', [{ clipId, changes: { anchorX: 0.5, anchorY: 0.5 } }])
+  }
 }
 
 function updateDragGesture(gesture: DragGesture, point: Point, event: PointerEvent) {
@@ -2019,19 +2043,31 @@ function updateRotateGesture(gesture: RotateGesture, point: Point, event: Pointe
   })
 }
 
-function updateAnchorGesture(gesture: AnchorGesture, point: Point) {
+function flushAnchorMove() {
+  if (anchorMoveFrame) cancelAnimationFrame(anchorMoveFrame)
+  anchorMoveFrame = 0
+  const gesture = activeGesture.value
+  const event = pendingAnchorMove
+  pendingAnchorMove = null
+  if (gesture?.type !== 'anchor' || !event) return
   const draft = gesture.startDraft
-  const effectivePoint = {
-    x: point.x - gesture.pointerOffset.x,
-    y: point.y - gesture.pointerOffset.y,
-  }
-  const vectorFromAnchor = {
-    x: effectivePoint.x - draft.x,
-    y: effectivePoint.y - draft.y,
-  }
-  const local = unrotatePoint(vectorFromAnchor.x, vectorFromAnchor.y, draft.rotateZ)
-  const nextAnchorX = clamp(draft.anchorX + local.x / (draft.width * draft.scale), 0, 1)
-  const nextAnchorY = clamp(draft.anchorY + local.y / (draft.height * draft.scale), 0, 1)
+  const dx = event.clientX - gesture.startClient.x
+  const dy = event.clientY - gesture.startClient.y
+  const scale = getCanvasScale()
+  const local = unrotatePoint(gesture.handle.x + dx / scale - draft.x, gesture.handle.y + dy / scale - draft.y, draft.rotateZ)
+  const snapped = snapAnchorToGrid({
+    anchorX: draft.anchorX + local.x / (draft.width * draft.scale),
+    anchorY: draft.anchorY + local.y / (draft.height * draft.scale),
+    elementWidthPx: draft.width,
+    elementHeightPx: draft.height,
+    scale: draft.scale,
+    viewportScale: scale,
+    thresholdPx: SNAP_SCREEN_THRESHOLD,
+    disableSnap: event.shiftKey,
+  })
+  const nextAnchorX = clamp(snapped.anchorX, 0, 1)
+  const nextAnchorY = clamp(snapped.anchorY, 0, 1)
+  gesture.snappedIndex = snapped.snappedIndex
   const nextAnchorPoint = getAnchorPointForCenter(
     gesture.center,
     draft,
@@ -2041,12 +2077,13 @@ function updateAnchorGesture(gesture: AnchorGesture, point: Point) {
     draft.rotateZ
   )
 
-  applyGestureDraft(gesture.clipId, {
+  // 原位操作只移动选框的变换原点，BAS 画面无须改写内联动画。
+  drafts.value[gesture.clipId] = {
     ...draft,
     ...nextAnchorPoint,
     anchorX: nextAnchorX,
     anchorY: nextAnchorY,
-  })
+  }
 }
 
 function finishGesture(event?: PointerEvent) {
@@ -2056,6 +2093,13 @@ function finishGesture(event?: PointerEvent) {
   activeGesture.value = null
   snapLines.value = []
   releasePointer(gesture.pointerId)
+  if (gesture.type === 'anchor') {
+    const committed = event?.type === 'pointerup' && gesture.moved && anchorHandlePoint.value &&
+      primarySelectedClipId.value === gesture.clipId &&
+      commitDrafts([gesture.clipId], ['anchorX', 'anchorY'], new Map([[gesture.clipId, gesture.startDraft]]))
+    if (!committed && gesture.moved) drafts.value[gesture.clipId] = gesture.startDraft
+    return
+  }
   if (gesture.type === 'child-drag') {
     const updates: Array<{ clipId: string; changes: Partial<AnyDanmu> }> = []
     let valid = event?.type !== 'pointercancel' && gesture.moved && gesture.valid
@@ -2190,12 +2234,6 @@ function finishGesture(event?: PointerEvent) {
     committed = commitDrafts(
       [gesture.clipId],
       ['rotateZ'],
-      new Map([[gesture.clipId, gesture.startDraft]])
-    )
-  } else {
-    committed = commitDrafts(
-      [gesture.clipId],
-      ['x', 'y', 'anchorX', 'anchorY'],
       new Map([[gesture.clipId, gesture.startDraft]])
     )
   }
@@ -2409,6 +2447,17 @@ function onWindowPointerMove(event: PointerEvent) {
   const gesture = activeGesture.value
   if (gesture) {
     if (event.pointerId !== gesture.pointerId) return
+    if (gesture.type === 'anchor') {
+      if (!gesture.moved) {
+        // 无位移的两次单击需要保留原手柄作为 dblclick 目标。
+        if (Math.hypot(event.clientX - gesture.startClient.x, event.clientY - gesture.startClient.y) <= 2) return
+        gesture.moved = true
+        capturePointer(event.pointerId)
+      }
+      pendingAnchorMove = event
+      if (!anchorMoveFrame) anchorMoveFrame = requestAnimationFrame(flushAnchorMove)
+      return
+    }
     if (gesture.type === 'motion-path-waypoint') {
       pendingWaypointMove = {
         pointerId: event.pointerId,
@@ -2436,8 +2485,6 @@ function onWindowPointerMove(event: PointerEvent) {
       updateRotateGesture(gesture, point, event)
     } else if (gesture.type === 'path-node') {
       updatePathNodeGesture(gesture, point, event)
-    } else {
-      updateAnchorGesture(gesture, point)
     }
     return
   }
@@ -2454,6 +2501,10 @@ function onWindowPointerMove(event: PointerEvent) {
 function onWindowPointerUp(event: PointerEvent) {
   if (activeGesture.value) {
     if (event.pointerId !== activeGesture.value.pointerId) return
+    if (activeGesture.value.type === 'anchor' && activeGesture.value.moved) {
+      pendingAnchorMove = event.type === 'pointerup' ? event : null
+      flushAnchorMove()
+    }
     if (activeGesture.value.type === 'motion-path-waypoint') {
       if (event.type === 'pointercancel') {
         cancelPendingWaypointMove()
@@ -2530,7 +2581,20 @@ function onTextEditorKeydown(event: KeyboardEvent) {
   }
 }
 
+function cancelAnchorGesture() {
+  if (activeGesture.value?.type !== 'anchor') return
+  pendingAnchorMove = null
+  flushAnchorMove()
+  finishGesture()
+}
+
 function onWindowKeyDown(event: KeyboardEvent) {
+  if (activeGesture.value?.type === 'anchor' && event.key === 'Escape') {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    cancelAnchorGesture()
+    return
+  }
   if (activeGesture.value?.type === 'motion-path-waypoint' && event.key === 'Escape') {
     event.preventDefault()
     event.stopPropagation()
@@ -2607,7 +2671,9 @@ function observeStageMutations() {
 
   if (typeof MutationObserver === 'undefined') return
 
-  mutationObserver = new MutationObserver(() => {
+  mutationObserver = new MutationObserver((records) => {
+    // 拖动时参考点挂载在选框内，不能触发对整台 BAS 舞台的重复测量。
+    if (activeGesture.value?.type === 'anchor' && records.every(record => overlayRootRef.value?.contains(record.target))) return
     scheduleStageSync()
   })
 
@@ -2617,9 +2683,21 @@ function observeStageMutations() {
   })
 }
 
+// offsetWidth 会提前舍去布局小数；在未投影的内层盒上按浏览器实际平移规则换算。
+function readTextSize(clipId: string) {
+  const inner = actualInnerElements.get(clipId)
+  if (!inner?.isConnected || !itemByClipId.value.has(clipId)) return null
+  const style = getComputedStyle(inner)
+  const scale = style.transform === 'none' ? 1 : new DOMMatrixReadOnly(style.transform).a
+  const size = resolveTextAnchorSize(Number.parseFloat(style.width), Number.parseFloat(style.height), scale)
+  return size.width > 0 && size.height > 0 ? size : null
+}
+
 onMounted(() => {
   mounted = true
   timelineStore.registerCanvasAlignHandler(alignSelection)
+  timelineStore.registerTextSizeHandler(readTextSize)
+  window.addEventListener('blur', cancelAnchorGesture)
   observeStageMutations()
   scheduleStageSync()
   if (document.fonts) {
@@ -2634,6 +2712,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   mounted = false
+  cancelAnchorGesture()
+  window.removeEventListener('blur', cancelAnchorGesture)
+  timelineStore.registerTextSizeHandler(null)
   cancelPendingWaypointMove()
   timelineStore.registerCanvasAlignHandler(null)
   timelineStore.setCanvasAlignTargetIds([])
@@ -2681,9 +2762,14 @@ watch(
   }
 )
 
+watch(() => Boolean(anchorHandlePoint.value), visible => {
+  if (!visible) cancelAnchorGesture()
+})
+
 watch(
   () => [props.selectedClipIds, props.selectedClipId] as const,
   ([clipIds, propPrimaryId]) => {
+    cancelAnchorGesture()
     if (marquee.value || activeGesture.value) return
     const validIds = clipIds.filter((clipId) => allItemByClipId.value.has(clipId))
     const primaryClipId = propPrimaryId && validIds.includes(propPrimaryId)
@@ -3165,6 +3251,11 @@ watch(
       </span>
     </button>
 
+    <span v-for="(point, index) in anchorPoints" :key="index" data-ui="anchor-point" aria-hidden="true"
+      :data-snapped="point.snapped" class="pointer-events-none absolute z-30 rounded-full ring-1 ring-background"
+      :class="point.snapped ? 'bg-primary' : 'bg-foreground/50'"
+      :style="getHandlePositionStyle(point.position, point.snapped ? 8 : 5)" />
+
     <button
       v-if="anchorHandlePoint"
       type="button"
@@ -3172,7 +3263,10 @@ watch(
       :class="{ 'transform-handle--engaged': activeGesture?.type === 'anchor' }"
       :style="getHandlePositionStyle(anchorHandlePoint, 18)"
       :aria-label="t('preview.transform.anchorHandle')"
+      :title="t('preview.transform.anchorHint')"
       @pointerdown="onAnchorPointerDown"
+      @dblclick.stop.prevent="centerAnchor"
+      @keydown.enter.stop.prevent="centerAnchor"
     >
       <span class="transform-handle__cap" />
     </button>

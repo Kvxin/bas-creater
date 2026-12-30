@@ -32,6 +32,7 @@ import type {
 } from "@/types/timeline";
 import { VOLUME_STEP } from "@/utils/audio/constants";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
+import type { TextAnchor } from "@/core/canvasAnchor";
 import {
   resolveBatchEditableTargets,
   resolveBoundResourceClip,
@@ -210,6 +211,26 @@ const batchTargets = computed(() =>
 );
 
 const batchSummary = computed(() => summarizeBatchClipFields(batchTargets.value.editable));
+
+const batchAnchor = computed(() => {
+  const { editable, commonType } = batchTargets.value;
+  if (commonType !== "text") return null;
+  const anchors = editable.map(({ clip, resource }) => ({
+    anchorX: clip.overrides?.anchorX ?? resource.anchorX ?? 0,
+    anchorY: clip.overrides?.anchorY ?? resource.anchorY ?? 0
+  }));
+  const first = anchors[0]!;
+  return anchors.every(a => a.anchorX === first.anchorX && a.anchorY === first.anchorY) ? first : null;
+});
+
+const updateAnchor = (anchor: Partial<TextAnchor>, keepPosition: boolean) => {
+  const clip = boundSelectedClip.value;
+  if (clip || timelineStore.selectedClipIds.length > 1) {
+    timelineStore.updateTextClipsAnchor(clip ? [clip.id] : timelineStore.selectedClipIds, anchor, { keepPosition });
+  } else if (selected.value?.type === "text") {
+    danmuStore.updateSelected(anchor);
+  }
+};
 
 const projectFontFamilies = computed(() => collectProjectFontFamilies(danmuStore.danmus, timelineStore.tracks));
 
@@ -954,6 +975,8 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
         :locked-count="batchTargets.lockedCount"
         :total-count="timelineStore.selectedClipIds.length"
         :summary="batchSummary"
+        :anchor="batchAnchor"
+        @update-anchor="updateAnchor"
         :has-canvas-reference-size="Boolean(timelineStore.canvasReferenceSize)"
         :canvas-reference-size="timelineStore.canvasReferenceSize"
         :used-font-families="projectFontFamilies"
@@ -1113,10 +1136,11 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :can-align-to-canvas="canAlignSingleToCanvas"
           :effective-z="effectiveClipZ"
           :anchor-percentage-mode="anchorPercentageMode"
+          :anchor-locked="Boolean(boundSelectedClip && (isSelectedTrackLocked || timelineStore.effectScopeLocked))"
           :get-percentage-input-value="getPercentageInputValue"
           :inert="effectiveSelection.error"
           @update-field="updateField"
-          @update-resource-field="updateResourceField"
+          @update-anchor="updateAnchor"
           @update-clip-3d="updateClip3d"
           @update-percentage-value="updatePercentageValue"
           @update-anchor-percentage-mode="updateAnchorPercentageMode"

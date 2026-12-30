@@ -63,6 +63,8 @@
 
 ### 5. 文本拆分与片段启用态
 
+- **文本锚点事务**：`useTimelineStore.updateTextClipsAnchor` 仅处理当前层级未锁定的文本实例，检查 `effectScopeLocked` 与 `isTrackLocked`，跳过重复 ID、非文本与未选中的共享实例。保持位置时先按当前时刻（片段外取临近端点）的尺寸、缩放和旋转计算每个实例的补偿，再同步写入 `overrides` 与所有显式位置关键帧，包括裁剪窗口外的帧。只平移已有的关键帧轴，保留时间、缓动、其他属性、选区与基态时间；无论是否自动打帧均不插帧。固定尺寸和变换下整条轨迹原位，尺寸或变换随时间变化时以当前帧为准，其余位置帧应用同一位移。关闭保持位置时仅修改锚点。批量操作共用一次历史快照，工程版本仍为 7。
+
 - **文本拆分**：`src/core/textSplit.ts`（`planTextSplitLayout`）只负责按字或按行拆分文本、测量单位宽度、应用锚点与旋转并返回百分比坐标。`src/utils/textMeasure.ts`（`createTextMeasure`）在浏览器 Canvas 可用时测量字体，测试与无 DOM 环境使用确定性回退值。
 - **拆分编排**：`src/stores/timeline.ts`（`splitTextClipToGroup`）读取资源与片段覆盖值，按 `staggerMs` 创建独立文本资源、子轨道和分组。默认替换源片段，关闭替换时在同层新建轨道。动画关键帧、特效和三维标记按 `inheritAnimation` 控制深拷贝，任何中途失败都会删除已创建资源并恢复原片段。
 - **片段启用态**：`src/types/timeline.ts`（`TimelineClipBase.disabled`）以可选布尔字段保存非破坏性禁用状态，缺省和 `false` 都表示启用。`src/stores/timeline.ts`（`setClipsDisabled`、`toggleClipsDisabled`）批量更新时跳过锁定轨道和锁定作用域，`Shift+E` 与 `src/config/menus.ts`（`clip.toggleDisabled`）共用同一入口。

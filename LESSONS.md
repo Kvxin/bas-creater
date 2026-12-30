@@ -76,6 +76,12 @@
 - **防护方式**：用不占布局的内偏 `outline` 表示边缘。`childDragGeometry` 在 `.bas-danmaku` 处停止累乘：该层的 `left/top: 50%` 与 `translate(-50%, -50%)` 相消，单独计入变换会将父级参照框和子级轨迹移走半个画布。`e2e/web/motion-path.spec.ts` 对比引擎与预览层尺寸、SVG 屏幕矩阵、子片段真实起点及播放中的实际变换。
 - **Seen**: 1×（2026-12-29，#126）
 
+**补偿文本锚点时，使用 BAS 画布内尺寸，并核对浏览器实际用于百分比平移的未投影参照盒。**
+- **原因与证据**：`public/bas.js` 以内部 `.bas-danmaku` 的 `offsetWidth` / `offsetHeight` 换算坐标。`PreviewPanel.vue` 的 800×450 画布带 1px 内边框时只剩 798×448，`e2e/web/canvas-anchor.spec.ts` 实测旋转 45°、缩放 1.5 倍后居中锚点仍漂移约 0.28px。文本 `offsetWidth` 也会舍去小数。
+- **跨端证据**：Ubuntu 桌面用例在居中后超时。复现 392.875px 宽的文本时，WebKit 的计算样式仍给出半宽 196.4375px，实际 `translate(-50%)` 却平移 196.5px（设备像素比 1）；Chromium 保留小数。仅检查计算样式会漏掉偏移。
+- **防护方式**：保持边线不参与布局。`src/utils/textMeasure.ts` 的 `resolveTextAnchorSize` 检测实际平移规则，按需对齐设备像素，再乘内层缩放。`e2e/web/canvas-anchor.spec.ts` 固定两轴小数并检查重绘后的真实中心，`e2e/tauri/editor.spec.ts` 同时核对渲染和磁盘坐标。
+- **Seen**: 2×（2026-12-29，Issue #147 画布内尺寸、PR #240 WebKit 百分比平移）
+
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
 - **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。

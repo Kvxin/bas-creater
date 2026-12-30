@@ -223,6 +223,40 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     });
     await browser.waitUntil(() => diskMatches(true), { timeout: 15_000, interval: 300 });
 
+    // 4d. 撤销后重新选中实例，核实原位锚点变更、真实 BAS 盒与磁盘快照中的共享素材。
+    await (await $(clipSelector)).click();
+    const transformTab = '[role="tab"][aria-controls="properties-tab-transform"]';
+    await waitForVisible(transformTab);
+    await (await $(transformTab)).click();
+    const centerPreset = '[data-ui="anchor-grid"] button:nth-child(5)';
+    const textSelector = ".bas-danmaku-item--obj_e2e_clip_1 > .bas-danmaku-item-inner";
+    await waitForVisible(centerPreset);
+    await waitForVisible(textSelector);
+    const readPosition = () => browser.execute((selector: string) => {
+      const element = document.querySelector<HTMLElement>(selector);
+      if (!element) return null;
+      const rect = element.getBoundingClientRect();
+      return { x: rect.left, y: rect.top, transform: element.style.transform };
+    }, textSelector);
+    const beforeAnchor = await readPosition();
+    assert.ok(beforeAnchor);
+    const beforeAssets = readDiskProjectSnapshot(state.projectFilePath).assets;
+    await (await $(centerPreset)).click();
+    await browser.waitUntil(async () => {
+      const pos = await readPosition();
+      return Boolean(pos && pos.transform.includes("-50%") && Math.hypot(pos.x - beforeAnchor.x, pos.y - beforeAnchor.y) < 0.05);
+    }, { timeout: 10_000, timeoutMsg: "Expected centered anchor to preserve the BAS text position" });
+    await browser.waitUntil(() => {
+      const saved = readDiskProjectSnapshot(state.projectFilePath);
+      const clip = saved.tracks[0]?.clips[0];
+      const text = saved.assets[0];
+      return clip?.kind === "resource" && clip.overrides?.anchorX === 0.5 && clip.overrides.anchorY === 0.5 &&
+        Number.parseFloat(String(clip.overrides.x)) > 50 && Number.parseFloat(String(clip.overrides.y)) > 40 &&
+        !clip.keyframes?.length && text?.type === "text" && text.danmu.type === "text" &&
+        text.danmu.content === editedText && !text.danmu.anchorX && !text.danmu.anchorY;
+    }, { timeout: 15_000, timeoutMsg: "Expected only the clip to persist the anchor and compensated position" });
+    assert.deepEqual(readDiskProjectSnapshot(state.projectFilePath).assets, beforeAssets);
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

@@ -24,7 +24,8 @@ export default defineConfig({
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
-  workers: 1,
+  // CI 按文件并行，为录像上传留出时间；同一文件内仍按声明顺序运行。
+  workers: process.env.CI ? 2 : 1,
   timeout: Math.max(60_000, 60_000 + pacing.stepDelayMs * 20),
   expect: {
     timeout: 15_000
