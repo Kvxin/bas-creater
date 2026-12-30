@@ -23,6 +23,7 @@ import {
   Scissors,
   ScissorsLineDashed,
   Search,
+  SplitSquareHorizontal,
   Trash2,
   Ungroup,
   X,
@@ -62,6 +63,7 @@ const emit = defineEmits<{
   (e: "zoom-fit"): void;
   (e: "edit-marker", marker: TimelineMarker): void;
   (e: "search"): void;
+  (e: "transition"): void;
 }>();
 
 const { t } = useI18n();
@@ -467,7 +469,7 @@ const cancelJumpTimeInput = () => {
   <div
     class="toolbar h-10 bg-panel flex items-center justify-between px-2 py-1 text-xs text-muted-foreground gap-3 shrink-0"
   >
-    <div class="flex min-w-0 items-center gap-1">
+    <div class="scrollbar-thin flex min-w-0 items-center gap-1 overflow-x-auto">
       <!-- 时间码与参考帧率触发器 -->
       <button
         ref="triggerRef"
@@ -654,6 +656,17 @@ const cancelJumpTimeInput = () => {
       >
         <Ungroup class="size-4" />
       </button>
+      <Button
+        variant="ghost"
+        size="icon"
+        data-ui="insert-transition"
+        :title="t('transitions.title')"
+        :aria-label="t('transitions.title')"
+        :disabled="timelineStore.effectScopeLocked || timelineStore.isTrackLocked(timelineStore.selectedTrackId)"
+        @click="emit('transition')"
+      >
+        <SplitSquareHorizontal class="size-4" />
+      </Button>
       <button
         type="button"
         class="ui-icon-button"

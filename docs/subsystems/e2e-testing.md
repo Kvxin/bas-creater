@@ -20,6 +20,7 @@
 ## 主运行路径与跨平台录像机制
 
 ### 1. Web 端（Playwright）
+- `pnpm test:e2e:web screen-transitions.spec.ts` 覆盖 #198 的工具栏与空白菜单、窄屏布局、参数和调色、快速拖动预演滑块、切镜像素、预算与导出一致性，以及组内独立轨道和嵌套分组的单步撤销重做。对应桌面用例在 `e2e/tauri/editor.spec.ts` 检查真实临时工程中转场分组、路径、缓动与撤销后的资产回收。
 - `e2e/web/camera-scene.spec.ts` 使用三条不同 Z 深度的文本轨道与全局摄像机，覆盖环绕、拖动取消、单步撤销、侧视深度拖动、逐帧自动关键帧、瞄准、返回 BAS 播放、导出解析及重开工程。可用 `pnpm test:e2e:web camera-scene.spec.ts` 单独运行。
 - 自动拉起 Vite 开发服务器（`127.0.0.1:5173/bas-creater/`），在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
 - 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。

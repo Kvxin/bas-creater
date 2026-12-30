@@ -188,6 +188,39 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // #198：真实桌面上生成转场，校验磁盘内的三个路径、分组及单步撤销。
+    await waitForVisible('[data-ui="insert-transition"]');
+    await $('[data-ui="insert-transition"]').click();
+    await waitForVisible('[data-ui="transition-dialog"] canvas');
+    await pauseForVideo();
+    await $('[data-ui="transition-confirm"]').click();
+    await waitForVisible('[data-ui="timeline-tracks"] [data-clip-kind="group"]');
+    const checkTransition = async (inserted: boolean) => {
+      await browser.waitUntil(() => {
+        try {
+          const project = readDiskProjectSnapshot(state.projectFilePath);
+          const paths = project.assets.filter(asset => asset.type === "path");
+          const groups = project.tracks.flatMap(track => track.clips).filter(clip => clip.kind === "group");
+          if (!inserted) return !paths.length && !groups.length && project.assets.length === 1;
+          return paths.length === 3 && groups.length === 1 && groups[0]!.tracks.length === 3 &&
+            groups[0]!.tracks.every(track => {
+              const clip = track.clips[0];
+              return clip?.kind === "resource" && paths.some(p => p.id === clip.resourceId) &&
+                clip.keyframes?.length === 3 && clip.keyframes[0]?.easing?.startsWith("cubic-bezier");
+            });
+        } catch {
+          return false;
+        }
+      }, { timeout: 15000, interval: 250, timeoutMsg: `Transition persistence mismatch: inserted=${inserted}` });
+    };
+    await checkTransition(true);
+    await browser.execute(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true
+      }));
+    });
+    await checkTransition(false);
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

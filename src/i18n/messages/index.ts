@@ -10,6 +10,7 @@ import preview from "./preview";
 import properties from "./properties";
 import resources from "./resources";
 import timeline from "./timeline";
+import transitions from "./transitions";
 import groups from "./groups";
 import effects from "./effects";
 import camera from "./camera";
@@ -41,6 +42,7 @@ export const messages = {
     resources: resources["zh-CN"],
     properties: properties["zh-CN"],
     timeline: timeline["zh-CN"],
+    transitions: transitions["zh-CN"],
     preview: preview["zh-CN"],
     audio: audio["zh-CN"],
     menus: menus["zh-CN"],
@@ -59,6 +61,7 @@ export const messages = {
     resources: resources.en,
     properties: properties.en,
     timeline: timeline.en,
+    transitions: transitions.en,
     preview: preview.en,
     audio: audio.en,
     menus: menus.en,
@@ -77,6 +80,7 @@ export const messages = {
     resources: resources.ja,
     properties: properties.ja,
     timeline: timeline.ja,
+    transitions: transitions.ja,
     preview: preview.ja,
     audio: audio.ja,
     menus: menus.ja,
