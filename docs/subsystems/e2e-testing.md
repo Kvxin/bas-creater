@@ -20,8 +20,10 @@
 ## 主运行路径与跨平台录像机制
 
 ### 1. Web 端（Playwright）
+
 - `pnpm test:e2e:web preview-playback-rate.spec.ts preview-reference-media.spec.ts` 验证 0.5× 与 2× 的真实播放耗时、延迟入场、运动终点、瞬时文本、无重建切速、音视频速率、循环与焦点保护。`e2e/tauri/editor.spec.ts` 另在桌面 WebView 中检查快捷键调速和舞台动画速率。
 - `e2e/web/audio-monitor.spec.ts` 导入本地合成 WAV，观察原生振荡器的实际调度和输出增益，校验 120 BPM 工作区回跳、嵌套分组拍位、窄屏布局、静音、撤销与重开偏好；`e2e/web/preview-reference-media.spec.ts` 验证参考视频在播放对时中保持主静音。可用 `pnpm test:e2e:web audio-monitor.spec.ts preview-reference-media.spec.ts` 运行。
+- 音频对轨（#182）：`e2e/web/audio-scrub.spec.ts` 上传合成 WAV，通过真实 Web Audio 调度参数与波形画布检查擦洗、停止、分组偏移、周边试播回位/中断、锁定、滑移、撤销与重开。分组用例还检查原速擦洗、2× 试播及节拍器局部窗口。`e2e/web/preview-reference-media.spec.ts` 在可编译分组中核对视频播放与回位。`e2e/tauri/editor.spec.ts` 另在桌面窗口检查擦洗快捷键、按钮和试播时间码。
 - `e2e/web/camera-scene.spec.ts` 使用三条不同 Z 深度的文本轨道与全局摄像机，覆盖环绕、拖动取消、单步撤销、侧视深度拖动、逐帧自动关键帧、瞄准、返回 BAS 播放、导出解析及重开工程。可用 `pnpm test:e2e:web camera-scene.spec.ts` 单独运行。
 - 自动拉起 Vite 开发服务器（`127.0.0.1:5173/bas-creater/`），在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
 - CI 使用两个 Playwright worker 按文件并行，同一文件内的用例仍按顺序执行。本地默认单 worker，可设置 `CI=true` 复现并行模式。每个用例使用隔离的浏览器上下文，所有录像汇入同一份报告，给 15 分钟作业内的索引生成与上传留出时间。

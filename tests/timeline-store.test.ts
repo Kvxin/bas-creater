@@ -12,6 +12,8 @@ import { useAssetsStore } from "../src/stores/assets";
 import { useAudioStore } from "../src/stores/audio";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
+import { nextTick, ref } from "vue";
+import { mountHistory } from "./helpers/mountHistory";
 
 const setup = () => {
   setActivePinia(createPinia());
@@ -34,6 +36,90 @@ const group = (id: string, trackId: string, startTime: number, tracks: TimelineT
 
 const allIds = (clip: TimelineClip): string[] =>
   clip.kind === "group" ? [clip.id, ...clip.tracks.flatMap((item) => [item.id, ...item.clips.flatMap(allIds)])] : [clip.id];
+
+test("locked group protects child audio volume, mute and trim even on an unlocked inner track", () => {
+  const { timeline, audio } = setup();
+  audio.add({ id: "a", type: "audio-file", name: "a.wav", url: "blob:a", file: new File([], "a.wav"), duration: 3000 });
+  const inner = track("inner", [textClip("clip", "inner", 0, { resourceId: "a", sourceInMs: 500 })], { type: "audio" });
+  timeline.loadTimeline([track("root", [group("g", "root", 500, [inner])])]);
+  timeline.enterGroup("g");
+  timeline.rootTracks[0]!.locked = true;
+  assert.equal(timeline.effectScopeLocked, true);
+  const clip = timeline.tracks[0]!.clips[0]!;
+  const before = JSON.stringify(clip);
+  timeline.updateClipVolume("clip", -10);
+  timeline.toggleClipMuted("clip");
+  timeline.previewClipParams("clip", { volume: -6 });
+  timeline.commitPreview();
+  assert.equal(JSON.stringify(clip), before);
+  assert.equal(timeline.updateAudioClipTiming("clip", { duration: 250 }), false);
+  assert.equal(timeline.slipAudioClipSource("clip", 0), false);
+  assert.equal(timeline.resetAudioClipTrim("clip"), false);
+  assert.equal(JSON.stringify(clip), before);
+});
+
+test("audio timing edits respect source bounds, locked tracks, fps and timeline order", () => {
+  const { timeline, audio } = setup();
+  audio.add({ id: "a", type: "audio-file", name: "a.wav", url: "blob:a", file: new File([], "a.wav"), duration: 3000 });
+  const clip = textClip("clip", "au", 0, { resourceId: "a", sourceInMs: 500 });
+  timeline.loadTimeline([track("au", [clip, { ...clip, id: "other", startTime: 2000 }], { type: "audio" }),
+    track("dm", [textClip("text", "dm", 0)])]);
+  timeline.fps = 25;
+  assert.equal(timeline.updateAudioClipTiming("text", { duration: 400 }), false);
+  assert.equal(timeline.updateAudioClipTiming("clip", { duration: NaN }), false);
+  assert.equal(timeline.updateAudioClipTiming("clip", { startTime: 3000.08, duration: 0 }), true);
+  const lane = timeline.tracks[0]!;
+  const edited = lane.clips[1]!;
+  assert.deepEqual([edited.id, edited.startTime, edited.duration], ["clip", 3000.1, 40]);
+  assert.equal(timeline.slipAudioClipSource("clip", 5000), true);
+  assert.equal(edited.sourceInMs, 2960);
+  assert.equal(timeline.updateAudioClipTiming("clip", { duration: 2000 }), false);
+  lane.locked = true;
+  assert.equal(timeline.slipAudioClipSource("clip", 0), false);
+  assert.equal(timeline.updateAudioClipTiming("clip", { startTime: 100 }), false);
+  assert.equal(timeline.resetAudioClipTrim("clip"), false);
+  assert.deepEqual([edited.startTime, edited.duration, edited.sourceInMs], [3000.1, 40, 2960]);
+  lane.locked = false;
+  assert.equal(timeline.resetAudioClipTrim("clip"), true);
+  assert.deepEqual([edited.startTime, edited.duration, edited.sourceInMs], [3000.1, 3000, 0]);
+  assert.equal(timeline.duration, 6000.1);
+});
+
+test("timing, slip and reset each undo and redo in one step without saving the waveform preview", async () => {
+  const { timeline } = setup();
+  const hydrating = ref(true);
+  const history = mountHistory(hydrating, "audio-timing");
+  try {
+    useAssetsStore().upsertAsset({ id: "a", type: "audio-file", binId: null,
+      audio: { id: "a", name: "a.wav", duration: 3000 }, location: { kind: "project", path: "a.wav" } });
+    timeline.loadTimeline([track("au", [textClip("clip", "au", 0, { resourceId: "a", sourceInMs: 0 })], { type: "audio" })]);
+    timeline.setSelectedClip("clip");
+    hydrating.value = false;
+    const state = () => JSON.stringify(timeline.rootTracks);
+    for (const change of [
+      () => timeline.updateAudioClipTiming("clip", { startTime: 700, duration: 1200 }),
+      () => timeline.slipAudioClipSource("clip", 800),
+      () => timeline.resetAudioClipTrim("clip")
+    ]) {
+      const before = state();
+      timeline.slipPreview = { clipId: "clip", sourceInMs: 700 };
+      await nextTick();
+      timeline.discardPreview();
+      assert.equal(change(), true);
+      await nextTick();
+      const after = state();
+      assert.notEqual(after, before);
+      history.dispatchKeyDown({ key: "z", ctrlKey: true });
+      await nextTick();
+      assert.equal(state(), before);
+      history.dispatchKeyDown({ key: "y", ctrlKey: true });
+      await nextTick();
+      assert.equal(state(), after);
+    }
+  } finally {
+    history.unmount();
+  }
+});
 
 test("addClip types empty tracks, rejects mismatched resources, and removing the last clip clears the type", () => {
   const { timeline, danmu, audio } = setup();

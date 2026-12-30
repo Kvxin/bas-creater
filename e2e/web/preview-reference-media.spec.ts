@@ -179,6 +179,12 @@ test.describe("Preview Backdrop & Local Reference Media (#77)", () => {
     expect(Math.abs(timeInGroupA - 2)).toBeLessThan(0.2);
     await pauseForVideo();
 
+    // 组内父引用不可用时沿用 BAS 诊断，试播失败不能把游标留在预滚起点。
+    await page.locator('[data-ui="preview-next-frame"]').click();
+    await page.keyboard.press("Shift+k");
+    await expect(page.locator('[data-ui="preview-timecode-mode"]')).toHaveText("00:00:00:01", { timeout: 2000 });
+    await page.locator('[data-ui="preview-prev-frame"]').click();
+
     // 6. 在 Group A 内选中子按钮并点击「跳转并选中父片段」（locateAndSelectClip）直达 Group B（7000ms）
     // 两次局部时间均为 0，参考视频必须从 2s 跳至 7s
     await page.locator('[data-ui="timeline-tracks"] [data-clip-kind="resource"]').first().click();
@@ -190,6 +196,15 @@ test.describe("Preview Backdrop & Local Reference Media (#77)", () => {
       .toBeGreaterThan(6.8);
     const timeInGroupB = await refVideo.evaluate((el: HTMLVideoElement) => el.currentTime);
     expect(Math.abs(timeInGroupB - 7)).toBeLessThan(0.2);
+
+    // #182：在父片段所在的可编译分组试播，视频按根时间播放并回到组入点。
+    await expect(page.locator("#danmaku .bas-danmaku-item-text").first()).toBeVisible();
+    await page.keyboard.press("Shift+k");
+    await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => !el.paused && el.currentTime > 7.1),
+      { intervals: [50] }).toBe(true);
+    await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
+    await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(7, 1);
+    await expect(page.locator('[data-ui="preview-timecode-mode"]')).toHaveText("00:00:00:00");
 
     // 30fps 下步进一帧 -> 参考视频应进至 7.0333s
     await page.locator('[data-ui="preview-next-frame"]').click();

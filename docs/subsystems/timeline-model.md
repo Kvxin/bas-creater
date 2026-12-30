@@ -56,6 +56,9 @@
 `src/core/audioBeats.ts` 的 `computeRmsEnvelope` 与 `detectAudioBeatsFromEnvelope` 使用对数能量通量、局部均值/标准差阈值和最小间隔峰值拾取，在 `[sourceInMs, sourceInMs + clipDurationMs)` 音源窗口内检测并映射到根时间轴，结果量化到 `0.1ms` 且受 `MAX_AUDIO_BEAT_MARKERS = 512` 限制；`src/utils/audio/audio-beats.ts` 仅负责从 `AudioBuffer` 提取多声道 PCM，`useTimelineStore.detectBeatMarkersFromClip` 通过 `mergeBeatMarkers` 追加检测结果并保留手动标记，工具栏与音频片段右键菜单共用该入口。
 
 ### 4. 非破坏性裁剪、同轨涟漪删除与拆分
+
+- **音频对轨**：`src/stores/timeline.ts` 的 `updateAudioClipTiming`、`slipAudioClipSource`、`resetAudioClipTrim` 经 `resolveAudioTrimMeta` 取得源时长，拒绝缺失时长、非法数值、锁定轨道或锁定祖先。`src/core/audioScrub.ts` 以 0.1 ms 量化：起点非负，单独修改时长保留源入点，最短一帧（源尾余量不足一帧时以余量为限），源入点和时长合计不超过全长。滑移只改源入点，保留切换帧率前已有的短窗口；对齐只移起点，重置保留起点、恢复完整音源。移动后按起点排序，每次有效提交重算时长并支持一次撤销/重做。
+- **滑移预览**：`AudioClipProperties.vue` 的输入框和滑条共享草稿，rAF 写入 `src/stores/timeline/preview.ts` 的 `slipPreview`，仅供 `TimelinePanel.vue` 传递波形源偏移。确认输入或滑条提交时写入 `sourceInMs`，取消、切换片段和卸载清除草稿。锁定时同时禁用音量、静音和对轨控件。临时值不进入 `clip.params`、历史与自动保存，工程仍使用原有三个时间字段。
 - **右边缘裁剪**：`applyClipUpdates` 更新 `duration` 时保留窗口外关键帧不删除（拉回即可无损恢复），仅 `clip.effects` 经 `sliceEffects(effects, 0, duration)` 裁掉超界区间。
 - **左边缘裁剪**：`trimClip` 将 `baseKeyframeTimeMs` 与全部 `keyframes[].timeMs` 平移 `-deltaStart` 使关键帧锚定绝对时间原位（`baseKeyframeTimeMs === 0` 时自动删键）；音频片段则统一同步推进 `sourceInMs` 并受音频源文件时长与 `0` 起点约束（`useTimelineInteractions` 拖拽裁剪与播放头裁剪共用）。
 - **Alt 变速伸缩**：`useTimelineInteractions.startResizeClip` 在非音频片段边缘拖拽按住 `Alt` 时只更新本地预览，`computeRateStretchClipPlan` 以拖拽边为锚点按比例映射片段起点、时长、`baseKeyframeTimeMs`、全部关键帧与特效区间，松手由 `rateStretchClip` 一次性提交；音频、分组、非法边界和锁定轨道继续走原裁剪或拒绝写入。

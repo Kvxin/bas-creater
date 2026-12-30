@@ -66,7 +66,8 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
         void audioEngine
           .loadAudioBuffer(resource.url)
           .then((buffer) => {
-            if (!isStillActive()) return;
+            // 资源失效后旧解码仍可返回；同一 URL 的新缓冲不能授权旧请求发声。
+            if (!isStillActive() || !audioEngine.hasCachedBuffer(resource.url, buffer)) return;
             const schedule = computeAudioClipSchedule({
               clipStartMs: clipStart,
               clipDurationMs: clip.duration,

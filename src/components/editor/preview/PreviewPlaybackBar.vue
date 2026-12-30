@@ -4,6 +4,7 @@ import { onClickOutside } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import {
   Check,
+  BetweenHorizontalStart,
   ChevronDown,
   Pencil,
   Play,
@@ -55,6 +56,7 @@ const emit = defineEmits<{
   (e: "seek-to-start"): void;
   (e: "step-prev-frame"): void;
   (e: "toggle-play"): void;
+  (e: "play-around"): void;
   (e: "step-next-frame"): void;
   (e: "skip-forward"): void;
   (e: "toggle-loop"): void;
@@ -260,6 +262,19 @@ const applyCustomResolution = () => {
       <button @click="emit('skip-forward')" class="transport-button" :title="t('preview.playback.skipForward')">
         <SkipForward class="size-3.5 fill-current" />
       </button>
+      <Button
+        type="button"
+        size="icon"
+        variant="ghost"
+        class="transport-button"
+        data-ui="play-around"
+        :disabled="!props.durationMs"
+        :title="t('audio.playAround')"
+        :aria-label="t('audio.playAround')"
+        @click="emit('play-around')"
+      >
+        <BetweenHorizontalStart class="size-3.5" />
+      </Button>
       <button
         type="button"
         @click="emit('toggle-loop')"

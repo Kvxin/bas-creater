@@ -42,6 +42,8 @@ import {
 } from "@/core/compiler";
 import { getAudioEngine } from "@/utils/audio/audio-engine";
 import { scheduleAudioPlayback } from "@/utils/audio/audio-playback";
+import { computePlayAroundRange } from "@/core/audioScrub";
+import { useAudioScrub } from "@/composables/useAudioScrub";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
 import { isEditableEventTarget } from "@/utils/keyboard";
 import TransformControls from "./controls/TransformControls.vue";
@@ -600,9 +602,11 @@ const schedulePreview = () => {
 
 // ---- Audio Engine 播放 ----
 
+const { triggerAudioScrub } = useAudioScrub();
 let audioPlaybackRequestId = 0;
 
-const activeLoopBounds = computed(() => timelineStore.playbackLoopBounds);
+const playAround = ref<ReturnType<typeof computePlayAroundRange>>(null);
+const activeLoopBounds = computed(() => playAround.value ? null : timelineStore.playbackLoopBounds);
 
 const isAtTimelineEnd = (timeMs = timelineStore.currentTime) => {
   const epsilonMs = Math.min(1000 / 60, getFrameDurationMs(timelineStore.fps) * 0.5);
@@ -610,22 +614,25 @@ const isAtTimelineEnd = (timeMs = timelineStore.currentTime) => {
 };
 
 async function startAudioPlayback(startTimeMs: number) {
-  if (timelineStore.activeScopeDisabled) return stopAudioPlayback();
+  const around = playAround.value;
+  if (!around && timelineStore.activeScopeDisabled) return stopAudioPlayback();
   monitor.stop();
   const requestId = ++audioPlaybackRequestId;
   const isStillActive = () => requestId === audioPlaybackRequestId && timelineStore.isPlaying;
-  const loopBounds = activeLoopBounds.value;
+  // 试播使用根音轨，节拍标记和 BAS 始终使用当前编辑层的局部时间。
+  const endMs = around ? Math.min(around.endMs, timelineStore.duration) : activeLoopBounds.value?.endMs ?? null;
+  const offset = around ? timelineStore.activeGroupOffsetMs : 0;
   await scheduleAudioPlayback({
     audioEngine,
-    tracks: timelineStore.tracks,
+    tracks: around ? timelineStore.rootTracks : timelineStore.tracks,
     audioResources: audioStore.audioResources,
-    startTimeMs,
+    startTimeMs: startTimeMs + offset,
     playbackRate: timelineStore.playbackRate,
-    windowEndMs: loopBounds?.endMs ?? null,
+    windowEndMs: endMs === null ? null : endMs + offset,
     isStillActive,
     isClipMuted: clip => timelineStore.isClipMuted(clip),
     getEffectiveVolume: clip => timelineStore.getEffectiveVolume(clip),
-    getCurrentTimeMs: () => basService.getCurrentTime(),
+    getCurrentTimeMs: () => basService.getCurrentTime() + offset,
     onLoadError: (clipId, err) => {
       console.warn(`[PreviewPanel] Failed to load audio for clip ${clipId}:`, err);
     }
@@ -633,7 +640,7 @@ async function startAudioPlayback(startTimeMs: number) {
     if (isStillActive()) console.warn("[PreviewPanel] Audio playback unavailable:", err);
   });
   if (isStillActive()) {
-    monitor.start(startTimeMs, loopBounds?.endMs ?? timelineStore.duration, timelineStore.playbackRate);
+    monitor.start(startTimeMs, endMs ?? timelineStore.duration, timelineStore.playbackRate);
   }
 }
 
@@ -645,12 +652,17 @@ function stopAudioPlayback() {
 
 // 切速也可能跨过出点；回跳和片尾已自行重排或停止音频。
 function publishPlaybackTime(currentTime: number): boolean {
+  const around = playAround.value;
+  if (around && currentTime >= Math.min(around.endMs, timelineStore.duration)) {
+    stopPlayback(around.anchorMs);
+    return false;
+  }
   const bounds = activeLoopBounds.value;
   if (bounds && currentTime >= bounds.endMs - getPlaybackLoopEpsilonMs(timelineStore.fps, bounds)) {
     seekTimeline(bounds.startMs);
     return false;
   }
-  if (!bounds && isAtTimelineEnd(currentTime)) {
+  if (!around && !bounds && isAtTimelineEnd(currentTime)) {
     finishPlaybackAtEnd();
     return false;
   }
@@ -682,6 +694,7 @@ const stopSyncLoop = () => {
 };
 
 function stopPlayback(seekTimeMs?: number) {
+  playAround.value = null;
   playbackRequestId++;
   stopAudioPlayback();
   basService.pause();
@@ -887,11 +900,11 @@ watch(
 );
 
 watch(
-  [() => timelineStore.tracks, () => audioStore.audioResources, activeLoopBounds, () => timelineStore.activeScopeDisabled],
+  [() => timelineStore.tracks, () => audioStore.audioResources, () => timelineStore.playbackLoopBounds, () => timelineStore.activeScopeDisabled],
   ([, , loopBounds]) => {
     if (!timelineStore.isPlaying) return;
     const currentMs = basService.getCurrentTime();
-    if (loopBounds) {
+    if (!playAround.value && loopBounds) {
       const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
       if (currentMs >= loopBounds.endMs - epsilonMs) {
         seekTimeline(loopBounds.startMs);
@@ -922,13 +935,15 @@ watch(
     }
 
     if (!isPlayingNow) {
+      playAround.value = null;
       playbackRequestId++;
       stopAudioPlayback();
       basService.pause();
       stopSyncLoop();
       if (needsRecompile.value) schedulePreview();
     }
-  }
+  },
+  { flush: "sync" }
 );
 
 watch(
@@ -972,7 +987,12 @@ const handleGlobalPlaybackKeyDown = (event: KeyboardEvent) => {
     timelineStore.toggleLoop();
     return;
   }
-  if (event.code === "Space" && !event.repeat && !target?.closest("button, [role='button']")) {
+  if (event.code === "KeyK" && event.shiftKey && !event.repeat) {
+    event.preventDefault();
+    void playAroundPlayhead();
+    return;
+  }
+  if (event.code === "Space" && !event.repeat && (playAround.value || !target?.closest("button, [role='button']"))) {
     event.preventDefault();
     void togglePlay();
   }
@@ -1090,22 +1110,33 @@ const togglePlay = async () => {
   }
 };
 
-const playFromStart = async () => {
+const playFromStart = () => playWindow(null);
+
+const playAroundPlayhead = () => {
+  const range = computePlayAroundRange({ playheadMs: timelineStore.currentTime, durationMs: timelineStore.duration });
+  if (range) return playWindow(range);
+};
+
+const playWindow = async (range: ReturnType<typeof computePlayAroundRange>) => {
   if (!basInitialized.value) return;
   if (timelineStore.duration <= 0) {
     stopPlayback(0);
     return;
   }
-  stopPlayback();
+  // 试播先在锚点完成编译；失败或被用户操作取代时保持当前落点。
+  stopPlayback(range?.anchorMs ?? 0);
   const requestId = ++playbackRequestId;
-
-  seekTimeline(0);
 
   if (needsRecompile.value) {
     const compiled = await compileAndLoad(true);
     if (!compiled || requestId !== playbackRequestId) return;
   }
 
+  if (range) {
+    if (timelineStore.currentTime !== range.anchorMs) return;
+    seekTimeline(range.startMs);
+  }
+  playAround.value = range;
   beginPlayback();
 };
 
@@ -1120,6 +1151,7 @@ const stepByFrames = (deltaFrames: number) => {
     stopPlayback(timelineStore.currentTime);
   }
   timelineStore.stepFrames(deltaFrames);
+  triggerAudioScrub("frame");
 };
 
 const skipForward = () => {
@@ -1561,6 +1593,7 @@ const handleTimecodeJump = (timeMs: number) => {
       :time-display-mode="timelineStore.timeDisplayMode"
       :duration-ms="timelineStore.duration"
       @play-from-start="playFromStart"
+      @play-around="playAroundPlayhead"
       @seek-to-start="seekToStart"
       @step-prev-frame="stepByFrames(-1)"
       @toggle-play="togglePlay"

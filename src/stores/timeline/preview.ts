@@ -3,7 +3,8 @@ import type { TimelineClip, TimelineClipParams } from "@/types/timeline";
 import type { TimelineStoreContext } from "./context";
 
 export const createTimelinePreview = (ctx: TimelineStoreContext) => {
-  const { findClipLocation, isTrackLocked } = ctx;
+  const { findClipLocation } = ctx;
+  const isLocked = (trackId: string) => ctx.isScopeLocked?.() || ctx.isTrackLocked(trackId);
 
   // ============================================================
   // 预览系统（Preview System）
@@ -13,11 +14,13 @@ export const createTimelinePreview = (ctx: TimelineStoreContext) => {
 
   /** 预览覆盖层：clipId -> 临时参数覆盖 */
   const previewOverlay = ref<Map<string, TimelineClipParams>>(new Map());
+  // 源入点只用于波形试滑，不混入会被写入 clip.params 的音量覆盖层。
+  const slipPreview = ref<{ clipId: string; sourceInMs: number } | null>(null);
 
   /** 应用预览覆盖（不写入历史） */
   const previewClipParams = (clipId: string, patch: TimelineClipParams) => {
     const location = findClipLocation(clipId);
-    if (!location || isTrackLocked(location.track.id)) return;
+    if (!location || isLocked(location.track.id)) return;
     const existing = previewOverlay.value.get(clipId) ?? {};
     previewOverlay.value = new Map(previewOverlay.value).set(clipId, {
       ...existing,
@@ -29,7 +32,7 @@ export const createTimelinePreview = (ctx: TimelineStoreContext) => {
   const commitPreview = () => {
     for (const [clipId, patch] of previewOverlay.value) {
       const location = findClipLocation(clipId);
-      if (location?.clip.kind === "resource" && !isTrackLocked(location.track.id)) {
+      if (location?.clip.kind === "resource" && !isLocked(location.track.id)) {
         const params = location.clip.params ?? {};
         location.clip.params = { ...params, ...patch };
       }
@@ -39,6 +42,7 @@ export const createTimelinePreview = (ctx: TimelineStoreContext) => {
 
   /** 丢弃预览：清空所有预览覆盖 */
   const discardPreview = () => {
+    slipPreview.value = null;
     previewOverlay.value = new Map();
   };
 
@@ -66,7 +70,7 @@ export const createTimelinePreview = (ctx: TimelineStoreContext) => {
   /** 更新 clip 的音量 */
   const updateClipVolume = (clipId: string, volume: number) => {
     const location = findClipLocation(clipId);
-    if (location?.clip.kind === "resource" && !isTrackLocked(location.track.id)) {
+    if (location?.clip.kind === "resource" && !isLocked(location.track.id)) {
       const params = location.clip.params ?? {};
       location.clip.params = { ...params, volume };
     }
@@ -75,11 +79,11 @@ export const createTimelinePreview = (ctx: TimelineStoreContext) => {
   /** 切换 clip 的静音状态 */
   const toggleClipMuted = (clipId: string) => {
     const location = findClipLocation(clipId);
-    if (location?.clip.kind === "resource" && !isTrackLocked(location.track.id)) {
+    if (location?.clip.kind === "resource" && !isLocked(location.track.id)) {
       const params = location.clip.params ?? {};
       location.clip.params = { ...params, muted: !params.muted };
     }
   };
 
-  return { previewOverlay, previewClipParams, commitPreview, discardPreview, getEffectiveParams, getEffectiveVolume, isClipMuted, updateClipVolume, toggleClipMuted };
+  return { previewOverlay, slipPreview, previewClipParams, commitPreview, discardPreview, getEffectiveParams, getEffectiveVolume, isClipMuted, updateClipVolume, toggleClipMuted };
 };

@@ -76,6 +76,14 @@
 - `src/stores/timeline/preview.ts`（`isClipMuted`）将禁用片段视为静音，`src/components/editor/TimelinePanel.vue`（`buildGainSamples`）同步把禁用片段的波形增益降为零。启用片段时原有音量、静音和 `sourceInMs` 数据保持不变。
 - 禁用态属于时间轴片段持久化字段，工程自动保存与历史快照继续沿用时间轴树监听，不新增音频资源或会话级 URL。
 
+### 7. 擦洗与周边试播
+
+- 暂停时的擦洗颗粒保持原速和原音高，沿用主监听音量与全部静音。周边试播按选定倍速同步推进 BAS、参考音视频及节拍器；切速不改变试播锚点，节拍器在局部出点截止，根音轨出点只加一次分组偏移。`scheduleAudioPlayback` 在解码返回时同时校验播放请求和缓存中的缓冲对象，避免与擦洗共用的旧解码在资源失效后发声。
+- 时间轴工具栏或 `Alt+S` 切换 `useAudioStore.scrubEnabled`，默认关。仅在本机保存 `danmakucut.audioScrub`；禁用存储时保留会话值。快捷键跳过输入框、滑块和模态弹窗。
+- `src/composables/useAudioScrub.ts` 在暂停时将 `activeGroupOffsetMs + currentTime` 交给 `src/core/audioScrub.ts` 的 `computeAudioScrubGrains`。游标沿用 rAF 合并，标尺及拖动至少间隔 45 ms、位移至少 10 ms，试听 55 ms；方向键、Shift 加方向键及逐帧按钮每次落帧试听一帧（35–80 ms）。按根轨道树递归，沿用每层可听性、禁用、静音及有效音量，取片尾、祖先边界和源文件余量的最小值。试听不写工程和历史，也不请求 BAS 重编译。
+- `AudioEngine.playScrubGrains` 与普通播放共用解码缓存及主增益。短音节点单独管理，起止渐变各取 6 ms 与颗粒时长三分之一的较小值。冷缓存复用在途解码，超过试听窗口或落点改变时仅预热。松手、失焦、关闭擦洗、切换工程、卸载以及缓存失效均通过 `stopScrub` 推进 `scrubEpoch`，阻止过期请求出声；停止试听不会停止同名普通播放片段。
+- `PreviewPanel.vue` 的 `playAroundPlayhead` 响应 `Shift+K` 与播放栏按钮。`computePlayAroundRange` 将前后各 1 秒限制在当前时间轴范围，空区间不播放。BAS 使用当前编辑层时钟，音频用根轨道及加上分组偏移的结束边界，参考视频由 `usePreviewReference` 同步。自然结束回到原时刻，空格暂停或拖动游标取消回位。本次忽略循环边界，保留入点、出点及循环开关；后续常规播放恢复原逻辑。
+
 ## 重要约束与已知演进点
 
 - **持久化字段三方同步**：凡新增需持久化的时间轴/资产字段，必须同时检查 `src/core/projectSchema.ts`、`src/composables/useProjectAutoSave.ts`（watch 与快照构建）和 `src/composables/useProjectHistory.ts`（`Snapshot` 与 `projectData`），避免出现“修改后不能撤销”或“修改后不触发自动保存”。
@@ -87,9 +95,9 @@
 ## Verification
 
 ```sh
-node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
+node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/audio-scrub.test.ts tests/timeline-store.test.ts
 node --import tsx --test tests/metronome-schedule.test.ts tests/audio-clip.test.ts tests/preview-loop.test.ts tests/preview-reference.test.ts
-pnpm test:e2e:web audio-monitor.spec.ts preview-reference-media.spec.ts
+pnpm test:e2e:web audio-monitor.spec.ts audio-scrub.spec.ts preview-reference-media.spec.ts
 pnpm test:storage
 node --import tsx --test tests/preview-loop.test.ts tests/preview-timeline-regression.test.ts tests/preview-reference.test.ts
 pnpm test:architecture
