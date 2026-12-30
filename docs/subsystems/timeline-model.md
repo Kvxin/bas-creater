@@ -92,6 +92,7 @@
 
 ## 参考视频切点标记
 
+- `isTimeInMarkerScope` 统一标记显示、编辑、删除、`M` 键切换和批量操作的范围检查。组首尾均可操作，空组仅含局部零点；命中容差不会让手动操作修改组外标记。`matchesMarkerTime` 与 `filterShotCuts` 容许浮点运算尾差，前者在恰好相距 0.5 ms 时去重，后者在恰好达到最小镜头间隔时保留两点。
 - `src/core/timeline.ts` 用精确的小写标签 `cut`（`CUT_MARKER_LABEL`）标识镜头切点，已有同名标签也会按切点处理。`isManualMarker` 排除切点与节拍，包括手动清理、Shift 加方括号导航、标记编排过滤和属性面板计数。`mergeCutMarkers` 和 `mergeBeatMarkers` 仅替换各自作用域内的同类标记，距既有手动标记、另一类标记或已接收时刻不超过 `0.5ms` 的新点不重复写入。`removeCutMarkers` 保留其他类型及范围外的标记。
 - `src/stores/timeline.ts` 的 `writeCutMarkers` 接收组内时刻，默认界面选择追加。替换与 `clearCutMarkers` 按当前组（含尾点）或工作区 `[startMs, endMs)` 操作，加组偏移转为根时刻并按 `0.1ms` 量化。空结果或全越界写入不清除旧切点。每次操作只替换一次 `rootMarkers`，沿用 V7 的 `TimelineMarker`、历史与自动保存。参考视频、帧特征与缩略图不落盘。
 - `TimeRuler.vue`、`TimelinePanel.vue` 和 `TimelineToolbar.vue` 以 `primary` 区分切点，保留磁吸、方括号导航、点击跳转、Alt 点击删除和右键编辑时间。自动标记的类型不可改名或拖动。参考视频比工程长时，`rulerEndMs` 将可滚动宽度扩展至最后一个切点，`seekToMarker` 允许在根时间轴暂停时复核，`parseMarkerTime` 与 `updateMarker` 允许编辑这些切点。工程时长、播放终点、其他跳转的钳制规则不变。

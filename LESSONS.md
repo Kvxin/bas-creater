@@ -83,6 +83,11 @@
 
 ## 编辑器交互与渲染性能
 
+**批量清理和快捷键命中标记时，先按分组可见范围过滤，再应用时间容差。**
+- **原因与证据**：`src/stores/timeline.ts` 的 `clearMarkers` 曾把组边界向外放宽 0.1 ms，`toggleMarkerAtCurrentTime` 则直接查找根标记，导致组内操作误删紧邻的组外切点。空组若将零时长视为无限，也会显示和删除后续镜头的标记。
+- **防护方式**：使用 `activeMarkerScope` 和 `isTimeInMarkerScope` 统一可见范围；仅在去重或命中时调用 `matchesMarkerTime`。`tests/marker-editing.test.ts` 覆盖组首尾外一个刻度、空组与过期删除操作。
+- **Seen**: 1×（2026-12-30，Issue #210）
+
 **文件读取完成后才确定的选项文案，应在 `SelectValue` 插槽显式绑定。**
 - **原因与证据**：`BilibiliXmlImportDialog.vue` 打开时先挂载选择器，再异步读取文件。只更新 `SelectItem` 时，Reka UI 在值仍为 `auto` 的情况下会保留挂载时的选项文本。实测 UTF-8、GBK 两种文件均可正确预览，触发器却一直显示“自动探测 (…)”。
 - **防护方式**：把当前编码提示绑定到 `SelectValue`，在 `e2e/web/bilibili-xml-import.spec.ts` 中验证初次打开与重新选择文件后的编码名称和实际预览。

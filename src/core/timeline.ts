@@ -1124,10 +1124,13 @@ export function generateBeatMarkerTimes(options: {
   return result;
 }
 
-const isTimeInOptionalScope = (timeMs: number, scopeRangeMs?: { minMs: number; maxMs: number } | null): boolean => {
+export const isTimeInMarkerScope = (timeMs: number, scopeRangeMs?: { minMs: number; maxMs: number } | null): boolean => {
   if (!scopeRangeMs) return true;
   return timeMs >= scopeRangeMs.minMs - 1e-6 && timeMs <= scopeRangeMs.maxMs + 1e-6;
 };
+
+export const matchesMarkerTime = (timeMs: number, otherMs: number, toleranceMs = BEAT_MARKER_DEDUPE_TOLERANCE_MS) =>
+  Math.abs(timeMs - otherMs) <= toleranceMs + 1e-6;
 
 interface MarkerMergeOptions {
   existingMarkers: readonly TimelineMarker[];
@@ -1157,13 +1160,12 @@ function mergeGeneratedMarkers(
   label: typeof BEAT_MARKER_LABEL | typeof CUT_MARKER_LABEL,
   replace: boolean
 ): TimelineMarker[] {
-  const toleranceMs = options.toleranceMs ?? BEAT_MARKER_DEDUPE_TOLERANCE_MS;
   const matches = label === CUT_MARKER_LABEL ? isCutMarker : isBeatMarker;
   const makeId = options.createId ?? (() => createTimelineId("marker"));
 
   const preserved: TimelineMarker[] = [];
   for (const marker of options.existingMarkers) {
-    const inScope = isTimeInOptionalScope(marker.timeMs, options.scopeRangeMs);
+    const inScope = isTimeInMarkerScope(marker.timeMs, options.scopeRangeMs);
     if (replace && inScope && matches(marker)) {
       continue;
     }
@@ -1174,11 +1176,9 @@ function mergeGeneratedMarkers(
   for (const rawTime of times) {
     if (!Number.isFinite(rawTime) || rawTime < 0) continue;
     const timeMs = roundTimelineMs(rawTime);
-    if (!isTimeInOptionalScope(timeMs, options.scopeRangeMs)) continue;
-    const collidesWithPreserved = preserved.some((item) => Math.abs(item.timeMs - timeMs) <= toleranceMs);
-    if (collidesWithPreserved) continue;
-    const collidesWithAdded = added.some((item) => Math.abs(item.timeMs - timeMs) <= toleranceMs);
-    if (collidesWithAdded) continue;
+    if (!isTimeInMarkerScope(timeMs, options.scopeRangeMs)) continue;
+    const collides = (item: TimelineMarker) => matchesMarkerTime(item.timeMs, timeMs, options.toleranceMs);
+    if (preserved.some(collides) || added.some(collides)) continue;
     added.push({
       id: makeId(),
       timeMs,
@@ -1197,7 +1197,7 @@ export function removeBeatMarkers(
   scopeRangeMs?: { minMs: number; maxMs: number } | null
 ): TimelineMarker[] {
   return existingMarkers
-    .filter((marker) => !(isBeatMarker(marker) && isTimeInOptionalScope(marker.timeMs, scopeRangeMs)))
+    .filter((marker) => !(isBeatMarker(marker) && isTimeInMarkerScope(marker.timeMs, scopeRangeMs)))
     .map((marker) => ({ ...marker }));
 }
 
@@ -1206,7 +1206,7 @@ export function removeCutMarkers(
   scopeRangeMs?: { minMs: number; maxMs: number } | null
 ): TimelineMarker[] {
   return existingMarkers
-    .filter(marker => !(isCutMarker(marker) && isTimeInOptionalScope(marker.timeMs, scopeRangeMs)))
+    .filter(marker => !(isCutMarker(marker) && isTimeInMarkerScope(marker.timeMs, scopeRangeMs)))
     .map(marker => ({ ...marker }));
 }
 

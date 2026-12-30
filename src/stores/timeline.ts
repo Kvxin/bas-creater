@@ -87,6 +87,8 @@ import {
   isBeatMarker,
   isCutMarker,
   isManualMarker,
+  isTimeInMarkerScope,
+  matchesMarkerTime,
   MAX_TIMELINE_ZOOM,
   mergeBeatMarkers,
   mergeCutMarkers,
@@ -268,15 +270,17 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
   const rootMarkers = ref<TimelineMarker[]>([]);
   const shotCutDialogOpen = ref(false);
+  const activeMarkerScope = computed(() => {
+    if (!activeGroupPath.value.length) return null;
+    const minMs = activeGroupOffsetMs.value;
+    return { minMs, maxMs: roundTimelineMs(minMs + duration.value) };
+  });
+  const isVisibleMarker = (marker: TimelineMarker) => isTimeInMarkerScope(marker.timeMs, activeMarkerScope.value);
   const markers = computed<TimelineMarker[]>(() => {
-    if (!activeGroupPath.value.length) return rootMarkers.value;
-    const offset = activeGroupOffsetMs.value;
-    const maxDuration = duration.value;
+    if (!activeMarkerScope.value) return rootMarkers.value;
+    const offset = activeMarkerScope.value.minMs;
     return rootMarkers.value
-      .filter((marker) => {
-        const localRaw = marker.timeMs - offset;
-        return localRaw >= -1e-6 && (maxDuration <= 0 || localRaw <= maxDuration + 1e-6);
-      })
+      .filter(isVisibleMarker)
       .map((marker) => ({ ...marker, timeMs: roundTimelineMs(marker.timeMs - offset) }));
   });
   const beatMarkerCount = computed(() => markers.value.filter((marker) => isBeatMarker(marker)).length);
@@ -2607,8 +2611,9 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const addMarker = (localTimeMs = currentTime.value, label?: string): TimelineMarker => {
-    const rootTimeMs = roundTimelineMs(Math.max(0, localTimeMs) + activeGroupOffsetMs.value);
-    const existing = rootMarkers.value.find((item) => Math.abs(item.timeMs - rootTimeMs) <= 0.5);
+    const local = activeMarkerScope.value ? Math.min(localTimeMs, duration.value) : localTimeMs;
+    const rootTimeMs = roundTimelineMs(Math.max(0, local) + activeGroupOffsetMs.value);
+    const existing = rootMarkers.value.find(item => matchesMarkerTime(item.timeMs, rootTimeMs) && isVisibleMarker(item));
     if (existing) {
       if (label !== undefined) {
         const trimmed = label.trim();
@@ -2642,13 +2647,14 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const updateMarker = (markerId: string, patch: MarkerUpdate): TimelineMarker | null => {
     const marker = rootMarkers.value.find((item) => item.id === markerId);
-    if (!marker || !markers.value.some((item) => item.id === markerId)) return null;
+    if (!marker || !isVisibleMarker(marker)) return null;
 
     if (patch.timeMs !== undefined && !Number.isFinite(patch.timeMs)) return null;
 
     if (patch.timeMs !== undefined) {
       const localTimeMs = Math.max(0, patch.timeMs);
-      const boundedLocalTimeMs = duration.value > 0 && !isRootCut(marker) ? Math.min(localTimeMs, duration.value) : localTimeMs;
+      const bounded = activeMarkerScope.value !== null || (duration.value > 0 && !isRootCut(marker));
+      const boundedLocalTimeMs = bounded ? Math.min(localTimeMs, duration.value) : localTimeMs;
       marker.timeMs = roundTimelineMs(boundedLocalTimeMs + activeGroupOffsetMs.value);
     }
 
@@ -2665,7 +2671,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const removeMarker = (markerId: string) => {
-    const index = rootMarkers.value.findIndex((item) => item.id === markerId);
+    const index = rootMarkers.value.findIndex(item => item.id === markerId && isVisibleMarker(item));
     if (index !== -1) {
       rootMarkers.value.splice(index, 1);
     }
@@ -2673,7 +2679,9 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const toggleMarkerAtCurrentTime = (toleranceMs = getKeyframeToleranceMs(fps.value)) => {
     const rootTimeMs = roundTimelineMs(Math.max(0, currentTime.value) + activeGroupOffsetMs.value);
-    const existing = rootMarkers.value.find((item) => Math.abs(item.timeMs - rootTimeMs) <= toleranceMs);
+    const existing = rootMarkers.value.find(item =>
+      matchesMarkerTime(item.timeMs, rootTimeMs, toleranceMs) && isVisibleMarker(item)
+    );
     if (existing) {
       removeMarker(existing.id);
       return { action: "removed" as const, marker: existing };
@@ -2682,11 +2690,8 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const clearMarkers = (mode: MarkerClearMode = "all"): number => {
-    const scope = getActiveMarkerScopeRangeMs();
-    const isInScope = (marker: TimelineMarker) =>
-      !scope || (marker.timeMs >= scope.minMs - 0.1 && marker.timeMs <= scope.maxMs + 0.1);
     const shouldRemove = (marker: TimelineMarker) => {
-      if (!isInScope(marker)) return false;
+      if (!isVisibleMarker(marker)) return false;
       if (mode === "manual") return isManualMarker(marker);
       if (mode === "beat") return isBeatMarker(marker);
       return true;
@@ -2695,16 +2700,6 @@ export const useTimelineStore = defineStore("timeline", () => {
     const removedCount = rootMarkers.value.length - next.length;
     if (removedCount > 0) rootMarkers.value = next;
     return removedCount;
-  };
-
-  const getActiveMarkerScopeRangeMs = (): { minMs: number; maxMs: number } | null => {
-    if (!activeGroupPath.value.length) return null;
-    const minMs = activeGroupOffsetMs.value;
-    const maxDuration = duration.value;
-    return {
-      minMs,
-      maxMs: maxDuration > 0 ? minMs + maxDuration : Number.POSITIVE_INFINITY
-    };
   };
 
   const generateBeatMarkers = (options: {
@@ -2738,7 +2733,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       existingMarkers: rootMarkers.value,
       beatTimesMs: rootBeatTimes,
       replaceExistingBeats: options.replaceExistingBeats ?? true,
-      scopeRangeMs: getActiveMarkerScopeRangeMs()
+      scopeRangeMs: activeMarkerScope.value
     });
     return markers.value.filter((marker) => isBeatMarker(marker));
   };
@@ -2772,12 +2767,11 @@ export const useTimelineStore = defineStore("timeline", () => {
       maxCount: options.maxCount ?? MAX_AUDIO_BEAT_MARKERS
     });
     if (localTimes.length === 0) return [];
-    const scope = getActiveMarkerScopeRangeMs();
     rootMarkers.value = mergeBeatMarkers({
       existingMarkers: rootMarkers.value,
       beatTimesMs: localTimes,
       replaceExistingBeats: options.replaceExistingBeats ?? false,
-      scopeRangeMs: scope
+      scopeRangeMs: activeMarkerScope.value
     });
     return markers.value.filter((marker) => isBeatMarker(marker));
   };
@@ -2790,7 +2784,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const clearBeatMarkers = (): number => {
-    const next = removeBeatMarkers(rootMarkers.value, getActiveMarkerScopeRangeMs());
+    const next = removeBeatMarkers(rootMarkers.value, activeMarkerScope.value);
     const removedCount = rootMarkers.value.length - next.length;
     if (removedCount > 0) {
       rootMarkers.value = next;
@@ -2801,7 +2795,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   // 标记作用域含组尾；工作区出点不含在内，转换为时间轴上最后一个可写的 0.1ms 刻度。
   const cutScope = (area?: TimelineWorkAreaRange) => {
     const offset = activeGroupOffsetMs.value;
-    const groupEnd = activeGroupPath.value.length ? roundTimelineMs(offset + duration.value) : Infinity;
+    const groupEnd = activeMarkerScope.value?.maxMs ?? Infinity;
     return {
       minMs: roundTimelineMs(offset + (area?.startMs ?? 0)),
       maxMs: area ? Math.min(groupEnd, roundTimelineMs(offset + area.endMs) - 0.1) : groupEnd
@@ -2812,7 +2806,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     const scopeRangeMs = cutScope(area);
     const cutTimesMs = times.filter(time => Number.isFinite(time) && time >= 0)
       .map(time => roundTimelineMs(activeGroupOffsetMs.value + time))
-      .filter(time => time >= scopeRangeMs.minMs && time <= scopeRangeMs.maxMs + 1e-6);
+      .filter(time => isTimeInMarkerScope(time, scopeRangeMs));
     if (!cutTimesMs.length) return;
     rootMarkers.value = mergeCutMarkers({
       existingMarkers: rootMarkers.value, cutTimesMs, replaceExistingCuts: replace, scopeRangeMs

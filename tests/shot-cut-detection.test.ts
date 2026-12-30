@@ -241,6 +241,11 @@ test("cached sensitivity is monotone and minimum spacing keeps the stronger loca
   assert.equal(filterShotCuts(cuts, { sensitivity: 100, minShotMs: 200 }).length, 4);
 });
 
+test("the exact minimum interval survives a fractional group or reference offset", () => {
+  const cuts = [950.1, 1300.1, 1650].map(timeMs => ({ timeMs, score: 1 }));
+  assert.deepEqual(filterShotCuts(cuts, { minShotMs: 350 }), cuts.slice(0, 2));
+});
+
 test("video time = local + group + reference offset; work area out is exclusive, group end inclusive", () => {
   const options = { videoDurationMs: 9000, groupOffsetMs: 2000.1, groupDurationMs: 1000, referenceOffsetMs: -250 };
   assert.deepEqual(resolveShotScanWindow(options), { startMs: 1750.1, endMs: 2750.2, offsetMs: 1750.1 });
@@ -255,6 +260,18 @@ test("video time = local + group + reference offset; work area out is exclusive,
     endMs: 600.1,
     offsetMs: -400
   });
+});
+
+test("fractional 0.5 ms collisions preserve manual markers and deduplicate added cuts and beats", () => {
+  const manual = { id: "manual", timeMs: 63.9 };
+  const times = [64.4, 1.7, 2.2];
+  for (const merged of [
+    mergeCutMarkers({ existingMarkers: [manual], cutTimesMs: times }),
+    mergeBeatMarkers({ existingMarkers: [manual], beatTimesMs: times })
+  ]) {
+    assert.deepEqual(merged.map(marker => marker.timeMs), [1.7, 63.9]);
+    assert.deepEqual(merged[1], manual);
+  }
 });
 
 test("marker merging protects existing manual, beat and out-of-scope cut IDs at the 0.5 ms boundary", () => {

@@ -138,12 +138,14 @@ export function filterShotCuts<T extends ShotCut>(cuts: readonly T[], options: S
   const ranked = cuts.filter(c => c.score >= threshold).sort((a, b) => b.score - a.score || a.timeMs - b.timeMs);
   if (!spacing) return ranked.sort((a, b) => a.timeMs - b.timeMs);
   const kept = new Map<number, T>();
+  // 带小数的组内时刻相减时，恰好达到最小间隔的两点可能只差一个浮点尾数。
+  const epsilon = 1e-6;
   for (const cut of ranked) {
-    const slot = Math.floor(cut.timeMs / spacing);
+    const slot = Math.floor((cut.timeMs + epsilon) / spacing);
     if (
       kept.has(slot) ||
-      cut.timeMs - (kept.get(slot - 1)?.timeMs ?? -Infinity) < spacing ||
-      (kept.get(slot + 1)?.timeMs ?? Infinity) - cut.timeMs < spacing
+      cut.timeMs - (kept.get(slot - 1)?.timeMs ?? -Infinity) < spacing - epsilon ||
+      (kept.get(slot + 1)?.timeMs ?? Infinity) - cut.timeMs < spacing - epsilon
     )
       continue;
     kept.set(slot, cut);

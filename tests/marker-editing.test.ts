@@ -176,6 +176,63 @@ test("#210 editing a cut retains its identity, including nested group offsets", 
   assert.deepEqual(timeline.markers.map(m => m.timeMs), [0, 900, 5000]);
 });
 
+test("#210: group cleanup protects cuts one tick outside the visible scope", () => {
+  const timeline = setup();
+  timeline.loadTimeline([track("r", [group("g", "r", 2000, [track("inner", [textClip("c", "inner")])])])]);
+  timeline.writeCutMarkers([1999.9, 3000, 7000.1], false);
+  const outside = timeline.rootMarkers.filter(marker => marker.timeMs !== 3000).map(marker => ({ ...marker }));
+  timeline.enterGroup("g");
+  assert.deepEqual(timeline.markers.map(marker => marker.timeMs), [1000]);
+  assert.equal(timeline.clearMarkers(), 1);
+  assert.deepEqual(timeline.rootMarkers, outside);
+});
+
+test("#210: adding and toggling markers at the group boundaries cannot edit nearby hidden cuts", () => {
+  const timeline = setup();
+  timeline.loadTimeline([track("r", [group("g", "r", 2000, [track("inner", [textClip("c", "inner")])])])]);
+  timeline.writeCutMarkers([1999.9, 7000.1], false);
+  const outside = timeline.rootMarkers.map(marker => ({ ...marker }));
+  timeline.enterGroup("g");
+  for (const ms of [0, 5000]) {
+    timeline.setCurrentTime(ms);
+    assert.equal(timeline.toggleMarkerAtCurrentTime().action, "added");
+    assert.equal(timeline.markers[0]?.timeMs, ms);
+    assert.equal(timeline.toggleMarkerAtCurrentTime().action, "removed");
+  }
+  assert.deepEqual(timeline.rootMarkers, outside);
+});
+
+test("#210: an empty group exposes only its local zero, including for clear-all", () => {
+  const timeline = setup();
+  timeline.loadTimeline([track("r", [group("g", "r", 2000, [track("inner")])])]);
+  timeline.writeCutMarkers([2000, 3000], false);
+  timeline.enterGroup("g");
+  assert.deepEqual(timeline.markers.map(marker => marker.timeMs), [0]);
+  assert.equal(timeline.clearMarkers(), 1);
+  assert.deepEqual(timeline.rootMarkers.map(marker => marker.timeMs), [3000]);
+});
+
+test("#210: stale deletion and time edits cannot move cuts across an empty group boundary", () => {
+  const timeline = setup();
+  timeline.loadTimeline([track("r", [group("g", "r", 2000, [track("inner")])])]);
+  timeline.writeCutMarkers([2000, 3000], false);
+  const [inside, outside] = timeline.rootMarkers;
+  timeline.enterGroup("g");
+  timeline.removeMarker(outside!.id);
+  timeline.updateMarker(inside!.id, { timeMs: 500 });
+  assert.deepEqual(timeline.rootMarkers.map(marker => marker.timeMs), [2000, 3000]);
+});
+
+test("#210: group-local additions stay in range and respect the 0.5 ms marker tolerance", () => {
+  const timeline = setup();
+  timeline.loadTimeline([track("r", [group("g", "r", 63.9, [track("inner", [textClip("c", "inner")])])])]);
+  timeline.writeCutMarkers([63.9], false);
+  timeline.enterGroup("g");
+  timeline.addMarker(0.5);
+  timeline.addMarker(6000);
+  assert.deepEqual(timeline.rootMarkers.map(marker => marker.timeMs), [63.9, 5063.9]);
+});
+
 test("clearMarkers respects the active nested group scope", () => {
   const timeline = setup();
   timeline.loadTimeline([
