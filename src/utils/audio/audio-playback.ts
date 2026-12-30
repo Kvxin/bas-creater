@@ -59,10 +59,11 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
         if (isClipMuted(clip)) continue;
 
         const volumeDb = getEffectiveVolume(clip);
+        const signal = audioEngine.bufferSignal(resource.url);
         void audioEngine
           .loadAudioBuffer(resource.url)
           .then((buffer) => {
-            if (!isStillActive()) return;
+            if (signal.aborted || !isStillActive()) return;
             const schedule = computeAudioClipSchedule({
               clipStartMs: clipStart,
               clipDurationMs: clip.duration,
@@ -83,7 +84,7 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
             );
           })
           .catch((error) => {
-            onLoadError?.(clip.id, error);
+            if (!signal.aborted) onLoadError?.(clip.id, error);
           });
       }
     }

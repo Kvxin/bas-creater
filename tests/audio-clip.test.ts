@@ -15,6 +15,8 @@ import {
   projectSessionDirectory
 } from "../src/services/storage/projectStorage";
 import { AudioEngine, getAudioEngine } from "../src/utils/audio/audio-engine";
+import { detectAudioBeatsFromUrl } from "../src/utils/audio/audio-beats";
+import { scheduleAudioPlayback } from "../src/utils/audio/audio-playback";
 import { WaveformCache, waveformCache } from "../src/utils/audio/waveform-cache";
 import { i18n } from "../src/i18n";
 
@@ -240,10 +242,12 @@ function installAudioTestGlobals() {
     setDeferDecode(value: boolean) {
       deferDecode = value;
     },
-    resolveNextDecode(label?: string) {
+    resolveNextDecode(label?: string, pcm?: Float32Array<ArrayBuffer>) {
       const next = pendingDecodes.shift();
       assert.ok(next, "expected a pending decode");
-      next.resolve(createMockAudioBuffer(label ?? next.url));
+      const buffer = createMockAudioBuffer(label ?? next.url);
+      if (pcm) buffer.getChannelData = () => pcm;
+      next.resolve(buffer);
     },
     rejectNextDecode(error: Error) {
       const next = pendingDecodes.shift();
@@ -380,6 +384,61 @@ test("peak preview precedes details; release cancels pending enrichment, FFT and
     engine.clearBufferCache();
     assert.equal(waveformCache.size, 0);
     assert.equal(waveformCache.getSpectrogram(url, 0, 256, 2), undefined);
+  } finally {
+    engine.dispose();
+    env.restore();
+  }
+});
+
+test("invalidating a shared pending waveform decode prevents late playback even if the transport is active", async () => {
+  const env = installAudioTestGlobals();
+  const engine = getAudioEngine();
+  const url = "blob:pending-playback";
+  try {
+    env.setDeferDecode(true);
+    const summary = waveformCache.getSourceSummary(url);
+    await scheduleAudioPlayback({
+      audioEngine: engine,
+      tracks: [{ id: "track", name: "Audio", type: "audio", visible: true, locked: false, clips: [
+        { id: "clip", kind: "resource", resourceId: "music", trackId: "track", startTime: 0, duration: 1000 }
+      ] }],
+      audioResources: [{ id: "music", type: "audio-file", name: "tone.wav", url, duration: 2000, file: new File([], "tone.wav") }],
+      startTimeMs: 0, isStillActive: () => true, isClipMuted: () => false, getEffectiveVolume: () => 0,
+      getCurrentTimeMs: () => 0
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    waveformCache.invalidate(url);
+    env.resolveNextDecode("stale");
+    await summary;
+    engine.stopAll();
+    assert.deepEqual(env.stoppedClips, [], "the invalidated clip must never have started");
+    assert.equal(engine.hasCachedBuffer(url), false);
+  } finally {
+    engine.dispose();
+    env.restore();
+  }
+});
+
+test("shared decode invalidation drops stale beat detection while a fresh detection still succeeds", async () => {
+  const env = installAudioTestGlobals();
+  const engine = getAudioEngine();
+  const url = "blob:pending-beats";
+  const pcm = new Float32Array(256);
+  pcm.fill(1, 88, 132);
+  const detect = () => detectAudioBeatsFromUrl(url, { frameIntervalMs: 1, clipStartMs: 10, clipDurationMs: 5 });
+  try {
+    env.setDeferDecode(true);
+    const summary = waveformCache.getSourceSummary(url);
+    const stale = detect();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    waveformCache.clear();
+    const fresh = detect();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    env.resolveNextDecode("stale", pcm);
+    env.resolveNextDecode("fresh", pcm);
+    await summary;
+    assert.deepEqual(await fresh, [12]);
+    assert.deepEqual(await stale, []);
   } finally {
     engine.dispose();
     env.restore();
