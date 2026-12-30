@@ -34,15 +34,15 @@ export function snapAnchorToGrid(options: TextAnchor & {
   return { ...(ANCHOR_GRID_PRESETS[snappedIndex] ?? { anchorX, anchorY }), snappedIndex };
 }
 
-/** 在父级或画布坐标系内旋转局部位移。参照不可测时只改锚点，不猜测父级尺寸。 */
-export function computeAnchorPositionDeltaPercent(options: {
-  from: TextAnchor;
-  to: TextAnchor;
+export interface TextAnchorGeometry {
   size: CoordinateReferenceSize;
   reference?: CoordinateReferenceSize;
   scale: number;
   rotateZ: number;
-}) {
+}
+
+/** 在父级或画布坐标系内旋转局部位移。参照不可测时只改锚点，不猜测父级尺寸。 */
+export function computeAnchorPositionDeltaPercent(options: TextAnchorGeometry & { from: TextAnchor; to: TextAnchor }) {
   const { from, to, size, reference, scale, rotateZ } = options;
   if (!reference || ![size.width, size.height, reference.width, reference.height].every(n => n > 0 && Number.isFinite(n))) {
     return null;
@@ -65,7 +65,7 @@ export function buildAnchorCompensationPatch(
   resource: TextDanmu,
   target: Partial<TextAnchor>,
   canvas: CoordinateReferenceSize,
-  geometry?: { size: CoordinateReferenceSize; reference?: CoordinateReferenceSize; scale: number; rotateZ: number }
+  geometry?: TextAnchorGeometry
 ): Pick<TimelineResourceClip, "overrides" | "keyframes"> | null {
   const base = { ...resource, ...clip.overrides };
   const from = { anchorX: base.anchorX ?? 0, anchorY: base.anchorY ?? 0 };

@@ -18,7 +18,7 @@ import type {
   TimelineSettings,
   TimelineSubTrack
 } from "@/types/timeline";
-import type { AnyDanmu } from "@/types/danmu";
+import type { AnyDanmu, TextDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import {
   DEFAULT_CAMERA_TRANSFORM,
@@ -1589,6 +1589,17 @@ export const useTimelineStore = defineStore("timeline", () => {
     return entries;
   };
 
+  const resolveTextAnchorGeometry = (clip: TimelineResourceClip, resource: TextDanmu) => {
+    const canvas = canvasReferenceSize.value ?? projectCanvas.value;
+    const reference = clip.parentClipId ? parentReferenceSizes.value[clip.parentClipId] : canvas;
+    if (!reference) return;
+    // 只求值宿主及其特效；透视由摄像机在局部补偿完成后应用一次。
+    const local = resolveDanmuDefaults(getEffectiveDanmuAtTime(resource, clip, currentTime.value, null, canvas));
+    if (local.type !== "text") return;
+    const size = textSizeHandler?.(clip.id) ?? estimateTextAnchorSize(local, canvas.width);
+    return { canvas, size, reference, scale: local.scale, rotateZ: local.rotateZ ?? 0 };
+  };
+
   const updateTextClipsAnchor = (
     clipIds: readonly string[],
     target: Partial<TextAnchor>,
@@ -1601,15 +1612,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       if (clip.kind !== "resource") continue;
       const resource = resources.get(clip.resourceId);
       if (resource?.type !== "text") continue;
-      const reference = clip.parentClipId ? parentReferenceSizes.value[clip.parentClipId] : canvas;
-      let geometry;
-      if (keepPosition && reference) {
-        // 只求值宿主及其特效；透视由摄像机在局部补偿完成后应用一次。
-        const local = resolveDanmuDefaults(getEffectiveDanmuAtTime(resource, clip, currentTime.value, null, canvas));
-        if (local.type !== "text") continue;
-        const size = textSizeHandler?.(clip.id) ?? estimateTextAnchorSize(local, canvas.width);
-        geometry = { size, reference, scale: local.scale, rotateZ: local.rotateZ ?? 0 };
-      }
+      const geometry = keepPosition ? resolveTextAnchorGeometry(clip, resource) : undefined;
       const patch = buildAnchorCompensationPatch(clip, resource, target, canvas, geometry);
       if (patch) updates.push({ clip, patch });
     }
@@ -3187,6 +3190,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     setPathNodeEditClip,
     registerCanvasAlignHandler,
     registerTextSizeHandler,
+    resolveTextAnchorGeometry,
     updateTextClipsAnchor,
     alignCanvasSelection,
     isPlaying,

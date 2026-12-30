@@ -157,7 +157,13 @@ test("#147 rotated text keeps its center and the toggle also controls precise in
   const moved = await center(page);
   await page.locator('[data-ui="anchor-keep-position"]').click();
   const input = page.locator('[data-ui="anchor-x"]');
-  await input.fill("37.5");
+  await input.press("Shift+ArrowUp");
+  await expect.poll(() => inner(page).evaluate(el => (el as HTMLElement).style.transform)).toContain("-10%");
+  await expectStill(page, moved);
+  expect((await clips())[0]!.overrides!.anchorX).toBe(0);
+  await input.press("Escape");
+  await expect(input).toHaveValue("0");
+  await input.fill("25+12.5");
   await input.press("Enter");
   expect((await clips())[0]!.overrides!.anchorX).toBe(0.375);
   await page.locator('[data-ui="anchor-percent-x"]').click();

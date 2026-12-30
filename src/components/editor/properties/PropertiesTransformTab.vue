@@ -3,6 +3,7 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import ScrubNumberInput from "@/components/ui/scrub-number-input/ScrubNumberInput.vue";
 import { useNumericPreview } from "@/composables/useInspectorPreview";
+import { useTimelineStore } from "@/stores/timeline";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { CanvasAlignAction } from "@/core/canvasAlign";
@@ -46,16 +47,21 @@ const getAnchorValue = (axis: AnchorAxis) => {
   return props.anchorPercentageMode[axis] ? value * 100 : value;
 };
 
-const updateAnchorValue = (axis: AnchorAxis, value: string | number, keepPosition: boolean) => {
-  const numericValue = Number(value);
-  if (!Number.isFinite(numericValue)) return;
+const timeline = useTimelineStore();
+let anchorGeometry: ReturnType<typeof timeline.resolveTextAnchorGeometry>;
+const preview = useNumericPreview(() => [{ clip: props.selectedClip, resource: props.selected, anchorGeometry }]);
+const anchorKey = (axis: AnchorAxis) => axis === "x" ? "anchorX" : "anchorY";
+const anchorValue = (axis: AnchorAxis, value: number) => props.anchorPercentageMode[axis] ? value / 100 : value;
 
-  const normalizedValue = props.anchorPercentageMode[axis] ? numericValue / 100 : numericValue;
-  const key = axis === "x" ? "anchorX" : "anchorY";
-  emit("update-anchor", { [key]: Math.min(1, Math.max(0, normalizedValue)) }, keepPosition);
+const previewAnchorValue = (axis: AnchorAxis, value: number | null, keepPosition: boolean) => {
+  // 同一次拖动或连续步进从原片段投影，不能重复测量预览 DOM 或累加位移。
+  if (value !== null && keepPosition && props.selectedClip?.kind === "resource" && props.selected.type === "text") {
+    anchorGeometry ??= timeline.resolveTextAnchorGeometry(props.selectedClip, props.selected);
+  } else {
+    anchorGeometry = undefined;
+  }
+  preview(anchorKey(axis), value === null ? null : anchorValue(axis, value));
 };
-
-const preview = useNumericPreview(() => [{ clip: props.selectedClip, resource: props.selected }]);
 </script>
 
 <template>
@@ -112,15 +118,15 @@ const preview = useNumericPreview(() => [{ clip: props.selectedClip, resource: p
         <div class="min-w-0 flex-1 space-y-2">
           <ScrubNumberInput
             v-for="axis in (['x', 'y'] as const)" :key="axis"
-            :field="axis === 'x' ? 'anchorX' : 'anchorY'"
+            :field="anchorKey(axis)"
             :label="t(axis === 'x' ? 'properties.transform.anchorX' : 'properties.transform.anchorY')"
             :data-ui="`anchor-${axis}`"
             :aria-label="t(axis === 'x' ? 'properties.transform.anchorX' : 'properties.transform.anchorY')"
             :step="props.anchorPercentageMode[axis] ? 1 : 0.01" :disabled="props.locked"
             :min="0" :max="props.anchorPercentageMode[axis] ? 100 : 1"
             :model-value="getAnchorValue(axis)"
-            @preview="v => preview(axis === 'x' ? 'anchorX' : 'anchorY', v === null ? null : v / (props.anchorPercentageMode[axis] ? 100 : 1))"
-            @commit="v => updateAnchorValue(axis, v, keepPosition)"
+            @preview="v => previewAnchorValue(axis, v, keepPosition)"
+            @commit="v => emit('update-anchor', { [anchorKey(axis)]: anchorValue(axis, v) }, keepPosition)"
           >
             <label class="flex items-center gap-1 text-xs text-muted-foreground" :title="t('properties.transform.anchorHint')">
               <Switch :model-value="props.anchorPercentageMode[axis]" :data-ui="`anchor-percent-${axis}`"

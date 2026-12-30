@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { evaluateNumericExpression, stepNumericValue } from "../src/core/numericExpression";
 import { previewNumericClip, projectInspectorTracks } from "../src/core/inspectorPreview";
+import { mergeFollowPath, planFollowPath } from "../src/core/followPath";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
 import { compileTimelineToBas } from "../src/core/compiler";
 import type { TimelineResourceClip, TimelineCameraClip, TimelineTrack } from "../src/types/timeline";
@@ -72,6 +73,33 @@ test("#148: transient frame matches the local tolerance, preserves sparse channe
   assert.equal(track.clips[0], clip);
   assert.deepEqual(clip, original);
   assert.equal(resource.x, "10%");
+});
+
+test("#126/#147/#148: anchor scrubbing offsets a generated path on the draft only and never auto-keys", () => {
+  const resource: AnyDanmu = { type: "text", id: "t", content: "Heading", rotateZ: 90, scale: 2 };
+  const source: TimelineResourceClip = {
+    id: "moving", trackId: "t", startTime: 0, duration: 2000, kind: "resource", resourceId: "t"
+  };
+  const canvas = { width: 800, height: 450 };
+  const plan = planFollowPath(source, resource, canvas, {
+    source: { kind: "path", path: { type: "path", id: "p", d: "M80 90 H400" } }
+  });
+  assert.ok(typeof plan !== "string");
+  const clip = { ...source, ...mergeFollowPath(source, resource, plan) };
+  const original = structuredClone(clip);
+  const anchorGeometry = { canvas, reference: canvas, size: { width: 90, height: 40 }, rotateZ: 90, scale: 2 };
+  const target = { clip, resource, anchorGeometry };
+  const draft = previewNumericClip(target, "anchorX", 0.5, 1000, 10, true);
+  assert.equal(draft?.kind, "resource");
+  assert.equal(draft.overrides?.anchorX, 0.5);
+  assert.equal(draft.overrides?.y, "40%");
+  assert.deepEqual(draft.keyframes, [{ ...clip.keyframes[0], properties: { x: "50%", y: "40%" } }]);
+  const free = previewNumericClip({ clip, resource }, "anchorY", 1, 1000, 10, true);
+  assert.equal(free?.kind, "resource");
+  assert.equal(free.overrides?.anchorY, 1);
+  assert.equal(free.overrides?.y, "20%");
+  assert.deepEqual(free.keyframes, original.keyframes);
+  assert.deepEqual(clip, original);
 });
 
 test("#148: scene preview replaces the camera subtrack only and channel time changes leave other axes in place", () => {

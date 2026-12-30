@@ -1,4 +1,6 @@
 import { getCameraBaseKeyframeTimeMs, normalizeCameraKeyframes } from "./camera";
+import { buildAnchorCompensationPatch, type TextAnchorGeometry } from "./canvasAnchor";
+import type { CoordinateReferenceSize } from "./coordinates";
 import { moveClipChannelKeyframe } from "./keyframeChannels";
 import {
   BASE_KEYFRAME_ID,
@@ -14,6 +16,7 @@ import type { PropertyKeyframeChannelId, TimelineClip, TimelineTrack } from "@/t
 export interface NumericEditTarget {
   clip: TimelineClip | null;
   resource?: AnyDanmu;
+  anchorGeometry?: TextAnchorGeometry & { canvas: CoordinateReferenceSize };
   /** Omitted for the transform/style tabs. The animation tab always targets a specific frame. */
   keyframeId?: string;
   channel?: PropertyKeyframeChannelId | null;
@@ -32,6 +35,11 @@ export function previewNumericClip(
   if (!clip) return null;
   const copy = { ...clip };
   if (copy.kind === "group") return { ...copy, startTime: Number(value) };
+  const geometry = target.anchorGeometry;
+  if (geometry && copy.kind === "resource" && resource?.type === "text" && (field === "anchorX" || field === "anchorY")) {
+    const anchor = { [field]: Number(value) };
+    return { ...copy, ...buildAnchorCompensationPatch(copy, resource, anchor, geometry.canvas, geometry) };
+  }
   if (field === "durationMs" || field === "duration") {
     applyClipUpdates(copy, { duration: Number(value) });
     return copy;

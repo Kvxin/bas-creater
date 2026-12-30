@@ -129,7 +129,7 @@ test("#148 自动关键帧连续拖动只生成一个局部帧，取消不留空
   await drag(page, label, -10);
   await page.mouse.up();
   await expect(rows).toHaveCount(1);
-  await expect(page.locator('#properties-tab-transform input').nth(8)).toHaveValue("-40");
+  await expect(page.locator('#properties-tab-transform [data-scrub-input="rotateZ"]')).toHaveValue("-40");
   await page.getByRole("tab", { name: "动画", exact: true }).click();
   await rows.click();
   const timeInput = page.locator('#properties-tab-animation [data-scrub-input="timeMs"]');
