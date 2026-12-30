@@ -47,6 +47,8 @@
   --guide-safe: #d97706;
   --guide-safe-tint: rgb(217 119 6 / 0.14);
   --guide-thirds: rgb(255 255 255 / 0.24);
+  --onion-skin-prev: #089fcf;
+  --onion-skin-next: #ee8314;
   --clip-text: #365e55;
   --clip-text-border: #538474;
   --clip-button: #644350;
@@ -116,6 +118,8 @@
   --guide-safe: #f59e0b;
   --guide-safe-tint: rgb(245 158 11 / 0.14);
   --guide-thirds: rgb(255 255 255 / 0.22);
+  --onion-skin-prev: #51d8ff;
+  --onion-skin-next: #ffb348;
 }
 
 .panel {

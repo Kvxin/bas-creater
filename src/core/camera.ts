@@ -566,21 +566,18 @@ export interface ActiveCameraSample {
   transform: Required<CameraTransformProperties>;
 }
 
-export const resolveActiveCameraForClipAtTime = (
+/** 仅判断作用域和优先级，收集采样时刻时无需为每个候选点展开整条曲线。 */
+export const resolveActiveCameraEntry = (
   scene: CameraSceneContext | undefined,
   clipId: string,
   absoluteTimeMs: number,
   /** false 时只取 [start, end) 区间：用于导出烘焙切点右侧，避免已结束的摄像机继续生效。 */
   inclusiveEnd = true
-): ActiveCameraSample => {
-  if (!scene || scene.disabled) {
-    return { cameraClipId: null, model: "one-node", transform: DEFAULT_CAMERA_TRANSFORM };
-  }
+): CameraEntry | undefined => {
+  if (!scene || scene.disabled) return undefined;
 
   const chain = scene.clipScopeChains.get(clipId);
-  if (!chain?.length) {
-    return { cameraClipId: null, model: "one-node", transform: DEFAULT_CAMERA_TRANSFORM };
-  }
+  if (!chain?.length) return undefined;
 
   for (const anchor of chain) {
     const entries = scene.camerasByScope.get(anchor.scopeKey);
@@ -596,17 +593,25 @@ export const resolveActiveCameraForClipAtTime = (
       );
     }
 
-    if (matched) {
-      const localTimeMs = clamp(absoluteTimeMs - matched.absStartMs, 0, matched.clip.duration);
-      return {
-        cameraClipId: matched.clip.id,
-        model: matched.model,
-        transform: getEffectiveCameraTransformAtTime(matched.clip, localTimeMs)
-      };
-    }
+    if (matched) return matched;
   }
+  return undefined;
+};
 
-  return { cameraClipId: null, model: "one-node", transform: DEFAULT_CAMERA_TRANSFORM };
+export const resolveActiveCameraForClipAtTime = (
+  scene: CameraSceneContext | undefined,
+  clipId: string,
+  absoluteTimeMs: number,
+  inclusiveEnd = true
+): ActiveCameraSample => {
+  const matched = resolveActiveCameraEntry(scene, clipId, absoluteTimeMs, inclusiveEnd);
+  if (!matched) return { cameraClipId: null, model: "one-node", transform: DEFAULT_CAMERA_TRANSFORM };
+  const localTimeMs = clamp(absoluteTimeMs - matched.absStartMs, 0, matched.clip.duration);
+  return {
+    cameraClipId: matched.clip.id,
+    model: matched.model,
+    transform: getEffectiveCameraTransformAtTime(matched.clip, localTimeMs)
+  };
 };
 
 // ============================================================
@@ -1297,7 +1302,7 @@ const rdpSimplifyRange = (points: BakedSamplePoint[], aspect: number, allowEasin
   return [first, last];
 };
 
-const collectRelevantCamerasForClip = (scene: CameraSceneContext, clipId: string): CameraEntry[] => {
+export const collectRelevantCamerasForClip = (scene: CameraSceneContext, clipId: string): CameraEntry[] => {
   const chain = scene.clipScopeChains.get(clipId);
   if (!chain?.length) return [];
   const collected: CameraEntry[] = [];

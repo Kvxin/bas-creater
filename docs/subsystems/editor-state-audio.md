@@ -54,6 +54,14 @@
 - 时间轴、时间码与工作区始终使用组内毫秒。隔离模式下 BAS 时钟也从分组起点计时；上下文模式下 `stageSeconds` 加上 `activeGroupOffsetMs` 后换算为秒，`localClockMs` 和 BAS 按钮跳转扣回偏移。循环、进度回写和到尾停播均按组内时间判定，参考视频仍单独按根时刻同步。播放期祖先起点改变时，`refreshGroupPreview` 使用组内播放头重编译并重排根音源，避免用新偏移反算旧时钟。
 - 选框、框选、拖拽和轨迹候选来自当前 `trackLanes`。上下文只增加原生 BAS 舞台中的参照对象。`refreshParentReferenceSizes` 用编译区间对应的片段 ID 测量文本定义，包含组外父级；`TransformControls.childDragGeometry` 在 `.bas-danmaku` 内部累乘父级局部矩阵。外部容器随隔离模式隐藏时，依赖它的子链也退出画布命中范围。
 
+#### 洋葱皮：暂停时对照前后帧
+
+- `PreviewPanel.vue` 在构图辅助线旁提供 `OnionSkinSettings.vue` 浮层。`Alt+O` 快速开关；不接管输入、组合输入、滑块或对话框。全屏时通过 `PopoverContent.portalTo` 将浮层放到全屏视口内。窄面板下依次收起相机和场景按钮的文字，保留图标、提示和无障碍名称。设置只在当前编辑器实例中生效，切换辅助层不改工程、历史、BAS 编译或导出。
+- `src/core/onionSkin.ts` 的 `DEFAULT_ONION_SKIN` 默认关闭，按帧、仅选区、前后各两帧、步长一帧、强度 38%、当前帧下方。空选区时浮层提示切换全部图层。`computeOnionSkinSamples` 使用 `stepFrameTimeMs`，步长可取 1、2、3、5；按关键帧时在排序去重的时刻表中二分查找左右邻点。两种模式都跳过当前时刻和越界点，各方向 0–5 帧，最近一帧强度可调 10%–70%，第 n 帧乘以 `1 - (n - 1) / (该方向设置帧数 + 0.6)`。
+- `buildOnionSkinScene` 在文档、编辑层级或作用范围改变时重建索引。展开选中分组，按当前时间轴累加组内起点，过滤音轨、隐藏、非独奏、禁用、缺失素材和无效父链。保留未选中祖先参与 `sortCanvasOverlayItems` 层叠排序；`collectOnionSkinKeyframes` 包括可见期间的基态、多通道、父链和生效镜头。`sampleOnionSkinFrames` 对目标和整条父链校验半开生命周期后经 `sampleClipDanmusAtTime` 复用胶片条的关键帧、特效及父链求值。详见 [摄像机](camera-3d.md) 与 [胶片条](timeline-model.md)。
+- `OnionSkinCanvas.vue` 仅在启用、暂停且处于二维视图时挂载。`#danmaku` 内单张穿透画布与工程画布同尺寸，随视口缩放平移，像素缓冲跟随设备像素比；舞台轮廓不占用布局像素。层级为参考媒体 0、下方残影 5、BAS 10、上方残影 15、变换控件 100。`renderOnionSkinCanvas` 复用一张离屏画布，由远到近逐帧绘制，以 `source-atop` 覆盖 `--onion-skin-prev` / `--onion-skin-next` 后按整帧透明度合成。沿用 Canvas 2D 字体测量及倾斜近似；实际播放以 BAS 为准。
+- 播放头移动经 `requestAnimationFrame` 合帧，相同时刻、尺寸和权重跳过重绘，主题变化更新颜色。`TransformControls.vue` 的 `gesture-change` 通知变换、路径节点和路点手势起止，期间保留静止参照，提交后合并刷新。播放、进入场景、关闭或卸载时取消待绘帧、移除观察并将两张画布宽高归零，不修改 `.bas-danmaku` 子树。
+
 ### 4. 音频播放与波形渲染边界
 - `startAudioPlayback` 始终传入 `rootTracks`。`scheduleAudioPlayback` 收到 `group` 时，将起播位置与解码完成时的组内时钟分别加上累计偏移，调度上界为偏移加上组尾和循环出点中的较早者。根时间轴仍只在循环时限制出点。播放中监听根轨、分组偏移、音频素材与循环边界，跳转、暂停、重排时取消旧请求，避免迟到的解码结果重新发声。组内循环播放跳到窗外时先回到入点，再调度音源。
 - `AudioEngine`（`src/components/editor/PreviewPanel.vue` 经 `scheduleAudioPlayback` 与 `computeAudioClipSchedule` 消费）以 `basService.getCurrentTime()` 为同步时钟，经 `isAudioTrackAudible` 统一跳过静音轨道、被其他音轨 Solo 屏蔽的轨道、隐藏非音频轨道与静音片段，按 `clip.sourceInMs` 与 `timelineStore.getEffectiveVolume`（含实时 `previewOverlay`）调度播放；开启循环播放时将调度窗口裁剪到左闭右开 `[当前位置, loopEndMs)`，防止回跳晚一帧时听到出点外声音，且播放中开关循环、切换轨道 Solo/静音或变更工作区时即时从当前播放位置重排音频；`TimelinePanel.vue` 的 `buildGainSamples` 与 `AudioClipProperties.vue` 同步复用 `isAudioTrackAudible`，确保被 Solo 屏蔽的音轨既不发声且波形高度归零；`loadAudioBuffer` 对同 URL 并发去重并记录失效代次。
@@ -81,6 +89,8 @@
 ## Verification
 
 ```sh
+node --import tsx --test tests/onion-skin.test.ts
+pnpm test:e2e:web onion-skin.spec.ts
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
 pnpm test:storage
 pnpm test:architecture

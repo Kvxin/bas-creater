@@ -76,6 +76,11 @@
 
 ## 编辑器交互与渲染性能
 
+**对照 Canvas 与 BAS 画面时，同时核对舞台的实际绘图区和 SVG 视口。**
+- **原因与证据**：800×450 的舞台使用 1px 内边框时，绝对定位的叠加层只有 798×448；`drawPathDanmu` 分别缩放宽高还会把居中的 `viewBox` 拉伸到整个视口。单看画布属性或只测试相同比例无法发现偏差。
+- **防护方式**：`PreviewPanel.vue` 用 `outline` 绘制轮廓，`src/utils/danmuFilmstripRenderer.ts` 与节点编辑器共享 `resolveViewportMapping`。`e2e/web/onion-skin.spec.ts` 同时检查布局尺寸、设备像素缓冲和真实 SVG 路径边界。
+- **Seen**: 1×（2026-12-29，Issue #175）
+
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
 - **防护方式**：已将该原则同步写入 `AGENTS.md` 与 `rule/vue3.md`（`always_apply`）；后续新增面板、通道或工具条控件时，只保留必要主标签，靠布局分组与对齐本身传达语义，不在常态界面展示多余按键角标或解释文案。

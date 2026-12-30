@@ -1982,7 +1982,7 @@ export const constrainPathDragPoint = (
   };
 };
 
-const resolveViewportMapping = (viewport: PathCanvasViewport) => {
+export const resolveViewportMapping = (viewport: PathCanvasViewport) => {
   if (viewport.viewBox) {
     const [vbMinX, vbMinY, vbWidth, vbHeight] = viewport.viewBox;
     if (vbWidth > 0 && vbHeight > 0 && viewport.width > 0 && viewport.height > 0) {

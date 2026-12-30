@@ -41,6 +41,8 @@
 
 ## 作用域规则与编译期烘焙路径
 
+二维舞台的[洋葱皮](editor-state-audio.md)使用与暂停预览相同的 `buildCameraSceneContext`。`collectRelevantCamerasForClip` 供烘焙和残影共用，按 3D 根片段的作用域列出候选镜头；残影再以 `resolveActiveCameraEntry` 核对各时刻的生效机位，避免逐个候选点重复展开整条曲线。`sampleClipDanmusAtTime` 经 `getEffectiveDanmuAtTime` 和 `projectDanmuForCameraSample` 投影根层，子层保留局部坐标。关闭活动摄像机时跳过摄像机时刻和投影，进入场景视图时卸载残影。验证：`node --import tsx --test tests/onion-skin.test.ts tests/camera.test.ts`。
+
 ### 1. 轨道归属与三级作用域优先级
 - `TimelineCameraClip` **只能存在于普通弹幕轨道的 `subTracks`（`kind: "camera"`）中**，不可放入普通主轨道或音频轨道；父轨道或摄像机子轨道隐藏时摄像机不生效。
 - 仅 `clip.threeD === true` 且无 `parentClipId` 的弹幕参与投影（子元素随 3D 父元素 DOM 变换，避免二次叠加）。
