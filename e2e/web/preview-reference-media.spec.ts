@@ -199,8 +199,10 @@ test.describe("Preview Backdrop & Local Reference Media (#77)", () => {
     // 7. 调整时间偏移 offsetMs (-500ms) -> 画面立即对齐 6.5333s，之后归零
     await page.locator('[data-ui="toggle-reference-popover"]').click();
     const offsetInput = page.locator('[data-ui="reference-offset-input"]');
-    await offsetInput.fill("-500");
+    await offsetInput.fill("-1020/2");
+    await offsetInput.press("ArrowUp");
     await offsetInput.press("Enter");
+    await expect(offsetInput).toHaveValue("-500");
     await expect
       .poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.currentTime))
       .toBeLessThan(6.75);

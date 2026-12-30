@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Play } from "lucide-vue-next";
-import { Input } from "@/components/ui/input";
+import ScrubNumberInput from "@/components/ui/scrub-number-input/ScrubNumberInput.vue";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   evaluateEasing,
@@ -10,7 +10,6 @@ import {
   type NormalizedStepsPosition,
   type StepsEasing
 } from "@/core/easing";
-import { handleNumericInputFocus, handleNumericInputKeydown } from "./propertyInputHelpers";
 
 const PREVIEW_DURATION_MS = 900;
 const MAX_STEP_COUNT = 1000;
@@ -32,16 +31,18 @@ let previewRafId: number | null = null;
 let previewStartTime = 0;
 
 const minStepCount = computed(() => (props.steps.position === "jump-none" ? 2 : 1));
-const activeEasingString = computed(() => formatStepsEasing(props.steps));
+const draftCount = ref<number | null>(null);
+const count = computed(() => draftCount.value ?? props.steps.count);
+const activeEasingString = computed(() => formatStepsEasing({ ...props.steps, count: count.value }));
 
 const mapProgressToTrackPercent = (value: number) => Math.min(97, Math.max(3, 12 + value * 76));
 
 const stepDots = computed(() => {
   const easing = activeEasingString.value;
-  const count = Math.min(MAX_PREVIEW_DOTS, Math.max(1, props.steps.count));
+  const dots = Math.min(MAX_PREVIEW_DOTS, Math.max(1, count.value));
   const samples: Array<{ key: number; leftPercent: number }> = [];
-  for (let i = 0; i < count; i += 1) {
-    const tSample = (i + 0.5) / count;
+  for (let i = 0; i < dots; i += 1) {
+    const tSample = (i + 0.5) / dots;
     samples.push({
       key: i,
       leftPercent: mapProgressToTrackPercent(evaluateEasing(easing, tSample))
@@ -82,26 +83,10 @@ const triggerPreview = () => {
 
 onBeforeUnmount(stopPreview);
 
-const onCountUpdate = (raw: string | number) => {
+const onCountUpdate = (value: number) => {
   if (props.disabled) return;
-  const parsed = Number(raw);
-  if (!Number.isSafeInteger(parsed) || parsed < minStepCount.value || parsed > MAX_STEP_COUNT) return;
-  if (parsed !== props.steps.count) {
-    emit("commit", { count: parsed, position: props.steps.position });
-  }
-};
-
-const onCountChange = (event: Event) => {
-  if (props.disabled) return;
-  const target = event.target as HTMLInputElement | null;
-  if (!target) return;
-  const parsed = Number.parseInt(target.value, 10);
-  const clamped = Number.isFinite(parsed)
-    ? Math.min(MAX_STEP_COUNT, Math.max(minStepCount.value, parsed))
-    : Math.max(minStepCount.value, props.steps.count);
-  target.value = String(clamped);
-  if (clamped !== props.steps.count) {
-    emit("commit", { count: clamped, position: props.steps.position });
+  if (value !== props.steps.count) {
+    emit("commit", { count: value, position: props.steps.position });
   }
   triggerPreview();
 };
@@ -166,22 +151,20 @@ const onPositionChange = (value: unknown) => {
       </span>
     </div>
 
-    <div class="grid grid-cols-[4.75rem_minmax(0,1fr)] gap-1.5 p-2">
-      <Input
-        type="number"
+    <div class="grid grid-cols-[4.75rem_minmax(0,1fr)] items-end gap-1.5 p-2">
+      <ScrubNumberInput
+        field="steps"
+        :label="t('properties.animation.stepsCountLabel')"
         :min="minStepCount"
         :max="MAX_STEP_COUNT"
-        step="1"
+        :min-step="1"
+        :precision="0"
         :disabled="props.disabled"
         :model-value="props.steps.count"
         data-ui="steps-count-input"
-        :title="t('properties.animation.stepsCountLabel')"
         :aria-label="t('properties.animation.stepsCountLabel')"
-        class="h-7 bg-input text-xs font-mono tabular-nums"
-        @focus="handleNumericInputFocus"
-        @keydown="handleNumericInputKeydown"
-        @update:model-value="onCountUpdate"
-        @change="onCountChange"
+        @preview="v => draftCount = v"
+        @commit="onCountUpdate"
       />
       <Select :disabled="props.disabled" :model-value="props.steps.position" @update:model-value="onPositionChange">
         <SelectTrigger

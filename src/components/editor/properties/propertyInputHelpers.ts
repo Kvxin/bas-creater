@@ -1,8 +1,10 @@
 import type { CoordinateReferenceSize } from "@/core/coordinates";
+import { evaluateNumericExpression } from "@/core/numericExpression";
 
 /** 从输入框失去焦点或回车时提交有效数值；按 Escape 还原焦点前的值。 */
 export const handleNumericInputFocus = (event: FocusEvent) => {
   const input = event.target as HTMLInputElement;
+  delete input.dataset.cancelled;
   input.dataset.originalValue = input.value;
 };
 
@@ -27,7 +29,9 @@ export const handleNumericInputChange = (event: Event, commit: (value: string) =
     delete input.dataset.cancelled;
     return;
   }
-  if (input.value.trim() && Number.isFinite(Number(input.value.replace(/%$/, "")))) commit(input.value);
+  const value = evaluateNumericExpression(input.value);
+  if (value === null) input.value = input.dataset.originalValue ?? "";
+  else commit(`${value}${input.value.trimEnd().endsWith("%") ? "%" : ""}`);
 };
 
 export type PercentageField = "x" | "y" | "fontSize" | "width" | "height";
