@@ -24,6 +24,11 @@
 
 ## `public/bas.js` 运行时边界
 
+**父级坐标的参照尺寸取决于 BAS 的 `defSize`。**
+- **原因与证据**：`public/bas.js` 的 `defSize` 以指定字族在 Canvas 上测量，`getStyleIn` 另为 DOM 追加 `sans-serif`。缺少 SimHei 的 Linux 环境中，父文本的字形宽度和子坐标的 100% 相差约 10 屏幕像素。指定不存在的字体后，在 Windows 也复现了约 14 像素的差异。
+- **防护方式**：保留 `PreviewPanel.refreshParentReferenceSizes` 与 `defSize` 一致的字体串。`e2e/web/group-preview.spec.ts` 同时验证字体一致时的文字宽度与字体缺失时的 BAS 子片段实际落点，避免调整坐标算法去适配特定平台的字体。
+- **Seen**: 1×（2026-12-30，分组上下文与文本锚点联测）
+
 **画布选框和 BAS 必须共用内容尺寸与原点，父级矩阵只在舞台内部累乘。**
 - **原因与证据**：`PreviewPanel.vue` 的布局边框会缩小百分比坐标使用的内容区；`TransformControls.childDragGeometry` 若只累乘 `.bas-danmaku` 的居中平移而遗漏与其抵消的 `left/top`，父级参照框会偏移半幅画布。#134 的 Web 用例分别测出约 1 和 460 屏幕像素的偏差。
 - **防护方式**：画布边线使用不占布局的 `outline`，从子元素向上累计到 `.bas-danmaku` 为止。`e2e/web/group-preview.spec.ts` 对比真实 BAS 元素、选框、轨迹路点和跨组父框的屏幕坐标。

@@ -52,7 +52,8 @@ test("#134 isolates a group with the root camera and audio, then previews read-o
     const audio = stores.get("audio") as ReturnType<typeof useAudioStore>;
     const danmu = stores.get("danmu") as ReturnType<typeof useDanmuStore>;
     const title = danmu.add("text", { content: "Front", x: "50%", y: "50%", anchorX: 0.5, anchorY: 0.5 });
-    const bg = danmu.add("text", { content: "Backdrop", x: "70%", y: "75%" });
+    // Use named families for both Canvas and BAS's quoted CSS font list on Windows and Linux.
+    const bg = danmu.add("text", { content: "Backdrop", x: "70%", y: "75%", fontFamily: "Arial,Liberation Sans,DejaVu Sans" });
     const soundId = audio.audioResources[0]!.id;
     const starts: number[][] = [];
     const active = new Set<AudioBufferSourceNode>();
@@ -232,6 +233,23 @@ test("#134 isolates a group with the root camera and audio, then previews read-o
     const box = (await parentBox.boundingBox())!;
     expect(Math.hypot(parentRect.x - box.x, parentRect.y - box.y)).toBeLessThan(0.5);
     expect(Math.abs(box.width - parentRect.width)).toBeLessThan(1);
+    // When a family is missing, BAS defSize and the rendered glyphs can use different fallbacks.
+    // The actual child at (100%, 100%) defines the far corner of the local coordinate system.
+    await page.evaluate(() => {
+      const { timeline } = window.groupTest;
+      const bg = timeline.rootTracks.find(track => track.id === "behind")!.clips[0]!;
+      if (bg.kind !== "resource") throw new Error("Expected a text parent");
+      bg.overrides = { fontFamily: "MissingGroupFont134" };
+      timeline.updateClip("fg", { threeD: false, keyframes: [], overrides: { x: "100%", y: "100%" } });
+    });
+    await expect(parent).toHaveCSS("font-family", /MissingGroupFont134/);
+    await expect(parentBox).toBeVisible();
+    await expect.poll(async () => {
+      const [origin, bounds, corner] = await Promise.all([parent.boundingBox(), parentBox.boundingBox(), front.boundingBox()]);
+      if (!origin || !bounds || !corner) return Infinity;
+      return Math.max(Math.hypot(origin.x - bounds.x, origin.y - bounds.y),
+        Math.hypot(bounds.x + bounds.width - corner.x, bounds.y + bounds.height - corner.y));
+    }).toBeLessThan(1);
     // A failed compile may keep the previous frame within one scope, but never leak the outer stage into isolation.
     const banner = page.locator('[data-ui="preview-error-banner"]');
     await page.evaluate(() => { window.groupTest.timeline.rootTracks.find(t => t.id === "behind")!.visible = false; });

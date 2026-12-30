@@ -51,7 +51,7 @@
 - CI 使用两个 Playwright worker 按文件并行，同一文件内的用例仍按顺序执行。本地默认单 worker，可设置 `CI=true` 复现并行模式。每个用例使用隔离的浏览器上下文，所有录像汇入同一份报告。40 分钟的作业上限包括 Chromium 安装、索引生成与上传。`vite.config.ts` 排除 `src-tauri/target/` 的文件监听，避免 Windows 并发编译桌面端时锁定的 Rust 产物令 Web 服务退出。
 - 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。
 
-- `e2e/web/group-preview.spec.ts` 使用静音 PCM 文件和浏览器真实 Web Audio，记录音源偏移、时长、停止及循环重排；同时验证分组内外镜头、外层镜头路点的鼠标和键盘只读保护、2D/3D 拖拽、上下文只读、跨组父框、导出隔离、两层嵌套和播放态按钮跳转。用例清理音频 URL 并恢复原型方法。
+- `e2e/web/group-preview.spec.ts` 使用静音 PCM 文件和浏览器真实 Web Audio，记录音源偏移、时长、停止及循环重排；同时验证分组内外镜头、外层镜头路点的鼠标和键盘只读保护、2D/3D 拖拽、上下文只读、跨组父框、导出隔离、两层嵌套和播放态按钮跳转。跨组父框在字体一致时直接比较文字宽度，在字体缺失时以真实 BAS 子片段 `(100%, 100%)` 的位置校验右下角。用例清理音频 URL 并恢复原型方法。
 
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
 - `e2e/tauri/editor.spec.ts` 的首项使用含 WAV 的临时工程，覆盖频谱、监听、历史、保存与倍速。后续各项通过 `openCleanProject` 重新加载隔离的 WebView，再以同一工程 ID 写入仅含一条文本轨的测试文件，避免新增资产、选区、撤销栈和弹窗影响下一项。布局与语言切换放在最后；每项独立录像。
