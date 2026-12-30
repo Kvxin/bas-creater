@@ -95,9 +95,14 @@
 
 ---
 
+## 画布键盘微调
+
+暂停的 BAS 预览下，`src/core/canvasNudge.ts` 的 `nudgePosition` 对启用摄像机投影的目标提供完整屏幕坐标。即使只沿一条屏幕轴移动，倾斜摄像机也可能同时改变两个世界坐标。元素经 `PreviewPanel.vue` 的 `handleTransformCommit` 使用当前时刻与求值后的 Z，运动路点经 `TransformControls.vue` 使用路点的 `absoluteTimeMs` 与 `worldZ`，两者均由 `unprojectScreenDanmuChanges` 反投影。3D 场景视图保持原有交互。
+
 ## Verification
 
 ```sh
+node --import tsx --test tests/canvas-nudge.test.ts
 node --import tsx --test tests/camera.test.ts
 pnpm test:compiler
 pnpm test:guards

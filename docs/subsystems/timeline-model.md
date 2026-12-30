@@ -52,7 +52,7 @@
 
 ### 2. 参考帧率、标尺、缩放适配与播放跟随
 
-- **预览倍速**：`src/core/timeline.ts` 的 `PREVIEW_PLAYBACK_RATES` 定义 `0.25× / 0.5× / 0.75× / 1× / 1.5× / 2×`。`normalizePlaybackRate` 将非预设输入回退到 `1×`，`stepPlaybackRate` 在首尾停止。预览栏和 `Shift+,` / `Shift+.` 共用 `useTimelineStore.setPlaybackRate`，快捷键避开输入控件、滑块与弹窗。`playbackRate` 随 `loadTimeline` 重置，组间导航和撤销重做保留；不改变帧率、片段时长、工程文件或 BAS 导出时间。时间码、逐帧步进和循环边界始终使用工程时间。
+- **预览倍速**：`src/core/timeline.ts` 的 `PREVIEW_PLAYBACK_RATES` 定义 `0.25× / 0.5× / 0.75× / 1× / 1.5× / 2×`。`normalizePlaybackRate` 将非预设输入回退到 `1×`，`stepPlaybackRate` 在首尾停止。播放中 `Shift+,` / `Shift+.` 与预览栏共用 `useTimelineStore.setPlaybackRate`；暂停时这两个键后退或前进 10 帧。`Shift+←` / `Shift+→` 在两种状态下均步进 10 帧。`editorShortcut` 按播放状态分派，避开输入控件、滑块与弹窗。`playbackRate` 随 `loadTimeline` 重置，组间导航和撤销重做保留；不改变帧率、片段时长、工程文件或 BAS 导出时间。时间码、逐帧步进和循环边界始终使用工程时间。
 - `getSteppedFrameIndex` 返回非零步进后未钳制的帧序号。播放头仍由 `stepFrameTimeMs` 钳制到时间轴范围；洋葱皮可据负序号排除越过片头的采样，避免重复显示首帧。
 - 默认 `DEFAULT_TIMELINE_FPS = 30`，预设 `TIMELINE_FPS_PRESETS = [24, 25, 30, 60]`，钳制区间 `[1, 240]`。
 - 缩放倍率区间 `[MIN_TIMELINE_ZOOM, MAX_TIMELINE_ZOOM] = [0.1, 1200]`（默认 `DEFAULT_TIMELINE_ZOOM = 50`），保留 `0.01%` 小数精度（`roundTimelineZoom`）并随 `.basproj` `timeline.zoomScale` 持久化恢复；`getRulerTicks` 在低 `pps` 下自动切换 `1s`–`60s` 粗粒度刻度，保证主刻度标签间距不重叠。
@@ -148,10 +148,17 @@ BAS 同一微段共用插值进度，插入位置帧会切断其他通道的动�
 - `collectMinimapOverviewItems` 按当前层级遍历可见主轨和摄像机子轨，折叠的子轨仍参与，分组仅画自身。按资源类型或标签着色，禁用片段降低不透明度。手动标记、节拍、工作区 `[startMs, endMs)` 和播放头均使用当前层级时间。单个 Canvas 按设备像素比绘制，布局、主题或数据改变才更新矩形缓存。播放头刷新和拖动各用 `requestAnimationFrame` 合帧，松手同步取末次指针，取消恢复原视口。双击与 `Shift+Z` 复用 `zoomToFit` 的适配计算。
 - `src/core/timelineLabels.ts` 提供 `TIMELINE_LABEL_COLORS` 和可见轨道判定。片段显式 `labelColor` 优先，未设置时继承所在轨道，两者都未设置时沿用类型色。轨道头 3px 色条标识轨色，片段 2px 左边框标识覆盖。清除片段色恢复继承。主轨、摄像机子轨、弹幕、分组、摄像机、音频的右键色带共用 `resolveLabelMenu`；多选只写可编辑片段。`selectClipsByLabelColor` 匹配当前层级同一生效标签，跳过隐藏及被视觉独奏排除的轨道和其子轨，允许只读选中锁定片段。无标签时禁止按类型色批选。拆分和克隆保留显式色，换轨后无显式色的片段继承新轨道。
 - 头部列下方提供 36、40、76px 轨高和收起全部属性通道；后者复用 `setTrackExpandedChannels`。`TimelineTrackResizeHandle.vue` 在左右两列共用指针捕获，拖动时按住 Shift 统一当前层级主轨和子轨的高度，预览只写本地草稿。松手提交，取消或丢失捕获丢弃草稿。36–160px 的高度由两列共用，胶片条阈值仍为 56px。偏好与标签的存储边界见 [工程存储](project-storage.md)。
+## 键盘按帧推移
+
+`src/components/editor/TimelinePanel.vue` 在有选区时将 Alt + 左右方向键交给 `useTimelineStore.nudgeSelectionByFrames`，Shift 将步长从 1 帧切换为 10 帧。`src/core/timelineTracks.ts` 的 `computeFrameNudgeDelta` 按工程 fps 把步长绝对值量化到 0.1ms 后恢复符号，不受缩放和磁吸影响。
+
+- 非基态关键帧优先。`src/core/keyframeChannels.ts` 的 `computeKeyframeNudgePlan` 复用单片段或跨片段批量移动计划，整批受绝对时间左界约束；恰好撞上基态时整体向原位回退至最近可用的 0.1ms 刻度。仅在时间完全相同处合并，不吸附邻帧。单帧未指定通道时移动其全部通道，指定通道时其他属性留在原时刻。沿用拖动的关键帧选区重映射。
+- 否则按未锁定片段的最早起点经 `resolveBatchClipDragDelta` 统一钳制到 0ms，再用 `shiftClipsStartTime` 移动资源、音频、摄像机或分组。轨道锁、摄像机父轨锁和分组作用域锁均生效。锁定关键帧不会触发片段移动。合批规则见 [编辑器状态与音频](editor-state-audio.md)。
 
 ## Verification
 
 ```sh
+node --import tsx --test tests/canvas-nudge.test.ts
 node --import tsx --test tests/timeline-store.test.ts tests/timeline-trim-ripple.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts tests/timeline-zoom-follow.test.ts tests/batch-clip-properties.test.ts
 node --import tsx --test tests/timeline-minimap.test.ts tests/project-schema.test.ts
 pnpm test:e2e:web timeline-minimap.spec.ts timeline-zoom-fit-follow.spec.ts

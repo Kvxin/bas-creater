@@ -1212,7 +1212,7 @@ test("Git hooks and ratchet ceilings enforce commit-msg, pre-commit, and KNOWN_*
     KNOWN_LEGACY_WINDOW_DIALOG_FILES: 0,
     KNOWN_LEGACY_PALETTE_COLORS: 0,
     KNOWN_LEGACY_EXPLICIT_ANY_FILES: 11,
-    KNOWN_LEGACY_LOCALE_BRANCH_FILES: 2
+    KNOWN_LEGACY_LOCALE_BRANCH_FILES: 1
   };
   const thisFileText = readText("tests/agent-guards.test.ts");
   const parsedRatchets = extractRatchetSets(thisFileText);

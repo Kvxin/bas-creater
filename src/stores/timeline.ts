@@ -131,6 +131,7 @@ import {
   cloneClip,
   canTrackHoldClip,
   computeAlignClipsToPlayhead,
+  computeFrameNudgeDelta,
   computeSameTrackRippleDeletePlan,
   computeRateStretchClipPlan,
   computeStaggerClipStarts,
@@ -1750,6 +1751,16 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
     for (const { clip, patch } of updates) Object.assign(clip, patch);
     return updates.length;
+  };
+
+  const nudgeSelectionByFrames = (frames: number): boolean => {
+    if (!Number.isInteger(frames) || !frames || effectScopeLocked.value) return false;
+    if (selectedKeyframeKeys.value.some(key => key.keyframeId !== BASE_KEYFRAME_ID) ||
+        (selectedKeyframeId.value && selectedKeyframeId.value !== BASE_KEYFRAME_ID)) {
+      return keyframes.nudgeSelectedKeyframes(computeFrameNudgeDelta(frames, fps.value));
+    }
+    const clips = collectUnlockedTimingEntries(selectedClipIds.value).map(entry => entry.clip);
+    return shiftClipsStartTime(clips.map(clip => clip.id), computeFrameNudgeDelta(frames, fps.value, clips));
   };
 
   /** 同步将所选未锁定片段的起点统一对齐到播放头，保持多选状态并生成单步撤销。 */
@@ -3489,6 +3500,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     syncClipStyleToUnlockedInstances,
     clearUnlockedStyleOverrides,
     shiftClipsStartTime,
+    nudgeSelectionByFrames,
     alignClipsStartToPlayhead,
     updateAudioClipTiming,
     slipAudioClipSource,

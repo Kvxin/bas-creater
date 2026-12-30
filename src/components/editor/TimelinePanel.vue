@@ -68,7 +68,10 @@ import {
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, isEffectEnabled, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
-import { isEditableEventTarget } from "@/utils/keyboard";
+import { editorShortcut } from "@/core/shortcuts";
+import { useCommandLabels, usePanelCommands } from "@/composables/useEditorCommands";
+import { isEditableEventTarget, isNavigationKeyReserved } from "@/utils/keyboard";
+import { useHistoryNudge } from "@/composables/useProjectHistory";
 import type {
   KeyframeChannelId,
   PropertyKeyframeChannelId,
@@ -99,6 +102,11 @@ const { t, locale } = useI18n();
 
 const props = defineProps<{ projectId: string }>();
 const timelineStore = useTimelineStore();
+const runNudge = useHistoryNudge();
+const { shortcutText } = useCommandLabels();
+const nudgeHint = computed(() => t("timeline.nudgeHint", {
+  shortcut: shortcutText("nudgeFrame"), ten: shortcutText("nudgeTenFrames")
+}));
 const danmuStore = useDanmuStore();
 const audioStore = useAudioStore();
 const { triggerAudioScrub, stopScrub } = useAudioScrub();
@@ -330,6 +338,7 @@ const timelineContentRef = ref<HTMLElement | null>(null);
 const trackHeadersRef = ref<InstanceType<typeof TimelineTrackHeaders> | null>(null);
 const scrollLeft = ref(0);
 const isPlayheadFollowSuppressed = ref(false);
+const followEnabled = ref(true);
 let programmaticScrollTargetLeft: number | null = null;
 let programmaticScrollTimer: number | null = null;
 let pendingProgrammaticScrollCount = 0;
@@ -656,7 +665,7 @@ const setProgrammaticScrollLeft = (container: HTMLElement, nextLeft: number) => 
 };
 
 const followPlayheadIfNeeded = () => {
-  if (isUnmounted || !timelineStore.isPlaying || isPlayheadFollowSuppressed.value || isDraggingPlayhead.value) return;
+  if (!followEnabled.value || isUnmounted || !timelineStore.isPlaying || isPlayheadFollowSuppressed.value || isDraggingPlayhead.value) return;
   const container = timelineContentRef.value;
   if (!container) return;
   const nextScrollLeft = resolvePlayheadFollowScrollLeft({
@@ -1714,14 +1723,97 @@ const handleChannelLaneContextMenu = (
   );
 };
 
+const selectAllClips = () => {
+  const ids = timelineStore.trackLanes.flatMap(track => track.clips.map(clip => clip.id));
+  if (ids.length) timelineStore.setSelectedClips(ids);
+  else timelineStore.setSelectedClip(null);
+};
+const splitSelection = () => runSplitAction(() => timelineStore.splitClips(timelineStore.selectedClipIds));
+const scopeReason = () => timelineStore.effectScopeLocked ? t("commands.locked") : "";
+const hasEditableSelection = computed(() => {
+  const ids = new Set(timelineStore.selectedClipIds);
+  return ids.size > 0 && timelineStore.trackLanes.some(track =>
+    !isTrackLocked(track.id) && track.clips.some(clip => ids.has(clip.id))
+  );
+});
+const selectionReason = () => scopeReason() || (hasEditableSelection.value ? "" : t("commands.needSelection"));
+const durationReason = () => timelineStore.duration > 0 ? "" : t("commands.needClips");
+const areaReason = () => timelineStore.hasWorkArea ? "" : t("commands.needArea");
+const loop = { run: timelineStore.toggleLoop, checked: () => timelineStore.loopEnabled };
+usePanelCommands({
+  newTrack: {
+    run: () => {
+      const id = timelineStore.addTrack();
+      if (id) timelineStore.selectTrack(id);
+    },
+    reason: scopeReason
+  },
+  trackCamera: {
+    run: () => timelineStore.addCameraClip({ trackId: timelineStore.selectedTrackId ?? undefined }),
+    reason: () => scopeReason() || (timelineStore.canAddCameraToTrack(timelineStore.selectedTrackId) ? "" : t("commands.needTrack"))
+  },
+  clipCamera: {
+    run: () => timelineStore.addCameraForClip(timelineStore.selectedClipId),
+    reason: () => scopeReason() || (timelineStore.selectedClipIds.length === 1 && timelineStore.canAddCameraForClip(timelineStore.selectedClipId)
+      ? "" : t("commands.needTarget"))
+  },
+  loop,
+  areaLoop: { ...loop, reason: areaReason, checked: () => timelineStore.hasWorkArea && timelineStore.loopEnabled },
+  areaIn: { run: timelineStore.setWorkAreaIn, reason: durationReason },
+  areaOut: { run: timelineStore.setWorkAreaOut, reason: durationReason },
+  areaClear: { run: timelineStore.clearWorkArea, reason: () =>
+    timelineStore.workAreaInMs === null && timelineStore.workAreaOutMs === null ? t("commands.needArea") : "" },
+  marker: { run: timelineStore.toggleMarkerAtCurrentTime },
+  fitTimeline: { run: zoomToFit },
+  snap: { run: timelineStore.toggleSnap, checked: () => timelineStore.snapEnabled },
+  follow: {
+    run: () => {
+      followEnabled.value = !followEnabled.value;
+      isPlayheadFollowSuppressed.value = false;
+      followPlayheadIfNeeded();
+    },
+    checked: () => followEnabled.value
+  },
+  autoKeyframe: { run: () => timelineStore.setAutoKeyframe(!timelineStore.autoKeyframe), checked: () => timelineStore.autoKeyframe },
+  split: {
+    run: splitSelection,
+    reason: () => selectionReason() || (timelineStore.canSplitClips(timelineStore.selectedClipIds) ? "" : t("commands.needPlayhead"))
+  },
+  trimStart: {
+    run: timelineStore.trimSelectedClipsStartToPlayhead,
+    reason: () => selectionReason() || (timelineStore.canTrimClipsStartToPlayhead() ? "" : t("commands.needPlayhead"))
+  },
+  trimEnd: {
+    run: timelineStore.trimSelectedClipsEndToPlayhead,
+    reason: () => selectionReason() || (timelineStore.canTrimClipsEndToPlayhead() ? "" : t("commands.needPlayhead"))
+  },
+  group: { run: timelineStore.createGroup, reason: () => scopeReason() || (timelineStore.canCreateGroup() ? "" : t("commands.needDanmu")) },
+  ungroup: { run: timelineStore.ungroupClip, reason: () => scopeReason() || (timelineStore.canUngroupClip() ? "" : t("commands.needGroup")) },
+  duplicate: { run: timelineStore.duplicateSelectedClips, reason: selectionReason },
+  ripple: {
+    run: timelineStore.rippleRemoveSelectedClips,
+    reason: () => scopeReason() || (timelineStore.canRippleRemoveSelectedClips() ? "" : t("commands.needSelection"))
+  },
+  selectAll: { run: selectAllClips, reason: () => timelineStore.trackLanes.some(track => track.clips.length) ? "" : t("commands.needClips") }
+});
+
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyF") {
+  const shortcut = editorShortcut(e);
+  if (shortcut === "nudgeFrame" || shortcut === "nudgeTenFrames") {
+    if (isNavigationKeyReserved(e) || !timelineStore.selectedClipIds.length) return;
+    e.preventDefault();
+    if (isDraggingClip.value || isResizingClip.value || isDraggingKeyframe.value || isDraggingPlayhead.value) return;
+    const frames = (e.code === "ArrowLeft" ? -1 : 1) * (shortcut === "nudgeTenFrames" ? 10 : 1);
+    runNudge("timeline", () => timelineStore.nudgeSelectionByFrames(frames));
+    return;
+  }
+  if (shortcut === "find") {
     e.preventDefault();
     if (!e.repeat) openTimelineSearch(false);
     return;
   }
-  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyH") {
+  if (shortcut === "replace") {
     e.preventDefault();
     if (!e.repeat) openTimelineSearch(true);
     return;
@@ -1750,20 +1842,20 @@ const handleKeyDown = (e: KeyboardEvent) => {
   ) {
     return;
   }
-  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.code === "KeyS") {
+  if (shortcut === "scrub" && !isNavigationKeyReserved(e)) {
     e.preventDefault();
     if (!e.repeat) audioStore.toggleScrub();
     return;
   }
   if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-    if (e.shiftKey && e.code === "KeyC" && !e.repeat) {
+    if (shortcut === "copyStyle" && !e.repeat) {
       if (timelineStore.selectedClipId) {
         e.preventDefault();
         timelineStore.copyClipAttributes(timelineStore.selectedClipId);
       }
       return;
     }
-    if (e.shiftKey && e.code === "KeyV" && !e.repeat) {
+    if (shortcut === "pasteStyle" && !e.repeat) {
       if (timelineStore.hasAttributeClipboard()) {
         e.preventDefault();
         timelineStore.requestAttributePaste();
@@ -1771,37 +1863,30 @@ const handleKeyDown = (e: KeyboardEvent) => {
       return;
     }
     // 全选当前作用域全部片段：Ctrl/Cmd+A（输入框与弹窗焦点已在入口豁免）
-    if (!e.shiftKey && e.code === "KeyA") {
+    if (shortcut === "selectAll") {
       e.preventDefault();
-      if (!e.repeat) {
-        const allClipIds = timelineStore.trackLanes.flatMap(track => track.clips.map(clip => clip.id));
-        if (allClipIds.length > 0) {
-          timelineStore.setSelectedClips(allClipIds);
-        } else {
-          timelineStore.setSelectedClip(null);
-        }
-      }
+      if (!e.repeat) selectAllClips();
       return;
     }
     // 编组 / 解组：Ctrl/Cmd+G / Ctrl/Cmd+Shift+G
-    if (e.code === "KeyG") {
+    if (shortcut === "group" || shortcut === "ungroup") {
       e.preventDefault();
       if (!e.repeat) {
-        if (e.shiftKey) timelineStore.ungroupClip();
+        if (shortcut === "ungroup") timelineStore.ungroupClip();
         else timelineStore.createGroup();
       }
       return;
     }
     // AE 风格拆分片段快捷键：Ctrl/Cmd + Shift + D（释放单键 S 给 AE 缩放关键帧通道）
-    if (e.shiftKey && e.code === "KeyD" && !e.repeat) {
+    if (shortcut === "split" && !e.repeat) {
       if (timelineStore.canSplitClips(timelineStore.selectedClipIds)) {
         e.preventDefault();
-        runSplitAction(() => timelineStore.splitClips(timelineStore.selectedClipIds));
+        splitSelection();
       }
       return;
     }
     // 复刻选中片段：Ctrl/Cmd + D（拦截浏览器添加书签弹窗）
-    if (!e.shiftKey && e.code === "KeyD") {
+    if (shortcut === "duplicate") {
       e.preventDefault();
       if (!e.repeat && timelineStore.selectedClipIds.length > 0) {
         timelineStore.duplicateSelectedClips();
@@ -1809,7 +1894,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
       return;
     }
     // 复制：优先复制选中的非基态关键帧（支持通道多选），否则复制选中片段（有文本选区时放行原生复制）
-    if (!e.shiftKey && e.code === "KeyC" && !e.repeat) {
+    if (shortcut === "copy" && !e.repeat) {
       if (window.getSelection?.()?.toString()) return;
       if (hasSelectedNonBaseKeyframe() && timelineStore.copySelectedKeyframeToClipboard()) {
         e.preventDefault();
@@ -1822,7 +1907,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
       return;
     }
     // 剪切：优先剪切选中的非基态关键帧（支持通道级剥离），否则剪切选中片段
-    if (!e.shiftKey && e.code === "KeyX" && !e.repeat) {
+    if (shortcut === "cut" && !e.repeat) {
       if (hasSelectedNonBaseKeyframe()) {
         e.preventDefault();
         timelineStore.cutSelectedKeyframeToClipboard();
@@ -1836,7 +1921,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
       return;
     }
     // 粘贴：根据最近剪贴板类型粘贴单/多选关键帧到播放头，或粘贴片段到匹配轨道的播放头时刻
-    if (!e.shiftKey && e.code === "KeyV" && !e.repeat) {
+    if (shortcut === "paste" && !e.repeat) {
       if (timelineStore.clipboardKind === "keyframe" && timelineStore.hasClipboardKeyframe()) {
         if (timelineStore.selectedClipIds.length === 1 && timelineStore.selectedClipId) {
           e.preventDefault();
@@ -1857,80 +1942,80 @@ const handleKeyDown = (e: KeyboardEvent) => {
       return;
     }
   }
-  if (e.code === "KeyZ" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+  if (shortcut === "fitTimeline" && !e.repeat) {
     e.preventDefault();
     zoomToFit();
     return;
   }
-  if (e.code === "KeyM" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
+  if (shortcut === "marker" && !e.repeat) {
     e.preventDefault();
     timelineStore.toggleMarkerAtCurrentTime();
     return;
   }
-  if (e.code === "BracketLeft" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+  if (shortcut === "previousManual" && !e.repeat) {
     e.preventDefault();
     timelineStore.seekToAdjacentMarker(-1, { manualOnly: true });
     return;
   }
-  if (e.code === "BracketRight" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+  if (shortcut === "nextManual" && !e.repeat) {
     e.preventDefault();
     timelineStore.seekToAdjacentMarker(1, { manualOnly: true });
     return;
   }
-  if (e.code === "BracketLeft" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+  if (shortcut === "previousMarker") {
     e.preventDefault();
     timelineStore.seekToAdjacentMarker(-1);
     return;
   }
-  if (e.code === "BracketRight" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+  if (shortcut === "nextMarker") {
     e.preventDefault();
     timelineStore.seekToAdjacentMarker(1);
     return;
   }
-  if (e.code === "BracketLeft" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat) {
+  if (shortcut === "trimStart" && !e.repeat) {
     e.preventDefault();
     timelineStore.trimSelectedClipsStartToPlayhead();
     return;
   }
-  if (e.code === "BracketRight" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat) {
+  if (shortcut === "trimEnd" && !e.repeat) {
     e.preventDefault();
     timelineStore.trimSelectedClipsEndToPlayhead();
     return;
   }
-  if (e.code === "KeyI" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
+  if (shortcut === "areaIn" && !e.repeat) {
     e.preventDefault();
     timelineStore.setWorkAreaIn();
     return;
   }
-  if (e.code === "KeyO" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat) {
+  if (shortcut === "areaOut" && !e.repeat) {
     e.preventDefault();
     timelineStore.setWorkAreaOut();
     return;
   }
-  if (e.code === "KeyX" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat) {
+  if (shortcut === "areaClear" && !e.repeat) {
     e.preventDefault();
     timelineStore.clearWorkArea();
     return;
   }
-  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat && e.code === "KeyC") {
+  if (shortcut === "razor" && !e.repeat) {
     if (window.getSelection?.()?.toString()) return;
     e.preventDefault();
     timelineStore.setTimelineToolMode("razor");
     return;
   }
-  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !e.repeat && e.code === "KeyV") {
+  if (shortcut === "selectTool" && !e.repeat) {
     e.preventDefault();
     timelineStore.setTimelineToolMode("select");
     return;
   }
-  if (e.code === "KeyE" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
+  if (shortcut === "toggleClips" && !e.repeat) {
     if (timelineStore.canToggleClipsDisabled()) {
       e.preventDefault();
       timelineStore.toggleClipsDisabled();
     }
     return;
   }
-  // AE 风格单属性通道快捷键：P(位置) / S(缩放) / R(旋转) / T(不透明度) / E(特效)，按住 Shift 叠加；U 展开全部已设动画通道
+  // Shift+E 优先切换片段启用状态；P/S/R/T 支持 Shift 叠加，U 展开已有动画通道。
   if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat) {
     const channel = SHORTCUT_CODE_TO_CHANNEL[e.code];
     if (channel) {
@@ -1941,7 +2026,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
       }
       return;
     }
-    if (e.code === "KeyU" && !e.shiftKey) {
+    if (shortcut === "reveal") {
       const targetTrackId = resolveShortcutTargetTrackId();
       if (targetTrackId) {
         e.preventDefault();
@@ -1950,7 +2035,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
       return;
     }
   }
-  if (e.key === "Delete" || e.key === "Backspace") {
+  if (shortcut === "remove" || shortcut === "ripple") {
     const activeTag = document.activeElement?.tagName.toLowerCase();
     if (
       activeTag === "input" ||
@@ -1961,7 +2046,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
     }
 
     if (timelineStore.selectedKeyframeKeys.length > 0) {
-      if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (shortcut === "remove") {
         e.preventDefault();
         timelineStore.removeSelectedKeyframes();
       }
@@ -1970,7 +2055,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
       timelineStore.selectedKeyframeId !== BASE_KEYFRAME_ID &&
       timelineStore.selectedClipId
     ) {
-      if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (shortcut === "remove") {
         e.preventDefault();
         if (
           timelineStore.selectedKeyframeChannel &&
@@ -1986,12 +2071,12 @@ const handleKeyDown = (e: KeyboardEvent) => {
         }
       }
     } else if (timelineStore.selectedClipIds.length > 0) {
-      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (shortcut === "ripple") {
         e.preventDefault();
         if (!e.repeat) {
           timelineStore.rippleRemoveSelectedClips();
         }
-      } else if (!e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      } else {
         timelineStore.removeSelectedClips();
       }
     }
@@ -2359,6 +2444,7 @@ function handleVolumeSelect(clipId: string) {
         ref="timelineContentRef"
         tabindex="-1"
         data-ui="timeline-tracks"
+        :title="nudgeHint"
         @scroll="handleScroll"
         @wheel="handleTimelineWheel"
         @mousedown="startTimelineMarquee"

@@ -16,8 +16,8 @@ const zhCN = {
   dropIntoHint: "拖动到分组，分组将自动延长",
   dropIntoUnavailable: "无法放入分组",
   selectionHint: "可创建分组；多选时不支持批量修改属性。",
-  createHint: "创建分组（Ctrl/Cmd+G；仅支持未锁定的弹幕及分组）",
-  ungroupHint: "解除分组（Ctrl/Cmd+Shift+G）",
+  createHint: "创建分组（{shortcut}；仅支持未锁定的弹幕及分组）",
+  ungroupHint: "解除分组（{shortcut}）",
   isolatedHint: "正在编辑分组；仅预览组内内容，不播放主时间轴音频。",
   splitSuffix: "拆分"
 };
@@ -40,8 +40,8 @@ const en: typeof zhCN = {
   dropIntoHint: "Drop into the group; its duration will extend automatically",
   dropIntoUnavailable: "Cannot drop into group",
   selectionHint: "Create a group; batch property editing is unavailable for multiple selections.",
-  createHint: "Create group (Ctrl/Cmd+G; unlocked danmaku and groups only)",
-  ungroupHint: "Ungroup (Ctrl/Cmd+Shift+G)",
+  createHint: "Create group ({shortcut}; unlocked danmaku and groups only)",
+  ungroupHint: "Ungroup ({shortcut})",
   isolatedHint: "Editing a group; only its contents are previewed, without main timeline audio.",
   splitSuffix: "split"
 };
@@ -64,8 +64,8 @@ const ja: typeof zhCN = {
   dropIntoHint: "グループにドロップすると、長さが自動的に延長されます",
   dropIntoUnavailable: "グループに入れられません",
   selectionHint: "グループを作成できます。複数選択時のプロパティ一括編集には対応していません。",
-  createHint: "グループを作成（Ctrl/Cmd+G；ロックされていない弾幕とグループのみ）",
-  ungroupHint: "グループを解除（Ctrl/Cmd+Shift+G）",
+  createHint: "グループを作成（{shortcut}；ロックされていない弾幕とグループのみ）",
+  ungroupHint: "グループを解除（{shortcut}）",
   isolatedHint: "グループ内のみをプレビュー中です。メインタイムラインの音声は再生されません。",
   splitSuffix: "分割"
 };

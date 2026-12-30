@@ -43,8 +43,9 @@ import {
   PREVIEW_REFERENCE_MIN_OPACITY
 } from "@/core/previewReference";
 import { isSafeSeekParsedTarget } from "@/core/buttonTarget";
-import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
 import { resolveGroupTarget, scopedCameraTracks, type GroupPreviewOptions } from "@/core/groupPreview";
+import { buildCameraSceneContext, parsePercentOrPixels, unprojectScreenDanmuChanges } from "@/core/camera";
+import { nudgePosition, type CanvasNudgeTarget } from "@/core/canvasNudge";
 import { getActiveEffects } from "@/core/effects";
 import {
   basNameForClip,
@@ -57,7 +58,9 @@ import { scheduleAudioPlayback } from "@/utils/audio/audio-playback";
 import { computePlayAroundRange } from "@/core/audioScrub";
 import { useAudioScrub } from "@/composables/useAudioScrub";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
-import { isEditableEventTarget } from "@/utils/keyboard";
+import { editorShortcut } from "@/core/shortcuts";
+import { usePanelCommands } from "@/composables/useEditorCommands";
+import { isNavigationKeyReserved } from "@/utils/keyboard";
 import TransformControls from "./controls/TransformControls.vue";
 import PenOverlay from "./controls/PenOverlay.vue";
 import PreviewPlaybackBar from "./preview/PreviewPlaybackBar.vue";
@@ -171,6 +174,7 @@ const localClockMs = () => Math.max(0, basService.getCurrentTime() - stageOrigin
 const onionSkin = ref<OnionSkinConfig>({ ...DEFAULT_ONION_SKIN });
 const onionRevision = ref(0);
 const transforming = ref(false);
+const smartGuidesEnabled = ref(true);
 
 const { draft: inspectorDraft, tracks: previewTracks, rootTracks: previewRoot, danmus: previewDanmus } = useInspectorPreview();
 const danmuById = computed(() => new Map(previewDanmus.value.map(item => [item.id, item])));
@@ -277,6 +281,7 @@ const previewTransformItems = computed(() => {
     parentClipId?: string;
     danmu: AnyDanmu;
     cameraRig?: boolean;
+    projected?: boolean;
     activeAtPlayhead?: boolean;
     trackLocked?: boolean;
     editableText?: string;
@@ -309,6 +314,7 @@ const previewTransformItems = computed(() => {
       parentClipId: clip.parentClipId,
       danmu: effectiveDanmu,
       cameraRig,
+      projected: Boolean(timelineStore.cameraPreviewEnabled && clip.threeD && !clip.parentClipId),
       activeAtPlayhead,
       trackLocked,
       ...(editableText !== undefined ? { editableText } : {})
@@ -496,6 +502,23 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
 
     timelineStore.updateClip(clip.id, { overrides: { ...clip.overrides, ...keyframeProperties } });
   }
+};
+
+// 同一渲染帧内可能收到多次按键。直接读取最新求值结果，不依赖上一轮 DOM 或子组件 props。
+const handleCanvasNudge = (targets: CanvasNudgeTarget[], delta: { x: number; y: number }) => {
+  const items = new Map(previewTransformItems.value.map(item => [item.clipId, item]));
+  const reference = timelineStore.canvasReferenceSize ?? timelineStore.projectCanvas;
+  handleTransformCommit(targets.flatMap(({ clipId, parent }) => {
+    const item = items.get(clipId);
+    if (!item?.activeAtPlayhead || item.trackLocked) return [];
+    const size = parent?.size ?? reference;
+    const point = {
+      x: parsePercentOrPixels(item.danmu.x, "x", reference) * size.width / 100,
+      y: parsePercentOrPixels(item.danmu.y, "y", reference) * size.height / 100
+    };
+    const changes = nudgePosition(point, delta, size, { inverse: parent?.inverse, bothAxes: item.projected });
+    return [{ clipId, changes }];
+  }));
 };
 
 const isReferenceMenuOpen = ref(false);
@@ -1015,48 +1038,49 @@ const onVisibilityChange = () => {
 };
 
 const handleGlobalPlaybackKeyDown = (event: KeyboardEvent) => {
-  if (event.isComposing || event.ctrlKey || event.metaKey) return;
+  if (event.ctrlKey || event.metaKey || isNavigationKeyReserved(event)) return;
   const target = event.target instanceof Element ? event.target : null;
-  if (
-    isEditableEventTarget(event.target, "[role='slider'], [role='dialog']") ||
-    isEditableEventTarget(document.activeElement, "[role='slider'], [role='dialog']") ||
-    document.querySelector("[role='dialog']")
-  ) {
-    return;
-  }
-  if (event.altKey) {
-    if (event.code === "KeyO" && !event.shiftKey && !event.repeat && !event.defaultPrevented) {
-      event.preventDefault();
-      onionSkin.value.enabled = !onionSkin.value.enabled;
-    }
-    return;
-  }
-  if (event.shiftKey && !event.repeat && (event.code === "Comma" || event.code === "Period")) {
+  const shortcut = editorShortcut(event, timelineStore.isPlaying ? "playing" : "editor");
+  if (shortcut === "onionSkin") {
     event.preventDefault();
-    timelineStore.setPlaybackRate(stepPlaybackRate(timelineStore.playbackRate, event.code === "Comma" ? -1 : 1));
+    if (!event.repeat) onionSkin.value.enabled = !onionSkin.value.enabled;
     return;
   }
-  if (event.code === "ArrowLeft") {
+  if (shortcut === "slower" || shortcut === "faster") {
     event.preventDefault();
-    stepByFrames(event.shiftKey ? -10 : -1);
+    if (!event.repeat) timelineStore.setPlaybackRate(stepPlaybackRate(timelineStore.playbackRate, shortcut === "slower" ? -1 : 1));
     return;
   }
-  if (event.code === "ArrowRight") {
+  if (shortcut === "timelineStart" || shortcut === "timelineEnd" || shortcut === "workAreaStart" || shortcut === "workAreaEnd") {
     event.preventDefault();
-    stepByFrames(event.shiftKey ? 10 : 1);
+    const area = shortcut === "workAreaStart" || shortcut === "workAreaEnd" ? timelineStore.workArea : null;
+    const start = shortcut === "timelineStart" || shortcut === "workAreaStart";
+    const time = start ? (area?.startMs ?? 0) : (area?.endMs ?? timelineStore.duration);
+    if (timelineStore.isPlaying && isAtTimelineEnd(time)) finishPlaybackAtEnd();
+    else seekTimeline(time);
     return;
   }
-  if (event.code === "KeyL" && !event.shiftKey && !event.repeat) {
+  if (shortcut === "previousFrame" || shortcut === "backTen") {
+    event.preventDefault();
+    stepByFrames(shortcut === "backTen" ? -10 : -1);
+    return;
+  }
+  if (shortcut === "nextFrame" || shortcut === "forwardTen") {
+    event.preventDefault();
+    stepByFrames(shortcut === "forwardTen" ? 10 : 1);
+    return;
+  }
+  if (shortcut === "loop" && !event.repeat) {
     event.preventDefault();
     timelineStore.toggleLoop();
     return;
   }
-  if (event.code === "KeyK" && event.shiftKey && !event.repeat) {
+  if (shortcut === "playAround" && !event.repeat) {
     event.preventDefault();
     void playAroundPlayhead();
     return;
   }
-  if (event.code === "Space" && !event.repeat && (playAround.value || !target?.closest("button, [role='button']"))) {
+  if (shortcut === "play" && !event.repeat && (playAround.value || !target?.closest("button, [role='button']"))) {
     event.preventDefault();
     void togglePlay();
   }
@@ -1174,6 +1198,30 @@ const togglePlay = async () => {
     beginPlayback();
   }
 };
+
+const canvasReason = () => sceneMode.value ? t("commands.exitScene") : "";
+usePanelCommands({
+  play: {
+    run: togglePlay, checked: () => timelineStore.isPlaying,
+    reason: () => !basInitialized.value ? t("commands.wait") : timelineStore.duration <= 0 ? t("commands.needClips") : ""
+  },
+  fitCanvas: { run: fitView },
+  resetZoom: { run: () => changeZoom(100) },
+  scene: { run: toggleScene, checked: () => sceneMode.value },
+  cameraPreview: { run: timelineStore.toggleCameraPreview, checked: () => timelineStore.cameraPreviewEnabled, reason: canvasReason },
+  guides: {
+    run: () => { compositionGuidesEnabled.value = !compositionGuidesEnabled.value; },
+    checked: () => compositionGuidesEnabled.value, reason: canvasReason
+  },
+  smartGuides: {
+    run: () => { smartGuidesEnabled.value = !smartGuidesEnabled.value; },
+    checked: () => smartGuidesEnabled.value, reason: canvasReason
+  },
+  checkerboard: {
+    run: () => setBackdropMode(backdropMode.value === "black" ? "checkerboard" : "black"),
+    checked: () => backdropMode.value === "checkerboard", reason: canvasReason
+  }
+});
 
 const refreshGroupPreview = async (context: boolean, localMs: number) => {
   const resume = timelineStore.isPlaying;
@@ -1710,6 +1758,7 @@ const handleTimecodeJump = (timeMs: number) => {
           <TransformControls
             v-if="!drawingTool && !isPlaying && !sceneMode && previewTransformItems.length"
             :items="previewTransformItems"
+            :smart-guides-enabled="smartGuidesEnabled"
             :selected-clip-id="timelineStore.selectedClipId"
             :selected-clip-ids="timelineStore.selectedClipIds"
             :container-width="canvasWidth"
@@ -1722,6 +1771,7 @@ const handleTimecodeJump = (timeMs: number) => {
             @select="handleTransformSelection"
             @gesture-change="transforming = $event"
             @commit="handleTransformCommit"
+            @nudge="handleCanvasNudge"
             @select-motion-path-waypoint="handleSelectMotionPathWaypoint"
             @commit-motion-path-waypoint="handleCommitMotionPathWaypoint"
           />

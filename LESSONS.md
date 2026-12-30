@@ -193,6 +193,10 @@
 - **原因与证据**：`e2e/tauri/editor.spec.ts` 在 Ubuntu 上对帧率按钮调用 `getText()` 返回空串，失败录像中已显示 `60 FPS`。在 Windows 上将实际选择改为 25、仅把显示文字改成 `60 FPS`，原断言仍通过。
 - **防护方式**：串行等待按钮及其 `SelectValue` 可见，通过 `browser.execute` 读取值节点的 `innerText`，再展开菜单核对唯一选中项的 `data-value`。
 - **Seen**: 1×（2026-12-29，PR #239）
+**历史快照与自动保存必须对已加载音频使用相同的元数据投影，复用同路径音频时也要校验文件。**
+- **原因与证据**：旧工程可能缺少 `size` 和 `type`。回溯时 `replaceAll` 触发自动保存补齐字段，若历史基线没有相同信息，会被误记为新编辑，实测回到起点后可重做步数由 2 变成 0。重新链接到同一路径时，文件大小也可能已经变化。
+- **防护方式**：历史和自动保存复用 `src/stores/audio.ts` 的 `describeLoadedAudio` 与 `resolveAudioLocation`，包括缺少位置字段的离线音频；`useProjectHistory` 在应用前校验复用、恢复和即将移出的音频，回归见 `tests/project-history.test.ts`。
+- **Seen**: 1×（2026-12-29，Issue #142）
 
 **修改 Tauri 窗口状态或平台窗口控制时，不要恢复旧版本的 `DECORATIONS | VISIBLE` 状态，且 Linux 须按工作区动态修正最小窗口尺寸。**
 - **原因与证据**：`tauri-plugin-window-state` 默认会恢复旧版本缓存的装饰与可见性导致按钮错乱或首帧闪烁；Linux GTK 在小屏幕或高缩放比下使用固定 `1100x680` 最小尺寸会超出工作区。（见 `src-tauri/src/lib.rs`、`src-tauri/src/window_geometry.rs`、`src-tauri/src/window_preferences.rs`、`#7`、`#8`）
@@ -237,4 +241,4 @@
 - `src-tauri/src/project_files.rs` vs `src/core/errors.ts`：`INVALID_ASSET_DIRECTORY` 与 `BACKUP_TIMESTAMP_OVERFLOW` 尚未加入 `APP_ERROR_CODES` 与三语 `errors` 译文。
 - `src/core/basImport.ts`：`FALLBACK_INITIAL_VALUES` 漏了 `color`（应与 `BAS_TEXT_DEFAULTS.color` 对齐）。
 - `src/stores/counter.ts`（`useCounterStore`）与 `src/stores/danmu.ts` 中的 `viewport` 相关方法：全仓零引用，属于早期重构遗留代码。
-- `src/components/editor/AssetBundleDialog.vue`、`EditorLayout.vue`、`useProjectAutoSave.ts`、`browserProjectFile.ts` 中存在少量绕过 `src/i18n/messages/` 的内联多语或硬编码文案；`browserMediaFile.ts` 音频扩展名列表相比桌面端缺少 `.opus`。
+- `src/components/editor/AssetBundleDialog.vue`、`useProjectAutoSave.ts`、`browserProjectFile.ts` 中存在少量绕过 `src/i18n/messages/` 的内联多语或硬编码文案；`browserMediaFile.ts` 音频扩展名列表相比桌面端缺少 `.opus`。

@@ -23,6 +23,9 @@
 **BAS 导出体检（#138）**：`e2e/web/bas-profiler.spec.ts` 导入含嵌套分组、长路径、跨父文本起止范围的子片段、无目标按钮与自定义字体的工程，校验默认代码、指标、活跃列表、预检、定位与跳帧。覆盖完整工程、分组、选区、工作区、归零、精简、空范围和编译错误，并逐字比对剪贴板和下载文件。`e2e/tauri/editor.spec.ts` 在真实磁盘工程上往返切换页签并跳到峰值，对照操作前后的脚本、轨道和资产。桌面用例等待排行中的片段名称可见，再逐字核对名称的 `innerText` 和 `title`，两者均须包含完整的素材名、分隔符和编辑后的文本。
 
 ### 1. Web 端（Playwright）
+- `e2e/web/editor-commands.spec.ts` 用真实键盘验证命令面板、焦点与模态守卫、最近记录、导入选择器与剪辑、速查分类、三语和主题；模拟 Mac 平台核对修饰键。可单跑 `pnpm test:e2e:web editor-commands.spec.ts`。
+- `e2e/web/keyboard-nudge.spec.ts` 覆盖画布焦点、连续微调与单步撤销、路径锚点、运动路点、父子选区、自动关键帧、锁定和时间轴按帧推移。`preview-loop-work-area.spec.ts` 和 `preview-reference-media.spec.ts` 分别验证工作区跳转重排音频和分组时间偏移下的参考视频同步。
+- `e2e/web/project-history.spec.ts` 验证五步编辑历史、跨步撤销与重做、方向键与 Enter 导航、三语切换、重开工程清空历史、窄屏标题栏、长列表定位、回退素材箱后另起分支与 OPFS 音频访问中断后的安全重试。可用 `pnpm test:e2e:web project-history.spec.ts` 单独运行。
 - `pnpm test:e2e:web editor-preferences.spec.ts` 验证三轴拖拽与复位、侧栏及时间轴切换、快捷键豁免、窄窗预览和选框对齐、偏好预填与单次覆盖、浏览器工作区导出及重开。桌面 `e2e/tauri/editor.spec.ts` 用隔离的 WebView 验证面板切换不移动窗口、重置布局、默认 FPS 在新建弹窗中生效且不改写当前磁盘工程。
 - `pnpm test:e2e:web timeline-minimap.spec.ts` 验证 600 秒多轨工程的缩略条平移、两端缩放锚点、双击和快捷键适配、播放中双击适配后缩窗仍跟随播放头、双倍像素密度绘制与取消；以及轨道和片段标签、跨轨同色选择、单步撤销重做、轨高预设、收起通道、Shift 调高、重开恢复。
 - `pnpm test:e2e:web audio-spectrum.spec.ts` 导入分段立体声测试音，读取真实 Canvas 像素，验证频段、峰值与 RMS、左右声道、频谱图、音量、静音和 Solo、裁剪、缩放、滚动、主题以及播放时无额外布局读取或绘制。切换轨高预设时核对声道布局，并验证重置外层工作台不影响音轨高度和波形模式，重开工程后两项偏好仍保留。
@@ -51,6 +54,7 @@
 - `e2e/web/group-preview.spec.ts` 使用静音 PCM 文件和浏览器真实 Web Audio，记录音源偏移、时长、停止及循环重排；同时验证分组内外镜头、外层镜头路点的鼠标和键盘只读保护、2D/3D 拖拽、上下文只读、跨组父框、导出隔离、两层嵌套和播放态按钮跳转。用例清理音频 URL 并恢复原型方法。
 
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
+- `e2e/tauri/editor.spec.ts` 的首项使用含 WAV 的临时工程，覆盖频谱、监听、历史、保存与倍速。后续各项通过 `openCleanProject` 重新加载隔离的 WebView，再以同一工程 ID 写入仅含一条文本轨的测试文件，避免新增资产、选区、撤销栈和弹窗影响下一项。布局与语言切换放在最后；每项独立录像。
 - `e2e/tauri/editor.spec.ts` 在隔离的磁盘工程中成组并复用同一素材，验证进组、上下文开关及返回根层时的 BAS 实例数量与可编辑选框数量。
 - `e2e/tauri/editor.spec.ts` 在无标记的预置工程核对监听浮层空态、节拍器快捷按钮与开关联动、全部静音及恢复，无需宿主音频设备。
 - `e2e/tauri/editor.spec.ts` 在预置文本工程片头用 `Alt+O` 打开洋葱皮，读取真实 WebView 画布像素、检查指针穿透，关闭后核对工程版本、资产及轨道。
@@ -67,6 +71,9 @@
 - `e2e/tauri/editor.spec.ts` 点击文本实例的居中锚点，核对画面位置、磁盘工程中片段的锚点与坐标覆盖、关键帧数量和共享母版。
 - `e2e/tauri/editor.spec.ts` 在通道快捷键检查之后验证导览画布、收起通道、胶片条高度和片段右键设色，在临时磁盘工程中核对 V7 颜色标签并排除轨高字段。
 - `prepareDesktopE2EEnv` 在隔离临时目录为工程附加 WAV 引用及音频轨道。`e2e/tauri/editor.spec.ts` 在原有编辑和保存步骤前核验桌面端恢复音频后切换三种波形视图的像素结果。测试音只存在于临时目录，随桌面夹具释放。
+- `e2e/tauri/editor.spec.ts` 在保存弹幕后点击顶栏撤销、重做与历史记录，核对内容、当前项和窗口位置及大小。
+- `e2e/tauri/editor.spec.ts` 在桌面 WebView 派发可取消的 `Ctrl+K`，Windows 还通过 WebDriver 发送组合键。校验默认行为被拦截、搜索框获得焦点、英文搜索词与回车执行、两次主题切换的面板背景，以及设置页三语速查。
+- `e2e/tauri/editor.spec.ts` 用 WebDriver 点击画布并向焦点元素发送键盘事件，在磁盘 `.basproj` 验证实例移动两像素、片段移动十帧以及素材坐标保持不变。
 - **Linux 无 GUI 环境**：`pnpm test:e2e:tauri` 执行 `e2e/shared/tauriRunner.ts`，检测到 `platform === "linux"` 且未设置 `DISPLAY` 时，自动通过 `xvfb-run`（或在缺少 `xauth` 时直接拉起 `Xvfb`）提供 `1440x900x24` 虚拟 X11 显示并启动 WDIO；`wdio.conf.ts` 在无头 Xvfb 下若检测到 `openbox` 会一并拉起轻量窗口管理器以确保 GTK 窗口正确居中与获焦，在 `beforeTest` 启动 `ffmpeg -f x11grab -i $DISPLAY` 全程录屏，在 `afterTest` 向 `ffmpeg.stdin` 发送 `q` 优雅落盘 MP4（含 `+faststart` 索引）。
 - **Windows 本地与 CI**：直接启动 WDIO 与 `tauri-driver`（依赖与本机 WebView2 Runtime 主版本匹配的 `msedgedriver`，微软官方下载地址为 `https://msedgedriver.microsoft.com/`），`recorder.ts` 自动切换为 `ffmpeg -f gdigrab -i desktop` 全程录制 MP4。由于 WebView2 Runtime 150+ 会对提权进程忽略 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`（`--remote-debugging-port`），Windows CI 通过 `e2e/tauri/helpers/runMediumIntegrity.ps1` 将测试步骤降权至标准用户（Medium Integrity）运行；本地非管理员开发机无需降权，直接运行 `pnpm test:e2e:tauri` 即可。
 - **WebDriver Classic 与串行查询约束**：`wdio.conf.ts` 显式设置 `"wdio:enforceWebDriverClassic": true`，且桌面用例通过串行 `waitForVisible` 替代 WDIO v10 内置的 `waitForDisplayed()`（其内部 `Promise.all` 并发 `executeScript` 会在单线程 `WebKitWebDriver` 下死锁）；Linux 失败时直接依靠全程 MP4 录像而不调用在软件渲染下会阻塞的 `WebKitWebDriver` `GET /screenshot`。

@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, shallowRef, watch } from "vue";
+import { ref, computed, nextTick, shallowRef, watch } from "vue";
+import { usePanelCommands } from "@/composables/useEditorCommands";
+import { useBasImportStore } from "@/stores/basImport";
 import { useI18n } from "vue-i18n";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
@@ -83,6 +85,13 @@ const binDialogTitle = computed(() => {
   return t("resources.newBinTitle");
 });
 const selectedResourceId = ref<string | null>(null);
+// 历史跳转会整批替换素材和素材箱。清掉已失效的本地引用，避免下一次添加或移动写入不存在的目标。
+watch(() => [assetsStore.bins, assetsStore.assets], () => {
+  if (currentBin.value && !activeBin.value) currentBin.value = null;
+  if (selectedResourceId.value && !assetsStore.assets.some(asset => asset.id === selectedResourceId.value)) {
+    selectedResourceId.value = null;
+  }
+});
 const binOptions = computed(() => {
   const result: Array<{ id: string; label: string }> = [];
   const visit = (parentId: string | null, prefix: string, seen: Set<string>) => {
@@ -521,6 +530,33 @@ const handleAddDanmu = (type: DanmuType) => {
   console.log(`[ResourcesPanel] 添加新弹幕:`, newDanmu);
 };
 
+const header = ref<InstanceType<typeof ResourcesHeader>>();
+const basImport = useBasImportStore();
+const showResources = () => {
+  activeTab.value = "all";
+  searchQuery.value = "";
+};
+const pickFile = async (method: "triggerAudioUpload" | "triggerSvgImport" | "triggerSubtitleImport") => {
+  showResources();
+  // The effects tab replaces the file inputs; let Vue mount the header first.
+  await nextTick();
+  await header.value?.[method]();
+};
+const addResource = (type: DanmuType) => {
+  showResources();
+  handleAddDanmu(type);
+};
+const importReason = () => timelineStore.effectScopeLocked ? t("commands.locked") : "";
+usePanelCommands({
+  newText: { run: () => addResource("text") },
+  newButton: { run: () => addResource("button") },
+  newPath: { run: () => addResource("path") },
+  importBas: { run: () => basImport.open(), reason: importReason },
+  importSvg: { run: () => pickFile("triggerSvgImport"), reason: importReason },
+  importSubtitle: { run: () => pickFile("triggerSubtitleImport"), reason: importReason },
+  importAudio: { run: () => pickFile("triggerAudioUpload") }
+});
+
 // 处理拖拽开始
 const handleDragStart = (item: AnyDanmu | AudioResource, event: DragEvent) => {
   if (event.dataTransfer) {
@@ -576,6 +612,7 @@ const toggleResourceLayout = () => {
       </div>
       <!-- Header -->
       <ResourcesHeader
+        ref="header"
         :use-desktop-references="hasDesktopProjectSession(props.projectId)"
         v-model:searchQuery="searchQuery"
         @add-danmu="handleAddDanmu"

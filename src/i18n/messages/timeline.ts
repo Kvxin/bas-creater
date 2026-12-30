@@ -12,6 +12,7 @@ const zhCN = {
   addTrack: '添加轨道',
   /** Header of the animation / keyframe row of an expanded track. */
   keyframes: '动画关键帧',
+  nudgeHint: '移动选中的关键帧或片段：1 帧 ({shortcut})，10 帧 ({ten})',
   /** AE-style per-property keyframe channels & timeline effects lane. */
   channels: {
     position: '位置',
@@ -106,9 +107,9 @@ const zhCN = {
     replace: '替换范围内的切点', append: '仅追加', apply: '写入时间轴标记', clear: '清除范围内的切点'
   },
   markers: {
-    toggleAtPlayhead: '在游标处添加/移除标记点 (M)',
-    previous: '上一标记点 ([)',
-    next: '下一标记点 (])',
+    toggleAtPlayhead: '在游标处添加/移除标记点 ({shortcut})',
+    previous: '上一标记点 ({shortcut})',
+    next: '下一标记点 ({shortcut})',
     clearAll: '清空全部标记',
     clearManual: '仅清除手动标记',
     clearBeats: '仅清除节拍标记',
@@ -160,13 +161,13 @@ const zhCN = {
     beatItemTitle: '节拍标记 · {time}（点击跳转，右键编辑时间）',
   },
   workArea: {
-    rangeTitle: '工作区 · {start} – {end}（双击或 Alt+X 清除）',
+    rangeTitle: '工作区 · {start} – {end}（双击或 {shortcut} 清除）',
     inMarker: '入点 · {time}',
     outMarker: '出点 · {time}',
   },
   /** Names of the snap candidates and the snap tooltip itself. */
   snap: {
-    toggle: '吸附对齐（拖动时按住 Shift 临时自由微调）',
+    toggle: '吸附对齐（拖动时按住 {shift} 临时自由微调）',
     playhead: '播放头',
     marker: '标记点',
     clipStart: '片段开始',
@@ -196,7 +197,7 @@ const zhCN = {
     fitToTimeline: '适配全长',
   },
   search: {
-    openHint: '查找时间轴文本（Ctrl/Cmd+F）',
+    openHint: '查找时间轴文本（{shortcut}）',
     findLabel: '查找时间轴文本',
     findPlaceholder: '查找文本、片段名称或关键帧文案',
     replaceLabel: '替换为',
@@ -220,6 +221,7 @@ const en: typeof zhCN = {
   trackList: 'Track list',
   addTrack: 'Add track',
   keyframes: 'Animation keyframes',
+  nudgeHint: 'Nudge selected keyframes or clips by 1 frame ({shortcut}) or 10 frames ({ten})',
   channels: {
     position: 'Position',
     scale: 'Scale',
@@ -312,9 +314,9 @@ const en: typeof zhCN = {
     replace: 'Replace cuts in range', append: 'Append only', apply: 'Add timeline markers', clear: 'Clear cuts in range'
   },
   markers: {
-    toggleAtPlayhead: 'Add/remove marker at playhead (M)',
-    previous: 'Previous marker ([)',
-    next: 'Next marker (])',
+    toggleAtPlayhead: 'Add/remove marker at playhead ({shortcut})',
+    previous: 'Previous marker ({shortcut})',
+    next: 'Next marker ({shortcut})',
     clearAll: 'Clear all markers',
     clearManual: 'Clear manual markers',
     clearBeats: 'Clear beat markers',
@@ -366,12 +368,12 @@ const en: typeof zhCN = {
     beatItemTitle: 'Beat marker · {time} (click to seek, right-click to edit time)',
   },
   workArea: {
-    rangeTitle: 'Work area · {start} – {end} (double-click or Alt+X to clear)',
+    rangeTitle: 'Work area · {start} – {end} (double-click or {shortcut} to clear)',
     inMarker: 'Work area In · {time}',
     outMarker: 'Work area Out · {time}',
   },
   snap: {
-    toggle: 'Snap to grid & targets (hold Shift while dragging to bypass)',
+    toggle: 'Snap to grid & targets (hold {shift} while dragging to bypass)',
     playhead: 'Playhead',
     marker: 'Marker',
     clipStart: 'Clip start',
@@ -399,7 +401,7 @@ const en: typeof zhCN = {
     fitToTimeline: 'Fit timeline',
   },
   search: {
-    openHint: 'Find timeline text (Ctrl/Cmd+F)',
+    openHint: 'Find timeline text ({shortcut})',
     findLabel: 'Find timeline text',
     findPlaceholder: 'Find text, clip names, or keyframe copy',
     replaceLabel: 'Replace with',
@@ -423,6 +425,7 @@ const ja: typeof zhCN = {
   trackList: 'トラック一覧',
   addTrack: 'トラックを追加',
   keyframes: 'アニメーションキーフレーム',
+  nudgeHint: '選択したキーフレームまたはクリップを 1 フレーム ({shortcut}) または 10 フレーム ({ten}) 移動',
   channels: {
     position: '位置',
     scale: 'スケール',
@@ -515,9 +518,9 @@ const ja: typeof zhCN = {
     replace: '範囲内のカット点を置換', append: '追加のみ', apply: 'マーカーを書き込む', clear: '範囲内のカット点を消去'
   },
   markers: {
-    toggleAtPlayhead: '再生ヘッド位置にマーカーを追加/削除 (M)',
-    previous: '前のマーカー ([)',
-    next: '次のマーカー (])',
+    toggleAtPlayhead: '再生ヘッド位置にマーカーを追加/削除 ({shortcut})',
+    previous: '前のマーカー ({shortcut})',
+    next: '次のマーカー ({shortcut})',
     clearAll: 'すべてのマーカーを消去',
     clearManual: '手動マーカーのみ消去',
     clearBeats: 'ビートマーカーのみ消去',
@@ -569,12 +572,12 @@ const ja: typeof zhCN = {
     beatItemTitle: 'ビートマーカー · {time}（クリックで移動、右クリックで時刻を編集）',
   },
   workArea: {
-    rangeTitle: 'ワークエリア · {start} – {end}（ダブルクリックまたは Alt+X で消去）',
+    rangeTitle: 'ワークエリア · {start} – {end}（ダブルクリックまたは {shortcut} で消去）',
     inMarker: 'ワークエリア IN · {time}',
     outMarker: 'ワークエリア OUT · {time}',
   },
   snap: {
-    toggle: 'スナップ吸着（ドラッグ中に Shift を押すと一時解除）',
+    toggle: 'スナップ吸着（ドラッグ中に {shift} を押すと一時解除）',
     playhead: '再生ヘッド',
     marker: 'マーカー',
     clipStart: 'クリップ開始',
@@ -602,7 +605,7 @@ const ja: typeof zhCN = {
     fitToTimeline: '全体を表示',
   },
   search: {
-    openHint: 'タイムラインを検索（Ctrl/Cmd+F）',
+    openHint: 'タイムラインを検索（{shortcut}）',
     findLabel: 'タイムラインのテキストを検索',
     findPlaceholder: 'テキスト、クリップ名、キーフレーム文言を検索',
     replaceLabel: '置換後',

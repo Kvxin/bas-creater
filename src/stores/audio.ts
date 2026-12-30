@@ -1,8 +1,33 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import type { AudioResource } from "@/types/resource";
+import type { AssetLocation, SerializedAudioMetadata } from "@/types/storage";
 import { getAudioEngine } from "@/utils/audio/audio-engine";
 import { waveformCache } from "@/utils/audio/waveform-cache";
+
+/** 历史与自动保存对在线音频使用相同的元数据，避免旧工程补齐字段后产生额外编辑。 */
+export function describeLoadedAudio(resource: AudioResource, existing?: SerializedAudioMetadata): SerializedAudioMetadata {
+  return {
+    ...existing,
+    id: resource.id,
+    name: resource.name,
+    duration: resource.duration ?? existing?.duration,
+    coverUrl: resource.coverUrl ?? existing?.coverUrl,
+    size: resource.file?.size,
+    type: resource.file?.type,
+    sourcePath: resource.sourcePath,
+    relativePath: resource.relativePath
+  };
+}
+
+/** 已加载资源以运行时路径为准；离线素材优先保留工程中的显式位置。 */
+export function resolveAudioLocation(meta: SerializedAudioMetadata, location?: AssetLocation, loaded?: AudioResource): AssetLocation | undefined {
+  if (!loaded && location) return location;
+  const source = loaded ?? meta;
+  if (source.sourcePath) return { kind: "external", path: source.sourcePath };
+  if (source.relativePath) return { kind: "project", path: source.relativePath };
+  return location;
+}
 
 /** 释放运行时音频 URL 并同步清理播放与波形解码缓存。 */
 export function releaseAudioResourceUrl(url: string): void {

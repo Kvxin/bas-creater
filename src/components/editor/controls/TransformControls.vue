@@ -66,10 +66,14 @@ import {
 } from '@/core/canvasZOrder'
 import { useContextMenuStore } from '@/stores/contextMenu'
 import { useTimelineStore } from '@/stores/timeline'
-import { isEditableEventTarget } from '@/utils/keyboard'
+import { isEditableEventTarget, isNavigationKeyReserved } from '@/utils/keyboard'
+import { useHistoryNudge } from '@/composables/useProjectHistory'
+import { editorShortcut } from '@/core/shortcuts'
+import { canvasNudgeDelta, filterNudgeRoots, nudgePathAnchor, nudgePosition, type CanvasNudgeTarget } from '@/core/canvasNudge'
 
 const { t } = useI18n()
 const timelineStore = useTimelineStore()
+const runNudge = useHistoryNudge()
 const contextMenu = useContextMenuStore()
 
 const MIN_SCALE = 0.1
@@ -259,6 +263,7 @@ interface MarqueeState {
 
 const props = defineProps<{
   items: TransformOverlayItem[]
+  smartGuidesEnabled: boolean
   selectedClipId: string | null
   selectedClipIds: string[]
   containerWidth: number
@@ -274,6 +279,7 @@ const emit = defineEmits<{
   (e: 'gesture-change', active: boolean): void
   (e: 'select', payload: { clipIds: string[]; primaryClipId: string | null; primaryDanmuId: string | null }): void
   (e: 'commit', updates: Array<{ clipId: string; changes: Partial<AnyDanmu> }>): void
+  (e: 'nudge', targets: CanvasNudgeTarget[], delta: Point): void
   (e: 'select-motion-path-waypoint', payload: { clipId: string; waypointId: string; absoluteTimeMs: number }): void
   (
     e: 'commit-motion-path-waypoint',
@@ -282,6 +288,18 @@ const emit = defineEmits<{
 }>()
 
 const overlayRootRef = ref<HTMLElement | null>(null)
+const stageFocus = ref<HTMLElement | null>(null)
+let focusedWaypointClipId: string | null = null
+
+function focusStage(waypointClipId: string | null = null) {
+  focusedWaypointClipId = waypointClipId
+  stageFocus.value?.focus({ preventScroll: true })
+}
+
+function blurStage() {
+  if (document.activeElement === stageFocus.value) stageFocus.value?.blur()
+  focusedWaypointClipId = null
+}
 const textEditorRef = ref<HTMLTextAreaElement | null>(null)
 const activeGesture = ref<ActiveGesture>(null)
 watch(() => !!activeGesture.value, active => emit('gesture-change', active))
@@ -1061,17 +1079,21 @@ const findButtonScaleRigElement = (clipId: string) => {
   return container.querySelector(`.bas-danmaku-item--${buttonScaleRigNameForClip(clipId)}`) as HTMLElement | null
 }
 
-function childDragGeometry(item: TransformOverlayItem, element: HTMLElement | null) {
+// 子坐标提交后，重新编译前会临时清空父尺寸。连按仅复用同一个 BAS 父节点的测量值。
+const nudgeParentSizes = new WeakMap<HTMLElement, { width: number; height: number }>()
+
+function childDragGeometry(item: TransformOverlayItem, element: HTMLElement | null, forNudge = false) {
   if (!item.parentClipId || !element || typeof DOMMatrix === 'undefined') return null
-  const reference = timelineStore.parentReferenceSizes[item.parentClipId]
-  const canvas = timelineStore.canvasReferenceSize
-  if (!reference || !canvas ||
-    ![reference.width, reference.height, canvas.width, canvas.height].every((value) => Number.isFinite(value) && value > 0)) return null
   const parent = findDanmakuElement(item.parentClipId)
   // .bas-danmaku 的 translate(-50%, -50%) 抵消自身 left/top，已与选框原点重合。
   // 只累乘其内部的父子变换，避免把居中平移再次叠加到父级参照框。
   const stage = element.closest('.bas-danmaku')
   if (!parent || !parent.contains(element) || !stage) return null
+  const reference = timelineStore.parentReferenceSizes[item.parentClipId] ?? (forNudge ? nudgeParentSizes.get(parent) : null)
+  const canvas = timelineStore.canvasReferenceSize
+  if (!reference || !canvas ||
+    ![reference.width, reference.height, canvas.width, canvas.height].every((value) => Number.isFinite(value) && value > 0)) return null
+  if (forNudge) nudgeParentSizes.set(parent, reference)
   try {
     const readMatrix = (node: Element) => {
       const transform = getComputedStyle(node).transform
@@ -1521,7 +1543,7 @@ function startDragGesture(event: PointerEvent, clipId: string) {
     startPoint,
     snapshots,
     startBounds,
-    snapTargets: collectSnapTargets(dragClipIds),
+    snapTargets: props.smartGuidesEnabled ? collectSnapTargets(dragClipIds) : [],
     moved: false,
   }
   // Capturing on the overlay retargets the browser's native dblclick away from the path.
@@ -1705,6 +1727,7 @@ function onPathPointPointerDown(
 
   event.preventDefault()
   event.stopPropagation()
+  if (role === 'anchor') focusStage()
 
   pathEditor.value = {
     ...pathEditor.value,
@@ -1813,6 +1836,7 @@ function onMotionWaypointPointerDown(event: PointerEvent, waypoint: MotionPathWa
 
   event.preventDefault()
   event.stopPropagation()
+  focusStage(context.clip.id)
   penetrationCycle.value = null
 
   if (textEditor.value) {
@@ -1999,7 +2023,7 @@ function updateDragGesture(gesture: DragGesture, point: Point, event: PointerEve
     containerWidth: props.containerWidth,
     containerHeight: props.containerHeight,
     threshold: getLogicalSnapThreshold(),
-    enabled: !event.shiftKey,
+    enabled: props.smartGuidesEnabled && !event.shiftKey,
   })
 
   snapLines.value = snap.lines
@@ -2276,6 +2300,7 @@ function onTargetPointerDown(event: PointerEvent, clipId: string) {
 
   event.preventDefault()
   event.stopPropagation()
+  focusStage()
   penetrationCycle.value = null
 
   if (textEditor.value && textEditor.value.clipId !== clipId) {
@@ -2618,12 +2643,83 @@ function cancelAnchorGesture() {
   finishGesture()
 }
 
+function nudgeCanvas(delta: Point) {
+  if (textEditor.value || timelineStore.isPlaying || timelineStore.effectScopeLocked) return
+  // 按住路点但尚未拖动时，先按单击完成选中，避免松手时旧手势覆盖按键结果。
+  if (activeGesture.value?.type === 'motion-path-waypoint') {
+    flushPendingWaypointMove()
+    if (!activeGesture.value.moved) finishGesture()
+  }
+  if (activeGesture.value) return
+  const view = pathNodeView.value
+  if (view && view.selectedSegmentIndex !== null) {
+    const node = view.nodes.find(item => item.segmentIndex === view.selectedSegmentIndex)
+    if (!node || isClipLocked(view.clipId)) return
+    runNudge(`node:${view.clipId}:${node.segmentIndex}`, () => {
+      commitPathTopologyChange(nudgePathAnchor(view.d, node, delta, view.viewport))
+    })
+    return
+  }
+
+  const reference = timelineStore.canvasReferenceSize ?? { width: props.containerWidth, height: props.containerHeight }
+  const context = props.motionPathContext
+  // 时间轴微调可能拆出新位置通道帧；路点 ID 以 Store 重映射后的选区为准。
+  if (context && focusedWaypointClipId === context.clip.id && timelineStore.selectedKeyframeId) {
+    const waypoint = motionPathView.value?.waypoints.find(item => item.id === timelineStore.selectedKeyframeId)
+    const clipId = context.clip.id
+    if (!waypoint || context.trackLocked || isClipLocked(clipId)) return
+    const projected = context.clip.threeD && context.cameraScene && !context.cameraScene.disabled
+    const changes = nudgePosition(waypoint, delta, reference, { bothAxes: Boolean(projected) })
+    const world = projected ? unprojectScreenDanmuChanges({
+      changes, currentScreenDanmu: context.resource, zWorld: waypoint.worldZ, clipId,
+      timelineTimeMs: waypoint.absoluteTimeMs, scene: context.cameraScene, reference
+    }) : changes
+    runNudge(`waypoint:${clipId}:${waypoint.id}`, () => emit('commit-motion-path-waypoint', {
+      clipId, waypointId: waypoint.id, isBase: waypoint.isBase,
+      worldX: typeof world.x === 'string' ? world.x : undefined,
+      worldY: typeof world.y === 'string' ? world.y : undefined
+    }), { allowPointerDown: true })
+    return
+  }
+
+  const movable = activeSelectedClipIds.value.filter(id => !isClipLocked(id))
+  const targets: CanvasNudgeTarget[] = []
+  for (const clipId of filterNudgeRoots(movable, allItemByClipId.value)) {
+    const item = itemByClipId.value.get(clipId)
+    if (!item) continue
+    if (item.parentClipId) {
+      const geometry = childDragGeometry(item, findDanmakuElement(clipId), true)
+      if (!geometry) continue
+      const size = { width: geometry.parentWidth, height: geometry.parentHeight }
+      targets.push({ clipId, parent: { size, inverse: geometry.inverseParent } })
+    } else {
+      targets.push({ clipId })
+    }
+  }
+  if (targets.length) {
+    runNudge(`canvas:${props.currentTimeMs}:${targets.map(item => item.clipId).join(',')}`, () => emit('nudge', targets, delta))
+  }
+}
+
 function onWindowKeyDown(event: KeyboardEvent) {
   if (activeGesture.value?.type === 'anchor' && event.key === 'Escape') {
     event.preventDefault()
     event.stopImmediatePropagation()
     cancelAnchorGesture()
     return
+  }
+  if (event.isComposing || event.keyCode === 229 || document.querySelector("[role='dialog'], [role='alertdialog']")) return
+  if (document.activeElement === stageFocus.value) {
+    const shortcut = editorShortcut(event, 'canvas')
+    if (event.key === 'Escape') blurStage()
+    if ((shortcut === 'nudgeCanvas' || shortcut === 'nudgeCanvasTen') && !isNavigationKeyReserved(event)) {
+      const delta = canvasNudgeDelta(event.code, shortcut === 'nudgeCanvasTen')
+      if (!delta) return
+      event.preventDefault()
+      event.stopPropagation()
+      nudgeCanvas(delta)
+      return
+    }
   }
   if (activeGesture.value?.type === 'motion-path-waypoint' && event.key === 'Escape') {
     event.preventDefault()
@@ -2735,6 +2831,7 @@ onMounted(() => {
     document.fonts.addEventListener?.('loadingdone', scheduleStageSync)
   }
   window.addEventListener('pointermove', onWindowPointerMove)
+  window.addEventListener('pointerdown', blurStage, true)
   window.addEventListener('pointerup', onWindowPointerUp)
   window.addEventListener('pointercancel', onWindowPointerUp)
   window.addEventListener('keydown', onWindowKeyDown, true)
@@ -2777,6 +2874,7 @@ onBeforeUnmount(() => {
   observedStageElement = null
   document.fonts?.removeEventListener?.('loadingdone', scheduleStageSync)
   window.removeEventListener('pointermove', onWindowPointerMove)
+  window.removeEventListener('pointerdown', blurStage, true)
   window.removeEventListener('pointerup', onWindowPointerUp)
   window.removeEventListener('pointercancel', onWindowPointerUp)
   window.removeEventListener('keydown', onWindowKeyDown, true)
@@ -2902,6 +3000,14 @@ watch(
     :style="{ '--transform-inverse-zoom': getInverseCanvasScale() }"
     @pointerdown="onStagePointerDown"
   >
+    <div
+      ref="stageFocus"
+      data-ui="transform-stage-focus"
+      class="transform-stage-focus pointer-events-none absolute outline-none"
+      role="group"
+      tabindex="-1"
+      :aria-label="t('preview.transform.nudge')"
+    />
     <div class="transform-targets-layer absolute inset-0 pointer-events-none">
       <div
         v-for="(item, index) in sortedActiveItems"
@@ -2922,7 +3028,7 @@ watch(
               ? t('preview.transform.childDragHintTitle')
               : activeSelectedClipIds.length > 1 && activeSelectedClipIds.some((id) => itemByClipId.get(id)?.parentClipId)
                 ? t('preview.transform.mixedSelectionHintTitle')
-                : undefined
+                : t('preview.transform.nudge')
         "
         :style="getOverlayStyle(item.clipId, index + 1)"
         @pointerdown="(event) => onTargetPointerDown(event, item.clipId)"
@@ -3379,6 +3485,11 @@ watch(
 .transform-target--selected {
   border-color: transparent;
   background: transparent;
+}
+
+.transform-stage-focus:focus ~ .transform-targets-layer .transform-target--selected {
+  outline: var(--transform-screen-pixel) solid var(--ring);
+  outline-offset: calc(3 * var(--transform-screen-pixel));
 }
 
 .transform-target--editing {

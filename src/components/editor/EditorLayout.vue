@@ -4,8 +4,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useDark } from "@vueuse/core";
 import {
   MessageSquareText, Check, Cloud, Loader2, Settings, ArrowLeft, PanelLeft, PanelBottom, PanelRight,
-  Package, FileOutput, Download
+  Package, FileOutput, Download, Search
 } from "lucide-vue-next";
+import CommandPaletteDialog from "@/components/dialogs/CommandPaletteDialog.vue";
+import ShortcutsDialog from "@/components/dialogs/ShortcutsDialog.vue";
+import { provideEditorCommands, useCommandLabels } from "@/composables/useEditorCommands";
 import { Button } from "@/components/ui/button";
 import { useWorkspaceLayout } from "@/composables/useWorkspaceLayout";
 import { useEditorPreferencesStore } from "@/stores/editorPreferences";
@@ -14,6 +17,7 @@ import PreviewPanel from "./PreviewPanel.vue";
 import PropertiesPanel from "./PropertiesPanel.vue";
 import TimelinePanel from "./TimelinePanel.vue";
 import WindowControls from "./WindowControls.vue";
+import HistoryPopover from "./HistoryPopover.vue";
 import AssetBundleDialog from "./AssetBundleDialog.vue";
 import BasExportDialog from "@/components/dialogs/BasExportDialog.vue";
 import ParametricShapeDialog from "@/components/dialogs/ParametricShapeDialog.vue";
@@ -157,6 +161,18 @@ const closeProject = async () => {
 
 // Theme
 const isDark = useDark({ initialValue: "dark" });
+const { paletteTitle } = useCommandLabels();
+const commandsAvailable = computed(() => isReady.value && !isLeaving.value && !isSettingsOpen.value);
+const { paletteOpen, shortcutsOpen, openPalette } = provideEditorCommands(() => commandsAvailable.value, {
+  save: { run: async () => {
+    if (!(await autoSave.saveNow()) && !unmounted) await appDialog.alert(saveErrorMessage.value);
+  } },
+  exportBas: { run: openExportDialog },
+  bundle: { run: () => { isBundleDialogOpen.value = true; } },
+  settings: { run: () => { isSettingsOpen.value = true; } },
+  projects: { run: closeProject },
+  theme: { run: () => { isDark.value = !isDark.value; } }
+});
 
 const preferences = useEditorPreferencesStore();
 const sceneMode = ref(false);
@@ -178,16 +194,17 @@ const controls = computed(() => [
   >
     <!-- Header -->
     <header
-      class="h-12 bg-workspace text-foreground flex items-center justify-between pl-3 shrink-0 z-20 select-none border-b border-border"
+      class="h-12 bg-workspace text-foreground flex items-center justify-between shrink-0 z-20 select-none border-b border-border"
       :class="{
         'border-b border-border': isDesktop,
         'pl-[5.5rem]': hasTrafficLights,
-        'pr-3': !hasCustomWindowControls
+        'pl-1 md:pl-3': !hasTrafficLights,
+        'pr-1 md:pr-3': !hasCustomWindowControls
       }"
       v-on="titleBarListeners"
       data-ui="title-bar"
     >
-      <div class="flex items-center gap-2 min-w-0 max-md:gap-0">
+      <div class="flex items-center gap-1 lg:gap-2 min-w-0 pr-1">
         <button
           type="button"
           class="size-8 shrink-0 flex items-center justify-center rounded-sm hover:bg-accent"
@@ -198,11 +215,11 @@ const controls = computed(() => [
         >
           <ArrowLeft class="size-4" />
         </button>
-        <div class="size-8 rounded-sm hover:bg-accent hidden lg:flex items-center justify-center text-foreground">
+        <div class="hidden lg:flex size-8 shrink-0 rounded-sm hover:bg-accent items-center justify-center text-foreground">
           <MessageSquareText class="size-5" />
         </div>
         <h1
-          class="h-8 px-2 rounded-sm flex items-center text-sm font-semibold tracking-normal truncate hover:bg-accent"
+          class="min-w-0 px-1 lg:px-2 rounded-sm text-sm leading-8 font-semibold tracking-normal truncate hover:bg-accent"
           :title="autoSave.projectName.value"
         >
           <span class="truncate">{{ autoSave.projectName.value }}</span>
@@ -210,7 +227,7 @@ const controls = computed(() => [
 
         <!-- 自动保存状态指示徽章 -->
         <div
-          class="flex shrink-0 items-center gap-1.5 px-2 py-1 rounded text-xs text-muted-foreground select-none"
+          class="flex shrink-0 max-w-[18vw] items-center gap-1.5 lg:px-2 py-1 rounded text-xs text-muted-foreground select-none"
           :title="
             autoSave.saveStatus.value === 'error'
               ? saveErrorMessage
@@ -225,7 +242,7 @@ const controls = computed(() => [
             class="size-3.5 text-constructive"
           />
           <Cloud v-else class="size-3.5 text-muted-foreground/60" />
-          <span class="text-[11px] max-lg:sr-only">
+          <span class="max-lg:sr-only truncate text-[11px]">
             {{
               autoSave.saveStatus.value === "saving"
                 ? t("app.saving")
@@ -237,6 +254,7 @@ const controls = computed(() => [
             }}
           </span>
         </div>
+        <HistoryPopover v-if="isReady && !isLeaving" :history="autoSave.history" />
       </div>
 
       <div class="flex h-full shrink-0 items-center gap-2 max-md:gap-0.5">
@@ -255,13 +273,18 @@ const controls = computed(() => [
             @click="toggle(control.panel)"
           ><component :is="control.icon" class="size-4" /></Button>
         </div>
-        <Button type="button" @click="openExportDialog" :title="t('app.export')" :aria-label="t('app.export')"
+        <Button type="button" data-ui="export-bas" @click="openExportDialog" :title="t('app.export')" :aria-label="t('app.export')"
           class="max-lg:size-7 max-lg:p-0">
           <FileOutput class="lg:hidden" /><span class="max-lg:hidden">{{ t("app.export") }}</span>
         </Button>
         <Button type="button" @click="exportProjectBackup" variant="outline" class="max-lg:size-7 max-lg:p-0"
           :title="t('projects.exportProject')" :aria-label="t('projects.exportProject')">
           <Download class="lg:hidden" /><span class="max-lg:hidden">{{ t("projects.exportProject") }}</span>
+        </Button>
+        <Button v-if="!isSettingsOpen" type="button" variant="ghost" size="icon" class="md:size-8"
+          data-ui="open-command-palette" :title="paletteTitle" :aria-label="t('commands.palette')"
+          :disabled="!commandsAvailable" @click="openPalette">
+          <Search class="size-4" />
         </Button>
         <button
           type="button"
@@ -282,6 +305,8 @@ const controls = computed(() => [
     <BasExportDialog v-model:open="isExportDialogOpen" :audio-resource-ids="exportAudioResourceIds" />
     <ParametricShapeDialog v-if="shapes.request" />
     <AssetBundleDialog v-model:open="isBundleDialogOpen" :bundle="collectProject" />
+    <CommandPaletteDialog v-model:open="paletteOpen" />
+    <ShortcutsDialog v-model:open="shortcutsOpen" />
 
     <!-- Main Content -->
     <div v-if="loadFailed" class="flex-1 flex items-center justify-center px-6 text-center text-destructive">

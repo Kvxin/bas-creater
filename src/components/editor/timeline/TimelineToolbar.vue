@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useCommandLabels } from "@/composables/useEditorCommands";
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { onClickOutside, useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
@@ -78,14 +79,17 @@ const audioStore = useAudioStore();
 const waveformView = defineModel<WaveformView>("waveformView", { required: true });
 const waveformTitle = computed(() => t("audio.view", { mode: t(`audio.${waveformView.value}`) }));
 
-const isMacPlatform =
-  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
-const primaryModifierLabel = isMacPlatform ? "Cmd" : "Ctrl";
-const formatPlatformShortcutText = (text: string) => text.replace(/Ctrl\/Cmd/g, primaryModifierLabel);
-const splitElementTitle = computed(() => `${t("menus.splitElement")} (${primaryModifierLabel}+Shift+D)`);
-const createGroupTitle = computed(() => formatPlatformShortcutText(t("groups.createHint")));
-const ungroupTitle = computed(() => formatPlatformShortcutText(t("groups.ungroupHint")));
-const zoomFitTitle = computed(() => `${t("timeline.zoom.fitToTimeline")} (Shift+Z)`);
+const { combo, keys } = useCommandLabels();
+const splitElementTitle = computed(() => `${t("menus.splitElement")} (${combo("split")})`);
+const createGroupTitle = computed(() => t("groups.createHint", { shortcut: combo("group") }));
+const ungroupTitle = computed(() => t("groups.ungroupHint", { shortcut: combo("ungroup") }));
+const zoomFitTitle = computed(() => `${t("timeline.zoom.fitToTimeline")} (${combo("fitTimeline")})`);
+const searchTitle = computed(() => t("timeline.search.openHint", { shortcut: combo("find") }));
+const snapTitle = computed(() => t("timeline.snap.toggle", { shift: keys("cancelSnap")[0]?.[0] }));
+const markerTitle = computed(() => t("timeline.markers.toggleAtPlayhead", { shortcut: combo("marker") }));
+const previousTitle = computed(() => t("timeline.markers.previous", { shortcut: combo("previousMarker") }));
+const nextTitle = computed(() => t("timeline.markers.next", { shortcut: combo("nextMarker") }));
+const razorTitle = computed(() => t("menus.razorHint", { shortcut: combo("razor") }));
 const formattedZoomLabel = computed(() => `${roundTimelineZoom(props.zoomScale)}%`);
 const canSplitSelection = computed(() => timelineStore.canSplitClips(timelineStore.selectedClipIds));
 
@@ -499,8 +503,8 @@ const cancelJumpTimeInput = () => {
         class="ui-icon-button border border-transparent"
         :class="{ 'border-secondary-border': timelineStore.snapEnabled }"
         :aria-pressed="timelineStore.snapEnabled"
-        :title="t('timeline.snap.toggle')"
-        :aria-label="t('timeline.snap.toggle')"
+        :title="snapTitle"
+        :aria-label="snapTitle"
         data-ui="timeline-snap-toggle"
         @click="timelineStore.toggleSnap()"
       >
@@ -526,8 +530,8 @@ const cancelJumpTimeInput = () => {
         class="ui-icon-button border border-transparent"
         :class="{ 'marker-button--active': hasMarkerAtPlayhead }"
         :aria-pressed="hasMarkerAtPlayhead"
-        :title="t('timeline.markers.toggleAtPlayhead')"
-        :aria-label="t('timeline.markers.toggleAtPlayhead')"
+        :title="markerTitle"
+        :aria-label="markerTitle"
         data-ui="timeline-marker-toggle"
         @click="timelineStore.toggleMarkerAtCurrentTime()"
       >
@@ -570,8 +574,8 @@ const cancelJumpTimeInput = () => {
       <button
         type="button"
         class="ui-icon-button border border-transparent"
-        :title="t('timeline.search.openHint')"
-        :aria-label="t('timeline.search.openHint')"
+        :title="searchTitle"
+        :aria-label="searchTitle"
         data-ui="timeline-search-trigger"
         @click="emit('search')"
       >
@@ -586,8 +590,8 @@ const cancelJumpTimeInput = () => {
           type="button"
           class="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
           v-if="timelineStore.markers.length"
-          :title="t('timeline.markers.previous')"
-          :aria-label="t('timeline.markers.previous')"
+          :title="previousTitle"
+          :aria-label="previousTitle"
           @click="navigateMarkers(-1)"
         >
           <ChevronFirst class="size-3.5" />
@@ -618,8 +622,8 @@ const cancelJumpTimeInput = () => {
           type="button"
           class="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
           v-if="timelineStore.markers.length"
-          :title="t('timeline.markers.next')"
-          :aria-label="t('timeline.markers.next')"
+          :title="nextTitle"
+          :aria-label="nextTitle"
           @click="navigateMarkers(1)"
         >
           <ChevronLast class="size-3.5" />
@@ -657,7 +661,7 @@ const cancelJumpTimeInput = () => {
         class="ui-icon-button"
         data-ui="razor-tool"
         :class="{ 'bg-primary/15 text-primary': timelineStore.timelineToolMode === 'razor' }"
-        :title="t('menus.razorHint')"
+        :title="razorTitle"
         :aria-label="t('menus.razorTool')"
         @click="timelineStore.setTimelineToolMode('razor')"
       >

@@ -1,4 +1,5 @@
 import app from "./app";
+import commands from "./commands";
 import projects from "./projects";
 import errors from "./errors";
 import audio from "./audio";
@@ -17,6 +18,7 @@ import camera from "./camera";
 import updates from "./updates";
 import xmlImport from "./xmlImport";
 import shapes from "./shapes";
+import history from "./history";
 
 /**
  * Aggregates every namespace module into the per-locale message tree consumed
@@ -32,6 +34,8 @@ import shapes from "./shapes";
  */
 export const messages = {
   "zh-CN": {
+    history: history["zh-CN"],
+    commands: commands["zh-CN"],
     updates: updates["zh-CN"],
     xmlImport: xmlImport["zh-CN"],
     shapes: shapes["zh-CN"],
@@ -53,6 +57,8 @@ export const messages = {
     dialogs: dialogs["zh-CN"]
   },
   en: {
+    history: history.en,
+    commands: commands.en,
     updates: updates.en,
     xmlImport: xmlImport.en,
     shapes: shapes.en,
@@ -74,6 +80,8 @@ export const messages = {
     dialogs: dialogs.en
   },
   ja: {
+    history: history.ja,
+    commands: commands.ja,
     updates: updates.ja,
     xmlImport: xmlImport.ja,
     shapes: shapes.ja,

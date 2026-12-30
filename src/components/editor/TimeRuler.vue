@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useCommandLabels } from "@/composables/useEditorCommands";
 import { useElementSize, useMutationObserver } from "@vueuse/core";
 import {
   DEFAULT_TIMELINE_FPS,
@@ -65,6 +66,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const { combo } = useCommandLabels();
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const containerRef = ref<HTMLDivElement | null>(null);
@@ -437,6 +439,7 @@ const workAreaLayout = computed(() => {
     showInEdge: rawStartX >= -8 && rawStartX <= maxWidth + 8,
     showOutEdge: rawEndX >= -8 && rawEndX <= maxWidth + 8,
     title: t("timeline.workArea.rangeTitle", {
+      shortcut: combo("areaClear"),
       start: formatMarkerLabel(range.startMs),
       end: formatMarkerLabel(range.endMs)
     }),

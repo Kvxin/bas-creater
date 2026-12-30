@@ -3,6 +3,7 @@ import { useEventListener, useWindowSize } from "@vueuse/core";
 import { computeVisibleWorkspaceLayout, DEFAULT_WORKSPACE_LAYOUT } from "@/core/editorPreferences";
 import { useEditorPreferencesStore } from "@/stores/editorPreferences";
 import { isEditableEventTarget } from "@/utils/keyboard";
+import { editorShortcut } from "@/core/shortcuts";
 
 type Side = "left" | "right";
 type Panel = Side | "bottom";
@@ -119,15 +120,13 @@ export function useWorkspaceLayout(enabled: () => boolean, sceneMode: () => bool
 
   useEventListener("keydown", event => {
     if (!(event.ctrlKey || event.metaKey) || event.defaultPrevented || event.isComposing || !enabled()) return;
-    const key = event.code || `Key${event.key.toUpperCase()}`;
-    const isB = key === "KeyB" && !(event.shiftKey && event.altKey);
-    const isJ = key === "KeyJ" && !event.altKey && !event.shiftKey;
-    if (!isB && !isJ) return;
+    const action = editorShortcut(event);
+    if (action !== "panelLeft" && action !== "panelRight" && action !== "panelFocus" && action !== "panelBottom") return;
     const controls = "[role='slider'], [role='combobox'], [role='listbox']";
     if (isEditableEventTarget(event.target, controls) || isEditableEventTarget(document.activeElement, controls)
       || document.querySelector("[role='dialog'], [role='alertdialog']")) return;
     event.preventDefault();
-    if (!event.repeat) toggle(isJ ? "bottom" : event.shiftKey ? "focus" : event.altKey ? "right" : "left");
+    if (!event.repeat) toggle(action === "panelBottom" ? "bottom" : action === "panelFocus" ? "focus" : action === "panelRight" ? "right" : "left");
   });
 
   return { visible, floating, shown, toggle, startResize, resizeBy, resetPanel };

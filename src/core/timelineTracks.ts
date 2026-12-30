@@ -12,7 +12,7 @@ import type {
 import { getCameraBaseKeyframeTimeMs, normalizeCameraKeyframes, pickCameraTransformProperties } from "@/core/camera";
 import { getActiveEffects, hasTextContentEffect, isDynamicEffect, sliceEffects, type EffectInstance } from "@/core/effects";
 import { getBaseKeyframeTimeMs, normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
-import { roundTimelineMs } from "@/core/timeline";
+import { getFrameDurationMs, resolveBatchClipDragDelta, roundTimelineMs } from "@/core/timeline";
 import { createTimelineId } from "@/core/timelineGroups";
 import {
   hasSoloAudioTrack,
@@ -20,6 +20,17 @@ import {
   isAudioTrackAudible,
   isDanmuTrackEffectivelyVisible
 } from "@/core/timelineVisibility";
+
+/** 键盘以帧为相对步长，独立于磁吸和时间轴缩放；片段使用整个可移动选区的左界。 */
+export const computeFrameNudgeDelta = (frames: number, fps: number, clips?: readonly TimelineClip[]): number => {
+  const rawDeltaMs = Math.sign(frames) * roundTimelineMs(Math.abs(frames) * getFrameDurationMs(fps));
+  if (!clips) return rawDeltaMs;
+  if (!clips.length) return 0;
+  const minStartMs = Math.min(...clips.map(clip => clip.startTime));
+  return resolveBatchClipDragDelta({
+    rawDeltaMs, minStartMs, anchorStartMs: minStartMs, pixelsPerSecond: 0, disableSnap: true
+  }).deltaMs;
+};
 
 export {
   hasSoloAudioTrack,

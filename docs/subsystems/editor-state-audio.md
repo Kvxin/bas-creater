@@ -13,8 +13,8 @@
 | **时间轴查找与替换** | `src/core/timelineSearch.ts`、`src/stores/timeline.ts`（`searchTimelineMatches`、`replaceTimelineMatch`、`replaceAllTimelineMatches`） | 查找与替换状态属于时间轴编辑态；查找穿透嵌套分组，替换只写片段覆盖或关键帧并跳过锁定命中，全部替换作为一次历史事务提交。 |
 | **资源与属性上下文隔离** | `src/components/editor/ResourcesPanel.vue`、`src/components/editor/PropertiesPanel.vue`、`src/components/editor/properties/BatchClipProperties.vue` | 在资源栏切换选中项时清空时间轴片段选区，且 `PropertiesPanel` 经 `resolveBoundResourceClip` 仅在资源 ID 匹配时绑定时间轴片段（隔离无关 `duration`/`parentClipId`/`threeD`/特效）；通过 `countResourceReferences`（`visitTimelineClips`）统计含隐藏轨在内的母版引用数，在多实例共享时明确区分「编辑母版」与「同步样式到未锁定实例」 |
 | **弹窗与右键菜单状态** | `src/stores/basImport.ts`、`src/stores/subtitleImport.ts`、`src/stores/clipDetails.ts`、`src/stores/contextMenu.ts`、`src/config/menus.ts` | 局部交互状态；菜单项仅存 `labelKey` 由 `src/components/GlobalContextMenu.vue` 实时翻译 |
-| **撤销重做** | `src/composables/useProjectHistory.ts`（`useProjectHistory`） | 持久化快照栈、拖拽/输入期合并提交、快捷键拦截与异步音频恢复校验 |
 | **检查器数值编辑** | `src/core/numericExpression.ts`、`src/components/ui/scrub-number-input/ScrubNumberInput.vue`、`src/composables/useNumericScrub.ts`、`src/composables/useInspectorPreview.ts`、`src/core/inspectorPreview.ts` | 安全算式、标签拖动、按键步进与编辑器实例内的临时画布预览 |
+| **撤销重做** | `src/composables/useProjectHistory.ts`（`useProjectHistory`）、`src/core/projectHistory.ts`（`summarizeProjectHistoryChange`）、`src/components/editor/HistoryPopover.vue` | 会话内快照、语义摘要、拖拽/输入合并、快捷键、顶栏多步跳转与音频恢复校验 |
 | **自动保存与生命周期门禁** | `src/composables/useProjectAutoSave.ts`（`useProjectAutoSave`） | 防抖串行落盘、外部变更探测、退出前刷盘与更新前保存注册 |
 | **交互 Composables** | `src/composables/useTimelineInteractions.ts`、`useTimelinePlayhead.ts`、`usePreviewViewport.ts`、`useTitleBarDrag.ts` | 拖拽/缩放/吸附/舞台视口/标题栏交互（游标拖动经 `onDragStart` 自动暂停活动播放，游标与片段/裁剪/关键帧的高频 `mousemove` 均按 `requestAnimationFrame` 每帧合并并在 `mouseup` 同步刷盘；多选片段拖动走本地 `batchDragDeltaMs` 同轨水平平移，跳过 `isTrackLocked` 片段，松手调用 `useTimelineStore.shiftClipsStartTime` 单次同步提交并按单步撤销，实际移动后通过 `consumeSuppressedClipClick` 忽略紧随 `click` 以便连续拖动；多选关键帧平移与 `Alt` 等比时间拉伸在拖拽期仅更新本地 `tempKeyframeTimes` 瞬态映射，松手经 `applyBatchKeyframeTargets` 单事务提交并生成单条历史快照），均在 `onScopeDispose` 释放全局监听、定时器与挂起帧 |
 | **音频播放与波形** | `src/core/audioSchedule.ts`（`computeAudioClipSchedule`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/utils/audio/audio-engine.ts`（`AudioEngine`、`getAudioEngine`）、`src/core/audioSpectrum.ts`、`src/utils/audio/waveform-cache.ts`、`src/utils/audio/waveform-renderer.ts` | Web Audio 按左闭右开 `[startTimeMs, windowEndMs)` 窗口调度；播放、节拍检测、波形与可视区频谱图共享解码 |
@@ -34,19 +34,32 @@
 - 预览面板较矮时，工具条独占视口上方一行，参考和播放菜单按容器高度滚动；较窄时播放控制分两行。两侧面板在高度不足时可纵向滚动，确保素材行和属性控件仍可操作。`PreviewPanel.vue` 通过 `sceneChange` 通知布局切换 3D 场景，临时将预览保留高度提高到 322 像素，退出时恢复时间轴可用高度。
 - 顶栏图标与 `Ctrl/Cmd+B`、`Ctrl/Cmd+Alt+B`、`Ctrl/Cmd+J` 分别切换素材栏、属性栏、时间轴；`Ctrl/Cmd+Shift+B` 收起或恢复双侧栏。编辑输入、组合输入、滑块与选择控件、对话框、设置页和工程切换期间忽略这些快捷键。
 - 新建工程预填逻辑见[工程存储](project-storage.md)。用户主动调用 `useDanmuStore.add` 新建文本、按钮或路径时，默认时长为 5000 毫秒（可设 500–60000），上轨时 `addClip` 读取资源时长。固定像素模式沿用 BAS 的隐式字号；百分比模式仅将文本与按钮的 BAS 初始字号按当前 `projectCanvas.width` 换算，显式字段优先。BAS、SVG 和字幕导入传入 `imported: true`，与选中策略 `select` 独立；复制、恢复和已存在的素材不重新套用偏好。
+### 命令面板与快捷键速查
+
+- 两个对话框在输入框和按钮上隔离工程撤销、重做，保留搜索输入框自身的编辑历史。新建轨道命令会选中新轨，方便继续添加轨道摄像机。当前作用域时长为零时禁用工作区入、出点。
+- `src/core/shortcuts.ts` 的 `SHORTCUT_REGISTRY` 按操作上下文登记键盘及指针手势，通道键从 `KEYFRAME_CHANNEL_SPECS` 派生。`editorShortcut` 解析物理键，问号按键盘布局产出的字符匹配；`projectShortcut` 保留历史操作按输入字符、保存同时接受物理键的规则。布局与物理键冲突时工程保存、撤销和重做优先，避免一次按键同时复刻或剪切片段。`Shift+E` 切换片段启用状态，叠加通道为 `Shift+P/S/R/T`。`formatShortcutCombo` 把 `Mod` 转为平台键帽，macOS 不展示 `Ctrl+Y`。顶栏历史、时间轴、播放提示、命令结果和速查共用同一组组合键。
+- 画布焦点使用 `editorShortcut(event, "canvas")` 优先匹配方向键微调，其余按键继续匹配编辑器目录，包括逗号、句号步帧和 `Alt` 组合的时间轴微调。弹窗内的方向键、Home/End 和 Esc 留给弹窗；向 `window` 直接派发的撤销重做事件也检查焦点是否在输入框或弹窗内。
+- `EditorLayout.vue` 就绪后，顶栏搜索按钮或 `Ctrl/Cmd+K` 打开 `CommandPaletteDialog.vue`，再次按组合键关闭。输入法合成、离开工程、设置页和其他模态窗口阻止打开。`?` 仅在非编辑控件打开 `ShortcutsDialog.vue`，也可从命令面板或两处设置页进入。全屏画布先退出全屏以显示对话框。上下键循环定位，禁用项显示原因，回车执行前再次校验，取消时归还焦点。
+- `EDITOR_COMMANDS` 定义命令顺序、分类和检索词；`useCommandLabels` 从 `src/i18n/messages/commands.ts` 取得当前语言、英文名称与分类。`filterAndRankCommands` 要求所有词命中，按前缀、词首、子串、顺序模糊匹配计分，同分优先最近使用，再沿用登记顺序。最近 5 条按执行去重，仅保留到退出编辑器。
+- `src/composables/useEditorCommands.ts` 通过 `provideEditorCommands` 与 `usePanelCommands` 将布局和子面板动作限定在当前编辑器实例，卸载时移除。命令直接调用原有保存、退出、导入、预览与剪辑动作；素材面板从特效页返回全部素材后再调用 `ResourcesHeader` 的文件选择入口，桌面音频仍使用原生选择器。选区、轨道锁、分组和工作区变化会刷新禁用原因；工作区循环复用 `loopEnabled`，仅在有工作区时可切换。时间轴自动跟随和画布智能参考线默认开启，独立开关仅保存在面板内，横向滚动临时让位与 Shift 临时取消吸附继续有效。命令和速查本身不写入历史、工程、快捷键偏好或 BAS。
 
 ### 1. 水合、撤销重做与自动保存协同（`isHydrating` 护栏）
 - `src/stores/timeline/basImport.ts` 的 `importBasObjects` 将多对象 BAS（包括模板展开结果）作为分组插入。向已有轨道导入时，分组和返回值使用该轨道的 ID；仅在新建轨道时分配新的外层轨道 ID。组内每个对象仍有独立轨道，确保历史快照和自动保存能通过 `validateTracks` 校验。
 
 - 时间轴 `setTrackLabelColor`、`setClipsLabelColor` 经过分组作用域和父子轨道锁检查，修改 `rootTracks`，沿用自动保存与历史快照。多选同一次操作的变更在同一步撤销，清除用删除字段表示。选择同色片段只改变选区。
 - 缩略导览拖动期间 `TimelinePanel.vue` 只更新视图草稿和滚动位置，松手由 `setMinimapZoom` 写入当前层级临时倍率。`zoomScale` 反映生效倍率；`getTimelineSettings` 仍返回上一次普通缩放的 `projectZoom`。进入、退出、跨组定位、失效路径回退及历史恢复均经 `switchGroupView` 按分组路径保留两种倍率与滚动位置，切换层级时递增 `navigationRevision` 使导览条与滚动容器同步。历史仅记录路径，同层撤销保留当前视口。工具栏、滚轮和 `Shift+Z` 使用普通缩放，清除临时倍率。导览与调高不改工程树、不排队保存或重编译，也不进入历史。
-- `useProjectAutoSave` 内部持有 `isHydrating: Ref<boolean>` 并实例化 `useProjectHistory(isHydrating, projectId)`。
-- **水合期隔离**：加载/切换工程或执行撤销/重做时将 `isHydrating = true`，屏蔽自动保存监听并重置/冻结历史基线；水合结束置为 `false` 后采样初始 `baseline`。
+- `useProjectAutoSave` 每次挂载只创建一个 `useProjectHistory(isHydrating, projectId)` 实例，通过 `history` 返回给 `EditorLayout.vue`。历史只存在于当前会话内存，工程文件、自动备份与 BAS 均不含历史数据。
+- **水合期隔离**：加载、导入或重置工程时 `isHydrating = true`，屏蔽自动保存，清空记录并取消待恢复请求；水合结束采样 `baseline` 并建立索引 0 的初始状态。卸载同样使请求失效。历史跳转仅用 `applying` 防止回写产生新历史，自动保存仍会保存还原后的工程。
 - **历史快照边界（`useProjectHistory`）**：
   - 仅持久化字段（`tracks`、`markers`、`fps`、`canvas`、`assets`、`bins`、`loadedAudioIds`）变化才入栈，纯选区/分组导航切换不产生新条目；快照通过 JSON replacer 剥离 `blob:` 前缀 `coverUrl`，并同步记录/恢复 `selectedKeyframeKeys`。
-  - 同步深监听（`flush: "sync"`）标记脏并推迟到 `nextTick` 提交，但**在 `pointerdown..pointerup` 拖拽或文本框 `focusin..focusout` 期间挂起合并为单条快照**。
-  - 上限 `MAX_ENTRIES = 100` 且估算体积上限 `MAX_BYTES = 10 MiB`。
-  - 跨音频变更的撤销/重做会异步恢复目标音频并校检 `size`/`type`，同时反向探测即将卸载的音频是否仍可从磁盘恢复（防止重做失效）；await 返回后核验 `revision === atRevision && !isHydrating.value` 防竞态覆写。
+  - 同步深监听（`flush: "sync"`）标记脏并推迟到 `nextTick` 提交，但**在 `pointerdown..pointerup` 拖拽或文本框 `focusin..focusout` 期间挂起合并为单条快照**。从编辑输入框直接切换到命令搜索时先提交上一个输入框的编辑，随后执行的命令单独入栈。
+  - `commit` 仅在工程数据改变时调用一次 `summarizeProjectHistoryChange`，记录递增 `id`、毫秒时间戳和语义键/参数。依次比较画布、帧率、标记、轨道树、素材箱和素材；按 ID 追踪嵌套分组和摄像机子轨。分组变化优先于随之生成的轨道；新增片段优先于新轨；裁剪优先于同步的位移与关键帧偏移。无法细分的编辑使用 `projectEdited`。显示时由 `src/i18n/messages/history.ts` 翻译。
+  - `journal` 按时间排列，`currentIndex` 前缀对应 `undoCount`，后缀对应 `redoCount`；只读 `entries` 公开元数据和 `index`、`isCurrent`、`isFuture`，不暴露快照。新编辑截断后缀。保持 `MAX_ENTRIES = 100` 和 `MAX_BYTES = 10 MiB`（前后快照字符串长度之和乘 2），超限从头淘汰，索引 0 改为最早可达状态并沿用相应时间戳。
+  - 顶栏、`Ctrl/Cmd+Z`、`Ctrl/Cmd+Shift+Z` 和非 macOS 的 `Ctrl+Y` 共用 `undo()`、`redo()`、`jumpTo(index)`。调用时收口待提交编辑，索引直达按原记录 ID 避免淘汰错位；向后读取下一次编辑前的快照，向前读取目标编辑后的快照。每次只应用一次，成功返回 `true`。越界、同一节点、恢复中、已失效或校验失败返回 `false`。
+  - `isRestoring` 期间禁用 `canUndo`、`canRedo` 和跳转按钮。只校验最终目标的所需音频与当前即将移出的音频，不加载中间步骤。同路径在线资源与新读取的音频都要核对 `size`/`type`。读取工程内文件、桌面外部引用与反向探测都走 `restoreProjectAudio`。失败通过 `useAppDialogStore().alert` 提示，保留原工程、指针和在线资源；新编辑、水合或卸载使异步结果失效。探测 URL 与未应用的临时 URL 都会释放。
+  - `src/stores/audio.ts` 的 `describeLoadedAudio`、`resolveAudioLocation` 统一历史与自动保存的音频投影。在线资源按运行时路径处理，离线资源优先保留已存位置，缺失时从元数据解析。旧工程缺少可选的 `size`/`type` 或位置字段时，跳转后的资源同步不会截断重做分支。
+  - 历史浮层打开时聚焦并滚动至当前项，方向键、Home/End 移动焦点，Enter 或点击直接跳转，Escape 关闭。时间戳按本地 `HH:mm:ss` 显示。控件组隔离标题栏鼠标按下与双击事件。
+  - 跳转后 `ResourcesPanel.vue` 保留仍然有效的素材箱；若该素材箱在目标状态不存在则回到根目录。已不存在的素材不再作为移动操作的目标，避免下一次编辑沿用失效的 ID。
 - **自动保存防线（`useProjectAutoSave`）**：
   - 监听持久化状态（含 `timelineStore.projectCanvas`）与音频元数据投影（不监听 `zoomScale`、`currentTime`、`isPlaying`、选区及 `previewOverlay`），以 `DEBOUNCE_DELAY_MS = 800` 防抖并经 `saveChain` 严格串行写盘；`PreviewPanel.vue` 双向绑定 `projectCanvas`，在工程恢复、导入、重置或撤销/重做变更分辨率时自动联动 `fitToScreen()` 与 `syncCanvasReferenceSize()` 重编译。
   - **加载失败阻断落盘**：`restoreProject` 失败时置 `saveBlocked = true`，阻断后续 `saveNow`，防止空状态覆盖原始磁盘工程。
@@ -161,6 +174,13 @@
 `PropertiesAnimationTab.vue` 中的 `FollowPathPopover.vue` 仅绑定单选弹幕。`collectFollowSources` 遍历工程根轨道树（含隐藏、子轨与嵌套分组），先列出合并实例覆盖的路径，再列母版。引用的是静态几何快照，不建立持续跟随关系。预设支持以窗口起点的片段位置对齐首个采样点或以参照框中心布局。子片段只用预设，按父级定义尺寸生成局部百分比，缺少父级尺寸时禁止应用并提示。纯 2D 父级的预览和参照框共用 `childDragGeometry` 从子级到 `.bas-danmaku` 内部的变换矩阵，排除舞台自身的居中定位；不能得到可靠矩阵时不画错位的轨迹。
 
 `timeline.followPreview` 只传递临时轨迹，`TransformControls.vue` 在暂停态渲染虚线、起止箭头及朝向标记，不触发编译、历史或自动保存。关闭浮层、取消、卸载或切换作用域时清除。`applyFollowPath` 复查单选、资源和祖先锁，空路径、跨父级引用、无效时间与进度、精度不足时拒绝写入；成功后单次应用[路径关键帧](timeline-model.md)，退出路径节点编辑，交回 Motion Path 选点及拖动。`PreviewPanel.vue` 的轮廓线不占用逻辑画布尺寸，确保百分比和像素投影一致。密集短段按整段等时距显示速度点。
+### 6. 画布微调、播放导航与撤销
+
+- `src/components/editor/controls/TransformControls.vue` 仅在暂停的普通预览中处理画布按键。点中元素、SVG 锚点或运动路点后，焦点移至 `transform-stage-focus`，选框外显示 `--ring`。按 Esc 或在外围按下指针退出。输入框、可编辑文本、滑块、弹窗和输入法组字期间保留控件按键。
+- 方向键按工程画布移动 1 像素，Shift 加速到 10 像素。`src/core/canvasNudge.ts` 依次支持锚点的 viewBox 换算、路点坐标和元素位置。跳过锁定、非活动目标和已由选中祖先带动的子元素；单独移动子元素需要可逆的 2D 父矩阵。`PreviewPanel.vue` 的 `handleCanvasNudge` 读取最新工程求值，`handleTransformCommit` 依照自动打帧、当前选中帧或基态写入实例；连续按键无需等待预览重绘。摄像机换算见 [3D 摄像机](camera-3d.md)。
+- `PreviewPanel.vue` 的 `handleGlobalPlaybackKeyDown` 在画布失焦时保留左右步帧，逗号、句号在画布聚焦时也能步帧，Shift 将步长切换为 10 帧。Home / End 跳到当前时间轴首尾，Shift 优先使用工作区起止点。跳转走 `seekTimeline`，按根时间同步参考视频并在播放中重排音频，播放到时间轴末尾时停止。
+- 按住路点尚未拖动时，方向键先完成选中再微调。发生实际拖动后保留拖动手势。位置通道从多属性帧拆分后，路点跟随新选区；连续微调子元素时，仅在相同 BAS 父节点上复用重编译间隙的尺寸测量。
+- `src/composables/useProjectHistory.ts` 提供 `useHistoryNudge` 给画布与时间轴。相同目标的同步编辑在最后一次按键后 450ms 归为一条撤销记录。微调自身重映射关键帧选区时维持合批；外部选区变化、切换目标、另一笔工程写入、指针按下、撤销、重做或 `jumpTo` 时提交上次微调终态。微调和普通编辑共用 `journal`、摘要、游标与历史预算。异步恢复音频期间阻止微调；重新载入工程或卸载时清除定时器。焦点与待提交历史只存在于会话内。
 
 ## 重要约束与已知演进点
 
@@ -180,6 +200,13 @@
 ## Verification
 
 ```sh
+node --import tsx --test tests/project-history.test.ts
+pnpm test:e2e:web project-history.spec.ts
+npm run verify  # 类型检查与完整单测（含架构及守卫）
+node --import tsx --test tests/shortcuts.test.ts
+pnpm test:e2e:web editor-commands.spec.ts
+node --import tsx --test tests/canvas-nudge.test.ts tests/project-history-coalesce.test.ts
+pnpm test:e2e:web keyboard-nudge.spec.ts preview-loop-work-area.spec.ts preview-reference-media.spec.ts
 node --import tsx --test tests/numeric-expression.test.ts
 pnpm test:e2e:web inspector-numeric preview-reference-media batch-clip-properties camera-easing canvas-transform-align-shortcuts
 node --import tsx --test tests/onion-skin.test.ts
