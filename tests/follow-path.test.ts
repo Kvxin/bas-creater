@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
 import type { TimelineResourceClip } from "../src/types/timeline";
-import { getEffectiveKeyframePropertiesAtTime } from "../src/core/keyframes";
+import { evaluateClipZAtTime, getEffectiveKeyframePropertiesAtTime } from "../src/core/keyframes";
 import { compileTimelineToBas } from "../src/core/compiler";
 import { convertParsedBas } from "../src/core/basImport";
 import { parseBas } from "./helpers/basParser";
@@ -261,6 +261,19 @@ test("#126 a partial window preserves incoming step and Bezier timing before its
   const route = plan({ ...options, startMs: 1000 }, clip);
   const after = { ...clip, ...mergeFollowPath(clip, text, route) };
   near(getEffectiveKeyframePropertiesAtTime(text, after, 500).scale!, getEffectiveKeyframePropertiesAtTime(text, clip, 500).scale!);
+});
+
+test("#126 preserves the first held properties and depth before a shifted base frame", () => {
+  const clip: TimelineResourceClip = { ...target, baseKeyframeTimeMs: 2000, threeD: true, z: 40,
+    keyframes: [{ id: "first", timeMs: 1000, properties: { opacity: 0.2, scale: 3, content: "early", z: 200 } }]
+  };
+  const result = { ...clip, ...mergeFollowPath(clip, text, plan({ ...options, segments: 8 }, clip)) };
+  for (const ms of [0, 500, 1000, 1250, 1500, 1750, 2000]) {
+    const before = getEffectiveKeyframePropertiesAtTime(text, clip, ms);
+    const after = getEffectiveKeyframePropertiesAtTime(text, result, ms);
+    for (const key of ["opacity", "scale", "content"] as const) assert.equal(after[key], before[key], `${key} at ${ms}`);
+    assert.equal(evaluateClipZAtTime(result, ms), evaluateClipZAtTime(clip, ms), `z at ${ms}`);
+  }
 });
 
 test("#126 all rotated presets start at the evaluated clip position, continuous angles on loops, dynamic rotation support", () => {

@@ -319,6 +319,13 @@ export function mergeFollowPath(clip: TimelineResourceClip, resource: AnyDanmu, 
   const times = new Set(points.map(p => p.timeMs));
   const existing = new Map<number, TimelineKeyframe[]>();
   const keyframes: TimelineKeyframe[] = [];
+  const retainedProperties = (frame: TimelineKeyframe) => {
+    const properties = { ...frame.properties };
+    delete properties.x;
+    delete properties.y;
+    if (orient) delete properties.rotateZ;
+    return properties;
+  };
   const baseTime = getBaseKeyframeTimeMs(clip);
   if (baseTime >= start && baseTime <= end) times.add(baseTime);
   for (const frame of clip.keyframes ?? []) {
@@ -326,10 +333,7 @@ export function mergeFollowPath(clip: TimelineResourceClip, resource: AnyDanmu, 
       keyframes.push(frame);
       continue;
     }
-    const properties = { ...frame.properties };
-    delete properties.x;
-    delete properties.y;
-    if (orient) delete properties.rotateZ;
+    const properties = retainedProperties(frame);
     const timeMs = roundKeyframeTime(frame.timeMs);
     if (Object.keys(properties).length) times.add(timeMs);
     const bucket = existing.get(timeMs) ?? [];
@@ -338,6 +342,9 @@ export function mergeFollowPath(clip: TimelineResourceClip, resource: AnyDanmu, 
   }
 
   const original = getKeyframeTimelinePoints(resource, clip);
+  // 左侧扩展过的片段在第一帧之前保持该帧的值。插入更早的路点时让它继承同样的稀疏字段。
+  const first = original[0]!;
+  const held = start < first.timeMs && !first.isBase ? clip.keyframes?.find(frame => frame.id === first.id) : undefined;
   const channels = ["opacity", "scale", "color", "rotateX", "rotateY", "rotateZ", "z"] as const;
   const spans = original.slice(1).map((b, i) => {
     const a = original[i]!;
@@ -384,7 +391,10 @@ export function mergeFollowPath(clip: TimelineResourceClip, resource: AnyDanmu, 
       keyframes.push(...frames.filter(hasProperties));
       continue;
     }
-    const properties: TimelineKeyframeProperties = { ...frame?.properties, ...position };
+    const properties: TimelineKeyframeProperties = {
+      ...(timeMs === start && held ? retainedProperties(held) : frame?.properties),
+      ...position
+    };
     while (source < spans.length && spans[source]!.b.timeMs < timeMs) source++;
     const part = spans[source];
     if (part && timeMs > part.a.timeMs && timeMs < part.b.timeMs && part.b.interpolation !== "step") {
@@ -392,7 +402,7 @@ export function mergeFollowPath(clip: TimelineResourceClip, resource: AnyDanmu, 
       const progress = evaluateEasing(part.b.easing, raw);
       for (const key of part.keys) {
         const from = part.a.properties[key] ?? (key === "z" ? clip.z ?? 0 : undefined);
-        const to = part.b.properties[key];
+        const to = part.b.properties[key] ?? (key === "z" ? clip.z ?? 0 : undefined);
         if (from === undefined || to === undefined) continue;
         const value = key === "z" ? lerp(Number(from), Number(to), progress)
           : interpolateValue(key, from, to, progress, reference, raw);
