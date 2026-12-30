@@ -57,7 +57,16 @@
 
 ---
 
-### 5. 禁用片段与音频调度
+### 5. 预览监听与节拍器
+
+- `src/composables/useAudioMonitor.ts` 在预览组件建立时读取 `localStorage` 的 `danmakucut.audioMonitor`。`src/core/metronomeSchedule.ts` 的 `normalizeAudioMonitorPreferences` 独立校验六个字段：主音量与节拍器音量使用 `0..1` 线性增益（默认 `1`、`0.6`），默认不静音、节拍器关闭、`4/4`、仅节拍。损坏或不可读时使用默认值，写入被拒绝时本次会话仍可操作。这些偏好和电平都不进 Pinia 工程状态、自动保存、撤销栈或 BAS。
+- `src/components/editor/preview/AudioMonitorControls.vue` 在播放栏提供节拍器、全部静音、监听设置与电平条。开启节拍器时若当前作用域缺少匹配标记，设置浮层显示提示。音量显示为 dB，零增益表示完全静音。`src/components/ui/slider/Slider.vue` 的可选 `thumbLabel` 标注实际可操作的滑块。
+- `AudioEngine` 在上下文建立前保留目标增益。参考音轨经片段增益 → `masterGain` → `outputAnalyser` → `masterMuteGain` → 输出；节拍器经振荡器 → 短音包络 → `metronomeGain` → 同一 `masterMuteGain`。调低主音量仍能听清节拍。全部静音同时由 `usePreviewReference` 合成 `videoMuted`，覆盖视频初次加载、每帧对时及主动跳转；解除时保留视频自己的静音选择。没有 Web Audio 时跳过音频调度，画面和视频静音仍可用。
+- `PreviewPanel.startAudioPlayback` 在恢复上下文后检查请求代次与播放状态。`computeMetronomeEvents` 读取当前 `timelineStore.markers` 的局部时间，按 `beat` / `manual` / `all` 筛选，同刻节拍优先，按 `0.5ms` 去重。强拍按作用域内从零开始的节拍序号确定，`4/4`、`3/4`、`6/8`、`2/4` 分别每 4、3、6、2 拍强调一次，`none` 无重音；手动标记独立发声。强拍、普通拍、手动标记分别为 `1000 Hz / 25ms`、`720 Hz / 20ms`、`1320 Hz / 18ms`，均有 `1.5ms` 起音和指数衰减。
+- 每次规划左闭右开、最长 15 秒的窗口，截止循环出点或当前作用域末尾。`startSyncLoop` 在剩余不足 3 秒时续排，后续窗口沿用起播时建立的时间轴与音频时钟映射，避免帧时钟与音频渲染步长的差异造成拍点抖动。跳转、循环回跳会取消旧调度并重新对时；更换拍号、来源、开关或编辑标记只重排节拍器，调音量与静音不重排。短音自然结束或 `stopMetronome` / `stopAll` / `dispose` 时断开并移除节点，停播和切组清空前瞻位置。
+- `readOutputPeak` 在播放帧复用 256 点时域缓冲，测量主音量之后、总静音之前的参考音轨，节拍器和独立视频不参与测量。无活动片段返回零。`computePeakMeterState` 将 `-60..0 dBFS` 映射为条形高度，峰值 `>= 0.995` 标红。电平在组件内平滑衰减，停播立即清零。
+
+### 6. 禁用片段与音频调度
 
 - `src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）在递归调度音频片段时跳过 `disabled === true`，因此禁用片段不会创建或恢复 `AudioBufferSourceNode`。
 - `src/stores/timeline/preview.ts`（`isClipMuted`）将禁用片段视为静音，`src/components/editor/TimelinePanel.vue`（`buildGainSamples`）同步把禁用片段的波形增益降为零。启用片段时原有音量、静音和 `sourceInMs` 数据保持不变。
@@ -75,6 +84,8 @@
 
 ```sh
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
+node --import tsx --test tests/metronome-schedule.test.ts tests/audio-clip.test.ts tests/preview-loop.test.ts tests/preview-reference.test.ts
+pnpm test:e2e:web audio-monitor.spec.ts preview-reference-media.spec.ts
 pnpm test:storage
 pnpm test:architecture
 pnpm type-check

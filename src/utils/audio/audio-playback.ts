@@ -35,6 +35,7 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
   } = options;
 
   audioEngine.stopAll();
+  if (typeof AudioContext === "undefined") return;
   await audioEngine.ensureResumed();
 
   if (!isStillActive()) return;

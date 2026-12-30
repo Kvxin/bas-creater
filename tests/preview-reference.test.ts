@@ -247,6 +247,34 @@ test("paused group switch with unchanged local currentTime=0 jumps reference vid
   assert.deepEqual(revokedUrls, ["blob:ref-1"]);
 });
 
+test("master mute survives metadata, seeking and clock updates without changing the video's own mute", t => {
+  const { timeline } = setupStore();
+  timeline.loadTimeline([track("t", [textClip("c", "t", 0, 5000)])]);
+  const scope = effectScope();
+  t.after(() => scope.stop());
+  const masterMuted = ref(true);
+  const ctrl = scope.run(() => usePreviewReference({
+    timelineStore: timeline, sceneMode: ref(false), masterMuted,
+    isPublishingClock: () => true, createObjectUrl: () => "blob:video", revokeObjectUrl: () => {}
+  }))!;
+  ctrl.setReferenceFile({ type: "video/webm", name: "v.webm" } as File);
+  const video = createMockVideoElement(10);
+  ctrl.referenceVideoRef.value = video;
+  ctrl.setReferenceMuted(false);
+  ctrl.handleReferenceVideoLoadedMetadata();
+  assert.equal(video.muted, true);
+  timeline.isPlaying = true;
+  timeline.setCurrentTime(500);
+  ctrl.syncReferenceVideoNow(true);
+  assert.equal(video.muted, true);
+  masterMuted.value = false;
+  assert.equal(video.muted, false);
+  ctrl.setReferenceMuted(true);
+  masterMuted.value = true;
+  masterMuted.value = false;
+  assert.equal(video.muted, true);
+});
+
 test("playback uses publishingClock without per-frame currentTime writes, resyncs on loop-back, and revokes URLs", () => {
   const { timeline } = setupStore();
   timeline.loadTimeline([track("t1", [textClip("c1", "t1", 0, 10000)])]);

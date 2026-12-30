@@ -28,6 +28,7 @@ export interface PreviewReferenceTimelineLike {
 export interface UsePreviewReferenceOptions {
   timelineStore: PreviewReferenceTimelineLike;
   sceneMode: Ref<boolean>;
+  masterMuted?: Readonly<Ref<boolean>>;
   isPublishingClock: () => boolean;
   createObjectUrl?: (file: Blob) => string;
   revokeObjectUrl?: (url: string) => void;
@@ -44,6 +45,7 @@ export function usePreviewReference(options: UsePreviewReferenceOptions) {
   const referenceOpacity = ref(PREVIEW_REFERENCE_DEFAULT_OPACITY);
   const referenceOffsetMs = ref(0);
   const referenceMuted = ref(true);
+  const videoMuted = computed(() => referenceMuted.value || Boolean(options.masterMuted?.value));
   const referenceVideoRef = ref<PreviewReferenceVideoElement | null>(null);
 
   let lastObservedRootWithOffsetMs: number | null = null;
@@ -62,7 +64,7 @@ export function usePreviewReference(options: UsePreviewReferenceOptions) {
     const video = referenceVideoRef.value;
     if (!media || media.kind !== "video" || !video) return;
 
-    video.muted = referenceMuted.value;
+    if (video.muted !== videoMuted.value) video.muted = videoMuted.value;
     const rootTimeMs = options.timelineStore.activeGroupOffsetMs + options.timelineStore.currentTime;
     const isPlaying = options.timelineStore.isPlaying;
     const inSceneMode = options.sceneMode.value;
@@ -145,7 +147,6 @@ export function usePreviewReference(options: UsePreviewReferenceOptions) {
   const handleReferenceVideoLoadedMetadata = () => {
     const video = referenceVideoRef.value;
     if (!video) return;
-    video.muted = referenceMuted.value;
     lastObservedRootWithOffsetMs = rootReferenceTimeMs.value;
     applyVideoSync({ forceSeek: true, publishingClock: false });
   };
@@ -191,7 +192,7 @@ export function usePreviewReference(options: UsePreviewReferenceOptions) {
   );
 
   watch(
-    referenceMuted,
+    videoMuted,
     (muted) => {
       if (referenceVideoRef.value) {
         referenceVideoRef.value.muted = muted;
@@ -216,6 +217,7 @@ export function usePreviewReference(options: UsePreviewReferenceOptions) {
     referenceOpacity,
     referenceOffsetMs,
     referenceMuted,
+    videoMuted,
     referenceVideoRef,
     rootReferenceTimeMs,
     setBackdropMode,

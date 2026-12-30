@@ -16,6 +16,8 @@ import {
   RotateCcw
 } from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
+import AudioMonitorControls from "./AudioMonitorControls.vue";
+import type { AudioMonitorPreferences, computePeakMeterState } from "@/core/metronomeSchedule";
 import { parseTimelineJumpInput } from "@/core/timeline";
 import type { TimelineDisplayMode } from "@/types/timeline";
 import {
@@ -28,6 +30,9 @@ import {
 } from "./previewConstants";
 
 const props = defineProps<{
+  monitorPrefs: AudioMonitorPreferences;
+  meter: ReturnType<typeof computePeakMeterState>;
+  hasMonitorMarkers: boolean;
   currentTimecode: string;
   durationTimecode: string;
   isPlaying: boolean;
@@ -43,6 +48,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: "update-monitor", patch: Partial<AudioMonitorPreferences>): void;
   (e: "play-from-start"): void;
   (e: "seek-to-start"): void;
   (e: "step-prev-frame"): void;
@@ -217,7 +223,7 @@ const applyCustomResolution = () => {
     </div>
 
     <!-- Center: Transport -->
-    <div class="preview-transport flex items-center gap-0.5">
+    <div class="preview-transport flex flex-wrap items-center justify-center gap-0.5">
       <button @click="emit('play-from-start')" class="transport-button" :title="t('preview.playback.fromStart')">
         <RotateCcw class="size-3.5" />
       </button>
@@ -267,6 +273,12 @@ const applyCustomResolution = () => {
       >
         <Repeat class="size-3.5" />
       </button>
+      <AudioMonitorControls
+        :preferences="props.monitorPrefs"
+        :meter="props.meter"
+        :has-markers="props.hasMonitorMarkers"
+        @update="emit('update-monitor', $event)"
+      />
     </div>
 
     <!-- Right: Zoom + Resolution -->
@@ -480,7 +492,7 @@ const applyCustomResolution = () => {
   outline-offset: -2px;
 }
 
-@container preview-panel (width < 28rem) {
+@container preview-panel (width < 44rem) {
   .preview-playback {
     grid-template-columns: minmax(0, 1fr) max-content;
     grid-template-areas:
@@ -488,6 +500,35 @@ const applyCustomResolution = () => {
       "time settings";
     gap: 0.25rem 0.5rem;
     padding-block: 0.25rem;
+  }
+}
+
+@container preview-panel (width < 22rem) {
+  .preview-playback {
+    padding-inline: 0.25rem;
+  }
+
+  .preview-transport .transport-button {
+    width: 1.5rem;
+  }
+
+  .preview-timecode > span {
+    display: none;
+  }
+
+  .preview-menu-trigger {
+    gap: 0.125rem;
+    padding-inline: 0.25rem;
+  }
+}
+
+@container preview-panel (width < 19rem) {
+  .preview-playback {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "transport" "time" "settings";
+  }
+  .preview-settings, .preview-timecode {
+    justify-self: center;
   }
 }
 </style>

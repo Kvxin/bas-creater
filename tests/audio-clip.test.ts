@@ -122,6 +122,9 @@ function installAudioTestGlobals() {
     constructor() {
       createdContexts += 1;
     }
+    createAnalyser() {
+      return { connect() {}, disconnect() {}, getFloatTimeDomainData() {} };
+    }
     createGain() {
       return {
         gain: { value: 1, linearRampToValueAtTime: () => {} },
@@ -371,6 +374,132 @@ test("WaveformCache invalidates, clears, and prevents stale in-flight decodes fr
   } finally {
     env.restore();
   }
+});
+
+function monitorContext() {
+  const connection = () => ({
+    output: null as unknown,
+    connect(target: unknown) { this.output = target; },
+    disconnect() { this.output = null; }
+  });
+  const gain = () => ({
+    ...connection(),
+    gain: {
+      value: 1,
+      points: [] as number[][],
+      setValueAtTime(v: number, t: number) { this.points.push([v, t]); },
+      linearRampToValueAtTime(v: number, t: number) { this.points.push([v, t]); },
+      exponentialRampToValueAtTime(v: number, t: number) { this.points.push([v, t]); }
+    }
+  });
+  const oscillator = () => ({
+    ...connection(),
+    type: "sine",
+    frequency: { value: 0 },
+    onended: null as (() => void) | null,
+    when: -1,
+    stops: [] as number[],
+    start(time: number) { this.when = time; },
+    stop(time = 0) { this.stops.push(time); }
+  });
+  const gains: ReturnType<typeof gain>[] = [];
+  const oscillators: ReturnType<typeof oscillator>[] = [];
+  const reads: Float32Array[] = [];
+  const meter = {
+    ...connection(), fftSize: 2048,
+    getFloatTimeDomainData(buffer: Float32Array) {
+      reads.push(buffer);
+      buffer[255] = -1.25;
+    }
+  };
+  const destination = {};
+  class Context {
+    state = "running";
+    currentTime = 1;
+    destination = destination;
+    createGain() { const node = gain(); gains.push(node); return node; }
+    createAnalyser() { return meter; }
+    createOscillator() { const node = oscillator(); oscillators.push(node); return node; }
+    createBufferSource() { return { ...connection(), playbackRate: { value: 1 }, start() {}, stop() {} }; }
+    close() { this.state = "closed"; }
+  }
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "AudioContext");
+  Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: Context });
+  return { gains, oscillators, reads, meter, destination, restore() {
+    if (previous) Object.defineProperty(globalThis, "AudioContext", previous);
+    else Reflect.deleteProperty(globalThis, "AudioContext");
+  } };
+}
+
+test("monitor gain set before first playback survives lazy context creation", async t => {
+  const env = monitorContext();
+  const engine = new AudioEngine();
+  t.after(() => { engine.dispose(); env.restore(); });
+  engine.setMasterVolume(0.37);
+  assert.equal(env.gains.length, 0);
+  await engine.ensureResumed();
+  assert.ok(env.gains.some(node => node.gain.value === 0.37), "initial playback ignored monitor volume");
+});
+
+test("monitor has independent pre-mute tracks, a shared mute and reusable peak samples", async t => {
+  const env = monitorContext();
+  const engine = new AudioEngine();
+  t.after(() => { engine.dispose(); env.restore(); });
+  engine.setMasterMuted(true);
+  engine.setMetronomeVolume(0.45);
+  assert.equal(env.gains.length, 0);
+  await engine.ensureResumed();
+  const mute = env.gains.find(node => node.output === env.destination)!;
+  const clicks = env.gains.find(node => node.output === mute)!;
+  const master = env.gains.find(node => node.output === env.meter)!;
+  assert.equal(env.meter.output, mute);
+  assert.equal(env.meter.fftSize, 256);
+  assert.deepEqual([master.gain.value, clicks.gain.value, mute.gain.value], [1, 0.45, 0]);
+  engine.setMasterVolume(0.1);
+  engine.setMasterMuted(false);
+  assert.deepEqual([master.gain.value, clicks.gain.value, mute.gain.value], [0.1, 0.45, 1]);
+  assert.equal(engine.readOutputPeak(), 0);
+  assert.equal(env.reads.length, 0);
+  engine.scheduleClip("monitor", {} as AudioBuffer, 1, 0, 5);
+  assert.equal(env.gains[env.gains.length - 1]?.output, master);
+  assert.equal(engine.readOutputPeak(), 1.25);
+  assert.equal(engine.readOutputPeak(), 1.25);
+  assert.equal(env.reads[0]?.length, 256);
+  assert.equal(env.reads[0], env.reads[1]);
+  engine.stopAll();
+  assert.equal(engine.readOutputPeak(), 0);
+});
+
+test("scheduled clicks have timed envelopes and disconnect on end, stop, stopAll and dispose", async t => {
+  const env = monitorContext();
+  const engine = new AudioEngine();
+  t.after(() => { engine.dispose(); env.restore(); });
+  await engine.ensureResumed();
+  const batch = (["downbeat", "beat", "manual"] as const).map((kind, i) => ({
+    kind, markerId: `m${i}`, timeMs: i * 500, whenSec: 2 + i * 0.5
+  }));
+  for (const stop of ["stopMetronome", "stopAll", "dispose"] as const) {
+    engine.scheduleMetronomeClicks(batch);
+    const nodes = env.oscillators.slice(-3);
+    const envelopes = nodes.map(node => env.gains.find(g => g === node.output)!);
+    assert.deepEqual(nodes.map(n => n.frequency.value), [1000, 720, 1320]);
+    assert.equal(nodes[0]!.type, "triangle");
+    assert.deepEqual(nodes.map(n => n.when), [2, 2.5, 3]);
+    assert.deepEqual(nodes.map(n => n.stops), [[2.025], [2.52], [3.018]]);
+    for (const [i, envGain] of envelopes.entries()) {
+      assert.equal(envGain.output, env.gains.find(g => g.gain.value === 0.6));
+      const points = envGain.gain.points;
+      assert.deepEqual(points.map(p => p[1]), [nodes[i]!.when, nodes[i]!.when + 0.0015, nodes[i]!.stops[0]]);
+      assert.ok(points[0]![0]! < points[1]![0]! && points[1]![0]! > points[2]![0]! && points[2]![0]! > 0);
+    }
+    nodes[0]!.onended!();
+    assert.equal(nodes[0]!.output, null);
+    assert.equal(envelopes[0]!.output, null);
+    engine[stop]();
+    assert.deepEqual(nodes.map(n => n.stops.length), [1, 2, 2]);
+    assert.ok(nodes.every(n => !n.output && !n.onended) && envelopes.every(n => !n.output));
+  }
+  assert.ok(env.gains.every(n => !n.output) && !env.meter.output);
 });
 
 test("AudioEngine stops active buffer playback on invalidateBuffer and prevents stale in-flight cache writes", async () => {

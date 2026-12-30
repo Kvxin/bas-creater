@@ -1,4 +1,11 @@
 import { dBToLinear } from "./audio-math";
+import { DEFAULT_AUDIO_MONITOR_PREFERENCES, type MetronomeEvent } from "@/core/metronomeSchedule";
+
+const clickSounds = {
+  downbeat: { hz: 1000, type: "triangle", seconds: 0.025 },
+  beat: { hz: 720, type: "sine", seconds: 0.020 },
+  manual: { hz: 1320, type: "square", seconds: 0.018 }
+} as const;
 
 // ============================================================
 // 类型定义
@@ -25,6 +32,14 @@ export interface GainAutomationPoint {
 export class AudioEngine {
   private audioContext: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterMuteGain: GainNode | null = null;
+  private metronomeGain: GainNode | null = null;
+  private outputAnalyser: AnalyserNode | null = null;
+  private peakSamples = new Float32Array(256);
+  private masterVolume = DEFAULT_AUDIO_MONITOR_PREFERENCES.masterVolume;
+  private masterMuted = DEFAULT_AUDIO_MONITOR_PREFERENCES.masterMuted;
+  private metronomeVolume = DEFAULT_AUDIO_MONITOR_PREFERENCES.metronomeVolume;
+  private activeMetronomeNodes = new Map<OscillatorNode, GainNode>();
   private activeSourceNodes: Map<
     string,
     { source: AudioBufferSourceNode; gainNode: GainNode }
@@ -51,9 +66,20 @@ export class AudioEngine {
 
   private getContext(): AudioContext {
     if (!this.audioContext || this.audioContext.state === "closed") {
-      this.audioContext = new AudioContext();
-      this.masterGain = this.audioContext.createGain();
-      this.masterGain.connect(this.audioContext.destination);
+      const ctx = new AudioContext();
+      this.audioContext = ctx;
+      this.masterMuteGain = ctx.createGain();
+      this.masterMuteGain.gain.value = this.masterMuted ? 0 : 1;
+      this.masterMuteGain.connect(ctx.destination);
+      this.masterGain = ctx.createGain();
+      this.masterGain.gain.value = this.masterVolume;
+      this.outputAnalyser = ctx.createAnalyser();
+      this.outputAnalyser.fftSize = this.peakSamples.length;
+      this.masterGain.connect(this.outputAnalyser);
+      this.outputAnalyser.connect(this.masterMuteGain);
+      this.metronomeGain = ctx.createGain();
+      this.metronomeGain.gain.value = this.metronomeVolume;
+      this.metronomeGain.connect(this.masterMuteGain);
     }
     return this.audioContext;
   }
@@ -65,6 +91,7 @@ export class AudioEngine {
 
   /** 确保 AudioContext 处于运行状态（需要在用户手势后调用） */
   async ensureResumed(): Promise<void> {
+    if (this._isDisposed || typeof AudioContext === "undefined") return;
     const ctx = this.getContext();
     if (ctx.state === "suspended") {
       await ctx.resume();
@@ -222,6 +249,7 @@ export class AudioEngine {
 
   /** 停止所有播放 */
   stopAll(): void {
+    this.stopMetronome();
     for (const [clipId] of this.activeSourceNodes) {
       this.stopClip(clipId);
     }
@@ -244,9 +272,64 @@ export class AudioEngine {
 
   /** 设置主音量（线性增益） */
   setMasterVolume(gain: number): void {
-    const mg = this.masterGain;
-    if (mg) {
-      mg.gain.value = gain;
+    this.masterVolume = gain;
+    if (this.masterGain) this.masterGain.gain.value = gain;
+  }
+
+  setMasterMuted(muted: boolean): void {
+    this.masterMuted = muted;
+    if (this.masterMuteGain) this.masterMuteGain.gain.value = muted ? 0 : 1;
+  }
+
+  setMetronomeVolume(gain: number): void {
+    this.metronomeVolume = gain;
+    if (this.metronomeGain) this.metronomeGain.gain.value = gain;
+  }
+
+  /** 仅测量参考音轨，位置在主音量之后、总静音之前。 */
+  readOutputPeak(): number {
+    if (!this.outputAnalyser || !this.activeSourceNodes.size) return 0;
+    const samples = this.peakSamples;
+    this.outputAnalyser.getFloatTimeDomainData(samples);
+    let peak = 0;
+    for (let i = 0; i < samples.length; i++) peak = Math.max(peak, Math.abs(samples[i]!));
+    return peak;
+  }
+
+  scheduleMetronomeClicks(events: readonly MetronomeEvent[]): void {
+    if (this._isDisposed || !events.length || typeof AudioContext === "undefined") return;
+    const ctx = this.getContext();
+    for (const { kind, whenSec } of events) {
+      const sound = clickSounds[kind];
+      const start = Math.max(ctx.currentTime, whenSec);
+      const end = start + sound.seconds;
+      const oscillator = ctx.createOscillator();
+      oscillator.type = sound.type;
+      oscillator.frequency.value = sound.hz;
+      const envelope = ctx.createGain();
+      envelope.gain.setValueAtTime(0, start);
+      envelope.gain.linearRampToValueAtTime(kind === "downbeat" ? 0.7 : 0.45, start + 0.0015);
+      envelope.gain.exponentialRampToValueAtTime(0.0001, end);
+      oscillator.connect(envelope);
+      envelope.connect(this.metronomeGain!);
+      this.activeMetronomeNodes.set(oscillator, envelope);
+      oscillator.onended = () => this.releaseClick(oscillator, envelope);
+      oscillator.start(start);
+      oscillator.stop(end);
+    }
+  }
+
+  private releaseClick(oscillator: OscillatorNode, envelope: GainNode): void {
+    oscillator.onended = null;
+    oscillator.disconnect();
+    envelope.disconnect();
+    this.activeMetronomeNodes.delete(oscillator);
+  }
+
+  stopMetronome(): void {
+    for (const [oscillator, envelope] of this.activeMetronomeNodes) {
+      oscillator.stop();
+      this.releaseClick(oscillator, envelope);
     }
   }
 
@@ -288,6 +371,13 @@ export class AudioEngine {
     this._isDisposed = true;
     this.stopAll();
     this.clearBufferCache();
+    this.masterGain?.disconnect();
+    this.outputAnalyser?.disconnect();
+    this.masterMuteGain?.disconnect();
+    this.metronomeGain?.disconnect();
+    this.outputAnalyser = null;
+    this.masterMuteGain = null;
+    this.metronomeGain = null;
     if (this.audioContext && this.audioContext.state !== "closed") {
       void this.audioContext.close();
     }

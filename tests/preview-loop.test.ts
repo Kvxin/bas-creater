@@ -71,6 +71,10 @@ function installAudioContextEnv(bufferDurationsByUrl: Record<string, number>) {
     destination = {};
     private lastFetchedUrl = "";
 
+    createAnalyser() {
+      return { connect() {}, disconnect() {}, getFloatTimeDomainData() {} };
+    }
+
     createGain() {
       const gainNode = {
         gain: { value: 1, linearRampToValueAtTime: () => {} },
