@@ -147,6 +147,7 @@ import { createTimelinePreview } from "@/stores/timeline/preview";
 import { createTimelineGroups } from "@/stores/timeline/groups";
 import { createTimelineBasImport } from "@/stores/timeline/basImport";
 import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
+import { createTimelinePathEditing } from "@/stores/timeline/pathEditing";
 import { createTimelineSubtitleImport } from "@/stores/timeline/subtitleImport";
 import { createTimelineKeyframes } from "@/stores/timeline/keyframes";
 import {
@@ -3126,6 +3127,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     ...groups,
     ...basImport,
     ...svgImport,
+    ...createTimelinePathEditing(context, projectCanvas, parentReferenceSizes, cleanupRemovedClipReferences),
     ...subtitleImport,
     ...keyframes,
     rootTracks,

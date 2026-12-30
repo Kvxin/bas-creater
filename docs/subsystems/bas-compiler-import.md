@@ -48,6 +48,14 @@
    - 校验 `parentName` 仅允许指向同批次 `text` 对象，否则警告 `invalidParent` 并剥离。
 5. Store 层 `src/stores/timeline/basImport.ts` 的 `importBasObjects` 将单对象按 `startTimeMs + (object.startTimeOffsetMs ?? 0)` 插入轨道、多对象打组为 `TimelineGroupClip`（组内子片段起点设为 `object.startTimeOffsetMs ?? 0`，组时长由 `getTimelineDuration(childTracks)` 推导），建立 `parentClipId` 后调用 `compileTimelineToBas` 回编译校验，失败则整体回滚；SVG 矢量导入则走 `src/stores/timeline/svgImport.ts` 的 `importSvgPaths` 同步批量写入实现单次原子撤销。
 
+### 3. SVG 路径简化、合并与拆分
+
+- `src/core/svgPath.ts` 的 `simplifySvgPath` 接受 `d`、`viewBox`、局部容差和小数位数（0–3，默认 2）。严格解析完整输入并按 `M` 分段；在删点前展开相对坐标与 `S/T` 反射控制点。相邻同向贝塞尔按接缝切柄反推细分参数，比较重新细分后的控制多边形并累计误差。近直曲线与折线合并时，在容差中扣除曲线到弦的误差，再做迭代 RDP。量化单独发生在末尾，过低精度可能移动拐角。每段至少保留两个不同锚点，闭合段至少三个；必要时回退并细分曲线。无法保留拓扑或输入不完整时返回 `null`，成功时返回 `d` 及前后节点数、字符数。
+- `mergePathDanmusToCompound` 和 `splitCompoundPathDanmu` 使用工程画布换算百分比尺寸，按只读 `public/bas.js` 的 `DefPath` 规则处理仅宽、仅高、无尺寸时截断视口宽度、`scale || 1` 和 `xMidYMid meet` 居中。无视口时只应用缩放和位移。文本子级的位置使用父文本测量尺寸，宽高仍按画布换算。`applyTransformToPathD` 在复合路径模式始终展开初始相对 `m`，并保留两次投影之间的精度。`computeAutoPathViewBox` 计算含描边的范围，输出零原点视口、百分比位置与宽度、单位缩放，窄视口同步放大路径与描边。
+- 合并取首选样式；复合路径遵循 SVG 非零环绕，重叠轮廓可能改变填充。拆分仅计算有效绘制子路径，各部件独立填充，孔洞可能变为实心。超过 `MAX_SVG_IMPORT_PATHS` 返回 `limit` 和实际数量，不截断。`tests/svg-path.test.ts` 使用 `docs/document/guide.md` 的九段图标、混合尺寸和真实 BAS 解析器验证，运行 `pnpm test:compiler`。
+
+`computeAutoPathViewBox` 为合并与拆分设置 `minHeight` 为 0.001，避免三位小数舍入让极薄图形失效。`compactProjectedContour` 在两次投影后按轮廓去掉换算产生的尾数；圆弧或会产生坐标重合的轮廓保留投影精度。简化后再清理一次因舍入而重合的零长段；若弧半径会变为零，提示提高精度。
+
 ---
 
 ## 重要不变量、失败语义与边界条件

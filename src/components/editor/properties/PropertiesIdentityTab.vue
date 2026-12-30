@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import PathEditingTools from "./PathEditingTools.vue";
 import { formatStartTimeInput, parseStartTimeInput } from "@/core/basImport";
 import {
   formatVideoTargetId,
@@ -694,7 +695,7 @@ const updateTextField = (key: "content" | "text", value: unknown) => {
               <Scan class="size-3.5" />
             </button>
           </div>
-          <div class="flex items-center gap-1 pt-0.5" data-ui="path-geometry-actions">
+          <div class="flex flex-wrap items-center gap-1 pt-0.5" data-ui="path-geometry-actions">
             <button
               v-for="action in PATH_GEOMETRY_ACTIONS"
               :key="action.op"
@@ -708,6 +709,13 @@ const updateTextField = (key: "content" | "text", value: unknown) => {
             >
               <component :is="action.icon" class="size-3.5" />
             </button>
+            <PathEditingTools
+              :resource-id="props.selected.id"
+              :clip-id="props.selectedClip?.id ?? null"
+              :d="resolvedPathD"
+              :view-box="resolvedPathViewBox"
+              :locked="props.locked"
+            />
           </div>
         </div>
       </template>

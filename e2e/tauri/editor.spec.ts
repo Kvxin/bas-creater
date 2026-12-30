@@ -256,6 +256,43 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
         project.tracks[0]!.clips.length === 1;
     }, { timeout: 15_000, timeoutMsg: "Undo did not restore the project after drawing" });
 
+    // #131：桌面端直接编辑母版，简化后验证磁盘文件仍保留所有子路径。
+    const addPath =
+      '[data-ui="resources-header"] button:is([title="添加路径弹幕"],[title="Add path danmaku"],[title="パス弾幕を追加"])';
+    await waitForVisible(addPath);
+    await (await $(addPath)).click();
+    const pathRow = '[data-ui="resources-list"] .resource-item[aria-selected="true"] td:first-child';
+    await waitForVisible(pathRow);
+    await (await $(pathRow)).click();
+    await (await $('[role="tab"][aria-controls="properties-tab-identity"]')).click();
+    const pathInput = '[data-ui="path-d-input"]';
+    await waitForVisible(pathInput);
+    await browser.execute((selector: string) => {
+      const el = document.querySelector(selector);
+      if (!(el instanceof HTMLTextAreaElement)) throw new Error("Missing path textarea");
+      el.value = "M1 1H2H3H4V8Z M10 10H20V15Z";
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.blur();
+    }, pathInput);
+    await (await $('[data-ui="simplify-path"]')).click();
+    await waitForVisible('[data-ui="simplify-stats"]');
+    await pauseForVideo();
+    await (await $('[data-ui="simplify-apply"]')).click();
+    const simplified = "M1 1H4V8ZM10 10H20V15Z";
+    await browser.waitUntil(async () => (await (await $(pathInput)).getValue()) === simplified);
+    await browser.waitUntil(
+      () => {
+        const { assets } = readDiskProjectSnapshot(state.projectFilePath);
+        return (
+          assets.some(asset => asset.type === "path" && asset.danmu.type === "path" && asset.danmu.d === simplified) &&
+          assets.some(
+            asset => asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText
+          )
+        );
+      },
+      { timeout: 15_000, timeoutMsg: "Expected both path contours and the original text on disk" }
+    );
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

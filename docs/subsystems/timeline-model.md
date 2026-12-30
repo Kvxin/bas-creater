@@ -63,6 +63,12 @@
 - **同轨涟漪删除（`Shift+Delete` / `Shift+Backspace`）**：`computeSameTrackRippleDeletePlan` 按各自轨道（含 `group` 与未锁定摄像机子轨，跳过锁定轨及父轨锁定的子轨）移除选中片段，并将同轨后序片段按非负无重叠边界左移闭合空隙（保留未删区间相对间距、不跨轨联动）；Store 层 `rippleRemoveSelectedClips` 同步复用 `cleanupRemovedClipReferences` 级联清理悬空 `parentClipId` 与摄像机目标并在无剩余子片段时清理空子轨，整次操作单步撤销可完整还原。
 - **片段拆分**：`splitClipAnimation` 在切点求值写入右段 `overrides`（不修改共享 `resource`），按需在左段末尾补关键帧保斜率，遇到切点落在三次贝塞尔缓动段中间时经 `splitEasingAtTime`（De Casteljau 细分）拆分为左右两段 `cubic-bezier(...)`，遇到切点落在 `steps(...)` 阶梯缓动段中间时按 `getStepsJumpTimesMs` 将左右两半精确展开为离散 `interpolation: "step"` 关键帧，并平移右段关键帧与 `baseKeyframeTimeMs`。`splitTimelineClipParts` 先在内存中生成左右段，`useTimelineStore.splitClips` 只有在所有计划成功后才替换轨道数组，批量操作一次重算时长并将 `parentClipId`、`targetClipIds`、`inheritedTargets` 对同批右段做 ID 映射，锁定或无效片段只跳过。Store 层同步更新音频 `sourceInMs`、摄像机引用与特效切片，失败经 `useAppDialogStore` 呈现应用内提示；拆分、变速伸缩和跨片段关键帧事务都由 `useProjectHistory` 作为单步可撤销/重做快照。
 
+### 路径片段替换
+
+`src/stores/timeline/pathEditing.ts` 的 `createTimelinePathEditing` 仅操作当前作用域的弹幕主轨，受本轨和祖先分组锁保护。`mergeSelectedPathClips` 要求至少两个独立的 2D 路径片段，按选择顺序取首项作为样式、轨道、时段、层级、动画与特效来源。`splitPathClipSubpaths` 在原轨放第一段，其余段插入紧邻新轨，保留轨道可见性、独奏状态与片段启用态；父文本测量不可用时返回 `parent`。两者均保留原素材，在首项素材箱新建独立资产，使用 `cloneClip` 重建片段、关键帧、特效 ID，按基点差只平移关键帧中显式存在的 `x`、`y`。失败不写入，成功同步替换并选中新片段。
+
+合并清理被移除片段的父级和摄像机引用。拆分时将显式目标和继承目标扩展到全部部件，原轨摄像机对相邻新轨的部件通过 `inheritedTargets` 继续生效。`cleanupRemovedClipReferences` 在根轨道树递归清理旧 ID。撤销重做仍走工程快照，使用 V7 既有字段。验证：`node --import tsx --test tests/svg-path.test.ts`。
+
 ### 5. 文本拆分与片段启用态
 
 - **文本拆分**：`src/core/textSplit.ts`（`planTextSplitLayout`）只负责按字或按行拆分文本、测量单位宽度、应用锚点与旋转并返回百分比坐标。`src/utils/textMeasure.ts`（`createTextMeasure`）在浏览器 Canvas 可用时测量字体，测试与无 DOM 环境使用确定性回退值。

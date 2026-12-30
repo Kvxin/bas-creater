@@ -17,6 +17,11 @@
 
 ## `public/bas.js` 运行时边界
 
+**重新计算路径视口时，文本子级的百分比位置与 SVG 的百分比尺寸要分别换算。**
+- **原因与证据**：`public/bas.js` 的 `percentObj2Num` 用画布尺寸计算 `width`、`height`，而 `itemsTemplateOne` 递归渲染子级时传入父文本测量宽高。按 1920×1080 画布拆分挂在 120×40 文本上的路径，偏移 12×8 像素会把目标 `20%, 40%` 错算成 `10.625%, 20.7407%`。
+- **防护方式**：`splitCompoundPathDanmu` 分开接收画布和位置参考尺寸，Store 从 `parentReferenceSizes` 读取父级测量值，缺失时阻止写入。`tests/svg-path.test.ts` 同时校验基点与稀疏位置关键帧。
+- **Seen**: 1×（2026-12-30，#131）
+
 **不要靠 `basService.reset()` 期望重置内部播放时钟，也不要在重编译加载或暂停刷新与播放之间触发多次绘制与 `0s` 时钟归零。**
 - **原因与证据**：`public/bas.js` 的 `reset()`/`clear()` 不重置 `pTime`/`cTime` 且无 DOM 去重；`add()` 默认立刻调用 `refresh()`，若 `BasService.reset()` 先清空舞台并将 `VirtualClock` 归零（`clock.seek(0)`），随后 `addParsed()` 未传 `noRefresh: true` 又在回调中执行 `refreshPausedFrame()`，最后外部再 `seek(currentTime, true)`，会导致单次重编译连续 4 次清空 `#danmaku` 并在 `currentTime > 0` 时肉眼可见闪回一帧 `0s` 画面。此外，预览态中的负 `animation-delay = delay - startTime` 是 BAS 快进到中段状态的刻意特性，绝不可强制归零。（见 `src/utils/bas.ts` 的 `BasService.replaceParsed`、`src/components/editor/PreviewPanel.vue` 的 `compileAndLoad`）
 - **防护方式**：编辑器重编译加载统一走 `BasService.replaceParsed(dm, targetTimeSec)`，内部通过 `addParsedAsync(dm, { noRefresh: true })` 仅在内存中完成 `pretreatDanmaku` 预处理，再以单次 `seek(targetTimeSec, true)` 原子替换舞台 DOM，由 `tests/preview-timeline-regression.test.ts` 与 `e2e/web/preview-playback-scrub-regression.spec.ts` 锁死。

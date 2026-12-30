@@ -56,6 +56,10 @@
 
 单笔抬起或多笔按 Enter 调用 `insertFreehandPath` 后退出。多笔 Backspace 撤回一笔，Esc 丢弃草稿。输入、弹窗及原播放与通道快捷键保留各自行为。切到播放、场景或关闭工具时暂停手绘，保留已抬笔的本地草稿供再次打开；切组、改变画布尺寸或卸载丢弃。草稿与工具参数均不写入历史及工程。`TransformControls.startDragGesture` 对普通路径在命中元素本身捕获指针，使原生双击传递给 `onTargetDoubleClick` 进入节点编辑。
 
+#### 路径编辑
+
+- **路径简化及复合路径**：`PropertiesIdentityTab.vue` 的 `PathEditingTools.vue` 将有视口时的容差百分比换算为视口对角线的局部距离。滑块与精度调节通过动画帧合并，只改浮层统计与舞台 `path` 的 `d`；浮层打开期间用 `MutationObserver` 处理舞台节点替换，关闭、切换选择、锁定或卸载时恢复原值并释放观察器和待处理帧。应用时 `simplifyPath` 复核锁定和目标，绑定片段只改 `overrides.d`，素材模式改母版，保留其他实例的覆盖。两处右键菜单与属性拆分按钮共用 `src/utils/pathActions.ts` 的 `confirmPathEdit`，确认后重新校验，超限及无效输入通过应用内弹窗提示。见[路径片段替换](timeline-model.md)和[几何算法](bas-compiler-import.md)。
+
 ### 4. 音频播放与波形渲染边界
 - `AudioEngine`（`src/components/editor/PreviewPanel.vue` 经 `scheduleAudioPlayback` 与 `computeAudioClipSchedule` 消费）以 `basService.getCurrentTime()` 为同步时钟，经 `isAudioTrackAudible` 统一跳过静音轨道、被其他音轨 Solo 屏蔽的轨道、隐藏非音频轨道与静音片段，按 `clip.sourceInMs` 与 `timelineStore.getEffectiveVolume`（含实时 `previewOverlay`）调度播放；开启循环播放时将调度窗口裁剪到左闭右开 `[当前位置, loopEndMs)`，防止回跳晚一帧时听到出点外声音，且播放中开关循环、切换轨道 Solo/静音或变更工作区时即时从当前播放位置重排音频；`TimelinePanel.vue` 的 `buildGainSamples` 与 `AudioClipProperties.vue` 同步复用 `isAudioTrackAudible`，确保被 Solo 屏蔽的音轨既不发声且波形高度归零；`loadAudioBuffer` 对同 URL 并发去重并记录失效代次。
 - `WaveformCache`（`src/components/editor/audio/AudioWaveform.vue` 消费）按 `audioUrl` 缓存桶宽 `128` 的 `SourceWaveformSummary` 并合并同 URL 并发解码，解码时新建临时 `AudioContext` 并在 `finally` 关闭，**与 `AudioEngine.bufferCache` 独立不共享**；仅在挂起 Promise 未被 `invalidate`/`clear` 取代时写回缓存，避免并发失效复活幽灵条目。
