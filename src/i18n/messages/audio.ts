@@ -16,8 +16,8 @@
 const zhCN = {
   /** Tooltip of the draggable volume line over an audio clip. */
   volumeDrag: '拖动调整片段音量',
-  scrub: '音频擦洗试听 (Alt+S)',
-  playAround: '播放头周边试播 (Shift+K)',
+  scrub: '音频擦洗试听 ({shortcut})',
+  playAround: '播放头周边试播 ({shortcut})',
   timing: '时间轴对轨',
   start: '起点 (ms)',
   length: '时长 (ms)',
@@ -32,8 +32,8 @@ const zhCN = {
 
 const en: typeof zhCN = {
   volumeDrag: 'Drag to adjust clip volume',
-  scrub: 'Audio scrubbing (Alt+S)',
-  playAround: 'Play around playhead (Shift+K)',
+  scrub: 'Audio scrubbing ({shortcut})',
+  playAround: 'Play around playhead ({shortcut})',
   timing: 'Clip timing',
   start: 'Start (ms)',
   length: 'Duration (ms)',
@@ -48,8 +48,8 @@ const en: typeof zhCN = {
 
 const ja: typeof zhCN = {
   volumeDrag: 'ドラッグしてクリップの音量を調整',
-  scrub: '音声スクラブ (Alt+S)',
-  playAround: '再生ヘッドの前後を再生 (Shift+K)',
+  scrub: '音声スクラブ ({shortcut})',
+  playAround: '再生ヘッドの前後を再生 ({shortcut})',
   timing: 'タイミング調整',
   start: '開始位置 (ms)',
   length: '長さ (ms)',

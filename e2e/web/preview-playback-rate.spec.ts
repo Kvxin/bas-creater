@@ -117,6 +117,8 @@ for (const rate of [0.5, 2]) {
 
 test("#128 live menu and keyboard rate changes preserve animations, reschedule audio and loop at 2×", async ({ page }) => {
   const scene = await seedScene(page, 30000);
+  const nextFrame = page.locator('[data-ui="preview-next-frame"]');
+  await expect(nextFrame).toHaveAttribute("title", /Shift\+\./);
   await page.evaluate(({ wav, scene }) => {
     const { timeline, audio } = scene;
     const data = Uint8Array.from(atob(wav), c => c.charCodeAt(0));
@@ -139,6 +141,9 @@ test("#128 live menu and keyboard rate changes preserve animations, reschedule a
   const animation = await item.evaluateHandle(el => el.getAnimations()[0]!);
   const start = await animation.evaluate(a => Number(a.currentTime));
   await chooseRate(page, 0.5);
+  await expect(nextFrame).not.toHaveAttribute("title", /Shift\+\./, { timeout: 2000 });
+  await expect(nextFrame).toHaveAttribute("title", /Shift\+→/);
+  await expect(rateButton(page)).toHaveAttribute("title", /Shift\+\./);
   await expect(page.locator("body")).toHaveAttribute("data-audio-rate", "0.5");
   expect(await animation.evaluate(a => a.playbackRate)).toBe(0.5);
   await page.keyboard.press("Shift+Comma");

@@ -6,8 +6,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ONION_FRAME_STEPS, type OnionSkinConfig } from "@/core/onionSkin";
+import { useCommandLabels } from "@/composables/useEditorCommands";
 
 const { t } = useI18n();
+const { combo } = useCommandLabels();
 defineProps<{ emptySelection: boolean; portalTo?: HTMLElement }>();
 const config = defineModel<OnionSkinConfig>({ required: true });
 const update = (changes: Partial<OnionSkinConfig>) => {
@@ -25,7 +27,7 @@ const orders = ["below", "above"] as const;
       <Button
         type="button" size="icon" :variant="config.enabled ? 'secondary' : 'ghost'"
         data-ui="toggle-onion-skin" :aria-pressed="config.enabled" aria-keyshortcuts="Alt+O"
-        :title="t('preview.onion.toggle')" :aria-label="t('preview.onion.toggle')"
+        :title="t('preview.onion.toggle', { shortcut: combo('onionSkin') })" :aria-label="t('preview.onion.title')"
       >
         <Layers />
       </Button>

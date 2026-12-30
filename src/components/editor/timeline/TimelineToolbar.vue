@@ -80,6 +80,7 @@ const waveformView = defineModel<WaveformView>("waveformView", { required: true 
 const waveformTitle = computed(() => t("audio.view", { mode: t(`audio.${waveformView.value}`) }));
 
 const { combo, keys } = useCommandLabels();
+const scrubTitle = computed(() => t("audio.scrub", { shortcut: combo("scrub") }));
 const splitElementTitle = computed(() => `${t("menus.splitElement")} (${combo("split")})`);
 const createGroupTitle = computed(() => t("groups.createHint", { shortcut: combo("group") }));
 const ungroupTitle = computed(() => t("groups.ungroupHint", { shortcut: combo("ungroup") }));
@@ -517,8 +518,8 @@ const cancelJumpTimeInput = () => {
         size="icon"
         class="size-7 shrink-0 aria-pressed:bg-secondary aria-pressed:text-secondary-foreground"
         :aria-pressed="audioStore.scrubEnabled"
-        :title="t('audio.scrub')"
-        :aria-label="t('audio.scrub')"
+        :title="scrubTitle"
+        :aria-label="scrubTitle"
         data-ui="audio-scrub-toggle"
         @click="audioStore.toggleScrub()"
       >

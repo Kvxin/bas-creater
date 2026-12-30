@@ -72,11 +72,15 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const { combo, shortcutText } = useCommandLabels();
 const prevFrameTitle = computed(() => t("preview.playback.prevFrame", {
-  shortcut: shortcutText("previousFrame"), ten: shortcutText("backTen")
+  shortcut: shortcutText("previousFrame"), ten: props.isPlaying ? combo("backTen") : shortcutText("backTen")
 }));
 const nextFrameTitle = computed(() => t("preview.playback.nextFrame", {
-  shortcut: shortcutText("nextFrame"), ten: shortcutText("forwardTen")
+  shortcut: shortcutText("nextFrame"), ten: props.isPlaying ? combo("forwardTen") : shortcutText("forwardTen")
 }));
+const rateTitle = computed(() => t("preview.playback.rate", {
+  rate: props.playbackRate, slower: combo("slower"), faster: combo("faster")
+}));
+const playAroundTitle = computed(() => t("audio.playAround", { shortcut: combo("playAround") }));
 const loopTitle = computed(() => t("preview.playback.loop", { shortcut: combo("loop") }));
 
 type PreviewMenu = "rate" | "zoom" | "resolution";
@@ -278,8 +282,8 @@ const applyCustomResolution = () => {
         class="transport-button"
         data-ui="play-around"
         :disabled="!props.durationMs"
-        :title="t('audio.playAround')"
-        :aria-label="t('audio.playAround')"
+        :title="playAroundTitle"
+        :aria-label="playAroundTitle"
         @click="emit('play-around')"
       >
         <BetweenHorizontalStart class="size-3.5" />
@@ -317,8 +321,8 @@ const applyCustomResolution = () => {
           variant="ghost"
           class="preview-menu-trigger min-w-16 font-mono tabular-nums"
           :class="{ 'border-secondary-border bg-secondary text-secondary-foreground': playbackRate !== DEFAULT_PREVIEW_PLAYBACK_RATE }"
-          :title="t('preview.playback.rate', { rate: playbackRate })"
-          :aria-label="t('preview.playback.rate', { rate: playbackRate })"
+          :title="rateTitle"
+          :aria-label="rateTitle"
           :aria-expanded="activeMenu === 'rate'"
           data-ui="preview-rate-trigger"
           @click.stop="toggleMenu('rate')"
@@ -565,13 +569,17 @@ const applyCustomResolution = () => {
   }
 }
 
-@container preview-panel (width < 22rem) {
+@container preview-panel (width < 28rem) {
   .preview-playback {
     padding-inline: 0.25rem;
   }
 
   .preview-transport .transport-button {
     width: 1.5rem;
+  }
+
+  .preview-timecode input {
+    width: 6rem;
   }
 
   .preview-timecode > span {
@@ -584,7 +592,7 @@ const applyCustomResolution = () => {
   }
 }
 
-@container preview-panel (width < 28rem) {
+@container preview-panel (width < 22rem) {
   .preview-playback {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "transport" "time" "settings";

@@ -52,7 +52,7 @@ const zhCN = {
     toggle: '安全区与三分线参考线',
   },
   onion: {
-    title: '洋葱皮', toggle: '洋葱皮 (Alt+O)', frames: '按帧', keyframes: '按关键帧',
+    title: '洋葱皮', toggle: '洋葱皮 ({shortcut})', frames: '按帧', keyframes: '按关键帧',
     selection: '仅选区', all: '全部图层', empty: '请选择片段，或切换至全部图层。',
     prevCount: '前帧数', nextCount: '后帧数', step: '帧步长', opacity: '残影强度',
     below: '当前帧下方', above: '当前帧上方',
@@ -79,7 +79,7 @@ const zhCN = {
     /** Jump forward by a fixed step. */
     skipForward: '快进',
     /** Toggle loop playback (L). */
-    rate: '预览倍速：{rate}×（播放中 Shift+, / Shift+.）',
+    rate: '预览倍速：{rate}×（播放中 {slower} / {faster}）',
     loop: '循环播放 ({shortcut})',
   },
   timecode: {
@@ -158,7 +158,7 @@ const en: typeof zhCN = {
     toggle: 'Safe area & rule-of-thirds guides',
   },
   onion: {
-    title: 'Onion skin', toggle: 'Onion skin (Alt+O)', frames: 'Frames', keyframes: 'Keyframes',
+    title: 'Onion skin', toggle: 'Onion skin ({shortcut})', frames: 'Frames', keyframes: 'Keyframes',
     selection: 'Selection', all: 'All layers', empty: 'Select clips or switch to all layers.',
     prevCount: 'Previous', nextCount: 'Next', step: 'Frame step', opacity: 'Opacity',
     below: 'Below current', above: 'Above current',
@@ -181,7 +181,7 @@ const en: typeof zhCN = {
     prevFrame: 'Previous frame ({shortcut}), back 10 frames ({ten})',
     nextFrame: 'Next frame ({shortcut}), forward 10 frames ({ten})',
     skipForward: 'Skip forward',
-    rate: 'Preview speed: {rate}× (Shift+, / Shift+. during playback)',
+    rate: 'Preview speed: {rate}× ({slower} / {faster} during playback)',
     loop: 'Loop playback ({shortcut})',
   },
   timecode: {
@@ -254,7 +254,7 @@ const ja: typeof zhCN = {
     toggle: 'セーフエリアと三分割ガイド',
   },
   onion: {
-    title: 'オニオンスキン', toggle: 'オニオンスキン (Alt+O)', frames: 'フレーム', keyframes: 'キーフレーム',
+    title: 'オニオンスキン', toggle: 'オニオンスキン ({shortcut})', frames: 'フレーム', keyframes: 'キーフレーム',
     selection: '選択範囲のみ', all: '全レイヤー', empty: 'クリップを選択するか、全レイヤーに切り替えてください。',
     prevCount: '前のコマ数', nextCount: '後のコマ数', step: 'フレーム間隔', opacity: '残像の濃さ',
     below: '現在のコマの下', above: '現在のコマの上',
@@ -277,7 +277,7 @@ const ja: typeof zhCN = {
     prevFrame: '前のフレーム ({shortcut})、10 フレーム戻る ({ten})',
     nextFrame: '次のフレーム ({shortcut})、10 フレーム進む ({ten})',
     skipForward: '早送り',
-    rate: 'プレビュー速度：{rate}×（再生中 Shift+, / Shift+.）',
+    rate: 'プレビュー速度：{rate}×（再生中 {slower} / {faster}）',
     loop: 'ループ再生 ({shortcut})',
   },
   timecode: {
