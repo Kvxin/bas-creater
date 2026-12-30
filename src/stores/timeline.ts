@@ -157,6 +157,7 @@ import {
 import { createTimelineGroups } from "@/stores/timeline/groups";
 import { createTimelineBasImport } from "@/stores/timeline/basImport";
 import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
+import { createScreenTransitionActions } from "@/stores/timeline/screenTransitions";
 import { createTimelineSubtitleImport } from "@/stores/timeline/subtitleImport";
 import { createTimelineKeyframes } from "@/stores/timeline/keyframes";
 import {
@@ -3124,6 +3125,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     ...groups,
     ...basImport,
     ...svgImport,
+    ...createScreenTransitionActions(context, () => projectCanvas.value),
     ...subtitleImport,
     ...keyframes,
     rootTracks,

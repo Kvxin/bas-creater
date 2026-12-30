@@ -455,14 +455,14 @@ export const formatClipDisplayLabel = (clip: TimelineResourceClip, resource?: An
 
 /**
  * 诊断子片段与父片段的全局生命周期与可见性状态（对齐 public/bas.js 嵌套 DOM 销毁与 alpha 继承语义）。
- * 始终基于 rootTracks 递归累加嵌套分组偏移并检查全部祖先轨道可见性。
+ * 可传入根轨道树，或批量导出时已按作用域裁剪、累加分组偏移的可见片段索引。
  */
 export const diagnoseParentClipLink = (
-  rootTracks: TimelineTrack[],
+  rootTracks: TimelineTrack[] | ReadonlyMap<string, IndexedResourceClip>,
   clipId: string,
   resources: AnyDanmu[] = []
 ): ParentClipLinkDiagnosis => {
-  const indexed = indexResourceClips(rootTracks);
+  const indexed = Array.isArray(rootTracks) ? indexResourceClips(rootTracks) : rootTracks;
   const child = indexed.get(clipId);
   const parentClipId = child?.clip.parentClipId;
   if (!child || !parentClipId) {

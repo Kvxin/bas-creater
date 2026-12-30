@@ -128,7 +128,7 @@ type RawBasDef = {
   attrs?: Record<string, unknown>;
 };
 
-type RawBasSet = {
+export type RawBasSet = {
   type?: string;
   targetName?: string;
   target_name?: string;

@@ -78,6 +78,7 @@
 - **片段启用态**：`src/types/timeline.ts`（`TimelineClipBase.disabled`）以可选布尔字段保存非破坏性禁用状态，缺省和 `false` 都表示启用。`src/stores/timeline.ts`（`setClipsDisabled`、`toggleClipsDisabled`）批量更新时跳过锁定轨道和锁定作用域，`Shift+E` 与 `src/config/menus.ts`（`clip.toggleDisabled`）共用同一入口。
 - **渲染与编译隔离**：`src/core/timelineGroups.ts`（`flattenTimelineClips`）、`src/core/compiler.ts`（`collectSelectedExportClips`）、`src/core/camera.ts`（`buildCameraSceneContext`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/components/editor/PreviewPanel.vue` 和 `src/components/editor/preview/CameraScene.vue` 均跳过 `disabled === true` 的片段。禁用只影响预览、摄像机、音频与 BAS 编译，不删除片段、资源、关键帧或工程结构。
 - **父片段诊断**：`src/core/timelineTracks.ts`（`diagnoseParentClipLink`）将隐藏或禁用的父片段分别报告为 `parentHidden` / `parentDisabled` 错误，避免子片段看似时间范围正确却无法在预览或导出中呈现；`src/components/editor/properties/PropertiesIdentityTab.vue` 使用三语 `properties.parentWarnings` 文案展示具体原因。
+  - 属性面板继续传入根轨道树。BAS 导出体检可传入当前导出范围内可见资源片段的只读索引，复用已累加分组偏移、裁剪至工作区的全局时间。批量诊断只建一次索引，仍使用相同的 `0.05ms` 生命周期容差。缺失、隐藏或非文本父片段等编译错误仍由编译器拦截。
 - **持久化校验**：`src/core/projectSchema.ts` 只接受布尔 `disabled`，读取旧工程时缺省字段保持启用。测试覆盖禁用片段的编译展平、锁定轨道批量切换和 Schema 拒绝非法值。
 
 ### 6. AE 风格抽象关键帧通道、特效通道与交互性能边界
@@ -87,6 +88,15 @@
 - **左右行高严格对齐与游标层级**：`src/components/editor/timeline/TimelineTrackHeaders.vue` 与 `src/components/editor/TimelinePanel.vue` 均消费同一组 `getTrackExpandedChannels(track.id)`，按每通道固定 `32px`（`h-8`）渲染左侧 `< ◆ >` 关键帧控制条与右侧关键帧/特效行；关键帧菱形与特效条置于内容游标线之上，确保与游标重合时仍可直接点击拖拽。
 - **自适应胶片条与双入口单选特效时间条**：轨道高度超过 `CLIP_FILMSTRIP_HEIGHT_THRESHOLD`（`56px`）时展开胶片条与 `[data-effect-rail]`（`TimelineClipFilmstrip.vue` 按可见瓦片 `layoutKey` 去重水平平移重绘，并仅在片段含 3D 内容时订阅摄像机子轨道变更）；同时按 `E` 或通过轨道头 / 特效子轨头 `FX` 菜单可在任意轨高（含默认紧凑轨高）下展开 `[data-timeline-channel="effects"]`。两处统一经 `useTimelineStore.getVisibleClipEffects`（`resolveVisibleClipEffects`）在每条轨道内**严格单选渲染单个激活特效区间（绝不重叠多个特效条）**：新挂载特效或加载多特效工程时默认优先展示最后添加的特效（`effects[effects.length - 1]`），在轨道 `FX`「片段特效」菜单或右侧属性面板 `EffectProperties.vue` 中点击/聚焦任意动态或静态特效即同步切换为当前显示项，删除激活项后自动回退至剩余最后添加项；工程含特效时在 `TimelinePanel.vue` 自动调用 `loadEffects()` 显示正式插件名。
 - 60fps 拖拽与音量线编辑必须经 `src/composables/useTimelineInteractions.ts`（含 `draggedKeyframeChannel` 单通道拖拽隔离、跨片段关键帧本地 `tempKeyframeTimes` 平移与 `Alt` 等比时间拉伸预览、多选未锁定片段同轨水平平移与松手后 `consumeSuppressedClipClick` 选区保留）与 `src/stores/timeline/preview.ts` 的 `previewOverlay` / 本地瞬态状态，松手后一次性提交 Store；销毁作用域时取消进行中拖拽并清理点击抑制定时器，防止 `mouseup` 漏提交。
+
+### 7. 全屏矢量转场
+
+- `TimelineToolbar.vue` 和 `src/config/menus.ts` 的 `timeline-bg` 打开 `ScreenTransitionDialog.vue`。右键指定目标轨道，时间锚点始终取当前层播放头。打开时暂停工程，`ScreenTransitionPreview.vue` 在弹窗内独立循环或拖动定位，按工程比例用 `sampleClipDanmusAtTime`、`drawDanmuItem` 绘制，切镜时交换两块背景色。参数改变后用 `compileTimelineToBas` 和 `computeBasCodeStats` 统计本次新增对象的可读 BAS，计入祖先分组时间偏移；预演逐帧刷新不编译、不写工程。
+- `src/core/screenTransitions.ts` 的 `planScreenTransition` 计算斜切扫屏、双开合幕、交错百叶窗、故障横条与阶梯格幕。水平运动对应横条，垂直运动对应竖条；故障条高度和错峰次序由 Mulberry32 种子复现。按运动轴抵消斜边位移，外沿出血 2%，相邻条带与门缝重叠分别为 0.5% 和 0.6%。路径内部以画布宽度的百分之一为单位，`viewBox` 宽至少为 1，只设百分比宽度；超宽画布保留路径纵向精度、外框高度向外取整。
+- 双门方向决定第一种颜色从哪侧进入，以及同向退场的方向。百叶窗支持单色或交替双色，其余家族可逐层配色，颜色不足时循环。故障条的最小权重保证首尾条带不会全部落入出血区域。
+- 最后一层入场至第一层退场为全屏驻留区间。默认 `center-cut` 将中点对齐播放头；起点早于零时整体平移至零，返回 `startClamped` 和实际切镜时间。`from-playhead` 从播放头开始。`resolveSuggestedTransitionZIndex` 按当前作用域可见片段（含嵌套、独奏和覆盖值）最高层加 10，至少为 100；可修改起始层级。
+- `buildTransitionTracks` 复用本次同几何同色的 `PathDanmu`，位移、层级和原生缓动保存在各实例。`src/stores/timeline/screenTransitions.ts` 的 `insertScreenTransition` 在确认时重新检查目标及祖先锁，目标失效、锁定或参数非法时不写入。优先把组放入可见、区间空闲的普通弹幕轨或空轨，其余情况新建弹幕轨；也可将各层展开到独立轨道。当前已有弹幕独奏时新轨加入独奏。预编译通过后同步写入 `useAssetsStore` 和当前层轨道，重算祖先时长并选中新组或全部展开片段。一次撤销同时恢复轨道和素材；工程仍为 v7，生成后修改画布宽高比需重新生成才能保证覆盖。
+- `node --import tsx --test tests/screen-transitions.test.ts` 验证峰值几何覆盖、时序、锁定、母版和真实 BAS 往返，也由 `pnpm test:compiler` 执行。选中百叶窗分组并归零、去重导出时，可读版和精简版均按实际条带数量统计并发，模板声明分摊规则见[导出体检](bas-compiler-import.md)。
 
 ---
 

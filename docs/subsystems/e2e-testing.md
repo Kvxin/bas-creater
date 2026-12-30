@@ -19,7 +19,11 @@
 
 ## 主运行路径与跨平台录像机制
 
+**BAS 导出体检（#138）**：`e2e/web/bas-profiler.spec.ts` 导入含嵌套分组、长路径、跨父文本起止范围的子片段、无目标按钮与自定义字体的工程，校验默认代码、指标、活跃列表、预检、定位与跳帧。覆盖完整工程、分组、选区、工作区、归零、精简、空范围和编译错误，并逐字比对剪贴板和下载文件。`e2e/tauri/editor.spec.ts` 在真实磁盘工程上往返切换页签并跳到峰值，对照操作前后的脚本、轨道和资产。桌面用例等待排行中的片段名称可见，再逐字核对名称的 `innerText` 和 `title`，两者均须包含完整的素材名、分隔符和编辑后的文本。
+
 ### 1. Web 端（Playwright）
+- `pnpm test:e2e:web bas-templates.spec.ts` 验证 #203：将八条路径导入已有轨道，核对模板实例、对象数、节省比例、精简开关叠加及重新打开后的默认值。在体检页切换模板去重，核对实例数、并发峰值及排行字符总和与相应预览一致。逐字核对剪贴板（含 Windows 换行）与两种下载格式，实际粘贴并回导后重新导出，对比每个对象的位置、路径和时长。
+- `pnpm test:e2e:web screen-transitions.spec.ts` 覆盖 #198 的工具栏与空白菜单、窄屏布局、参数和调色、快速拖动预演滑块、切镜像素、预算与导出一致性，以及组内独立轨道和嵌套分组的单步撤销重做。对应桌面用例在 `e2e/tauri/editor.spec.ts` 检查真实临时工程中转场分组、路径、缓动与撤销后的资产回收。
 
 - `pnpm test:e2e:web preview-playback-rate.spec.ts preview-reference-media.spec.ts` 验证 0.5× 与 2× 的真实播放耗时、延迟入场、运动终点、瞬时文本、无重建切速、音视频速率、循环与焦点保护。`e2e/tauri/editor.spec.ts` 另在桌面 WebView 中检查快捷键调速和舞台动画速率。
 - `e2e/web/audio-monitor.spec.ts` 导入本地合成 WAV，观察原生振荡器的实际调度和输出增益，校验 120 BPM 工作区回跳、嵌套分组拍位、窄屏布局、静音、撤销与重开偏好；`e2e/web/preview-reference-media.spec.ts` 验证参考视频在播放对时中保持主静音。可用 `pnpm test:e2e:web audio-monitor.spec.ts preview-reference-media.spec.ts` 运行。
@@ -36,6 +40,7 @@
 - `e2e/tauri/editor.spec.ts` 在隔离的磁盘工程中成组并复用同一素材，验证进组、上下文开关及返回根层时的 BAS 实例数量与可编辑选框数量。
 - `e2e/tauri/editor.spec.ts` 在无标记的预置工程核对监听浮层空态、节拍器快捷按钮与开关联动、全部静音及恢复，无需宿主音频设备。
 - `e2e/tauri/editor.spec.ts` 在预置文本工程片头用 `Alt+O` 打开洋葱皮，读取真实 WebView 画布像素、检查指针穿透，关闭后核对工程版本、资产及轨道。
+- `e2e/tauri/editor.spec.ts` 复刻已编辑的文本，比较普通导出的四个定义与模板模式的四个实例，并检查内容、字符减少和实际解析后的复制按钮状态。
 - **Linux 无 GUI 环境**：`pnpm test:e2e:tauri` 执行 `e2e/shared/tauriRunner.ts`，检测到 `platform === "linux"` 且未设置 `DISPLAY` 时，自动通过 `xvfb-run`（或在缺少 `xauth` 时直接拉起 `Xvfb`）提供 `1440x900x24` 虚拟 X11 显示并启动 WDIO；`wdio.conf.ts` 在无头 Xvfb 下若检测到 `openbox` 会一并拉起轻量窗口管理器以确保 GTK 窗口正确居中与获焦，在 `beforeTest` 启动 `ffmpeg -f x11grab -i $DISPLAY` 全程录屏，在 `afterTest` 向 `ffmpeg.stdin` 发送 `q` 优雅落盘 MP4（含 `+faststart` 索引）。
 - **Windows 本地与 CI**：直接启动 WDIO 与 `tauri-driver`（依赖与本机 WebView2 Runtime 主版本匹配的 `msedgedriver`，微软官方下载地址为 `https://msedgedriver.microsoft.com/`），`recorder.ts` 自动切换为 `ffmpeg -f gdigrab -i desktop` 全程录制 MP4。由于 WebView2 Runtime 150+ 会对提权进程忽略 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`（`--remote-debugging-port`），Windows CI 通过 `e2e/tauri/helpers/runMediumIntegrity.ps1` 将测试步骤降权至标准用户（Medium Integrity）运行；本地非管理员开发机无需降权，直接运行 `pnpm test:e2e:tauri` 即可。
 - **WebDriver Classic 与串行查询约束**：`wdio.conf.ts` 显式设置 `"wdio:enforceWebDriverClassic": true`，且桌面用例通过串行 `waitForVisible` 替代 WDIO v10 内置的 `waitForDisplayed()`（其内部 `Promise.all` 并发 `executeScript` 会在单线程 `WebKitWebDriver` 下死锁）；Linux 失败时直接依靠全程 MP4 录像而不调用在软件渲染下会阻塞的 `WebKitWebDriver` `GET /screenshot`。

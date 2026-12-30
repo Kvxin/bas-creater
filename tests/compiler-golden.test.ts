@@ -25,12 +25,20 @@ const readFixture = (name: string) =>
 for (const name of fixtureNames) {
   test(`compiler golden: ${name}`, () => {
     const fixture = readFixture(name);
-    const code = compileTimelineToBas(fixture.tracks, fixture.danmus, { audioResourceIds: ["audio_1"] });
+    const options = { audioResourceIds: ["audio_1"] };
+    const code = compileTimelineToBas(fixture.tracks, fixture.danmus, options);
     assertGolden(path.join(fixtureDir, `${name}.bas`), code);
+    assert.equal(compileTimelineToBas(fixture.tracks, fixture.danmus, { ...options, dedupeTemplates: false }), code);
+    const templated = compileTimelineToBas(fixture.tracks, fixture.danmus, {
+      ...options,
+      dedupeTemplates: true
+    });
+    assert.ok(templated.length <= code.length);
 
     // 编译结果必须能被真实 bas.js 解析，并且能经导入链路还原为对象。
-    const imported = convertParsedBas(parseBas(code));
-    assertGolden(path.join(fixtureDir, `${name}.import.json`), toGoldenJson(stabilizeImport(imported)));
+    const imported = stabilizeImport(convertParsedBas(parseBas(code)));
+    assertGolden(path.join(fixtureDir, `${name}.import.json`), toGoldenJson(imported));
+    assert.deepEqual(stabilizeImport(convertParsedBas(parseBas(templated))), imported);
   });
 }
 

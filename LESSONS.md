@@ -72,6 +72,11 @@
 - **防护方式**：`src/core/timelineGroups.ts` 的 `createTimelineId` 统一基于 `crypto.getRandomValues` 生成 7 位 `[0-9a-z]` 短后缀（如 `clip_972utgp` → `obj_clip_972utgp`），全仓所有新建/克隆/拆分/导入片段一律调用 `createTimelineId("clip")`；同时 `basNameForClip` 对历史已落盘的 `clip_<uuid>` 做无碰撞短名压缩，并在 `tests/clip-instances.test.ts` 中由回归单测锁死所有创建路径。
 - **Seen**: 2×（历史曾发生，2026-12-16 再次由 `createTimelineId` / `splitClip` 暴露并根治）
 
+**分析 BAS 重叠区间时，分别量化起始延迟和绝对结束时刻。**
+- **原因与证据**：`src/core/compiler.ts` 的 `compileDanmuDefinition` 把起点与时长相加后才按秒保留四位小数。起点、时长均为 `1000.04ms` 时，输出延迟 `1s`、结束 `2.0001s`。用已舍入的起点再加时长会漏掉与下一片段的 `0.1ms` 重叠。
+- **防护方式**：`compileTimelineToBas` 通过 `onRange` 提供输出起止时刻。`src/core/basProfiler.ts` 使用这两个时刻扫描半开区间，`tests/bas-profiler.test.ts` 同时验证可读版、精简版及仅在端点相接的片段。
+- **Seen**: 1×（2026-12-29 Issue #138）
+
 ---
 
 ## 编辑器交互与渲染性能
@@ -80,6 +85,10 @@
 - **原因与证据**：800×450 的舞台使用 1px 内边框时，绝对定位的叠加层只有 798×448；`drawPathDanmu` 分别缩放宽高还会把居中的 `viewBox` 拉伸到整个视口。单看画布属性或只测试相同比例无法发现偏差。
 - **防护方式**：`PreviewPanel.vue` 用 `outline` 绘制轮廓，`src/utils/danmuFilmstripRenderer.ts` 与节点编辑器共享 `resolveViewportMapping`。`e2e/web/onion-skin.spec.ts` 同时检查布局尺寸、设备像素缓冲和真实 SVG 路径边界。
 - **Seen**: 1×（2026-12-29，Issue #175）
+**向已有轨道批量导入时，分组的 `trackId` 必须取自实际落点，只有新建轨道才分配 ID。**
+- **原因与证据**：`src/stores/timeline/basImport.ts` 的 `importBasObjects` 曾无条件分配外层轨道 ID。多对象在 BAS 预览可正确解析，插入已有轨道后却在工程快照校验时报 `Invalid timeline clip`。
+- **防护方式**：保持 `clip.trackId === track.id`，分别验证新轨与已有轨道。`tests/timeline-store.test.ts` 检查分组、子片段和返回值，`src/core/projectSchema.ts` 的 `validateTracks` 继续严格校验归属。
+- **Seen**: 1×（2026-12-30，#203）
 
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
@@ -114,6 +123,11 @@
 ---
 
 ## 跨平台桌面端与存储安全
+
+**桌面测试校验复合行内的文字时，先等待目标节点可见，再直接读取该节点的 `innerText`。**
+- **原因与证据**：PR #237 的 Ubuntu 桌面录像中，导出体量排行已显示完整的素材名和编辑内容，但 WebKitWebDriver 对整行调用 `getText()` 后的子串断言失败。同一提交在 Windows 上通过。
+- **防护方式**：`e2e/tauri/editor.spec.ts` 通过 `waitForVisible` 和串行 `browser.execute` 读取名称，分别校验渲染文本与 `title` 的完整值，失败时展示实际差异。
+- **Seen**: 1×（2026-12-29，PR #237）
 
 **修改 Tauri 窗口状态或平台窗口控制时，不要恢复旧版本的 `DECORATIONS | VISIBLE` 状态，且 Linux 须按工作区动态修正最小窗口尺寸。**
 - **原因与证据**：`tauri-plugin-window-state` 默认会恢复旧版本缓存的装饰与可见性导致按钮错乱或首帧闪烁；Linux GTK 在小屏幕或高缩放比下使用固定 `1100x680` 最小尺寸会超出工作区。（见 `src-tauri/src/lib.rs`、`src-tauri/src/window_geometry.rs`、`src-tauri/src/window_preferences.rs`、`#7`、`#8`）
