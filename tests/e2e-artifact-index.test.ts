@@ -13,6 +13,11 @@ import {
   renderE2eWebIndex
 } from "../scripts/build-e2e-web-artifact.mjs";
 
+test("the Web test server excludes locked Tauri build outputs on Windows", () => {
+  const config = fs.readFileSync("vite.config.ts", "utf8");
+  assert.match(config, /ignored:\s*\[\s*['"]\*\*\/src-tauri\/target\/\*\*['"]/);
+});
+
 test("E2E artifact index keeps issue references, source locations, start times, and videos", () => {
   const sourceContents = new Map([
     ["e2e/web/example.spec.ts", "// Issue #112\n// Issue #113\n"]

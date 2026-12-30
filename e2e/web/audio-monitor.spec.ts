@@ -61,27 +61,8 @@ test("#197 monitors a WAV and 120 BPM markers across loops, mute, undo and neste
     const outer = store.createGroup()!;
     store.updateClip(outer.id, { startTime: 1500 });
   });
-  await editor.locator('input[accept*="audio/*"]').setInputFiles({
-    name: "monitor.wav", mimeType: "audio/wav", buffer: createTestWavBuffer(8)
-  });
-  const audio = rows.filter({ hasText: "monitor.wav" });
-  await audio.hover();
-  await audio.getByRole("button", { name: "添加到新轨道" }).click();
-  await ui("timeline-beat-trigger").click();
-  await ui("beat-bpm-input").fill("120");
-  await ui("beat-offset-input").fill("0");
-  await ui("beat-end-input").fill("8000");
-  await ui("beat-subdivision-1").click();
-  await ui("beat-generate-submit").click();
-  await page.keyboard.press("Escape");
-  await expect(editor.getByText("已自动保存")).toBeVisible();
-  await timeline.evaluate(store => {
-    store.setWorkArea(1000, 3000);
-    store.toggleLoop();
-    store.setCurrentTime(0);
-  });
-
-  // Observe the browser's actual starts and the final output gain without replacing any audio nodes.
+  // The waveform decodes through the shared engine as soon as a clip is added.
+  // Observe the real destination before importing the WAV.
   const probe = await page.evaluateHandle(() => {
     const starts: Array<{ hz: number; time: number }> = [];
     let output: GainNode | undefined;
@@ -102,6 +83,26 @@ test("#197 monitors a WAV and 120 BPM markers across loops, mute, undo and neste
       restore() { OscillatorNode.prototype.start = start; AudioNode.prototype.connect = connect; }
     };
   });
+  await editor.locator('input[accept*="audio/*"]').setInputFiles({
+    name: "monitor.wav", mimeType: "audio/wav", buffer: createTestWavBuffer(8)
+  });
+  const audio = rows.filter({ hasText: "monitor.wav" });
+  await audio.hover();
+  await audio.getByRole("button", { name: "添加到新轨道" }).click();
+  await ui("timeline-beat-trigger").click();
+  await ui("beat-bpm-input").fill("120");
+  await ui("beat-offset-input").fill("0");
+  await ui("beat-end-input").fill("8000");
+  await ui("beat-subdivision-1").click();
+  await ui("beat-generate-submit").click();
+  await page.keyboard.press("Escape");
+  await expect(editor.getByText("已自动保存")).toBeVisible();
+  await timeline.evaluate(store => {
+    store.setWorkArea(1000, 3000);
+    store.toggleLoop();
+    store.setCurrentTime(0);
+  });
+
   const play = page.locator(".preview-play-button");
   const peak = () => ui("monitor-peak").evaluate(el => el.getBoundingClientRect().height);
   await play.click();

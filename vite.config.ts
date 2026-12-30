@@ -36,6 +36,8 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    // Rust 编译期间 Windows 会独占部分产物，监听这些文件会让开发服务器退出。
+    watch: { ignored: ['**/src-tauri/target/**'] },
   },
   clearScreen: false,
   envPrefix: ['VITE_', 'TAURI_ENV_'],

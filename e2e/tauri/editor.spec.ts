@@ -98,6 +98,15 @@ async function openCleanProject() {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "u", code: "KeyU", bubbles: true, cancelable: true }));
   });
   await waitForVisible('[data-timeline-channel="opacity"]');
+  // U expands the track. Compare subsequent undo operations with the editor's
+  // saved project, including the expanded track and resolved timeline defaults.
+  await browser.execute(() => window.dispatchEvent(new KeyboardEvent("keydown", {
+    key: "s", code: "KeyS", ctrlKey: true, cancelable: true
+  })));
+  await browser.waitUntil(() => {
+    const snapshot = readDiskProjectSnapshot(state.projectFilePath);
+    return snapshot.tracks[0]?.expanded === true && snapshot.timeline?.fps === 30;
+  }, { interval: 100, timeoutMsg: "Expected the expanded seed track to be saved" });
   await pauseForVideo();
   return state;
 }
@@ -161,6 +170,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await $("#monitor-click").click();
     assert.equal(await clickTrack.getAttribute("aria-pressed"), "false");
     await $('[data-ui="monitor-settings"]').click();
+    await browser.waitUntil(() => browser.execute(() => !document.querySelector('[data-ui="monitor-popover"]')));
     const mute = await $('[data-ui="monitor-mute"]');
     await mute.click();
     assert.equal(await mute.getAttribute("aria-pressed"), "true");
@@ -356,6 +366,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
   it("#148 persists a numeric expression and fine steps in the inspector", async () => {
     const state = await openCleanProject();
     await (await $('[data-ui="resources-list"] .resource-item td:first-child')).click();
+    await (await $('[aria-controls="properties-tab-identity"]')).click();
     await waitForVisible("#properties-tab-identity textarea");
     // #148: exercise expression parsing, a fine step and Escape in the real desktop WebView.
     await (await $('[aria-controls="properties-tab-transform"]')).click();

@@ -71,7 +71,7 @@ test.describe("DanmakuCut Batch Effect Attachment E2E (#66)", () => {
     // 4. 切换到特效库：状态栏只统计 2 个可编辑弹幕；点击批量挂载 core.fade-in-out
     await page.locator('[data-ui="resources-tabs"] button[aria-label="特效"]').click();
     const effectsLib = page.locator('[data-ui="effects-library"]');
-    await expect(effectsLib.locator('[role="status"]')).toContainText("已选弹幕 · 2 个");
+    await expect(effectsLib.getByRole("status").filter({ hasText: "已选弹幕 · 2 个" })).toBeVisible();
 
     const fadeInOutCard = effectsLib.locator('[data-effect-plugin="core.fade-in-out"]');
     await expect(fadeInOutCard).toBeVisible();
