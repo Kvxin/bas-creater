@@ -7,6 +7,7 @@ import { useDanmuStore } from "../src/stores/danmu";
 import { compileTimelineToBas } from "../src/core/compiler";
 import { parseBas } from "./helpers/basParser";
 import { createPathDanmu } from "../src/core/danmuFactory";
+import { rasterToPath } from "../src/core/rasterToPath";
 import {
   buildParametricShapePath,
   buildScreenCutoutMaskPath,
@@ -188,6 +189,35 @@ test("inversion respects meet offsets, negative origins, scale, open fills and n
     null
   );
   assert.equal(invertPathDanmuToCutoutMask(createPathDanmu({ width: "oops" }), reference, { pannable: false }), null);
+});
+
+test("inversion rejects malformed viewBox text containing four otherwise valid numbers", () => {
+  for (const viewBox of ["not0 0 10 10", "0 0 10 10px", "0 0,,10 10"]) {
+    assert.equal(invertPathDanmuToCutoutMask(createPathDanmu({ viewBox }), reference, { pannable: false }), null);
+  }
+});
+
+test("a very tall shape stays proportional and centered on the widest canvas", () => {
+  const canvas = { width: 9999, height: 1 };
+  const shape = buildParametricShapePath({ kind: "roundedRect", width: 1, height: 500, rx: 0 }, canvas);
+  const height = parseFloat(String(shape.width)) * canvas.width * 500 / canvas.height;
+  assert.ok(Math.abs(height - 40) < 0.001, String(shape.width));
+  assert.equal(shape.y, "30%");
+});
+
+test("inverting a narrow raster layer preserves its width and height instead of falling back to viewBox pixels", () => {
+  const canvas = { width: 9999, height: 1 };
+  const image = { width: 1, height: 256, data: new Uint8ClampedArray(256 * 4).fill(255) };
+  const layer = rasterToPath(image, { mode: "alpha", resolution: 256 }, canvas).paths[0]!.resource;
+  for (const pannable of [true, false]) {
+    const inverted = invertPathDanmuToCutoutMask(createPathDanmu(layer), canvas, { pannable })!;
+    const box = parseViewBox(inverted.viewBox)!;
+    const hole = computePathBoundingBox(inverted.d.split(/ (?=M)/)[1]!)!;
+    const scale = (pannable ? 3 : 1) * canvas.width / box[2];
+    assert.ok(Math.abs(hole.height * scale - 0.6) < 0.001, inverted.d);
+    assert.ok(Math.abs(hole.width * scale * 256 - 0.6) < 0.001, inverted.d);
+    assert.deepEqual(signs(inverted.d), [1, -1]);
+  }
 });
 
 test("camera and audio lanes never receive shape clips; locked parents and stale targets reject writes", () => {

@@ -220,7 +220,8 @@ export const buildParametricShapePath = (spec: ParametricShapeSpec, reference: C
       break;
     }
   }
-  const width = num(Math.min(35, (40 * reference.height * box.width) / (reference.width * box.height)));
+  const fitWidth = Math.min(35, (40 * reference.height * box.width) / (reference.width * box.height));
+  const width = fitWidth < 1 ? Number(fitWidth.toPrecision(6)) : num(fitWidth);
   const height = (width * box.height * reference.width) / (box.width * reference.height);
   return {
     d,
@@ -234,15 +235,15 @@ export const buildParametricShapePath = (spec: ParametricShapeSpec, reference: C
 const reverseD = (d: string) =>
   serializeEditableSvgPathSegments(reverseSvgSubpathCommands(parseEditableSvgPath(d).segments));
 
-const mask = (hole: string, reference: CoordinateReferenceSize, pannable: boolean): ShapePath => {
-  const h = (100 * reference.height) / reference.width;
+const mask = (hole: string, reference: CoordinateReferenceSize, pannable: boolean, units = 1): ShapePath => {
+  const h = (100 * units * reference.height) / reference.width;
   const x = pannable ? -100 : 0,
     y = pannable ? -h : 0;
   const w = pannable ? 300 : 100;
-  const outer = `M${xy(x, y)} H${x + w} V${num(h - y)} H${x} Z`;
+  const outer = `M${xy(x * units, y)} H${(x + w) * units} V${num(h - y)} H${x * units} Z`;
   return {
     d: `${outer} ${hole}`,
-    viewBox: formatViewBox(x, y, w, h - 2 * y),
+    viewBox: formatViewBox(x * units, y, w * units, h - 2 * y),
     width: `${w}%`,
     x: `${x}%`,
     y: `${x}%`,
@@ -290,13 +291,23 @@ const contains = (points: SvgPathPoint[], point: SvgPathPoint) => {
   return inside;
 };
 
+// 尺寸不走位置坐标的四位小数舍入，否则极窄位图的显式宽度会退化为未指定。
+const sizeInPixels = (value: number | string | undefined, extent: number) => {
+  if (value === undefined) return 0;
+  if (typeof value === "number") return value;
+  if (typeof value !== "string") return NaN;
+  const match = value.trim().match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%|px)?$/i);
+  if (!match) return NaN;
+  return Number(match[1]) * (match[2] === "%" ? extent / 100 : 1);
+};
+
 /** 与 DefPath 一致：缺少 viewBox 时不使用 width/height，只有一个尺寸时由纵横比推导另一个。 */
 export const invertPathDanmuToCutoutMask = (
   path: PathDanmu,
   reference: CoordinateReferenceSize,
   options: { pannable: boolean }
 ): ShapePath | null => {
-  const viewBox = parseViewBox(path.viewBox);
+  const viewBox = parseViewBox(path.viewBox, true);
   if (path.viewBox && !viewBox) return null;
   const scale = path.scale || 1;
   const pixels = (value: number | string | undefined, axis: "x" | "y") => {
@@ -310,9 +321,10 @@ export const invertPathDanmuToCutoutMask = (
       return NaN;
     }
   };
-  const explicitWidth = pixels(path.width, "x");
-  const explicitHeight = pixels(path.height, "y");
-  if (!(explicitWidth >= 0 && explicitHeight >= 0 && scale > 0)) return null;
+  const explicitWidth = sizeInPixels(path.width, reference.width);
+  const explicitHeight = sizeInPixels(path.height, reference.height);
+  if (!Number.isFinite(explicitWidth + explicitHeight + scale) || explicitWidth < 0 || explicitHeight < 0 || scale <= 0)
+    return null;
   const width = viewBox
     ? explicitWidth || (explicitHeight ? (explicitHeight * viewBox[2]) / viewBox[3] : Math.trunc(viewBox[2]))
     : 0;
@@ -328,8 +340,12 @@ export const invertPathDanmuToCutoutMask = (
   };
   const origin = projectPathPointToCanvas({ x: 0, y: 0 }, viewport);
   const unit = projectPathPointToCanvas({ x: 1, y: 0 }, viewport);
-  const factor = 100 / reference.width;
+  // 窄图层的短边可能小于路径三位小数的量化步长。同步放大外框、视口及内孔，保持屏幕尺寸。
+  const shortEdge = (Math.min(viewport.width, viewport.height) * 100) / reference.width;
+  const units = viewBox ? Math.max(1, Math.ceil(1 / shortEdge)) : 1;
+  const factor = (100 * units) / reference.width;
   if (
+    !Number.isSafeInteger(units * 300) ||
     !Number.isFinite(origin.x + origin.y + unit.x) ||
     !path.d ||
     parseSvgPathCommands(path.d, true)[0]?.code.toUpperCase() !== "M"
@@ -370,5 +386,5 @@ export const invertPathDanmuToCutoutMask = (
     const reverse = area > 0 !== Boolean(winding);
     for (const segment of reverse ? reverseSvgSubpathCommands(commands) : commands) holes.push(segment);
   }
-  return mask(serializeEditableSvgPathSegments(holes), reference, options.pannable);
+  return mask(serializeEditableSvgPathSegments(holes), reference, options.pannable, units);
 };

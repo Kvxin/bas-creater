@@ -979,10 +979,10 @@ export const computePathBoundingBox = (d: string): PathBoundingBox | null => {
 
 export type ViewBoxTuple = readonly [number, number, number, number];
 
-export const parseViewBox = (raw: string | undefined): ViewBoxTuple | null => {
+export const parseViewBox = (raw: string | undefined, strict = false): ViewBoxTuple | null => {
   if (!raw) return null;
-  const nums = parsePointNumbers(raw);
-  if (nums.length !== 4) return null;
+  const nums = strict ? parseTransformNumberList(raw) : parsePointNumbers(raw);
+  if (nums?.length !== 4) return null;
   const [minX, minY, width, height] = nums;
   if (width! <= 0 || height! <= 0) return null;
   return [minX!, minY!, width!, height!];
@@ -1408,7 +1408,7 @@ export const serializePathDanmuToSvg = (path: PathDanmu): string => {
   const stroke = width > 0 ? alpha(path.borderAlpha) : 0;
   const hex = (value: unknown, fallback: number) =>
     `#${((normalizeColor(value) ?? fallback) & 0xffffff).toString(16).padStart(6, "0")}`;
-  const explicit = path.viewBox && parseTransformNumberList(path.viewBox) ? parseViewBox(path.viewBox) : null;
+  const explicit = parseViewBox(path.viewBox, true);
   const auto = explicit ? null : computeAutoPathViewBox(d, width);
   const viewBox = explicit ?? parseViewBox(auto?.viewBox) ?? [0, 0, 100, 100];
   const attrs = [
