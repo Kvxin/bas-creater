@@ -55,6 +55,19 @@ test("XML: single-pass references, bare ampersands, CDATA, comments, controls an
   assert.deepEqual(data.modeCounts, { 1: 1, 5: 1 });
 });
 
+test("XML: report unterminated opening tags and recover at the next entry", async () => {
+  const data = read(
+    `<d p="0,1,28,0>bad quote</d>` + d(5, "first") +
+    `<d p='1,7,28,0'` + d(1, "second", 2) + `<d p="3,9,28,0"`
+  );
+  assert.equal(data.warnings.malformedEntry, 3);
+  assert.deepEqual(data.entries.map(row => row.text), ["first", "second"]);
+  const batch = await prepareXmlImport(data, {}, parseBas);
+  setActivePinia(createPinia());
+  useTimelineStore().importBilibiliXml(batch, { name: "recovered" });
+  roundTrip(2);
+});
+
 test("XML: BOM, strict UTF-8, GBK fallback and manual Shift_JIS / UTF-16", () => {
   const xml = d(5, "中文");
   for (const bytes of [Buffer.from(xml), Buffer.from("\ufeff" + xml), Buffer.from("\ufeff" + xml, "utf16le")]) {

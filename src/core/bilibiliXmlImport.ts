@@ -119,14 +119,15 @@ export function parseBilibiliXml(bytes: Uint8Array, encoding: SubtitleEncoding =
     modeCounts[mode] = (modeCounts[mode] ?? 0) + 1;
   }
 
-  const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<d(?=[\s/>])(?:[^<>"']|"[^"<]*"|'[^'<]*')*>|<\/d\s*>/gi;
+  // 起始标签引号或右尖括号缺失时只匹配 <d，避免跨过下一条正常弹幕。
+  const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<d(?=[\s/>])(?:(?:[^<>"']|"[^"<]*"|'[^'<]*')*>)?|<\/d\s*>/gi;
   let current: { p: string; content: string; offset: number } | undefined;
   for (const match of text.matchAll(tokens)) {
     const tag = match[0];
     if (/^<d/i.test(tag)) {
       if (current) malformed();
       current = undefined;
-      if (tag.endsWith("/>")) {
+      if (tag.length === 2 || tag.endsWith("/>")) {
         malformed();
         continue;
       }
