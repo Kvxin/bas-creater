@@ -63,6 +63,43 @@ test("physical shortcuts, Shift+E precedence and layout-specific question mark",
   assert.equal(projectShortcut({ code: "KeyD", key: "s", metaKey: true }), "save");
 });
 
+test("layout-dependent project keys cannot also dispatch a physical clip shortcut", () => {
+  for (const [code, key, action] of [["KeyD", "s", "save"], ["KeyX", "z", "undo"], ["KeyG", "y", "redo"]] as const) {
+    const event = { code, key, ctrlKey: true };
+    assert.equal(projectShortcut(event), action);
+    assert.equal(editorShortcut(event), action);
+  }
+  assert.equal(editorShortcut({ code: "KeyD", key: "в", ctrlKey: true }), "duplicate");
+});
+
+test("navigation aliases, timeline nudging and focused canvas arrows share the shortcut catalog", () => {
+  for (const [code, plain, shifted] of [
+    ["Comma", "previousFrame", "backTen"], ["Period", "nextFrame", "forwardTen"],
+    ["Home", "timelineStart", "workAreaStart"], ["End", "timelineEnd", "workAreaEnd"]
+  ] as const) {
+    assert.equal(editorShortcut({ code, key: code }), plain);
+    assert.equal(editorShortcut({ code, key: code, shiftKey: true }), shifted);
+    assert.equal(editorShortcut({ code, key: code, ctrlKey: true }), undefined);
+  }
+  for (const code of ["ArrowLeft", "ArrowRight"]) {
+    assert.equal(editorShortcut({ code, key: code, altKey: true }), "nudgeFrame");
+    assert.equal(editorShortcut({ code, key: code, altKey: true, shiftKey: true }), "nudgeTenFrames");
+    assert.equal(editorShortcut({ code, key: code, altKey: true, metaKey: true }), undefined);
+  }
+  assert.deepEqual(shortcutKeys("nudgeTenFrames", "mac"), [["⌥", "⇧", "←"], ["⌥", "⇧", "→"]]);
+  assert.deepEqual(shortcutKeys("nudgeCanvas", "windows"), [["←"], ["→"], ["↑"], ["↓"]]);
+  assert.deepEqual(shortcutKeys("nudgeCanvasTen", "mac"), [["⇧", "←"], ["⇧", "→"], ["⇧", "↑"], ["⇧", "↓"]]);
+  assert.equal(editorShortcut({ code: "ArrowUp", key: "ArrowUp" }), undefined);
+  assert.equal(editorShortcut({ code: "ArrowRight", key: "ArrowRight" }), "nextFrame");
+  for (const code of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]) {
+    assert.equal(editorShortcut({ code, key: code }, "canvas"), "nudgeCanvas");
+    assert.equal(editorShortcut({ code, key: code, shiftKey: true }, "canvas"), "nudgeCanvasTen");
+  }
+  assert.equal(editorShortcut({ code: "Period", key: "." }, "canvas"), "nextFrame");
+  assert.equal(editorShortcut({ code: "Comma", key: "?", shiftKey: true }, "canvas"), "shortcuts");
+  assert.equal(editorShortcut({ code: "ArrowRight", key: "ArrowRight", altKey: true }, "canvas"), "nudgeFrame");
+});
+
 test("ranking prefers prefixes, words, substrings, then fuzzy matches; recency breaks ties", () => {
   const items = ["x-p-o-r-t", "Export", "File xport", "Xport BAS", "Xport SVG"].map(title => ({ id: title, title, category: "工程" }));
   const ids = (query: string, recent: string[] = []) => filterAndRankCommands(items, query, recent).map(item => item.id);

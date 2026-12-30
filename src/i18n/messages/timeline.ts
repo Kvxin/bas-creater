@@ -12,6 +12,7 @@ const zhCN = {
   addTrack: '添加轨道',
   /** Header of the animation / keyframe row of an expanded track. */
   keyframes: '动画关键帧',
+  nudgeHint: '移动选中的关键帧或片段：1 帧 ({shortcut})，10 帧 ({ten})',
   /** AE-style per-property keyframe channels & timeline effects lane. */
   channels: {
     position: '位置',
@@ -195,6 +196,7 @@ const en: typeof zhCN = {
   trackList: 'Track list',
   addTrack: 'Add track',
   keyframes: 'Animation keyframes',
+  nudgeHint: 'Nudge selected keyframes or clips by 1 frame ({shortcut}) or 10 frames ({ten})',
   channels: {
     position: 'Position',
     scale: 'Scale',
@@ -373,6 +375,7 @@ const ja: typeof zhCN = {
   trackList: 'トラック一覧',
   addTrack: 'トラックを追加',
   keyframes: 'アニメーションキーフレーム',
+  nudgeHint: '選択したキーフレームまたはクリップを 1 フレーム ({shortcut}) または 10 フレーム ({ten}) 移動',
   channels: {
     position: '位置',
     scale: 'スケール',

@@ -367,6 +367,19 @@ test.describe("DanmakuCut Preview Loop & Work Area E2E (#65)", () => {
     );
     expect(unclippedStarts.some((entry) => entry.duration > 3)).toBe(true);
 
+    // #211 播放中跳到工作区边界，5s 源入点应与新的 1s / 3s 播放头相加。
+    for (const [key, offset] of [["Shift+Home", 6], ["Shift+End", 8]] as const) {
+      await page.evaluate(() => {
+        const starts = (window as unknown as { __audioStarts: unknown[] }).__audioStarts;
+        starts.length = 0;
+      });
+      await page.keyboard.press(key);
+      await expect.poll(() => page.evaluate(expected => {
+        const starts = (window as unknown as { __audioStarts: Array<{ offset: number }> }).__audioStarts;
+        return starts.some(entry => Math.abs(entry.offset - expected) < 0.1);
+      }, offset)).toBe(true);
+    }
+
     // 停止播放后双击工作区范围条清除工作区。
     await page.locator(".preview-play-button").click();
     await workAreaBar.dblclick();

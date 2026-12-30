@@ -66,6 +66,7 @@ export function useCommandLabels() {
     return shortcutKeys(id, platform).map(combo => combo.map(key => /^[a-z]/.test(key) ? t(`commands.${key}`) : key));
   }
   const combo = (id: ShortcutId) => keys(id)[0]?.join("+");
+  const shortcutText = (id: ShortcutId) => keys(id).map(chord => chord.join("+")).join(" / ");
   function describe(entry: { id: string; labelKey: string; category: string; keywords?: string }) {
     const english = (key: string) => t(key, {}, { locale: "en" });
     const categoryKey = `commands.${entry.category}`;
@@ -77,7 +78,7 @@ export function useCommandLabels() {
     };
   }
   const paletteTitle = computed(() => `${t("commands.palette")} (${combo("palette")})`);
-  return { keys, combo, describe, paletteTitle };
+  return { keys, combo, shortcutText, describe, paletteTitle };
 }
 
 /** Keep native input undo, but never undo a project behind a focused dialog button. */

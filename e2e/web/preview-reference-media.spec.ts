@@ -194,6 +194,11 @@ test.describe("Preview Backdrop & Local Reference Media (#77)", () => {
       .toBeGreaterThan(7.01);
     const timeAfterStep = await refVideo.evaluate((el: HTMLVideoElement) => el.currentTime);
     expect(Math.abs(timeAfterStep - 7.0333)).toBeLessThan(0.15);
+    // #211 分组内跳首帧和单帧步进同样保留根时间偏移。
+    await page.keyboard.press("Home");
+    await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(7, 2);
+    await page.keyboard.press("Period");
+    await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(7.0333, 2);
     await pauseForVideo();
 
     // 7. 调整时间偏移 offsetMs (-500ms) -> 画面立即对齐 6.5333s，之后归零

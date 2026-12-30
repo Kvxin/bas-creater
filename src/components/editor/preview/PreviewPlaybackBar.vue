@@ -59,7 +59,13 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
-const { combo } = useCommandLabels();
+const { combo, shortcutText } = useCommandLabels();
+const prevFrameTitle = computed(() => t("preview.playback.prevFrame", {
+  shortcut: shortcutText("previousFrame"), ten: shortcutText("backTen")
+}));
+const nextFrameTitle = computed(() => t("preview.playback.nextFrame", {
+  shortcut: shortcutText("nextFrame"), ten: shortcutText("forwardTen")
+}));
 const loopTitle = computed(() => t("preview.playback.loop", { shortcut: combo("loop") }));
 
 const isZoomMenuOpen = ref(false);
@@ -230,7 +236,7 @@ const applyCustomResolution = () => {
       <button
         @click="emit('step-prev-frame')"
         class="transport-button"
-        :title="t('preview.playback.prevFrame', { shortcut: combo('previousFrame') })"
+        :title="prevFrameTitle"
         data-ui="preview-prev-frame"
       >
         <StepBack class="size-3.5" />
@@ -246,7 +252,7 @@ const applyCustomResolution = () => {
       <button
         @click="emit('step-next-frame')"
         class="transport-button"
-        :title="t('preview.playback.nextFrame', { shortcut: combo('nextFrame') })"
+        :title="nextFrameTitle"
         data-ui="preview-next-frame"
       >
         <StepForward class="size-3.5" />

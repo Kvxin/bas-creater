@@ -25,7 +25,8 @@
 ### 命令面板与快捷键速查
 
 - 两个对话框在输入框和按钮上隔离工程撤销、重做，保留搜索输入框自身的编辑历史。新建轨道命令会选中新轨，方便继续添加轨道摄像机。当前作用域时长为零时禁用工作区入、出点。
-- `src/core/shortcuts.ts` 的 `SHORTCUT_REGISTRY` 按操作上下文登记键盘及指针手势，通道键从 `KEYFRAME_CHANNEL_SPECS` 派生。`editorShortcut` 解析物理键，问号按键盘布局产出的字符匹配；`projectShortcut` 保留历史操作按输入字符、保存同时接受物理键的规则。`Shift+E` 切换片段启用状态，叠加通道为 `Shift+P/S/R/T`。`formatShortcutCombo` 把 `Mod` 转为平台键帽，macOS 不展示 `Ctrl+Y`。时间轴工具栏、命令结果和速查共用同一组组合键。
+- `src/core/shortcuts.ts` 的 `SHORTCUT_REGISTRY` 按操作上下文登记键盘及指针手势，通道键从 `KEYFRAME_CHANNEL_SPECS` 派生。`editorShortcut` 解析物理键，问号按键盘布局产出的字符匹配；`projectShortcut` 保留历史操作按输入字符、保存同时接受物理键的规则。布局与物理键冲突时工程保存、撤销和重做优先，避免一次按键同时复刻或剪切片段。`Shift+E` 切换片段启用状态，叠加通道为 `Shift+P/S/R/T`。`formatShortcutCombo` 把 `Mod` 转为平台键帽，macOS 不展示 `Ctrl+Y`。顶栏历史、时间轴、播放提示、命令结果和速查共用同一组组合键。
+- 画布焦点使用 `editorShortcut(event, "canvas")` 优先匹配方向键微调，其余按键继续匹配编辑器目录，包括逗号、句号步帧和 `Alt` 组合的时间轴微调。弹窗内的方向键、Home/End 和 Esc 留给弹窗；向 `window` 直接派发的撤销重做事件也检查焦点是否在输入框或弹窗内。
 - `EditorLayout.vue` 就绪后，顶栏搜索按钮或 `Ctrl/Cmd+K` 打开 `CommandPaletteDialog.vue`，再次按组合键关闭。输入法合成、离开工程、设置页和其他模态窗口阻止打开。`?` 仅在非编辑控件打开 `ShortcutsDialog.vue`，也可从命令面板或两处设置页进入。全屏画布先退出全屏以显示对话框。上下键循环定位，禁用项显示原因，回车执行前再次校验，取消时归还焦点。
 - `EDITOR_COMMANDS` 定义命令顺序、分类和检索词；`useCommandLabels` 从 `src/i18n/messages/commands.ts` 取得当前语言、英文名称与分类。`filterAndRankCommands` 要求所有词命中，按前缀、词首、子串、顺序模糊匹配计分，同分优先最近使用，再沿用登记顺序。最近 5 条按执行去重，仅保留到退出编辑器。
 - `src/composables/useEditorCommands.ts` 通过 `provideEditorCommands` 与 `usePanelCommands` 将布局和子面板动作限定在当前编辑器实例，卸载时移除。命令直接调用原有保存、退出、导入、预览与剪辑动作；素材面板从特效页返回全部素材后再调用 `ResourcesHeader` 的文件选择入口，桌面音频仍使用原生选择器。选区、轨道锁、分组和工作区变化会刷新禁用原因；工作区循环复用 `loopEnabled`，仅在有工作区时可切换。时间轴自动跟随和画布智能参考线默认开启，独立开关仅保存在面板内，横向滚动临时让位与 Shift 临时取消吸附继续有效。命令和速查本身不写入历史、工程、快捷键偏好或 BAS。
@@ -35,7 +36,7 @@
 - **水合期隔离**：加载、导入或重置工程时 `isHydrating = true`，屏蔽自动保存，清空记录并取消待恢复请求；水合结束采样 `baseline` 并建立索引 0 的初始状态。卸载同样使请求失效。历史跳转仅用 `applying` 防止回写产生新历史，自动保存仍会保存还原后的工程。
 - **历史快照边界（`useProjectHistory`）**：
   - 仅持久化字段（`tracks`、`markers`、`fps`、`canvas`、`assets`、`bins`、`loadedAudioIds`）变化才入栈，纯选区/分组导航切换不产生新条目；快照通过 JSON replacer 剥离 `blob:` 前缀 `coverUrl`，并同步记录/恢复 `selectedKeyframeKeys`。
-  - 同步深监听（`flush: "sync"`）标记脏并推迟到 `nextTick` 提交，但**在 `pointerdown..pointerup` 拖拽或文本框 `focusin..focusout` 期间挂起合并为单条快照**。
+  - 同步深监听（`flush: "sync"`）标记脏并推迟到 `nextTick` 提交，但**在 `pointerdown..pointerup` 拖拽或文本框 `focusin..focusout` 期间挂起合并为单条快照**。从编辑输入框直接切换到命令搜索时先提交上一个输入框的编辑，随后执行的命令单独入栈。
   - `commit` 仅在工程数据改变时调用一次 `summarizeProjectHistoryChange`，记录递增 `id`、毫秒时间戳和语义键/参数。依次比较画布、帧率、标记、轨道树、素材箱和素材；按 ID 追踪嵌套分组和摄像机子轨。分组变化优先于随之生成的轨道；新增片段优先于新轨；裁剪优先于同步的位移与关键帧偏移。无法细分的编辑使用 `projectEdited`。显示时由 `src/i18n/messages/history.ts` 翻译。
   - `journal` 按时间排列，`currentIndex` 前缀对应 `undoCount`，后缀对应 `redoCount`；只读 `entries` 公开元数据和 `index`、`isCurrent`、`isFuture`，不暴露快照。新编辑截断后缀。保持 `MAX_ENTRIES = 100` 和 `MAX_BYTES = 10 MiB`（前后快照字符串长度之和乘 2），超限从头淘汰，索引 0 改为最早可达状态并沿用相应时间戳。
   - 顶栏、`Ctrl/Cmd+Z`、`Ctrl/Cmd+Shift+Z` 和非 macOS 的 `Ctrl+Y` 共用 `undo()`、`redo()`、`jumpTo(index)`。调用时收口待提交编辑，索引直达按原记录 ID 避免淘汰错位；向后读取下一次编辑前的快照，向前读取目标编辑后的快照。每次只应用一次，成功返回 `true`。越界、同一节点、恢复中、已失效或校验失败返回 `false`。
@@ -76,6 +77,14 @@
 - `src/stores/timeline/preview.ts`（`isClipMuted`）将禁用片段视为静音，`src/components/editor/TimelinePanel.vue`（`buildGainSamples`）同步把禁用片段的波形增益降为零。启用片段时原有音量、静音和 `sourceInMs` 数据保持不变。
 - 禁用态属于时间轴片段持久化字段，工程自动保存与历史快照继续沿用时间轴树监听，不新增音频资源或会话级 URL。
 
+### 6. 画布微调、播放导航与撤销
+
+- `src/components/editor/controls/TransformControls.vue` 仅在暂停的普通预览中处理画布按键。点中元素、SVG 锚点或运动路点后，焦点移至 `transform-stage-focus`，选框外显示 `--ring`。按 Esc 或在外围按下指针退出。输入框、可编辑文本、滑块、弹窗和输入法组字期间保留控件按键。
+- 方向键按工程画布移动 1 像素，Shift 加速到 10 像素。`src/core/canvasNudge.ts` 依次支持锚点的 viewBox 换算、路点坐标和元素位置。跳过锁定、非活动目标和已由选中祖先带动的子元素；单独移动子元素需要可逆的 2D 父矩阵。`PreviewPanel.vue` 的 `handleCanvasNudge` 读取最新工程求值，`handleTransformCommit` 依照自动打帧、当前选中帧或基态写入实例；连续按键无需等待预览重绘。摄像机换算见 [3D 摄像机](camera-3d.md)。
+- `PreviewPanel.vue` 的 `handleGlobalPlaybackKeyDown` 在画布失焦时保留左右步帧，逗号、句号在画布聚焦时也能步帧，Shift 将步长切换为 10 帧。Home / End 跳到当前时间轴首尾，Shift 优先使用工作区起止点。跳转走 `seekTimeline`，按根时间同步参考视频并在播放中重排音频，播放到时间轴末尾时停止。
+- 按住路点尚未拖动时，方向键先完成选中再微调。发生实际拖动后保留拖动手势。位置通道从多属性帧拆分后，路点跟随新选区；连续微调子元素时，仅在相同 BAS 父节点上复用重编译间隙的尺寸测量。
+- `src/composables/useProjectHistory.ts` 提供 `useHistoryNudge` 给画布与时间轴。相同目标的同步编辑在最后一次按键后 450ms 归为一条撤销记录。微调自身重映射关键帧选区时维持合批；外部选区变化、切换目标、另一笔工程写入、指针按下、撤销、重做或 `jumpTo` 时提交上次微调终态。微调和普通编辑共用 `journal`、摘要、游标与历史预算。异步恢复音频期间阻止微调；重新载入工程或卸载时清除定时器。焦点与待提交历史只存在于会话内。
+
 ## 重要约束与已知演进点
 
 - **持久化字段三方同步**：凡新增需持久化的时间轴/资产字段，必须同时检查 `src/core/projectSchema.ts`、`src/composables/useProjectAutoSave.ts`（watch 与快照构建）和 `src/composables/useProjectHistory.ts`（`Snapshot` 与 `projectData`），避免出现“修改后不能撤销”或“修改后不触发自动保存”。
@@ -92,6 +101,8 @@ pnpm test:e2e:web project-history.spec.ts
 npm run verify  # 类型检查与完整单测（含架构及守卫）
 node --import tsx --test tests/shortcuts.test.ts
 pnpm test:e2e:web editor-commands.spec.ts
+node --import tsx --test tests/canvas-nudge.test.ts tests/project-history-coalesce.test.ts
+pnpm test:e2e:web keyboard-nudge.spec.ts preview-loop-work-area.spec.ts preview-reference-media.spec.ts
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
 pnpm test:storage
 pnpm test:architecture

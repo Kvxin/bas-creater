@@ -228,6 +228,29 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     }
     assert.equal(backgrounds.size, 2);
 
+    // #211：点击画布后连续微调并切到时间轴帧微调，验证真实工程落盘与共享素材隔离。
+    const target = '.transform-target[data-clip-id="e2e_clip_1"]';
+    await waitForVisible(target);
+    await $(target).click();
+    const focused = await browser.execute(() => {
+      if (!document.activeElement?.matches('[data-ui="transform-stage-focus"]')) return false;
+      for (const options of [{}, { repeat: true }, { altKey: true, shiftKey: true }]) {
+        const event = new KeyboardEvent("keydown", {
+          key: "ArrowRight", code: "ArrowRight", bubbles: true, cancelable: true, ...options
+        });
+        document.activeElement.dispatchEvent(event);
+        if (!event.defaultPrevented) return false;
+      }
+      return true;
+    });
+    assert.equal(focused, true, "Canvas focus and nudge shortcuts");
+    await browser.waitUntil(() => {
+      const project = readDiskProjectSnapshot(state.projectFilePath);
+      const clip = project.tracks[0]?.clips[0];
+      return clip?.kind === "resource" && clip.overrides?.x === "50.25%" && clip.startTime === 333.3 &&
+        project.assets.some(asset => asset.type === "text" && asset.danmu.x === "50%");
+    }, { timeout: 15_000, interval: 250, timeoutMsg: "Expected two logical pixels and ten frames on disk" });
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';

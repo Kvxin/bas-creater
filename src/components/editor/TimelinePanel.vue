@@ -64,8 +64,9 @@ import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/e
 import { effectText, isDynamicEffect, isEffectEnabled, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
 import { editorShortcut } from "@/core/shortcuts";
-import { usePanelCommands } from "@/composables/useEditorCommands";
-import { isEditableEventTarget } from "@/utils/keyboard";
+import { useCommandLabels, usePanelCommands } from "@/composables/useEditorCommands";
+import { isEditableEventTarget, isNavigationKeyReserved } from "@/utils/keyboard";
+import { useHistoryNudge } from "@/composables/useProjectHistory";
 import type {
   KeyframeChannelId,
   PropertyKeyframeChannelId,
@@ -95,6 +96,11 @@ import { WAVEFORM_GAIN_SAMPLE_COUNT } from "@/utils/audio/constants";
 const { t, locale } = useI18n();
 
 const timelineStore = useTimelineStore();
+const runNudge = useHistoryNudge();
+const { shortcutText } = useCommandLabels();
+const nudgeHint = computed(() => t("timeline.nudgeHint", {
+  shortcut: shortcutText("nudgeFrame"), ten: shortcutText("nudgeTenFrames")
+}));
 const danmuStore = useDanmuStore();
 const audioStore = useAudioStore();
 const contextMenu = useContextMenuStore();
@@ -1727,6 +1733,14 @@ usePanelCommands({
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
   const shortcut = editorShortcut(e);
+  if (shortcut === "nudgeFrame" || shortcut === "nudgeTenFrames") {
+    if (isNavigationKeyReserved(e) || !timelineStore.selectedClipIds.length) return;
+    e.preventDefault();
+    if (isDraggingClip.value || isResizingClip.value || isDraggingKeyframe.value || isDraggingPlayhead.value) return;
+    const frames = (e.code === "ArrowLeft" ? -1 : 1) * (shortcut === "nudgeTenFrames" ? 10 : 1);
+    runNudge("timeline", () => timelineStore.nudgeSelectionByFrames(frames));
+    return;
+  }
   if (shortcut === "find") {
     e.preventDefault();
     if (!e.repeat) openTimelineSearch(false);
@@ -2345,6 +2359,7 @@ function handleVolumeSelect(clipId: string) {
         ref="timelineContentRef"
         tabindex="-1"
         data-ui="timeline-tracks"
+        :title="nudgeHint"
         @scroll="handleScroll"
         @wheel="handleTimelineWheel"
         @mousedown="startTimelineMarquee"

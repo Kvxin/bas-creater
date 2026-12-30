@@ -2,7 +2,7 @@ import { KEYFRAME_CHANNEL_SPECS } from "./keyframeChannels";
 
 export const SHORTCUT_CATEGORIES = ["playback", "timeline", "keyframes", "canvas", "project"] as const;
 type Category = (typeof SHORTCUT_CATEGORIES)[number];
-type Scope = "editor" | "selection" | "search" | "replace" | "path" | "scene" | "text" | "toolbar" | "motion" | "workArea" | "marquee";
+type Scope = "editor" | "selection" | "search" | "replace" | "path" | "scene" | "text" | "toolbar" | "motion" | "workArea" | "marquee" | "canvas";
 export type ShortcutPlatform = "mac" | "windows" | "linux";
 
 export function isMacUserAgent(platform: string, userAgent: string): boolean {
@@ -26,10 +26,14 @@ function gesture<const T extends string>(category: Category, id: T, combo: strin
 
 export const SHORTCUT_REGISTRY = [
   binding("playback", "play", "Space", "editor", "Shift+Space"),
-  binding("playback", "previousFrame", "←"),
-  binding("playback", "nextFrame", "→"),
-  binding("playback", "backTen", "Shift+←"),
-  binding("playback", "forwardTen", "Shift+→"),
+  binding("playback", "previousFrame", "←", "editor", ","),
+  binding("playback", "nextFrame", "→", "editor", "."),
+  binding("playback", "backTen", "Shift+←", "editor", "Shift+,"),
+  binding("playback", "forwardTen", "Shift+→", "editor", "Shift+."),
+  binding("playback", "timelineStart", "Home"),
+  binding("playback", "timelineEnd", "End"),
+  binding("playback", "workAreaStart", "Shift+Home"),
+  binding("playback", "workAreaEnd", "Shift+End"),
   binding("playback", "loop", "L"),
   binding("playback", "areaIn", "I"),
   binding("playback", "areaOut", "O"),
@@ -57,6 +61,8 @@ export const SHORTCUT_REGISTRY = [
   binding("timeline", "ungroup", "Mod+Shift+G"),
   binding("timeline", "trimStart", "Alt+["),
   binding("timeline", "trimEnd", "Alt+]"),
+  binding("timeline", "nudgeFrame", "Alt+←", "selection", "Alt+→"),
+  binding("timeline", "nudgeTenFrames", "Alt+Shift+←", "selection", "Alt+Shift+→"),
   binding("timeline", "remove", "Delete", "editor", "Backspace"),
   binding("timeline", "ripple", "Shift+Delete", "editor", "Shift+Backspace"),
   binding("timeline", "fitTimeline", "Shift+Z"),
@@ -98,6 +104,9 @@ export const SHORTCUT_REGISTRY = [
   gesture("canvas", "orbit", "rightDrag", "scene"),
   gesture("canvas", "scenePan", "middleDrag", "scene", "drag"),
   gesture("canvas", "sceneZoom", "wheel", "scene"),
+  binding("canvas", "nudgeCanvas", "←", "canvas", "→", "↑", "↓"),
+  binding("canvas", "nudgeCanvasTen", "Shift+←", "canvas", "Shift+→", "Shift+↑", "Shift+↓"),
+  binding("canvas", "exitNudge", "Escape", "canvas"),
   binding("canvas", "removeNode", "Delete", "path", "Backspace"),
   binding("canvas", "exitPath", "Escape", "path"),
   binding("canvas", "cancelMotion", "Escape", "motion"),
@@ -121,9 +130,12 @@ export function shortcutKeys(id: string, platform: ShortcutPlatform): string[][]
 }
 
 const keyboardBindings = new Map<string, ShortcutId>();
+const canvasBindings = new Map<string, ShortcutId>();
 for (const item of SHORTCUT_REGISTRY) {
-  if (item.kind !== "keyboard" || (item.scope !== "editor" && item.scope !== "selection")) continue;
-  for (const combo of item.combos) keyboardBindings.set(combo, item.id);
+  if (item.kind !== "keyboard") continue;
+  if (item.scope !== "editor" && item.scope !== "selection" && item.scope !== "canvas") continue;
+  const bindings = item.scope === "canvas" ? canvasBindings : keyboardBindings;
+  for (const combo of item.combos) bindings.set(combo, item.id);
 }
 
 interface KeyStroke {
@@ -135,10 +147,12 @@ interface KeyStroke {
   shiftKey?: boolean;
 }
 
-const keyNames: Record<string, string> = { ArrowLeft: "←", ArrowRight: "→", BracketLeft: "[", BracketRight: "]" };
+const keyNames: Record<string, string> = {
+  ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓", BracketLeft: "[", BracketRight: "]", Comma: ",", Period: "."
+};
 
 /** The layout determines '?' and deletion (including Delete on the numeric keypad). */
-export function editorShortcut(event: KeyStroke): ShortcutId | undefined {
+function resolveShortcut(event: KeyStroke, scope: "editor" | "canvas" = "editor"): ShortcutId | undefined {
   const mod = event.ctrlKey || event.metaKey;
   if (event.key === "?" && !mod && !event.altKey) return keyboardBindings.get("?");
   const code = event.code;
@@ -149,7 +163,8 @@ export function editorShortcut(event: KeyStroke): ShortcutId | undefined {
     const specific = keyboardBindings.get(`Ctrl+${key}`);
     if (specific) return specific;
   }
-  return keyboardBindings.get(`${mod ? "Mod+" : ""}${event.altKey ? "Alt+" : ""}${event.shiftKey ? "Shift+" : ""}${key}`);
+  const combo = `${mod ? "Mod+" : ""}${event.altKey ? "Alt+" : ""}${event.shiftKey ? "Shift+" : ""}${key}`;
+  return (scope === "canvas" ? canvasBindings.get(combo) : undefined) ?? keyboardBindings.get(combo);
 }
 
 /** History uses the typed letter. Save historically accepts either the letter or the physical key. */
@@ -159,8 +174,17 @@ export function projectShortcut(event: KeyStroke): ShortcutId | undefined {
   if (!mod) return;
   const physical = event.code?.replace(/^Key/, "");
   if ([letter, physical].some(key => keyboardBindings.get(`Mod+${key}`) === "save")) return "save";
-  return editorShortcut({ code: "", key: letter, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
+  return resolveShortcut({ code: "", key: letter, ctrlKey: event.ctrlKey, metaKey: event.metaKey,
     shiftKey: event.shiftKey, altKey: event.altKey });
+}
+
+export function editorShortcut(event: KeyStroke, scope: "editor" | "canvas" = "editor"): ShortcutId | undefined {
+  // 同一事件会到达面板与工程监听器；布局映射出的保存、撤销或重做不能再触发物理键对应的剪辑。
+  if (event.ctrlKey || event.metaKey) {
+    const project = projectShortcut(event);
+    if (project === "save" || project === "undo" || project === "redo") return project;
+  }
+  return resolveShortcut(event, scope);
 }
 
 function command<const T extends string>(id: T, category: Category | "create", keywords = "") {

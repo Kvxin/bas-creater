@@ -1,4 +1,7 @@
-import { computed, nextTick, onBeforeUnmount, onMounted, readonly, ref, shallowRef, watch, type Ref } from "vue";
+import {
+  computed, inject, nextTick, onBeforeUnmount, onMounted, provide, readonly, ref, shallowRef, watch,
+  type InjectionKey, type Ref
+} from "vue";
 import { useI18n } from "vue-i18n";
 import { isMacUserAgent, projectShortcut } from "@/core/shortcuts";
 import { useAssetsStore } from "@/stores/assets";
@@ -35,6 +38,10 @@ const matchesFile = (file: File, expected: { size?: number; type?: string }) =>
 
 export type ProjectHistory = ReturnType<typeof useProjectHistory>;
 
+type RunNudge = (target: string, edit: () => void, options?: { allowPointerDown: boolean }) => void;
+const nudgeKey: InjectionKey<RunNudge> = Symbol("historyNudge");
+export const useHistoryNudge = () => inject(nudgeKey, (_target, edit) => edit());
+
 /** 工程历史只保留可序列化数据；播放状态和浏览器资源不进入历史。 */
 export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, restoreAudio = restoreProjectAudio) {
   const { t } = useI18n();
@@ -47,8 +54,8 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
   const journal = shallowRef<Entry[]>([]);
   const cursor = ref(0);
   const initial = shallowRef<Metadata | null>(null);
-  const pending = shallowRef<symbol | null>(null);
-  const isRestoring = computed(() => pending.value !== null);
+  const pendingRestore = shallowRef<symbol | null>(null);
+  const isRestoring = computed(() => pendingRestore.value !== null);
   const undoCount = computed(() => cursor.value);
   const redoCount = computed(() => journal.value.length - cursor.value);
   const canUndo = computed(() => !isRestoring.value && undoCount.value > 0);
@@ -100,10 +107,10 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
     state.tracks, state.markers, state.fps, state.canvas, state.assets, state.bins, state.loadedAudioIds
   ]);
 
-  const commit = () => {
+  const commit = (captured?: string) => {
     if (!dirty || isHydrating.value || applying || disposed) return;
     dirty = false;
-    const after = snapshot();
+    const after = captured ?? snapshot();
     if (baseline === after) return;
     const beforeState = JSON.parse(baseline) as Snapshot;
     const afterState = JSON.parse(after) as Snapshot;
@@ -125,28 +132,65 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
     baseline = after;
   };
 
+  // 外部写入之后才会触发同步监听，故需要按键结束时的快照来隔离下一笔编辑。
+  let pendingNudge: { target: string; after: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  let nudging = false;
+  const flushNudge = () => {
+    if (!pendingNudge) return;
+    const { after, timer } = pendingNudge;
+    pendingNudge = null;
+    clearTimeout(timer);
+    commit(after);
+  };
+  const runNudge: RunNudge = (target, edit, options) => {
+    if (isHydrating.value || applying || isRestoring.value || disposed || inputActive || dialog.current) return;
+    if (pointerDown && !options?.allowPointerDown) return;
+    if (pendingNudge && pendingNudge.target !== target) flushNudge();
+    if (!pendingNudge) {
+      commit();
+      baseline = snapshot();
+    }
+    nudging = true;
+    try {
+      edit();
+    } finally {
+      nudging = false;
+      if (dirty) {
+        if (pendingNudge) clearTimeout(pendingNudge.timer);
+        pendingNudge = { target, after: snapshot(), timer: setTimeout(flushNudge, 450) };
+      }
+    }
+  };
+  provide(nudgeKey, runNudge);
+  watch(() => [timeline.selectedClipIds, timeline.selectedClipId, timeline.selectedKeyframeId,
+    timeline.selectedKeyframeChannel, timeline.selectedKeyframeKeys, timeline.activeGroupPath], () => {
+    if (!nudging) flushNudge();
+  }, { deep: true, flush: "sync" });
+
   const scheduleCommit = () => {
     if (scheduled) return;
     scheduled = true;
     void nextTick(() => {
       scheduled = false;
-      if (!pointerDown && !inputActive) commit();
+      if (!pointerDown && !inputActive && !pendingNudge) commit();
     });
   };
 
   const markDirty = () => {
     if (isHydrating.value || applying || disposed) return;
+    if (!nudging) flushNudge();
     revision++;
     dirty = true;
-    scheduleCommit();
+    if (!nudging) scheduleCommit();
   };
 
   watch(() => [timeline.rootTracks, timeline.rootMarkers, timeline.fps, timeline.projectCanvas, assets.assets, assets.bins,
     audio.audioResources.map(({ id, name, duration, coverUrl, sourcePath, relativePath }) =>
       [id, name, duration, coverUrl, sourcePath, relativePath])], markDirty, { deep: true, flush: "sync" });
   const reset = () => {
+    flushNudge();
     revision++;
-    pending.value = null;
+    pendingRestore.value = null;
     journal.value = [];
     initial.value = null;
     cursor.value = 0;
@@ -203,8 +247,8 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
     const state = JSON.parse(value) as Snapshot;
     const atRevision = revision;
     const request = Symbol();
-    pending.value = request;
-    const stale = () => pending.value !== request || revision !== atRevision || disposed || isHydrating.value;
+    pendingRestore.value = request;
+    const stale = () => pendingRestore.value !== request || revision !== atRevision || disposed || isHydrating.value;
     const created: AudioResource[] = [];
     let applied = false;
     let unavailableName: string | null = null;
@@ -268,7 +312,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
       return false;
     } finally {
       if (!applied) for (const resource of created) URL.revokeObjectURL(resource.url);
-      if (pending.value === request) pending.value = null;
+      if (pendingRestore.value === request) pendingRestore.value = null;
     }
   };
 
@@ -276,6 +320,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
     if (isRestoring.value || isHydrating.value || disposed || dialog.current) return false;
     // 收口输入有可能淘汰最早记录或截断重做分支，按点击时的身份定位，避免跳到错位的记录。
     const id = typeof command === "number" ? entries.value[command]?.id : undefined;
+    flushNudge();
     commit();
     if (typeof command === "number") return restore(entries.value.findIndex(row => row.id === id));
     return restore(cursor.value + (command === "undo" ? -1 : 1));
@@ -285,7 +330,9 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
   const jumpTo = (targetIndex: number) => navigate(targetIndex);
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (isHydrating.value || event.isComposing || event.keyCode === 229 || isEditableEventTarget(event.target) || event.altKey) return;
+    if (isHydrating.value || event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
+    if (isEditableEventTarget(event.target)) return;
+    if (event.target === window && isEditableEventTarget(globalThis.document?.activeElement, "[role='dialog'], [role='alertdialog']")) return;
     const mac = isMacUserAgent(navigator.platform, navigator.userAgent);
     if (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return;
     const action = projectShortcut(event);
@@ -295,6 +342,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
   };
 
   const onPointerDown = () => {
+    flushNudge();
     if (!dirty && !isHydrating.value) baseline = snapshot();
     pointerDown = true;
   };
@@ -302,7 +350,11 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
     pointerDown = false;
     scheduleCommit();
   };
-  const onFocusIn = (event: FocusEvent) => { inputActive = isEditableEventTarget(event.target); };
+  const onFocusIn = (event: FocusEvent) => {
+    inputActive = isEditableEventTarget(event.target);
+    // 命令面板的搜索框可在上一个输入框的 focusout 提交微任务之前获得焦点。
+    if (inputActive && !pointerDown && !pendingNudge) commit();
+  };
   const onFocusOut = () => {
     inputActive = false;
     scheduleCommit();

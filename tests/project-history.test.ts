@@ -199,6 +199,42 @@ test("history is local to auto-save, jumps both ways and only forks on a documen
   assert.deepEqual(timeline.projectCanvas, { width: 900, height: 700 });
 });
 
+test("moving focus from an editor input into command search ends the text edit before a command runs", async ctx => {
+  const { result: history, timeline, events } = mount(ctx, () => useProjectHistory(ref(false), "palette"));
+  Object.assign(events, { matches: () => true });
+  events.dispatchEvent(new Event("focusin"));
+  timeline.setProjectCanvas(1200, 600);
+  await nextTick();
+  assert.equal(history.undoCount.value, 0);
+  events.dispatchEvent(new Event("focusout"));
+  events.dispatchEvent(new Event("focusin"));
+  await nextTick();
+  timeline.rootMarkers = [{ id: "m", timeMs: 100 }];
+  events.dispatchEvent(new Event("focusout"));
+  await nextTick();
+  assert.deepEqual(history.entries.value.map(row => row.summary.code), ["initial", "canvasResized", "markersAdded"]);
+  assert.equal(await history.undo(), true);
+  assert.deepEqual(timeline.projectCanvas, { width: 1200, height: 600 });
+  assert.equal(timeline.rootMarkers.length, 0);
+});
+
+test("window-dispatched shortcuts respect focused dialog controls and consumed keyboard events", async ctx => {
+  const { result: history, timeline, events } = mount(ctx, () => useProjectHistory(ref(false), "dialog"));
+  timeline.setProjectCanvas(1200, 600);
+  await nextTick();
+  const undo = () => Object.assign(new Event("keydown", { cancelable: true }), { key: "z", ctrlKey: true });
+  Object.assign(document, { activeElement: { closest: (selector: string) => selector.includes("[role='dialog']") } });
+  events.dispatchEvent(undo());
+  assert.equal(history.undoCount.value, 1);
+  Object.assign(document, { activeElement: null });
+  const consumed = undo();
+  consumed.preventDefault();
+  events.dispatchEvent(consumed);
+  assert.equal(history.undoCount.value, 1);
+  events.dispatchEvent(undo());
+  assert.equal(history.undoCount.value, 0);
+});
+
 test("the oldest reachable state follows the 100 action and 10 MiB limits", async ctx => {
   const { result: history, timeline } = mount(ctx, () => useProjectHistory(ref(false), "limits"));
   for (let i = 1; i <= 102; i++) {
