@@ -12,6 +12,7 @@ const zhCN = {
   addTrack: '添加轨道',
   /** Header of the animation / keyframe row of an expanded track. */
   keyframes: '动画关键帧',
+  nudgeHint: 'Alt + ← / → 移动选中的关键帧或片段 1 帧，加 Shift 移动 10 帧',
   /** AE-style per-property keyframe channels & timeline effects lane. */
   channels: {
     position: '位置',
@@ -195,6 +196,7 @@ const en: typeof zhCN = {
   trackList: 'Track list',
   addTrack: 'Add track',
   keyframes: 'Animation keyframes',
+  nudgeHint: 'Alt + ← / → moves selected keyframes or clips by 1 frame. Hold Shift for 10 frames',
   channels: {
     position: 'Position',
     scale: 'Scale',
@@ -373,6 +375,7 @@ const ja: typeof zhCN = {
   trackList: 'トラック一覧',
   addTrack: 'トラックを追加',
   keyframes: 'アニメーションキーフレーム',
+  nudgeHint: 'Alt + ← / → で選択したキーフレームまたはクリップを 1 フレーム移動。Shift 併用で 10 フレーム',
   channels: {
     position: '位置',
     scale: 'スケール',

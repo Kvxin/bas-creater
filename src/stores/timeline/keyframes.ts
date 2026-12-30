@@ -33,6 +33,7 @@ import {
   computeClipKeyframeStretchPlan,
   computeCrossClipKeyframeBatchMovePlan,
   computeCrossClipKeyframeStretchPlan,
+  computeKeyframeNudgePlan,
   findAdjacentChannelKeyframe,
   getClipChannelKeyframes,
   getClipKeyframeAdapter,
@@ -683,12 +684,12 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
   /** 在单次 Store 事务中按 clip+channel 分组应用批量平移或时间拉伸目标时刻。 */
   const applyBatchKeyframeTargets = (
     clipId: string,
-    targets: ReadonlyArray<KeyframeChannelTargetItem>
+    targets: ReadonlyArray<KeyframeChannelTargetItem>,
+    toleranceMs = getKeyframeToleranceMs(fps.value)
   ): boolean => {
     const location = findClipLocation(clipId);
     if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) return false;
 
-    const toleranceMs = getKeyframeToleranceMs(fps.value);
     const moved = applyBatchClipChannelKeyframes(location.clip, targets, toleranceMs);
     if (!moved) return false;
 
@@ -744,7 +745,10 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
       .filter((item) => item.location && isClipKeyframeable(item.location.clip));
   };
 
-  const applyCrossBatchKeyframeTargets = (targets: ReadonlyArray<CrossClipKeyframeTargetItem>): boolean => {
+  const applyCrossBatchKeyframeTargets = (
+    targets: ReadonlyArray<CrossClipKeyframeTargetItem>,
+    toleranceMs = getKeyframeToleranceMs(fps.value)
+  ): boolean => {
     const grouped = new Map<string, KeyframeChannelTargetItem[]>();
     for (const target of targets) {
       const list = grouped.get(target.clipId) ?? [];
@@ -755,7 +759,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     for (const [clipId, entries] of grouped) {
       const location = findClipLocation(clipId);
       if (!location || !isClipKeyframeable(location.clip) || isTrackLocked(location.track.id)) continue;
-      const moved = applyBatchClipChannelKeyframes(location.clip, entries, getKeyframeToleranceMs(fps.value));
+      const moved = applyBatchClipChannelKeyframes(location.clip, entries, toleranceMs);
       if (moved) results.push({ clipId, keyframes: moved.keyframes as unknown[], selectedEntries: moved.selectedEntries });
     }
     if (!results.length) return false;
@@ -770,6 +774,31 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     })));
     syncSelectedKeyframes(nextKeys, nextKeys[nextKeys.length - 1] ?? null);
     return true;
+  };
+
+  /** 精确微调不吸附邻帧；锁定片段不参与计算共同左界。未指定通道的单帧移动其全部属性。 */
+  const nudgeSelectedKeyframes = (deltaMs: number): boolean => {
+    if (isScopeLocked?.()) return false;
+    const groups = resolveCrossBatchEntries().flatMap(({ clipId, location, entries }) =>
+      location && !isTrackLocked(location.track.id) ? [{ clipId, clip: location.clip, entries }] : []
+    );
+    if (!groups.length && !selectedKeyframeKeys.value.length) {
+      const clipId = selectedClipId.value;
+      const keyframeId = selectedKeyframeId.value;
+      const location = clipId && findClipLocation(clipId);
+      if (!location || !keyframeId || keyframeId === BASE_KEYFRAME_ID || isTrackLocked(location.track.id)) return false;
+      const clip = location.clip;
+      const frame = clip.keyframes?.find(item => item.id === keyframeId);
+      if (!frame) return false;
+      const channel = selectedKeyframeChannel.value;
+      const channels = channel && isPropertyKeyframeChannel(channel) ? [channel]
+        : PROPERTY_KEYFRAME_CHANNEL_IDS.filter(id => keyframeHasChannel(frame.properties, clip, id));
+      groups.push({ clipId: clip.id, clip, entries: channels.map(channel => ({ keyframeId, channel })) });
+    }
+    const targets = computeKeyframeNudgePlan(groups, deltaMs);
+    if (!targets.length) return false;
+    return groups.length === 1 ? applyBatchKeyframeTargets(groups[0]!.clipId, targets, 0)
+      : applyCrossBatchKeyframeTargets(targets, 0);
   };
 
   /** 批量平移当前片段多选关键帧（单次同步事务 -> 单步撤销）。 */
@@ -1156,6 +1185,7 @@ export const createTimelineKeyframes = (ctx: TimelineStoreContext) => {
     moveChannelKeyframe,
     removeChannelKeyframe,
     applyBatchKeyframeTargets,
+    nudgeSelectedKeyframes,
     moveSelectedKeyframes,
     stretchSelectedKeyframes,
     removeSelectedKeyframes,

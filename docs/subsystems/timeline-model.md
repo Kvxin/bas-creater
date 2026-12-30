@@ -80,9 +80,17 @@
 
 ---
 
+## 键盘按帧推移
+
+`src/components/editor/TimelinePanel.vue` 在有选区时将 Alt + 左右方向键交给 `useTimelineStore.nudgeSelectionByFrames`，Shift 将步长从 1 帧切换为 10 帧。`src/core/timelineTracks.ts` 的 `computeFrameNudgeDelta` 按工程 fps 把步长绝对值量化到 0.1ms 后恢复符号，不受缩放和磁吸影响。
+
+- 非基态关键帧优先。`src/core/keyframeChannels.ts` 的 `computeKeyframeNudgePlan` 复用单片段或跨片段批量移动计划，整批受绝对时间左界约束；恰好撞上基态时整体向原位回退至最近可用的 0.1ms 刻度。仅在时间完全相同处合并，不吸附邻帧。单帧未指定通道时移动其全部通道，指定通道时其他属性留在原时刻。沿用拖动的关键帧选区重映射。
+- 否则按未锁定片段的最早起点经 `resolveBatchClipDragDelta` 统一钳制到 0ms，再用 `shiftClipsStartTime` 移动资源、音频、摄像机或分组。轨道锁、摄像机父轨锁和分组作用域锁均生效。锁定关键帧不会触发片段移动。合批规则见 [编辑器状态与音频](editor-state-audio.md)。
+
 ## Verification
 
 ```sh
+node --import tsx --test tests/canvas-nudge.test.ts
 node --import tsx --test tests/timeline-store.test.ts tests/timeline-trim-ripple.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts tests/timeline-zoom-follow.test.ts tests/batch-clip-properties.test.ts
 pnpm test:storage
 pnpm test:architecture

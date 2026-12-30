@@ -1,4 +1,4 @@
-import { nextTick, onBeforeUnmount, onMounted, watch, type Ref } from "vue";
+import { inject, nextTick, onBeforeUnmount, onMounted, provide, watch, type InjectionKey, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useAssetsStore } from "@/stores/assets";
 import { useDanmuStore } from "@/stores/danmu";
@@ -32,6 +32,10 @@ type Snapshot = {
 };
 
 type Entry = { before: string; after: string };
+
+type RunNudge = (target: string, edit: () => void, options?: { allowPointerDown: boolean }) => void;
+const nudgeKey: InjectionKey<RunNudge> = Symbol("historyNudge");
+export const useHistoryNudge = () => inject(nudgeKey, (_target, edit) => edit());
 
 /** 工程历史只保留可序列化数据；播放状态和浏览器资源不进入历史。 */
 export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) {
@@ -89,10 +93,10 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
     ]);
   };
 
-  const commit = () => {
+  const commit = (captured?: string) => {
     if (!dirty || isHydrating.value || restoring || disposed) return;
     dirty = false;
-    const after = snapshot();
+    const after = captured ?? snapshot();
     if (baseline && projectData(baseline) !== projectData(after)) {
       undoStack.push({ before: baseline, after });
       redoStack = [];
@@ -105,20 +109,55 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
     baseline = after;
   };
 
+  // 同步深监听在外部改动写入后才触发。保留最近一次微调的终态，避免将下一次编辑混进撤销条目。
+  let pending: { target: string; after: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  let nudging = false;
+  const flushNudge = () => {
+    if (!pending) return;
+    const { after, timer } = pending;
+    pending = null;
+    clearTimeout(timer);
+    commit(after);
+  };
+  const runNudge: RunNudge = (target, edit, options) => {
+    if (isHydrating.value || restoring || disposed || inputActive || (pointerDown && !options?.allowPointerDown)) return;
+    if (pending && pending.target !== target) flushNudge();
+    if (!pending) {
+      commit();
+      baseline = snapshot();
+    }
+    nudging = true;
+    try {
+      edit();
+    } finally {
+      nudging = false;
+      if (dirty) {
+        if (pending) clearTimeout(pending.timer);
+        pending = { target, after: snapshot(), timer: setTimeout(flushNudge, 450) };
+      }
+    }
+  };
+  provide(nudgeKey, runNudge);
+  watch(() => [timeline.selectedClipIds, timeline.selectedClipId, timeline.selectedKeyframeId,
+    timeline.selectedKeyframeChannel, timeline.selectedKeyframeKeys, timeline.activeGroupPath], () => {
+    if (!nudging) flushNudge();
+  }, { deep: true, flush: "sync" });
+
   const scheduleCommit = () => {
     if (scheduled) return;
     scheduled = true;
     void nextTick(() => {
       scheduled = false;
-      if (!pointerDown && !inputActive) commit();
+      if (!pointerDown && !inputActive && !pending) commit();
     });
   };
 
   const markDirty = () => {
     if (isHydrating.value || restoring || disposed) return;
+    if (!nudging) flushNudge();
     revision++;
     dirty = true;
-    scheduleCommit();
+    if (!nudging) scheduleCommit();
   };
 
   watch(() => [timeline.rootTracks, timeline.rootMarkers, timeline.fps, timeline.projectCanvas, assets.assets, assets.bins,
@@ -126,6 +165,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
       [id, name, duration, coverUrl, sourcePath, relativePath])], markDirty, { deep: true, flush: "sync" });
   watch(isHydrating, (hydrating) => {
     if (hydrating) {
+      flushNudge();
       revision++;
       undoStack = [];
       redoStack = [];
@@ -184,6 +224,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
     if (key !== "z" && !redo) return;
     event.preventDefault();
     if (loading) return;
+    flushNudge();
     commit();
     const source = redo ? redoStack : undoStack;
     const destination = redo ? undoStack : redoStack;
@@ -258,6 +299,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
   };
 
   const onPointerDown = () => {
+    flushNudge();
     if (!dirty && !isHydrating.value) baseline = snapshot();
     pointerDown = true;
   };
@@ -281,6 +323,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
   });
   onBeforeUnmount(() => {
     disposed = true;
+    flushNudge();
     revision++;
     window.removeEventListener("keydown", onKeyDown);
     window.removeEventListener("pointerdown", onPointerDown, true);
@@ -289,4 +332,5 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
     window.removeEventListener("focusin", onFocusIn);
     window.removeEventListener("focusout", onFocusOut);
   });
+  return runNudge;
 }

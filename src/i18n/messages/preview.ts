@@ -50,8 +50,8 @@ const zhCN = {
     fromStart: '从头播放',
     /** Seek back to time 0, keeping the paused state. */
     seekToStart: '回到开头',
-    prevFrame: '上一帧 (←)',
-    nextFrame: '下一帧 (→)',
+    prevFrame: '上一帧（← 或逗号，加 Shift 退 10 帧）',
+    nextFrame: '下一帧（→ 或句号，加 Shift 进 10 帧）',
     /** Jump forward by a fixed step. */
     skipForward: '快进',
     /** Toggle loop playback (L). */
@@ -59,7 +59,7 @@ const zhCN = {
   },
   timecode: {
     /** Tooltip on the preview timecode button. */
-    triggerTitle: '点击切换时间码格式，双击输入时间跳转',
+    triggerTitle: '点击切换时间码格式，双击输入时间跳转。Home / End 到首尾，加 Shift 到工作区起止点',
     /** Accessible label of the inline timecode jump input. */
     inputLabel: '跳转到指定时间',
   },
@@ -76,6 +76,7 @@ const zhCN = {
   },
   /** Screen-reader labels of the transform handles; `{corner}` is nw/ne/se/sw. */
   transform: {
+    nudge: '方向键微调 1 像素，加 Shift 移动 10 像素，Esc 退出微调',
     scaleHandle: '缩放 {corner}',
     rotateHandle: '旋转',
     anchorHandle: '移动变换锚点',
@@ -127,13 +128,13 @@ const en: typeof zhCN = {
     pause: 'Pause',
     fromStart: 'Play from start',
     seekToStart: 'Back to start',
-    prevFrame: 'Previous frame (←)',
-    nextFrame: 'Next frame (→)',
+    prevFrame: 'Previous frame (← or comma, hold Shift for 10 frames)',
+    nextFrame: 'Next frame (→ or period, hold Shift for 10 frames)',
     skipForward: 'Skip forward',
     loop: 'Loop playback (L)',
   },
   timecode: {
-    triggerTitle: 'Click to toggle timecode format, double-click to jump to time',
+    triggerTitle: 'Click to toggle timecode format, double-click to jump. Home / End: timeline bounds, with Shift: work area bounds',
     inputLabel: 'Jump to time',
   },
   resolution: {
@@ -145,6 +146,7 @@ const en: typeof zhCN = {
     applyCustomSize: 'Apply custom size',
   },
   transform: {
+    nudge: 'Arrow keys: move 1 pixel, Shift: move 10 pixels, Esc: exit nudging',
     scaleHandle: 'Scale {corner}',
     rotateHandle: 'Rotate',
     anchorHandle: 'Move transform anchor',
@@ -196,13 +198,13 @@ const ja: typeof zhCN = {
     pause: '一時停止',
     fromStart: '最初から再生',
     seekToStart: '先頭に戻る',
-    prevFrame: '前のフレーム (←)',
-    nextFrame: '次のフレーム (→)',
+    prevFrame: '前のフレーム（← またはコンマ、Shift 併用で 10 フレーム）',
+    nextFrame: '次のフレーム（→ またはピリオド、Shift 併用で 10 フレーム）',
     skipForward: '早送り',
     loop: 'ループ再生 (L)',
   },
   timecode: {
-    triggerTitle: 'クリックでタイムコード形式を切替、ダブルクリックで指定時刻へ移動',
+    triggerTitle: 'クリックで表示切替、ダブルクリックで時刻指定。Home / End で先頭・末尾、Shift 併用で作業範囲の始点・終点へ',
     inputLabel: '指定時刻へ移動',
   },
   resolution: {
@@ -214,6 +216,7 @@ const ja: typeof zhCN = {
     applyCustomSize: 'カスタムサイズを適用',
   },
   transform: {
+    nudge: '矢印キーで 1 ピクセル、Shift 併用で 10 ピクセル移動。Esc で微調整を終了',
     scaleHandle: '拡大縮小 {corner}',
     rotateHandle: '回転',
     anchorHandle: '変形の基準点を移動',

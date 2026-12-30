@@ -1052,6 +1052,26 @@ export const computeCrossClipKeyframeBatchMovePlan = (
   return { targets, deltaMs };
 };
 
+/** 键盘微调保持同一个增量。若个别帧撞上基帧，整批向原位退到最近的可用 0.1ms 刻度。 */
+export const computeKeyframeNudgePlan = (
+  clips: ReadonlyArray<CrossClipKeyframePlanInput>,
+  rawDeltaMs: number
+): CrossClipKeyframeTargetItem[] => {
+  const first = clips[0];
+  if (!first) return [];
+  const plan = clips.length === 1
+    ? computeClipKeyframeBatchMovePlan(first.clip, first.entries, rawDeltaMs)
+    : computeCrossClipKeyframeBatchMovePlan(clips, rawDeltaMs);
+  if (!plan?.deltaMs) return [];
+  const targets = plan.targets.map(target => ({ clipId: first.clipId, ...target }));
+  const bases = new Map(clips.map(({ clipId, clip }) => [clipId, getClipKeyframeAdapter(clip)?.getBaseTimeMs(clip) ?? 0]));
+  const blocked = new Set(targets.map(target => Math.round((bases.get(target.clipId)! - target.sourceTimeMs) * 10)));
+  let ticks = Math.round(plan.deltaMs * 10);
+  while (ticks && blocked.has(ticks)) ticks -= Math.sign(ticks);
+  if (!ticks) return [];
+  return targets.map(target => ({ ...target, targetTimeMs: roundKeyframeTime(target.sourceTimeMs + ticks / 10) }));
+};
+
 /** 在多个片段之间按绝对时间锚点同步拉伸关键帧窗口。 */
 export const computeCrossClipKeyframeStretchPlan = (
   clips: ReadonlyArray<CrossClipKeyframePlanInput>,

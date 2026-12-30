@@ -1,5 +1,13 @@
 const EDITABLE_SELECTOR = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
 
+/** 给表单、打开的弹层以及使用方向键导航的控件保留原有按键。 */
+export function isNavigationKeyReserved(event: KeyboardEvent) {
+  const controls = "[role='slider'], [role='combobox'], [role='spinbutton'], [role='listbox'], [role='menu']";
+  return event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+    isEditableEventTarget(event.target, controls) || isEditableEventTarget(document.activeElement, controls) ||
+    !!document.querySelector("[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox']");
+}
+
 /**
  * 安全判断事件目标或当前焦点节点是否位于可编辑表单/富文本控件内。
  *

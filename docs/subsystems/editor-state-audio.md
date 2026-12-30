@@ -63,6 +63,14 @@
 - `src/stores/timeline/preview.ts`（`isClipMuted`）将禁用片段视为静音，`src/components/editor/TimelinePanel.vue`（`buildGainSamples`）同步把禁用片段的波形增益降为零。启用片段时原有音量、静音和 `sourceInMs` 数据保持不变。
 - 禁用态属于时间轴片段持久化字段，工程自动保存与历史快照继续沿用时间轴树监听，不新增音频资源或会话级 URL。
 
+### 6. 画布微调、播放导航与撤销
+
+- `src/components/editor/controls/TransformControls.vue` 仅在暂停的普通预览中处理画布按键。点中元素、SVG 锚点或运动路点后，焦点移至 `transform-stage-focus`，选框外显示 `--ring`。按 Esc 或在外围按下指针退出。输入框、可编辑文本、滑块、弹窗和输入法组字期间保留控件按键。
+- 方向键按工程画布移动 1 像素，Shift 加速到 10 像素。`src/core/canvasNudge.ts` 依次支持锚点的 viewBox 换算、路点坐标和元素位置。跳过锁定、非活动目标和已由选中祖先带动的子元素；单独移动子元素需要可逆的 2D 父矩阵。`PreviewPanel.vue` 的 `handleCanvasNudge` 读取最新工程求值，`handleTransformCommit` 依照自动打帧、当前选中帧或基态写入实例；连续按键无需等待预览重绘。摄像机换算见 [3D 摄像机](camera-3d.md)。
+- `PreviewPanel.vue` 的 `handleGlobalPlaybackKeyDown` 在画布失焦时保留左右步帧，逗号、句号在画布聚焦时也能步帧，Shift 将步长切换为 10 帧。Home / End 跳到当前时间轴首尾，Shift 优先使用工作区起止点。跳转走 `seekTimeline`，按根时间同步参考视频并在播放中重排音频，播放到时间轴末尾时停止。
+- 按住路点尚未拖动时，方向键先完成选中再微调。发生实际拖动后保留拖动手势。位置通道从多属性帧拆分后，路点跟随新选区；连续微调子元素时，仅在相同 BAS 父节点上复用重编译间隙的尺寸测量。
+- `src/composables/useProjectHistory.ts` 提供 `useHistoryNudge` 给画布与时间轴。相同目标的同步编辑在最后一次按键后 450ms 归为一条撤销记录。微调自身重映射关键帧选区时维持合批；外部选区变化、切换目标、另一笔工程写入、指针按下或撤销/重做时提交上次微调终态。重新载入工程或卸载时清除定时器。焦点与待提交历史只存在于会话内。
+
 ## 重要约束与已知演进点
 
 - **持久化字段三方同步**：凡新增需持久化的时间轴/资产字段，必须同时检查 `src/core/projectSchema.ts`、`src/composables/useProjectAutoSave.ts`（watch 与快照构建）和 `src/composables/useProjectHistory.ts`（`Snapshot` 与 `projectData`），避免出现“修改后不能撤销”或“修改后不触发自动保存”。
@@ -74,6 +82,8 @@
 ## Verification
 
 ```sh
+node --import tsx --test tests/canvas-nudge.test.ts tests/project-history-coalesce.test.ts
+pnpm test:e2e:web keyboard-nudge.spec.ts preview-loop-work-area.spec.ts preview-reference-media.spec.ts
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/timeline-store.test.ts
 pnpm test:storage
 pnpm test:architecture

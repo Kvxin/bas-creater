@@ -63,7 +63,8 @@ import {
 import { draggedEffect, EFFECT_DRAG_TYPE, effectCatalog, loadEffects } from "@/effects/registry";
 import { effectText, isDynamicEffect, isEffectEnabled, matchesEffect, type EffectInstance } from "@/core/effects";
 import { runSplitAction } from "@/utils/splitAction";
-import { isEditableEventTarget } from "@/utils/keyboard";
+import { isEditableEventTarget, isNavigationKeyReserved } from "@/utils/keyboard";
+import { useHistoryNudge } from "@/composables/useProjectHistory";
 import type {
   KeyframeChannelId,
   PropertyKeyframeChannelId,
@@ -93,6 +94,7 @@ import { WAVEFORM_GAIN_SAMPLE_COUNT } from "@/utils/audio/constants";
 const { t, locale } = useI18n();
 
 const timelineStore = useTimelineStore();
+const runNudge = useHistoryNudge();
 const danmuStore = useDanmuStore();
 const audioStore = useAudioStore();
 const contextMenu = useContextMenuStore();
@@ -1649,6 +1651,14 @@ const handleChannelLaneContextMenu = (
 
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
+  if (e.altKey && !e.metaKey && !e.ctrlKey && (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
+    if (isNavigationKeyReserved(e) || !timelineStore.selectedClipIds.length) return;
+    e.preventDefault();
+    if (isDraggingClip.value || isResizingClip.value || isDraggingKeyframe.value || isDraggingPlayhead.value) return;
+    const frames = (e.code === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 10 : 1);
+    runNudge("timeline", () => timelineStore.nudgeSelectionByFrames(frames));
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyF") {
     e.preventDefault();
     if (!e.repeat) openTimelineSearch(false);
@@ -2274,6 +2284,7 @@ function handleVolumeSelect(clipId: string) {
         ref="timelineContentRef"
         tabindex="-1"
         data-ui="timeline-tracks"
+        :title="t('timeline.nudgeHint')"
         @scroll="handleScroll"
         @wheel="handleTimelineWheel"
         @mousedown="startTimelineMarquee"

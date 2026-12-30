@@ -31,7 +31,8 @@ import {
   PREVIEW_REFERENCE_MIN_OPACITY
 } from "@/core/previewReference";
 import { isSafeSeekParsedTarget } from "@/core/buttonTarget";
-import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
+import { buildCameraSceneContext, parsePercentOrPixels, unprojectScreenDanmuChanges } from "@/core/camera";
+import { nudgePosition, type CanvasNudgeTarget } from "@/core/canvasNudge";
 import { getActiveEffects } from "@/core/effects";
 import {
   basNameForClip,
@@ -42,7 +43,7 @@ import {
 import { getAudioEngine } from "@/utils/audio/audio-engine";
 import { scheduleAudioPlayback } from "@/utils/audio/audio-playback";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
-import { isEditableEventTarget } from "@/utils/keyboard";
+import { isNavigationKeyReserved } from "@/utils/keyboard";
 import TransformControls from "./controls/TransformControls.vue";
 import PreviewPlaybackBar from "./preview/PreviewPlaybackBar.vue";
 import {
@@ -236,6 +237,7 @@ const previewTransformItems = computed(() => {
     parentClipId?: string;
     danmu: AnyDanmu;
     cameraRig?: boolean;
+    projected?: boolean;
     activeAtPlayhead?: boolean;
     trackLocked?: boolean;
     editableText?: string;
@@ -266,6 +268,7 @@ const previewTransformItems = computed(() => {
       parentClipId: clip.parentClipId,
       danmu: effectiveDanmu,
       cameraRig,
+      projected: Boolean(timelineStore.cameraPreviewEnabled && clip.threeD && !clip.parentClipId),
       activeAtPlayhead,
       trackLocked,
       ...(editableText !== undefined ? { editableText } : {})
@@ -447,6 +450,23 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
 
     timelineStore.updateClip(clip.id, { overrides: { ...clip.overrides, ...keyframeProperties } });
   }
+};
+
+// 同一渲染帧内可能收到多次按键。直接读取最新求值结果，不依赖上一轮 DOM 或子组件 props。
+const handleCanvasNudge = (targets: CanvasNudgeTarget[], delta: { x: number; y: number }) => {
+  const items = new Map(previewTransformItems.value.map(item => [item.clipId, item]));
+  const reference = timelineStore.canvasReferenceSize ?? timelineStore.projectCanvas;
+  handleTransformCommit(targets.flatMap(({ clipId, parent }) => {
+    const item = items.get(clipId);
+    if (!item?.activeAtPlayhead || item.trackLocked) return [];
+    const size = parent?.size ?? reference;
+    const point = {
+      x: parsePercentOrPixels(item.danmu.x, "x", reference) * size.width / 100,
+      y: parsePercentOrPixels(item.danmu.y, "y", reference) * size.height / 100
+    };
+    const changes = nudgePosition(point, delta, size, { inverse: parent?.inverse, bothAxes: item.projected });
+    return [{ clipId, changes }];
+  }));
 };
 
 const isReferenceMenuOpen = ref(false);
@@ -912,21 +932,22 @@ const onVisibilityChange = () => {
 };
 
 const handleGlobalPlaybackKeyDown = (event: KeyboardEvent) => {
-  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.ctrlKey || event.metaKey || event.altKey || isNavigationKeyReserved(event)) return;
   const target = event.target instanceof Element ? event.target : null;
-  if (
-    isEditableEventTarget(event.target, "[role='slider'], [role='dialog']") ||
-    isEditableEventTarget(document.activeElement, "[role='slider'], [role='dialog']") ||
-    document.querySelector("[role='dialog']")
-  ) {
+  if (event.code === "Home" || event.code === "End") {
+    event.preventDefault();
+    const area = event.shiftKey ? timelineStore.workArea : null;
+    const time = event.code === "Home" ? (area?.startMs ?? 0) : (area?.endMs ?? timelineStore.duration);
+    if (timelineStore.isPlaying && isAtTimelineEnd(time)) finishPlaybackAtEnd();
+    else seekTimeline(time);
     return;
   }
-  if (event.code === "ArrowLeft") {
+  if (event.code === "ArrowLeft" || event.code === "Comma") {
     event.preventDefault();
     stepByFrames(event.shiftKey ? -10 : -1);
     return;
   }
-  if (event.code === "ArrowRight") {
+  if (event.code === "ArrowRight" || event.code === "Period") {
     event.preventDefault();
     stepByFrames(event.shiftKey ? 10 : 1);
     return;
@@ -1494,6 +1515,7 @@ const handleTimecodeJump = (timeMs: number) => {
             :keyframe-tolerance-ms="getKeyframeToleranceMs(timelineStore.fps)"
             @select="handleTransformSelection"
             @commit="handleTransformCommit"
+            @nudge="handleCanvasNudge"
             @select-motion-path-waypoint="handleSelectMotionPathWaypoint"
             @commit-motion-path-waypoint="handleCommitMotionPathWaypoint"
           />
