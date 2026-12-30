@@ -92,6 +92,25 @@
 4. 模式 9 每条独立执行 `parseBasDSL` → `convertParsedBas`，用工程尺寸换算坐标，保留 `stime` 的 0.1ms 精度和对象内部 `startTimeOffsetMs`。按条目隔离同名对象和父子关系，先校验临时轨道，语法错误、无对象或工程校验失败只跳过当前脚本，兼容性警告单独汇总。
 5. 模式 7 解析 JSON 数组，兼容字符串内换行、`/n` 和缺省尾项。自动模式按每对坐标绝对值均不超过 1 判为比例，可强制比例或像素；像素参照可选 560×420（默认）、672×438 或工程画布。模式 7 与普通弹幕可按同一参照宽度转换百分比字号。左上锚点、颜色、字体、阴影、Z/Y 旋转及透明度写入标准文本模型。位移按延迟、时长和生命周期截取，折线按舞台像素弧长分配时间；无效折线退回起止坐标并告警。`ease-out` 通过 `sliceEasingRange` 截取，遇并行线性淡变时自适应细分，按段中点透明度误差 0.0005 控制近似精度。
 6. 模式 1/6 在 `100%` 与估算负字宽间反向穿越，4/5 水平居中。共用按字号与行数估高的泳道，底部自下而上，其余自上而下，默认停留 4 秒。超出可用高度会提示可能重叠。轨道打包与事务边界见 [编辑器状态管理](editor-state-audio.md)。
+### SVG 样式、实例与单路径回导
+
+- `src/utils/svgImport.ts` 的 `parseSvgMarkup` 用独立 XML 文档建立 ID 索引并按文档顺序收集所有 `<style>`。只读取数据，不把样式表或源元素插入页面。`src/core/svgStyle.ts` 的 `parseSvgStyleSheets` 跳过注释、分号及配平块形式的 at-rule，支持逗号分组、通配、标签、类、多类、ID、复合、后代和直接子代选择器。`cascadeSvgStyle` 在源节点上匹配，表现属性作为初值，声明按 `!important`、行内优先级、ID/类/标签特指度、出现顺序决定胜者；不加载外部样式或执行脚本。
+- `inheritSvgStyle` 按实例继承填充、描边、各自透明度、描边宽度、`color` 和 `visibility`，逐层相乘 `opacity`。`display:none` 停止遍历，`visibility:hidden` 允许后代重新声明可见。`parseSvgColor` 识别 148 个 CSS 命名色、十六进制、RGB 和 HSL（逗号或空格加斜线，角度可用 deg/rad/grad/turn）。`currentColor` 到绘制节点才按有效 `color` 解析，默认黑色。
+- `defs`、未实例化的 `symbol` 不直接绘制。`use` 只展开本文档的 `href="#id"` 或 `xlink:href`。变换按父矩阵 × use 变换 × x/y 平移 × 符号视口映射合成；`symbol` 使用 `xMidYMid meet`，零尺寸跳过。实例继承自 `use`，引用目标的显式声明优先。未用的渐变定义不告警，实际使用 `url(...)` 画刷时发出 `unsupportedPaint`。
+- `parseSvgMarkup` 用显式栈按文档顺序遍历，源节点的声明和几何可复用，实例的颜色、透明度和变换分别计算。外部、缺失、循环、超过 16 层的引用及超过 4096 个实例节点的展开触发 `unsupportedElement`。该节点预算也限制空子树的扇出。`pathLimitExceeded` 按已遍历到的有效路径计数，最多变换并保留前 64 条。`maxPaths` 可降低上限，非有限值回退到 64。
+- SVG 和位图共用的 `importSvgPaths` 在创建素材前复查当前分组及所有祖先分组的轨道锁。任一轨道锁定时抛出本地化错误，不改变素材、时间轴或选区。
+- `src/core/svgPath.ts` 的 `serializePathDanmuToSvg` 生成带命名空间、宽高和 `viewBox` 的单路径文件。保留本地路径坐标与可见填充、描边和独立透明度，关闭的画刷写 `none`，属性值做 XML 转义。缺失或无效的 `viewBox` 由 `computeAutoPathViewBox` 推导；极窄路径同步放大坐标和描边。重导入沿用原有的画布居中、百分比宽度及微小视框保护规则。文件不含时间轴位置、关键帧、特效或工程元数据。选区规则见[编辑器状态](editor-state-audio.md)，双端保存见[桌面壳与国际化](desktop-shell-i18n.md)。
+
+### 离线图片转路径
+
+`ResourcesHeader.vue` 打开 `RasterToPathDialog.vue`，`ResourcesPanel.vue` 也在桌面音频路径检查前接收图片拖放。弹窗支持选图、拖放和粘贴。`src/utils/rasterImage.ts` 校验位图文件头并解码 PNG、JPEG、WebP、GIF 静帧。`useRasterPreview` 仅在当前弹窗保留原图；调参防抖后通过 Canvas 2D 读取有上限的工作网格，转移像素缓冲到 `src/utils/raster.worker.ts`。重选或关闭会使旧解码失效、终止旧 Worker 并释放位图。原图预览最长边为 2048，转换从解码结果独立采样。
+
+- `src/core/rasterToPath.ts` 的 `rasterToPath` 接收 RGBA 数据和画布尺寸。最长边限制不会放大小图。像素画用最近邻，网格上限可设 8–64，按 Alpha 阈值舍弃背景，保留 1–16 色，超出才做按采样频次加权的 Median-Cut。`src/core/rasterContours.ts` 的 `pixelContours` 跳过同色内边，对角接触优先右转，每色一条 `M/H/V/Z` 复合路径，内外环绕向相反。
+- 描摹模式最长边上限 64–256。透明度或亮度差用于单色剪影，亮度反选仍排除透明背景；多色分层量化到 2–8 色，按面积降序叠印，下层覆盖后续色块以防露底。`removeSpeckles` 过滤小于阈值的四连通色块，`traceContours` 使用 Marching Squares 和中心均值裁决鞍点，`serializeContours` 在闭环上做 RDP 简化并可用二次贝塞尔拟合。整数输出同步扩大坐标和 `viewBox`，避免小轮廓取整退化。
+- 各层使用同一个单空格 `viewBox`（宽高至少为 1）和百分比位置、宽度，按工程画布宽 40%、高 60% 的边界等比居中，受 `MAX_SVG_IMPORT_PATHS` 限制。宽度使用六位有效数字，避免极宽画布中的单列图片被舍入为零。预览给出调色板、节点数和 `compileClipToBas` + `computeBasCodeStats` 估算的新增可读 BAS 字符数；超过 12 / 20 Ki 字符分级提示，不截断路径。解码或计算失败、没有可见轮廓、分组锁定时不入轨。
+- 确认时向当前素材箱和当前时间轴播放头一次提交 `importSvgPaths`，复用其单片段或分组创建、回编译与回滚。一次撤销还原素材和轨道；工程只保存普通路径，不保存图片或转换设置，Schema 不变。
+
+验证：`node --import tsx --test tests/raster-to-path.test.ts`；双端交互见[端到端测试系统](e2e-testing.md)。
 
 ## 重要不变量、失败语义与边界条件
 
@@ -107,6 +126,14 @@
 
 ---
 
+## 参数化图形、镂空遮罩与路径反转
+
+- `src/core/parametricShapes.ts` 的 `buildParametricShapePath` 接收 `ParametricShapeSpec` 与工程画布，输出居中的圆角矩形、多边形或星形、圆环或扇区、气泡、箭头、四角框或准星。相邻四角半径按最紧的边等比缩小；气泡的尖角计入 `viewBox`。整环的外圈与内圈各有两段方向相反的 `A`，弧段用径向边连接。生成的路径与单空格 `viewBox` 最多保留三位小数，逻辑宽至少为 1。显示宽度小于画布的 1% 时使用六位有效数字，防止窄图形被舍入为零。
+- `buildScreenCutoutMaskPath` 用 `H = 100 × 画布高 / 画布宽`。固定画幅的外框是 `0 0 100 H`，位置为 `0%,0%`，宽为 `100%`；可平移遮罩的外框是 `-100 -H 300 3H`，位置为 `-100%,-100%`，宽为 `300%`。仅写宽度，由 SVG 等比推导高度。16:9 的聚光灯使用 `-100 -56.25 300 168.75`；保持单位缩放时，普通 `x`、`y` 关键帧各在 `[-200%, 0%]` 内移动，外框持续覆盖画布。固定画幅支持 2.35:1、2.39:1、4:3、1:1 或四边百分比与圆角，聚光灯可选圆、椭圆、圆角矩形或星形。默认黑色填充、不透明度 0.75、无描边。
+- `src/core/svgPath.ts` 的 `sampleSvgSubpath` 对直线取端点，对贝塞尔和椭圆弧分 64 段采样；`computeSvgSubpathSignedArea` 按屏幕坐标计算有向面积，顺时针为正。`reverseSvgSubpathCommands` 对单条绝对命令序列反向，显式展开 `S/T` 的反射控制点，交换三次曲线控制点并翻转圆弧 `sweep`，保留开闭状态。采样只用于判向与包含测试，输出保留曲线。
+- `invertPathDanmuToCutoutMask` 与 SVG 导出共用 `parseViewBox` 的严格模式，拒绝含多余字符的视口参数。反转以 `projectPathPointToCanvas` 的 `xMidYMid meet`、位置和缩放映射到画布后再量化。宽高保留原始精度；视口短边小于一个逻辑单位时，按相同整数倍放大内孔、外框与 `viewBox`，保持实际画面比例及百分比位置。无 `viewBox` 时按原坐标缩放；非法视口、无效命令及无面积的轮廓无法生成遮罩，返回 `null` 并在弹窗提示。有面积的开放轮廓按 SVG 填充语义自动闭合。对分离及嵌套的轮廓，按祖先环绕数保留填充变化的边界：逆时针孔抵消顺时针外框，顺时针岛恢复填充，同向嵌套不会额外开孔。相交或自交轮廓没有布尔裁剪步骤，需查看预览确认效果。
+- `compileTimelineToBas` 直接编译标准单条 `def path`。参数草稿、遮罩种类及反转标记均不落盘，沿用现有工程版本、节点编辑、胶片条及运行时。`pnpm test:compiler` 含 `tests/parametric-shapes.test.ts`、`tests/svg-path.test.ts` 与 `tests/compiler-golden.test.ts`，用真实 `parseBas` 与 `convertParsedBas` 核对六类图形、固定画幅、带位移动画的聚光灯与反转遮罩。
+
 ## Work-area export contract
 
 `compileTimelineToBas` with `scope: "workArea"` clips the `[In, Out)` window in a compile-only copy, shifts implicit base time across In, and leaves the source timeline unchanged. An empty work area is surfaced by `BasExportDialog.vue` as an explicit empty export state with disabled actions.
@@ -120,6 +147,7 @@ node --import tsx --test tests/bilibili-xml-import.test.ts  # XML 编码、转�
 pnpm test:architecture  # src/core 与 src/types 纯度边界
 pnpm test:guards        # BAS 默认值与 public/bas.js 一致性、属性与特效互斥等跨层守卫
 pnpm type-check
+node --import tsx --test tests/svg-path.test.ts  # 含样式、符号引用与单路径 SVG 往返
 ```
 
 有意变更编译或导入输出时，仅在人工审阅全部 diff 后刷新快照：

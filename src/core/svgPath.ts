@@ -1,4 +1,5 @@
 import { DEFAULT_COORDINATE_REFERENCE, toPercentCoordinate, type CoordinateReferenceSize } from "@/core/coordinates";
+import { BAS_PATH_DEFAULTS, normalizeColor } from "@/core/danmuDefaults";
 import type { PathDanmu } from "@/types/danmu";
 
 /** 单次 SVG 导入允许生成的最大 Path 数量，避免上百路径卡死时间轴与 BAS 预览。 */
@@ -256,7 +257,7 @@ const COMMAND_ARG_COUNT: Record<string, number> = {
   z: 0
 };
 
-export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
+export const parseSvgPathCommands = (d: string, strict = false): ParsedSvgPathCommand[] => {
   const result: ParsedSvgPathCommand[] = [];
   const len = d.length;
   let pos = 0;
@@ -301,6 +302,7 @@ export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
       currentCmd = ch;
       pos += 1;
     } else if (!currentCmd) {
+      if (strict) return [];
       break;
     }
 
@@ -324,7 +326,10 @@ export const parseSvgPathCommands = (d: string): ParsedSvgPathCommand[] => {
       }
       args.push(val);
     }
-    if (!valid) break;
+    if (!valid) {
+      if (strict) return [];
+      break;
+    }
     result.push({ code: currentCmd, args });
 
     // SVG 规范：M/m 后续隐式坐标对按 L/l 处理。
@@ -974,10 +979,10 @@ export const computePathBoundingBox = (d: string): PathBoundingBox | null => {
 
 export type ViewBoxTuple = readonly [number, number, number, number];
 
-export const parseViewBox = (raw: string | undefined): ViewBoxTuple | null => {
+export const parseViewBox = (raw: string | undefined, strict = false): ViewBoxTuple | null => {
   if (!raw) return null;
-  const nums = parsePointNumbers(raw);
-  if (nums.length !== 4) return null;
+  const nums = strict ? parseTransformNumberList(raw) : parsePointNumbers(raw);
+  if (nums?.length !== 4) return null;
   const [minX, minY, width, height] = nums;
   if (width! <= 0 || height! <= 0) return null;
   return [minX!, minY!, width!, height!];
@@ -1136,7 +1141,115 @@ export const transformSvgPathGeometry = (
 // CSS 颜色与透明度提取
 // ============================================================================
 
-const BASIC_NAMED_COLORS: Readonly<Record<string, number>> = {
+const CSS_NAMED_COLORS: Readonly<Record<string, number>> = {
+  aliceblue: 0xf0f8ff,
+  antiquewhite: 0xfaebd7,
+  aquamarine: 0x7fffd4,
+  azure: 0xf0ffff,
+  bisque: 0xffe4c4,
+  blanchedalmond: 0xffebcd,
+  blueviolet: 0x8a2be2,
+  burlywood: 0xdeb887,
+  cadetblue: 0x5f9ea0,
+  chartreuse: 0x7fff00,
+  cornflowerblue: 0x6495ed,
+  cornsilk: 0xfff8dc,
+  darkblue: 0x00008b,
+  darkcyan: 0x008b8b,
+  darkgoldenrod: 0xb8860b,
+  darkgreen: 0x006400,
+  darkkhaki: 0xbdb76b,
+  darkmagenta: 0x8b008b,
+  darkolivegreen: 0x556b2f,
+  darkorange: 0xff8c00,
+  darkorchid: 0x9932cc,
+  darkred: 0x8b0000,
+  darksalmon: 0xe9967a,
+  darkseagreen: 0x8fbc8f,
+  darkslateblue: 0x483d8b,
+  darkslategray: 0x2f4f4f,
+  darkslategrey: 0x2f4f4f,
+  darkturquoise: 0x00ced1,
+  darkviolet: 0x9400d3,
+  deeppink: 0xff1493,
+  deepskyblue: 0x00bfff,
+  dimgray: 0x696969,
+  dimgrey: 0x696969,
+  dodgerblue: 0x1e90ff,
+  firebrick: 0xb22222,
+  floralwhite: 0xfffaf0,
+  forestgreen: 0x228b22,
+  gainsboro: 0xdcdcdc,
+  ghostwhite: 0xf8f8ff,
+  goldenrod: 0xdaa520,
+  greenyellow: 0xadff2f,
+  honeydew: 0xf0fff0,
+  hotpink: 0xff69b4,
+  indianred: 0xcd5c5c,
+  lavender: 0xe6e6fa,
+  lavenderblush: 0xfff0f5,
+  lawngreen: 0x7cfc00,
+  lemonchiffon: 0xfffacd,
+  lightblue: 0xadd8e6,
+  lightcoral: 0xf08080,
+  lightcyan: 0xe0ffff,
+  lightgoldenrodyellow: 0xfafad2,
+  lightgreen: 0x90ee90,
+  lightpink: 0xffb6c1,
+  lightsalmon: 0xffa07a,
+  lightseagreen: 0x20b2aa,
+  lightskyblue: 0x87cefa,
+  lightslategray: 0x778899,
+  lightslategrey: 0x778899,
+  lightsteelblue: 0xb0c4de,
+  lightyellow: 0xffffe0,
+  limegreen: 0x32cd32,
+  linen: 0xfaf0e6,
+  mediumaquamarine: 0x66cdaa,
+  mediumblue: 0x0000cd,
+  mediumorchid: 0xba55d3,
+  mediumpurple: 0x9370db,
+  mediumseagreen: 0x3cb371,
+  mediumslateblue: 0x7b68ee,
+  mediumspringgreen: 0x00fa9a,
+  mediumturquoise: 0x48d1cc,
+  mediumvioletred: 0xc71585,
+  midnightblue: 0x191970,
+  mintcream: 0xf5fffa,
+  mistyrose: 0xffe4e1,
+  moccasin: 0xffe4b5,
+  navajowhite: 0xffdead,
+  oldlace: 0xfdf5e6,
+  olivedrab: 0x6b8e23,
+  orangered: 0xff4500,
+  orchid: 0xda70d6,
+  palegoldenrod: 0xeee8aa,
+  palegreen: 0x98fb98,
+  paleturquoise: 0xafeeee,
+  palevioletred: 0xdb7093,
+  papayawhip: 0xffefd5,
+  peachpuff: 0xffdab9,
+  peru: 0xcd853f,
+  plum: 0xdda0dd,
+  powderblue: 0xb0e0e6,
+  rebeccapurple: 0x663399,
+  rosybrown: 0xbc8f8f,
+  royalblue: 0x4169e1,
+  saddlebrown: 0x8b4513,
+  sandybrown: 0xf4a460,
+  seagreen: 0x2e8b57,
+  seashell: 0xfff5ee,
+  sienna: 0xa0522d,
+  slateblue: 0x6a5acd,
+  slategray: 0x708090,
+  slategrey: 0x708090,
+  snow: 0xfffafa,
+  springgreen: 0x00ff7f,
+  tan: 0xd2b48c,
+  thistle: 0xd8bfd8,
+  wheat: 0xf5deb3,
+  whitesmoke: 0xf5f5f5,
+  yellowgreen: 0x9acd32,
   black: 0x000000,
   white: 0xffffff,
   red: 0xff0000,
@@ -1181,6 +1294,7 @@ const BASIC_NAMED_COLORS: Readonly<Record<string, number>> = {
 
 export type ParsedSvgPaint =
   | { kind: "color"; color: number; alpha: number }
+  | { kind: "currentColor" }
   | { kind: "none" }
   | { kind: "url" };
 
@@ -1207,6 +1321,32 @@ export const parseSvgAlpha = (raw: string | undefined, fallback = 1): number => 
   return Number.isFinite(num) ? clamp01(num) : fallback;
 };
 
+const parseHsl = (inner: string): ParsedSvgPaint | null => {
+  const [channels, alpha, extra] = inner.split("/");
+  const legacy = inner.includes(",");
+  if (extra !== undefined || (legacy && alpha !== undefined)) return null;
+  const parts = legacy ? inner.split(",").map(s => s.trim()) : channels!.trim().split(/\s+/);
+  if (parts.length !== 3 && !(legacy && parts.length === 4)) return null;
+  const angle = parts[0]!.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/);
+  if (!angle) return null;
+  const unit = angle[2];
+  const degrees = Number(angle[1]) * (unit === "rad" ? 180 / Math.PI : unit === "turn" ? 360 : unit === "grad" ? 0.9 : 1);
+  const opacity = (alpha ?? parts[3] ?? "1").trim();
+  const numeric = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?%?$/;
+  if (![parts[1]!, parts[2]!, opacity].every(v => numeric.test(v) && Number.isFinite(parseFloat(v)))) return null;
+  if (!Number.isFinite(degrees) || (legacy && !(parts[1]!.endsWith("%") && parts[2]!.endsWith("%")))) return null;
+  // CSS Color 4 HSL to sRGB, hue normalized to twelve 30-degree sectors.
+  const hue = ((degrees % 360 + 360) % 360) / 30;
+  const s = clamp01(parseFloat(parts[1]!) / 100);
+  const l = clamp01(parseFloat(parts[2]!) / 100);
+  const a = s * Math.min(l, 1 - l);
+  const channel = (offset: number) => {
+    const k = (offset + hue) % 12;
+    return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
+  };
+  return { kind: "color", color: (channel(0) << 16) | (channel(8) << 8) | channel(4), alpha: parseSvgAlpha(opacity) };
+};
+
 export const parseSvgColor = (raw: string | undefined): ParsedSvgPaint | null => {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -1215,9 +1355,12 @@ export const parseSvgColor = (raw: string | undefined): ParsedSvgPaint | null =>
 
   if (lower === "none" || lower === "transparent") return { kind: "none" };
   if (lower.startsWith("url(")) return { kind: "url" };
-  if (lower in BASIC_NAMED_COLORS) {
-    return { kind: "color", color: BASIC_NAMED_COLORS[lower]!, alpha: 1 };
+  if (lower === "currentcolor") return { kind: "currentColor" };
+  if (Object.prototype.hasOwnProperty.call(CSS_NAMED_COLORS, lower)) {
+    return { kind: "color", color: CSS_NAMED_COLORS[lower]!, alpha: 1 };
   }
+  const hsl = lower.match(/^hsla?\(([^)]+)\)$/);
+  if (hsl) return parseHsl(hsl[1]!);
 
   const hex = lower.match(/^#([\da-f]+)$/)?.[1];
   if (hex) {
@@ -1238,7 +1381,7 @@ export const parseSvgColor = (raw: string | undefined): ParsedSvgPaint | null =>
 
   const rgbMatch = lower.match(/^rgba?\(\s*([^)]+)\s*\)$/);
   if (rgbMatch) {
-    const inner = rgbMatch[1]!.replace(/\s*\/\s*/g, ",");
+    const inner = rgbMatch[1]!.trim().replace(/\s*\/\s*/g, " ");
     const parts = inner.includes(",") ? inner.split(",") : inner.split(/\s+/);
     if (parts.length < 3 || parts.length > 4) return null;
     const r = parseRgbChannel(parts[0]!);
@@ -1250,6 +1393,34 @@ export const parseSvgColor = (raw: string | undefined): ParsedSvgPaint | null =>
   }
 
   return null;
+};
+
+const escapeXmlAttribute = (text: string) => text
+  .replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/'/g, "&apos;")
+  .replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** Standalone geometry in local SVG units. Project placement and animation stay in the editor. */
+export const serializePathDanmuToSvg = (path: PathDanmu): string => {
+  const d = path.d?.trim() ?? "";
+  const width = Number.isFinite(path.borderWidth) ? Math.max(0, path.borderWidth!) : BAS_PATH_DEFAULTS.borderWidth;
+  const alpha = (value: number | undefined) => Number.isFinite(value) ? clamp01(value!) : 1;
+  const fill = alpha(path.fillAlpha);
+  const stroke = width > 0 ? alpha(path.borderAlpha) : 0;
+  const hex = (value: unknown, fallback: number) =>
+    `#${((normalizeColor(value) ?? fallback) & 0xffffff).toString(16).padStart(6, "0")}`;
+  const explicit = parseViewBox(path.viewBox, true);
+  const auto = explicit ? null : computeAutoPathViewBox(d, width);
+  const viewBox = explicit ?? parseViewBox(auto?.viewBox) ?? [0, 0, 100, 100];
+  const attrs = [
+    `d="${escapeXmlAttribute(auto?.d ?? d)}"`,
+    `fill="${fill ? hex(path.fillColor, BAS_PATH_DEFAULTS.fillColor) : "none"}"`,
+    `stroke="${stroke ? hex(path.borderColor, BAS_PATH_DEFAULTS.borderColor) : "none"}"`
+  ];
+  if (stroke) attrs.push(`stroke-width="${width * (auto?.scaleFactor ?? 1)}"`);
+  if (fill && fill < 1) attrs.push(`fill-opacity="${fill}"`);
+  if (stroke && stroke < 1) attrs.push(`stroke-opacity="${stroke}"`);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox.join(" ")}" width="${viewBox[2]}" height="${viewBox[3]}">\n` +
+    `  <path ${attrs.join(" ")}/>\n</svg>\n`;
 };
 
 // ============================================================================
@@ -1352,7 +1523,9 @@ export const normalizeSvgImportElements = (input: {
   initialWarnings?: SvgImportWarning[];
 }): SvgImportResult => {
   const reference = input.referenceSize ?? DEFAULT_COORDINATE_REFERENCE;
-  const maxPaths = input.maxPaths ?? MAX_SVG_IMPORT_PATHS;
+  const maxPaths = input.maxPaths !== undefined && Number.isFinite(input.maxPaths)
+    ? Math.max(0, Math.min(MAX_SVG_IMPORT_PATHS, Math.trunc(input.maxPaths)))
+    : MAX_SVG_IMPORT_PATHS;
   const baseName = input.baseName?.trim() || "svg";
   const warnings: SvgImportWarning[] = [...(input.initialWarnings ?? [])];
 
@@ -1367,12 +1540,19 @@ export const normalizeSvgImportElements = (input: {
   };
 
   const prepared: PreparedShape[] = [];
+  // Instances of the same source shape share attributes but have independent styles and matrices.
+  const geometry = new WeakMap<RawSvgShapeDescriptor["attrs"], { tag: RawSvgShapeDescriptor["tag"]; d: string | null }>();
+  let totalCount = 0;
   let reportedUrlPaint = false;
 
   for (let i = 0; i < input.shapes.length; i += 1) {
     const shape = input.shapes[i]!;
-    const rawD = convertRawShapeToD(shape);
+    const cached = geometry.get(shape.attrs);
+    const rawD = cached?.tag === shape.tag ? cached.d : convertRawShapeToD(shape);
+    if (cached?.tag !== shape.tag) geometry.set(shape.attrs, { tag: shape.tag, d: rawD });
     if (!rawD) continue;
+    // Count valid instances for the warning, but never transform discarded geometry.
+    if (++totalCount > maxPaths) continue;
 
     const transform = shape.transform ?? IDENTITY_SVG_TRANSFORM;
     const transformedD = applyTransformToPathD(rawD, transform);
@@ -1393,7 +1573,7 @@ export const normalizeSvgImportElements = (input: {
       fillAlpha = Number(clamp01(baseOpacity * parseSvgAlpha(shape.fillOpacity, 1)).toFixed(4));
     } else if (fillParsed?.kind === "color") {
       fillColor = fillParsed.color;
-      fillAlpha = Number(clamp01(fillParsed.alpha * baseOpacity * parseSvgAlpha(shape.fillOpacity, 1)).toFixed(4));
+      fillAlpha = clamp01(fillParsed.alpha * baseOpacity * parseSvgAlpha(shape.fillOpacity, 1));
     } else {
       fillAlpha = 0;
     }
@@ -1412,10 +1592,8 @@ export const normalizeSvgImportElements = (input: {
     } else if (strokeParsed?.kind === "color") {
       borderColor = strokeParsed.color;
       const rawStrokeW = parseOptionalNumber(shape.strokeWidth) ?? 1;
-      borderWidth = rawStrokeW > 0 ? Number((rawStrokeW * strokeScale).toFixed(4)) : 0;
-      borderAlpha = Number(
-        clamp01(strokeParsed.alpha * baseOpacity * parseSvgAlpha(shape.strokeOpacity, 1)).toFixed(4)
-      );
+      borderWidth = rawStrokeW > 0 ? (strokeScale === 1 ? rawStrokeW : Number((rawStrokeW * strokeScale).toFixed(4))) : 0;
+      borderAlpha = clamp01(strokeParsed.alpha * baseOpacity * parseSvgAlpha(shape.strokeOpacity, 1));
     }
 
     prepared.push({
@@ -1429,19 +1607,18 @@ export const normalizeSvgImportElements = (input: {
     });
   }
 
-  if (prepared.length === 0) {
+  if (totalCount === 0) {
     warnings.push({ code: "emptySvg" });
     return { paths: [], warnings };
   }
 
-  const totalCount = prepared.length;
-  const limited = totalCount > maxPaths ? prepared.slice(0, maxPaths) : prepared;
   if (totalCount > maxPaths) {
     warnings.push({ code: "pathLimitExceeded", params: { max: maxPaths, total: totalCount } });
   }
 
   // 解析或自动推导共享 viewBox，保证多路径严格对齐且满足 bas.js 约束。
-  let vb = parseViewBox(input.rootViewBox);
+  const explicitViewBox = parseViewBox(input.rootViewBox);
+  let vb = explicitViewBox;
   if (!vb && input.rootWidth && input.rootHeight && input.rootWidth > 0 && input.rootHeight > 0) {
     vb = [0, 0, input.rootWidth, input.rootHeight];
   }
@@ -1450,7 +1627,7 @@ export const normalizeSvgImportElements = (input: {
     let minY = Number.POSITIVE_INFINITY;
     let maxX = Number.NEGATIVE_INFINITY;
     let maxY = Number.NEGATIVE_INFINITY;
-    for (const item of limited) {
+    for (const item of prepared) {
       const box = computePathBoundingBox(item.d);
       if (!box) continue;
       const pad = item.borderWidth / 2;
@@ -1478,7 +1655,9 @@ export const normalizeSvgImportElements = (input: {
     vbHeight *= scaleFactor;
   }
 
-  const normalizedViewBox = formatViewBox(vbMinX, vbMinY, vbWidth, vbHeight);
+  const normalizedViewBox = explicitViewBox && scaleFactor === 1
+    ? vb.join(" ")
+    : formatViewBox(vbMinX, vbMinY, vbWidth, vbHeight);
 
   // 按画布尺寸合理缩放并居中换算为百分比坐标（遵循全局 x/y 仅存 % 红线）。
   const maxFitW = reference.width * 0.4;
@@ -1490,7 +1669,7 @@ export const normalizeSvgImportElements = (input: {
   const xPct = toPercentCoordinate((reference.width - displayWidthPx) / 2, "x", reference) ?? "0%";
   const yPct = toPercentCoordinate((reference.height - displayHeightPx) / 2, "y", reference) ?? "0%";
 
-  const paths: SvgImportedPathItem[] = limited.map((item) => {
+  const paths: SvgImportedPathItem[] = prepared.map((item) => {
     const finalD =
       scaleFactor !== 1
         ? applySimpleTransformToPathD(item.d, { scale: scaleFactor, tx: 0, ty: 0 })
@@ -1592,8 +1771,8 @@ export interface PathCanvasViewport {
 /**
  * 将 `d` 解析为展开绝对坐标的可编辑路径模型，保留 `A` / `S` / `T` 数学语义并在节点序列中映射锚点与控制柄。
  */
-export const parseEditableSvgPath = (d: string): SvgPathEditableModel => {
-  const commands = parseSvgPathCommands(d);
+export const parseEditableSvgPath = (d: string, strict = false): SvgPathEditableModel => {
+  const commands = parseSvgPathCommands(d, strict);
   const segments: SvgPathSegment[] = [];
   const nodes: SvgPathEditableNode[] = [];
   const handles: SvgPathEditableControlHandle[] = [];
@@ -2315,6 +2494,58 @@ const resolveSegmentContexts = (segments: readonly SvgPathSegment[]): ResolvedSe
   }
 
   return contexts;
+};
+
+/** 只采样显式绘制段。面积与包含关系按 SVG 填充规则隐式连接首尾。 */
+export const sampleSvgSubpath = (commands: readonly SvgPathSegment[]): SvgPathPoint[] => {
+  const points: SvgPathPoint[] = [];
+  for (const { segment: s, start, end, resolvedCubicCp1, resolvedQuadCp1 } of resolveSegmentContexts(commands)) {
+    if (s.kind === "Z") continue;
+    const arc = s.kind === "A"
+      ? resolveArcCenterParams(start.x, start.y, s.rx, s.ry, s.rot, s.largeArc, s.sweep, end.x, end.y)
+      : null;
+    if (resolvedCubicCp1 || resolvedQuadCp1 || arc) {
+      for (let i = 1; i < 64; i++) {
+        const t = i / 64;
+        if (arc) points.push(evaluateArcCenterPoint(arc, t));
+        else if (resolvedQuadCp1) points.push(evaluateQuadPoint(start, resolvedQuadCp1, end, t));
+        else if (resolvedCubicCp1 && (s.kind === "C" || s.kind === "S")) {
+          points.push(evaluateCubicPoint(start, resolvedCubicCp1, { x: s.x2, y: s.y2 }, end, t));
+        }
+      }
+    }
+    points.push(end);
+  }
+  return points;
+};
+
+/** 屏幕坐标 Y 向下，顺时针为正。 */
+export const computeSvgSubpathSignedArea = (commands: readonly SvgPathSegment[]): number => {
+  const points = sampleSvgSubpath(commands);
+  return points.reduce((area, p, i) => {
+    const next = points[(i + 1) % points.length]!;
+    return area + p.x * next.y - p.y * next.x;
+  }, 0) / 2;
+};
+
+/** 在颠倒顺序前显式化 S/T 的反射控制点；Z 对应的直线仍交给 Z 闭合。 */
+export const reverseSvgSubpathCommands = (commands: readonly SvgPathSegment[]): SvgPathSegment[] => {
+  const contexts = resolveSegmentContexts(commands);
+  const closed = contexts[contexts.length - 1]?.segment.kind === "Z";
+  if (closed) contexts.pop();
+  const last = contexts[contexts.length - 1];
+  if (!last) return [];
+  const result: SvgPathSegment[] = [{ kind: "M", ...last.end }];
+  for (const { segment: s, start, resolvedCubicCp1: c, resolvedQuadCp1: q } of contexts.reverse()) {
+    if (s.kind === "M") break;
+    if ((s.kind === "C" || s.kind === "S") && c) {
+      result.push({ kind: "C", x1: s.x2, y1: s.y2, x2: c.x, y2: c.y, ...start });
+    } else if (q) result.push({ kind: "Q", x1: q.x, y1: q.y, ...start });
+    else if (s.kind === "A") result.push({ ...s, sweep: 1 - s.sweep, ...start });
+    else result.push({ kind: s.kind === "V" || s.kind === "H" ? s.kind : "L", ...start });
+  }
+  if (closed) result.push({ kind: "Z" });
+  return result;
 };
 
 const materializeFollowingReflectionIfNeeded = (

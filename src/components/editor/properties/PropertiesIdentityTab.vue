@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import {
   CornerUpRight,
   Crosshair,
+  Download,
   Square,
   Circle,
   Triangle,
@@ -11,16 +12,20 @@ import {
   ArrowRight,
   Scan,
   Spline,
+  Shapes,
+  Blend,
   FlipHorizontal2,
   FlipVertical2,
   RotateCw,
   RotateCcw
 } from "lucide-vue-next";
 import { Input } from "@/components/ui/input";
+import { useParametricShapesStore } from "@/stores/parametricShapes";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useSvgExport } from "@/composables/useSvgExport";
 import { formatStartTimeInput, parseStartTimeInput } from "@/core/basImport";
 import {
   formatVideoTargetId,
@@ -70,6 +75,12 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const exportSvg = useSvgExport();
+const shapes = useParametricShapesStore();
+const openShapes = (invert = false) => {
+  if (props.locked || props.inert) return;
+  shapes.open(props.selectedClip ? { clipId: props.selectedClip.id, invert } : { assetId: props.selected.id, invert });
+};
 
 const NO_PARENT_VALUE = "__none__";
 
@@ -634,7 +645,7 @@ const updateTextField = (key: "content" | "text", value: unknown) => {
 
       <!-- 路径特有：预设、路径与画布 -->
       <template v-if="props.selected.type === 'path'">
-        <div class="flex items-center gap-1" data-ui="path-presets">
+        <div class="flex flex-wrap items-center gap-0.5 [&>button]:size-6" data-ui="path-presets">
           <button
             v-for="preset in SVG_PATH_PRESETS"
             :key="preset.id"
@@ -647,6 +658,10 @@ const updateTextField = (key: "content" | "text", value: unknown) => {
           >
             <component :is="PATH_PRESET_ICONS[preset.id]" class="size-3.5" />
           </button>
+          <Button data-ui="edit-shape" size="icon" variant="outline" :title="t('shapes.title')"
+            :aria-label="t('shapes.title')" :disabled="props.locked || props.inert || shapes.locked" @click="openShapes()">
+            <Shapes />
+          </Button>
           <button
             type="button"
             data-ui="toggle-path-node-edit"
@@ -694,7 +709,7 @@ const updateTextField = (key: "content" | "text", value: unknown) => {
               <Scan class="size-3.5" />
             </button>
           </div>
-          <div class="flex items-center gap-1 pt-0.5" data-ui="path-geometry-actions">
+          <div class="flex flex-wrap items-center gap-1 pt-0.5 [&>button]:size-6" data-ui="path-geometry-actions">
             <button
               v-for="action in PATH_GEOMETRY_ACTIONS"
               :key="action.op"
@@ -708,6 +723,22 @@ const updateTextField = (key: "content" | "text", value: unknown) => {
             >
               <component :is="action.icon" class="size-3.5" />
             </button>
+            <Button data-ui="invert-shape" variant="outline" size="icon" :title="t('shapes.invert')"
+              :aria-label="t('shapes.invert')" :disabled="props.locked || props.inert || shapes.locked" @click="openShapes(true)">
+              <Blend />
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              data-ui="path-export-svg"
+              class="size-7 shrink-0 rounded-sm bg-surface text-muted-foreground"
+              :title="t('resources.exportSvg')"
+              :aria-label="t('resources.exportSvg')"
+              @click="props.selected.type === 'path' && exportSvg(props.selected)"
+            >
+              <Download class="size-3.5" />
+            </Button>
           </div>
         </div>
       </template>

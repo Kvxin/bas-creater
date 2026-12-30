@@ -16,6 +16,7 @@ import effects from "./effects";
 import camera from "./camera";
 import updates from "./updates";
 import xmlImport from "./xmlImport";
+import shapes from "./shapes";
 
 /**
  * Aggregates every namespace module into the per-locale message tree consumed
@@ -33,6 +34,7 @@ export const messages = {
   "zh-CN": {
     updates: updates["zh-CN"],
     xmlImport: xmlImport["zh-CN"],
+    shapes: shapes["zh-CN"],
     effects: effects["zh-CN"],
     groups: groups["zh-CN"],
     camera: camera["zh-CN"],
@@ -53,6 +55,7 @@ export const messages = {
   en: {
     updates: updates.en,
     xmlImport: xmlImport.en,
+    shapes: shapes.en,
     effects: effects.en,
     groups: groups.en,
     camera: camera.en,
@@ -73,6 +76,7 @@ export const messages = {
   ja: {
     updates: updates.ja,
     xmlImport: xmlImport.ja,
+    shapes: shapes.ja,
     effects: effects.ja,
     groups: groups.ja,
     camera: camera.ja,

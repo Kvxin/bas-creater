@@ -108,6 +108,9 @@ importers:
       '@wdio/spec-reporter':
         specifier: ^10.2.0
         version: 10.2.0
+      '@xmldom/xmldom':
+        specifier: 0.9.12
+        version: 0.9.12
       npm-run-all2:
         specifier: ^8.0.4
         version: 8.0.4
@@ -1730,6 +1733,10 @@ packages:
   '@wdio/utils@10.2.0':
     resolution: {integrity: sha512-C4ok/WatCBV3gHmIYGjj4Aa43tQTD53eTFs3okpKxuc1wmFy/1zDFOYLDjeTq4xSFygoRBI+ZMyc9LBEiok3ng==}
     engines: {node: '>=22.23.4 <23 || >=24.22.1 <25 || >=26.12.1'}
+
+  '@xmldom/xmldom@0.9.12':
+    resolution: {integrity: sha512-5AXjrcMClTryPe9LgZrygpB1lj7s0S9E0+W+AHaVKAVyHanafK86iPSvG5xHVSp/jC+VH1UXu0TAEmY279xH7A==}
+    engines: {node: '>=14.6'}
 
   '@zip.js/zip.js@2.25.1':
     resolution: {integrity: sha512-/ZRBU5LNmnmj/4SGnvSmYe5UMavqeOg4MvfoMhAr0CRQGpRITwOJ8QD+9ppCIEkuzXJVDz0pIc8ZHCXoKCio1Q==}
@@ -5025,6 +5032,8 @@ snapshots:
       - proxy-agent
       - supports-color
       - yauzl
+
+  '@xmldom/xmldom@0.9.12': {}
 
   '@zip.js/zip.js@2.25.1': {}
 

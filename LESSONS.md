@@ -28,6 +28,10 @@
 - **原因与证据**：`PreviewPanel.vue` 的布局边框会缩小百分比坐标使用的内容区；`TransformControls.childDragGeometry` 若只累乘 `.bas-danmaku` 的居中平移而遗漏与其抵消的 `left/top`，父级参照框会偏移半幅画布。#134 的 Web 用例分别测出约 1 和 460 屏幕像素的偏差。
 - **防护方式**：画布边线使用不占布局的 `outline`，从子元素向上累计到 `.bas-danmaku` 为止。`e2e/web/group-preview.spec.ts` 对比真实 BAS 元素、选框、轨迹路点和跨组父框的屏幕坐标。
 - **Seen**: 1×（2026-12-29）
+**预览舞台的装饰不能占用 BAS 内容区的逻辑像素。**
+- **原因与证据**：`src/components/editor/PreviewPanel.vue` 的 `#danmaku` 使用边框时，800×450 的工程内容区只有 798×448；`public/bas.js` 计算出的 `300%` 路径宽度变成了 2394，预览尺寸与工程坐标系产生偏差。
+- **防护方式**：舞台边缘用 `outline` 绘制。`e2e/web/parametric-shapes.spec.ts` 和 `e2e/tauri/editor.spec.ts` 比较实际 SVG 和舞台的尺寸比，Web 另测播放期间四角是否持续被遮罩覆盖。
+- **Seen**: 1×（2026-12-30）
 
 **不要靠 `basService.reset()` 期望重置内部播放时钟，也不要在重编译加载或暂停刷新与播放之间触发多次绘制与 `0s` 时钟归零。**
 - **原因与证据**：`public/bas.js` 的 `reset()`/`clear()` 不重置 `pTime`/`cTime` 且无 DOM 去重；`add()` 默认立刻调用 `refresh()`，若 `BasService.reset()` 先清空舞台并将 `VirtualClock` 归零（`clock.seek(0)`），随后 `addParsed()` 未传 `noRefresh: true` 又在回调中执行 `refreshPausedFrame()`，最后外部再 `seek(currentTime, true)`，会导致单次重编译连续 4 次清空 `#danmaku` 并在 `currentTime > 0` 时肉眼可见闪回一帧 `0s` 画面。此外，预览态中的负 `animation-delay = delay - startTime` 是 BAS 快进到中段状态的刻意特性，绝不可强制归零。（见 `src/utils/bas.ts` 的 `BasService.replaceParsed`、`src/components/editor/PreviewPanel.vue` 的 `compileAndLoad`）
@@ -110,6 +114,10 @@
 - **原因与证据**：`BilibiliXmlImportDialog.vue` 打开时先挂载选择器，再异步读取文件。只更新 `SelectItem` 时，Reka UI 在值仍为 `auto` 的情况下会保留挂载时的选项文本。实测 UTF-8、GBK 两种文件均可正确预览，触发器却一直显示“自动探测 (…)”。
 - **防护方式**：把当前编码提示绑定到 `SelectValue`，在 `e2e/web/bilibili-xml-import.spec.ts` 中验证初次打开与重新选择文件后的编码名称和实际预览。
 - **Seen**: 1×（2026-12-30）
+**SVG 引用深度、展开的节点总数和遍历所需的调用栈要分别控制。**
+- **原因与证据**：`src/utils/svgImport.ts` 的 `parseSvgMarkup` 在 16 层引用之间各夹数百层普通分组时，递归遍历会在节点限额以内耗尽调用栈；重复引用空分组时又可能始终达不到路径数量上限。
+- **防护方式**：用显式栈按文档顺序遍历，引用 ID 只在当前分支活跃，空节点也计入展开预算。`tests/svg-path.test.ts` 同时验证深分组、空分支扇出、循环、同一图形多次引用和正常兄弟图元。
+- **Seen**: 1×（2026-12-29，Issue #129）
 
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。

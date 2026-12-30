@@ -25,12 +25,15 @@
 - **磁盘工程/备份/音频**（`src/services/storage/{desktopProjectFile,projectStorage,projectAssets}.ts` ↔ `project_files.rs`）：`reserve_project_support`、`create_disk_project`、`read_disk_project`、`save_disk_project`、`restore_missing_disk_project`、`delete_disk_project_file`、`list_disk_backups`、`read_disk_backup`、`read_audio_reference`、`write_project_audio`、`read_project_audio`。
 - 前端调用的 `getCurrentWindow()` 方法（`startDragging`/`minimize`/`toggleMaximize`/`isMaximized`/`close`）必须在 `src-tauri/capabilities/default.json` 中显式声明权限。
 
+`src/composables/useSvgExport.ts` 的 `useSvgExport` 复用 `saveTextFile` 保存单路径 SVG。文件名从路径名称去掉已有后缀，替换非法字符，处理设备保留名和空名后添加 `.svg`。Web 下载 `image/svg+xml`，桌面使用 SVG 过滤器、系统保存框和已有 `write_text_file` 命令；取消保存不写入，空路径和保存错误通过应用弹窗提示。两个入口、过滤器和提示共用 `resources` 三语词条，无新增权限或命令。
+
 ### 2. 窗口初始化与自动更新状态流转
 - **无闪烁启动顺序**：`tauri.conf.json` 主窗口默认 `visible: false` → Rust `window_preferences::initialize` 配置装饰（及 Linux `window_geometry::initialize` / Windows 阴影）后调用 `window.show()` → 前端 `src/main.ts` 在 `app.mount("#app")` 前 `await useWindowPreferencesStore().initialize()`。桌面初始化 IPC 失败时兜底 `{ platform: "unknown", useAppWindowControls: true }`；Linux 写配置失败自动回滚窗口装饰。
 - **自动更新状态机**：`src/App.vue` 唯一调用 `updates.start()`。Rust `auto_install_supported` 仅在非 debug、非 `portable` 且为 Windows MSI/NSIS、Linux `APPIMAGE` 或 macOS 时返回 `true`（Windows MSI 注入 `REBOOT=ReallySuppress`；检查超时 30s，下载超时 30m）。点击安装时前端进入 `isInstalling`（`App.vue` 设 `:inert` 并屏蔽全局快捷键），先执行 `prepareForAppUpdate()` 保存当前工程，保存失败则取消安装并报 `updates.saveFailed`。
 - **发布清单与版本同步**：推 `v*` tag 触发 `.github/workflows/release.yml` 校验 `tag`、`package.json` 与 `src-tauri/Cargo.toml` 版本一致（`tauri.conf.json` 读取 `../package.json`），并运行 `scripts/generate-updater-manifest.mjs` 生成签名 `latest.json`。
 
 ### 3. 国际化（vue-i18n v11）
+- `src/i18n/messages/shapes.ts` 的 `shapes` 命名空间供资源栏、路径属性、时间轴右键菜单及 `ParametricShapeDialog.vue` 共用。参数键由几何种类和方向映射，`characters` 在三语中保留 `{n}`，画幅比、坐标和 BAS 路径数据保持原值。
 - 模式：`legacy: false`（`vite.config.ts` 已开启 `__VUE_I18N_LEGACY_API__: false` tree-shaking）。
 - 语言探测顺序：`localStorage["bas-locale"]` → `navigator.language`/`navigator.languages`（先精确匹配再主子标签匹配）→ `FALLBACK_LOCALE`（`"zh-CN"`），通过 `watch(locale)` 同步写回 `localStorage` 与 `<html lang>`。
 - 组件从 `vue-i18n` 导入 `useI18n()`；非组件从 `@/i18n` 导入 `i18n` 调用 `i18n.global.t(...)`。新增命名空间须同时添加到 `src/i18n/messages/index.ts` 的三语对象。

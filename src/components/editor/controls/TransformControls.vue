@@ -673,11 +673,29 @@ function getBoundsStyle(draft: DraftTransform): CSSProperties {
   }
 }
 
+// 超画幅路径保留真实变换基点。只裁切舞台外的拾取区和辅助图层。
+function isOversizedPath(clipId: string, draft: DraftTransform) {
+  return itemByClipId.value.get(clipId)?.danmu.type === 'path' &&
+    draft.width * draft.scale > props.containerWidth && draft.height * draft.scale > props.containerHeight &&
+    !draft.rotateZ && !draft.anchorX && !draft.anchorY
+}
+
+const clipSelectionToStage = computed(() => Boolean(primarySelectedClipId.value && selectedDraft.value &&
+  isOversizedPath(primarySelectedClipId.value, selectedDraft.value)))
+
 function getOverlayStyle(clipId: string, stackOrder?: number): CSSProperties {
   const draft = getDraft(clipId)
   if (!draft) return { display: 'none' }
-
+  const clipPath = isOversizedPath(clipId, draft)
+    ? `inset(${[
+        -draft.y / draft.scale,
+        draft.width - (props.containerWidth - draft.x) / draft.scale,
+        draft.height - (props.containerHeight - draft.y) / draft.scale,
+        -draft.x / draft.scale,
+      ].map(value => `${Math.max(0, value)}px`).join(' ')})`
+    : undefined
   return {
+    clipPath,
     left: `${draft.x - draft.width * draft.anchorX}px`,
     top: `${draft.y - draft.height * draft.anchorY}px`,
     width: `${draft.width}px`,
@@ -874,11 +892,14 @@ const cornerEntries = computed(() => {
   const draft = selectedDraft.value
   if (!draft || textEditor.value || pathNodeView.value || !selectedTransformSupported.value) return []
   const corners = getDraftCorners(draft)
-  return (Object.entries(corners) as Array<[Corner, Point]>).map(([corner, point]) => ({
-    corner,
-    point,
-    cursor: getCornerCursor(corner, draft.rotateZ),
-  }))
+  return (Object.entries(corners) as Array<[Corner, Point]>)
+    .filter(([, p]) => !clipSelectionToStage.value ||
+      (p.x >= 0 && p.x <= props.containerWidth && p.y >= 0 && p.y <= props.containerHeight))
+    .map(([corner, point]) => ({
+      corner,
+      point,
+      cursor: getCornerCursor(corner, draft.rotateZ),
+    }))
 })
 
 const selectedBoundsStyle = computed(() => {
@@ -2762,6 +2783,7 @@ watch(
   <div
     ref="overlayRootRef"
     class="transform-controls absolute inset-0"
+    :class="{ 'overflow-clip': clipSelectionToStage }"
     :style="{ '--transform-inverse-zoom': getInverseCanvasScale() }"
     @pointerdown="onStagePointerDown"
   >

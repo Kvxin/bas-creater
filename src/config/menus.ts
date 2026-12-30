@@ -3,6 +3,7 @@ import { useDanmuStore } from "@/stores/danmu";
 import { useClipDetailsStore } from "@/stores/clipDetails";
 import { useBasImportStore } from "@/stores/basImport";
 import { useSplitTextStore } from "@/stores/splitText";
+import { useParametricShapesStore } from "@/stores/parametricShapes";
 import type { KeyframeEasingPatch } from "@/core/keyframeChannels";
 import { findTrackLocation, isTrackEmpty } from "@/core/timelineTracks";
 import type { KeyframeSelectionKey } from "@/types/timeline";
@@ -232,6 +233,15 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
     labelKey: "menus.clipActions",
     items: [
       { id: "detail", labelKey: "common.details", action: "clip.viewDetails" },
+      {
+        id: "invertPath",
+        labelKey: "shapes.invert",
+        action: "clip.invertPath",
+        hidden: (clip) => clip?.kind !== "resource" || !useDanmuStore().danmus.some(
+          item => item.id === clip.resourceId && item.type === "path"
+        ),
+        disabled: (clip) => useTimelineStore().effectScopeLocked || useTimelineStore().isTrackLocked(clip?.trackId)
+      },
       {
         id: "splitText",
         labelKey: "menus.splitText",
@@ -497,6 +507,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       { id: "add", labelKey: "menus.addToTrack", action: "resource.addToTrack", disabled: (item) => item?.type === "audio-file" && useTimelineStore().activeGroupPath.length > 0 },
       { id: "rename", labelKey: "common.rename", action: "resource.rename" },
       { id: "duplicate", labelKey: "common.copy", action: "resource.duplicate" },
+      { id: "exportSvg", labelKey: "resources.exportSvg", action: "resource.exportSvg", hidden: item => item?.type !== "path" },
       { id: "sep2", separator: true, labelKey: "" },
       {
         id: "del",
@@ -718,6 +729,9 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   },
   "clip.splitText": (clip) => {
     if (typeof clip?.id === "string") useSplitTextStore().open(clip.id);
+  },
+  "clip.invertPath": (clip) => {
+    if (typeof clip?.id === "string") useParametricShapesStore().open({ clipId: clip.id, invert: true });
   },
   "clip.locate": (data) => {
     const clipId = typeof data?.id === "string" ? data.id : typeof data?.clipId === "string" ? data.clipId : null;
