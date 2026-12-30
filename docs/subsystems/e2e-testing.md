@@ -44,6 +44,8 @@
 
 ### 3. Web E2E 产物索引
 
+Web 作业的 40 分钟上限涵盖浏览器安装、全部用例和录像上传。单项测试超时仍由 `playwright.config.ts` 控制。
+
 `.github/workflows/ci.yml` 在 Web E2E 结束后运行 `scripts/build-e2e-web-artifact.mjs`，把产物整理到 `e2e-web-artifact/` 再上传。下载并解压后，根目录的 `index.html` 是中文索引页，默认按测试开始时间从新到旧显示，并支持按状态、测试文件、测试标题和 Issue/PR 编号筛选，也能直接打开对应的 `video.webm`。
 
 索引页同时展示本次 Actions 运行的 PR、分支、提交 SHA、运行链接和测试源位置。`e2e/web/`、`e2e/shared/` 与 `playwright.config.ts` 会随产物保留，`playwright-report/web/index.html` 仍是原始 Playwright 报告，`test-results/web/` 保存原始录像。Playwright JSON reporter 输出的 `test-results/web/results.json` 作为索引数据源，避免被 HTML reporter 清理报告目录时删除。

@@ -94,6 +94,11 @@ test("E2E artifact index keeps issue references, source locations, start times, 
 test("CI prepares one root artifact with the report, source, and JSON metadata", () => {
   const workflow = fs.readFileSync(".github/workflows/ci.yml", "utf8");
   const config = fs.readFileSync("playwright.config.ts", "utf8");
+  // The combined suite has over twice the original 52 recorded scenarios. Keep the
+  // workflow budget separate from Playwright's per-test failure timeout.
+  const webJob = workflow.split("\n  e2e-web:")[1]?.split(/\n  [\w-]+:/)[0];
+  const minutes = Number(webJob?.match(/timeout-minutes:\s*(\d+)/)?.[1]);
+  assert.ok(minutes >= 30, `Web job budget (${minutes} min) must include Chromium setup and video upload`);
   assert.match(workflow, /node scripts\/build-e2e-web-artifact\.mjs/);
   assert.match(workflow, /path:\s*e2e-web-artifact\/?/);
   assert.match(config, /\["json",\s*\{\s*outputFile:\s*"test-results\/web\/results\.json"/);
