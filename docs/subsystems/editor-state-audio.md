@@ -14,6 +14,7 @@
 | **资源与属性上下文隔离** | `src/components/editor/ResourcesPanel.vue`、`src/components/editor/PropertiesPanel.vue`、`src/components/editor/properties/BatchClipProperties.vue` | 在资源栏切换选中项时清空时间轴片段选区，且 `PropertiesPanel` 经 `resolveBoundResourceClip` 仅在资源 ID 匹配时绑定时间轴片段（隔离无关 `duration`/`parentClipId`/`threeD`/特效）；通过 `countResourceReferences`（`visitTimelineClips`）统计含隐藏轨在内的母版引用数，在多实例共享时明确区分「编辑母版」与「同步样式到未锁定实例」 |
 | **弹窗与右键菜单状态** | `src/stores/basImport.ts`、`src/stores/subtitleImport.ts`、`src/stores/clipDetails.ts`、`src/stores/contextMenu.ts`、`src/config/menus.ts` | 局部交互状态；菜单项仅存 `labelKey` 由 `src/components/GlobalContextMenu.vue` 实时翻译 |
 | **撤销重做** | `src/composables/useProjectHistory.ts`（`useProjectHistory`） | 持久化快照栈、拖拽/输入期合并提交、快捷键拦截与异步音频恢复校验 |
+| **检查器数值编辑** | `src/core/numericExpression.ts`、`src/components/ui/scrub-number-input/ScrubNumberInput.vue`、`src/composables/useNumericScrub.ts`、`src/composables/useInspectorPreview.ts`、`src/core/inspectorPreview.ts` | 安全算式、标签拖动、按键步进与编辑器实例内的临时画布预览 |
 | **自动保存与生命周期门禁** | `src/composables/useProjectAutoSave.ts`（`useProjectAutoSave`） | 防抖串行落盘、外部变更探测、退出前刷盘与更新前保存注册 |
 | **交互 Composables** | `src/composables/useTimelineInteractions.ts`、`useTimelinePlayhead.ts`、`usePreviewViewport.ts`、`useTitleBarDrag.ts` | 拖拽/缩放/吸附/舞台视口/标题栏交互（游标拖动经 `onDragStart` 自动暂停活动播放，游标与片段/裁剪/关键帧的高频 `mousemove` 均按 `requestAnimationFrame` 每帧合并并在 `mouseup` 同步刷盘；多选片段拖动走本地 `batchDragDeltaMs` 同轨水平平移，跳过 `isTrackLocked` 片段，松手调用 `useTimelineStore.shiftClipsStartTime` 单次同步提交并按单步撤销，实际移动后通过 `consumeSuppressedClipClick` 忽略紧随 `click` 以便连续拖动；多选关键帧平移与 `Alt` 等比时间拉伸在拖拽期仅更新本地 `tempKeyframeTimes` 瞬态映射，松手经 `applyBatchKeyframeTargets` 单事务提交并生成单条历史快照），均在 `onScopeDispose` 释放全局监听、定时器与挂起帧 |
 | **音频播放与波形** | `src/core/audioSchedule.ts`（`computeAudioClipSchedule`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/utils/audio/audio-engine.ts`（`AudioEngine`、`getAudioEngine`）、`waveform-cache.ts`（`WaveformCache`、`waveformCache`）、`audio-math.ts`、`audio-cover.ts` | 浏览器 Web Audio 按左闭右开 `[startTimeMs, windowEndMs)` 窗口调度与多声道峰值桶缓存（见下述独立缓存约束） |
@@ -42,6 +43,13 @@
   - 退出工程、关闭桌面窗口或安装应用更新前，通过 `flushBeforeLeaving` / `registerUpdatePreparation` 强制停播并刷盘。
 
 - **字幕导入**：`src/components/dialogs/SubtitleImportDialog.vue` 根据当前编码解析的实际片段数显示统计，仅在非零时展示图形与动画计数。矢量预览显示图标与事件名，缺失时回退到样式名或文件名。确认后将素材箱和起始偏移传给 `src/stores/timeline/subtitleImport.ts` 的 `importSubtitleCues`。导入在同一同步操作中写入素材和轨道，成功后选中首个文本片段（纯图形时选首个图形）并关闭弹窗，单步撤销整个批次。失败保留弹窗和已有工程，显示错误。Web 和桌面使用相同入口与现有工程字段。
+#### 检查器数值从输入到提交
+
+- 变换、样式、关键帧、镜头和批量属性共用 `ScrubNumberInput`。点击标签聚焦全选，水平移动超过 3 个 CSS 像素后按位移步进；方向键 ↑ / ↓ 使用相同步长，Shift 放大 10 倍，Alt 缩小至十分之一。`stepNumericValue` 统一最小步长、精度与上下限。锁轨禁改，混合值只能从明确输入的值起步。路径尺寸未设置时按 `viewBox`、另一轴和画布参照推导起点，取消仍保留空值。
+- `evaluateNumericExpression` 仅接受十进制数（含科学计数法）、正负号、四则和括号，最多 4096 字符、32 层。`%`、`px` 标注数值，不参与换算，提交时沿用字段单位及批量字号的显式百分号规则。非法算式、非有限中间结果或除零还原原值。等长与错帧用回车或操作按钮执行；分组起点沿用时间轴写入；参考视频偏移只更新当前会话。
+- `EditorLayout.vue` 通过 `provideInspectorPreview` 隔离每个编辑器的草稿。指针捕获期间 `useNumericScrub` 每帧最多发一次预览。`previewNumericClip` 在片段副本上处理基态、显式关键帧、通道时间或播放头处的自动帧；批量编辑只投影未锁定目标，母版编辑只替换预览中的对应素材。`PreviewPanel.vue` 浅监听草稿，通过 `schedulePreview` 合帧，BAS、选框和 `CameraScene.vue` 共用投影。阶梯步数在缓动预览条上反馈。
+- 分组内，`projectInspectorTracks` 沿 `activeGroupPath` 将草稿投影到根轨道树，保留外层摄像机与分组偏移。局部选框只读取当前组，预览不会写入工程。
+- 松手同步采样末次位移；键盘连按在回车或失焦时一次提交。变更沿用原有 Store 操作及 `useProjectHistory`，自动关键帧只在提交时按同一局部时间和帧率容差调用一次 `upsertClipKeyframeAtTime`。按 Esc、指针取消、失去捕获、拖动时窗口失焦、切换目标、锁定或卸载会丢弃草稿并释放事件和待绘帧。草稿不进入历史、自动保存或 BAS 导出，工程仍为版本 7。
 
 ### 2. 3D 场景手势和关键帧
 
@@ -57,6 +65,9 @@
 - `useParametricShapesStore.apply` 重新检查路径、父子轨锁与祖先分组锁。资源入口在当前素材箱创建路径，在当前普通弹幕轨的播放头插入；无合适轨道、选择音频或摄像机子轨，或从已有路径另建时新开弹幕轨。替换只写当前片段覆盖或无引用素材；常规图形保留原位置和尺度，遮罩同时更新画幅、位置与样式，并按基点差平移位置关键帧。原素材显式指定高度时复制独立素材并清除高度，避免 JSON 重开继承旧高度。无效位置帧在写入前中断。资产和片段同步写入一次历史快照。
 - `PreviewPanel.vue` 画布边缘使用外轮廓，保持 BAS 内容尺寸与 `projectCanvas` 一致。`TransformControls.vue` 对两轴同时超过画布的路径裁切舞台外拾取与辅助层，过滤不可见角点，拖动沿用真实基点。常规路径继续通过四角手柄缩放。
 - **钢笔绘制**：`PreviewPanel.vue` 在暂停、无活动摄像机取景、非 3D 场景和非节点编辑的可编辑作用域内，用 `PenOverlay.vue` 临时替换普通变换控件。相机预览开关默认开启；当前帧有镜头时可切至 2D 正交视图绘制。叠加层和 BAS 舞台共用画布内框，按当前缩放与左上角还原指针坐标；控制柄、辅助线和闭合吸附半径保持屏幕像素尺寸。单击落点、拖动生成对称柄，Alt 固定入柄，Shift 约束为 45° 的倍数。移动按帧合并，松手同步结算；Backspace/Delete 退点，点击高亮起点闭合，双击或 Enter 完成开放路径。只有收笔才调用 `useTimelineStore.addPenPath`。Esc、再次点击工具、进入播放或 3D、切组、重载或改分辨率时丢弃本地草稿，卸载释放捕获、监听及挂起帧。草稿不写入资产、历史或工程。
+- **文本锚点**：`TextAnchorControl.vue` 为单个文本和同类型多选提供九个预设。片段默认保持位置；单选 X/Y 数值与百分比共用此开关。纯素材编辑隐藏开关，直接改母版。画布双击锚点居中，拖动时 `snapAnchorToGrid` 按屏幕距离吸附最近的点（8px，Shift 暂停）。`TransformControls.vue` 按帧只更新本地选框和参考点，松手提交，取消、失焦或卸载时丢弃草稿。`PreviewPanel.handleTransformCommit` 在反投影与自动打帧前转交 `updateTextClipsAnchor`，画布操作始终保持位置。
+- 单选锚点标签拖动或方向键步进时，开启保持位置会通过 `resolveTextAnchorGeometry` 读取一次局部尺寸和变换。`previewNumericClip` 从原片段副本调用与提交相同的 `buildAnchorCompensationPatch`，同步平移基态和所有显式位置帧（包括沿路径生成的路点），不插入自动帧。取消或提交后清除测量结果，关闭保持位置时只预览锚点。
+- `registerTextSizeHandler` 仅在 `TransformControls` 挂载期间注册。拖动开始及操作提交时读取活动文本内层未投影的布局尺寸；无活动节点时 `src/utils/textMeasure.ts` 的 `estimateTextAnchorSize` 按当前文本、字号、字重和字体栈用 Canvas 估算最长行宽及多行总高。两条路径都经 `resolveTextAnchorSize` 换算百分比平移参照盒：首次使用或设备像素比变化时，用临时隐藏元素检测浏览器是否按设备像素取整，读取后立即移除。Chromium 保留小数，采用像素对齐的 WebKit 先按设备像素取整；小于 12px 的文本均按 12px 布局后再乘内层缩放。字体未加载或发生自动折行时估算可能与渲染结果有差异。测量回调、开关及手势状态不写入工程或历史。
 - **元素间智能对齐（`src/core/canvasSnap.ts` + `src/components/editor/controls/TransformControls.vue`）**：`startDragGesture` 在 `pointerdown` 阶段通过 `filterCanvasSnapReferenceItems` 预先收集当前播放头活动、非子级（`!parentClipId`）、排除整个拖拽选区的同画面元素包围盒（保留锁定轨道 `trackLocked` 元素作为静止对齐参照；同时 `TransformControls.vue` 对 `trackLocked` 元素仅保留只读选中，统一拦截拖拽、缩放、旋转、锚点手势与双击文案编辑，防止污染 BAS 节点内联样式），在 `pointermove` 阶段零 DOM 读取、零 Store 写入地调用 `computeCanvasSnap`（按 X/Y 独立吸附至画布边缘/中心或兄弟元素 `left`/`centerX`/`right`、`top`/`centerY`/`bottom` 并提供确定性同距 tie-break；按住 `Shift` 临时关闭）。
 - **画布活动候选、`zIndex` 命中顺位与右键层序编排（`src/core/canvasZOrder.ts` + `src/components/editor/PreviewPanel.vue` + `src/components/editor/controls/TransformControls.vue` + `src/config/menus.ts`）**：`PreviewPanel.previewTransformItems` 按半开区间 `[startTime, startTime + duration)`（`isClipActiveAtPlayhead`）判定 `activeAtPlayhead` 以对齐 `public/bas.js` DOM 生命周期；`TransformControls` 通过 `filterActiveCanvasItems` 与 `sortCanvasOverlayItems` 在独立隔离层 `.transform-targets-layer` 内按生效 `zIndex`（同值按轨道/DOM 顺序、父子遵循父级层叠上下文）渲染 `.transform-target` 并在 `updateMarqueeSelection` 仅命中活动元素，同时保留未活动时间轴选区（`props.selectedClipIds`）不被擦除、且 `.transform-target--selected` 不抬高 `z-index` 遮挡更高层级兄弟元素；右键 `.transform-target` 弹出 `MENU_REGISTRY["canvas-item"]`（经 `GlobalContextMenu.vue` 与 `src/i18n/messages/menus.ts` 渲染），支持基于同作用域整数 `zIndex` 分布的置顶/上移一层/下移一层/置底（`computeLayerZIndexChanges`，尊重 `trackLocked` 并经 `PreviewPanel.handleTransformCommit` 写入 `clip.overrides.zIndex` 单步撤销）、同点穿透选择下层元素（`findHitItemsAtCanvasPoint` / `resolveNextLayerBelowClipId`）、`clip.locate`（`useTimelineStore.locateAndSelectClip`）以及复制/剪切/删除。
 - **安全区与三分线参考层（`src/components/editor/PreviewPanel.vue` + `src/components/editor/preview/previewConstants.ts`）**：`preview-view-tools` 提供纯组件态开关（`compositionGuidesEnabled`，不写入 `.basproj` Schema），开启后在缩放容器 `#danmaku` 内部挂载 `pointer-events-none` 叠加层，按画布百分比绘制 B 站播放器参考安全区（`PREVIEW_SAFE_AREA_INSETS`：上 `8%`、下 `14%`、左右 `5%`）与九宫格三分线（`PREVIEW_RULE_OF_THIRDS_PERCENTS`）。暂停全屏下保持可见以便构图检查，播放态（`isPlaying`）与 3D 场景视图（`sceneMode`）自动隐藏。
@@ -131,6 +142,11 @@
 ### 单路径 SVG 导出与素材隔离
 
 `PropertiesIdentityTab.vue` 的 `path-export-svg` 按钮读取 `PropertiesPanel.vue` 已合并 `overrides` 的 `selected`。`ResourcesPanel.vue` 的 `resource.exportSvg` 仅对路径素材显示；执行时重新读取素材，并由 `findClipLocation` 和 `resolveBoundResourceClip` 核对当前层级的选区。单选引用同一素材的片段时，两处均导出该片段的静态覆盖（包括已提交的节点与配色）；选中其他素材、多选、分组或无片段时，右键导出目标母版。导出不写素材、片段或历史，不采集拖动中的瞬态草稿。导入保持 `importSvgPaths` 同步批量提交，多个图元和分组可一次撤销。详见 [SVG 解析与序列化](bas-compiler-import.md)。
+### 沿路径运动的预览与提交
+
+`PropertiesAnimationTab.vue` 中的 `FollowPathPopover.vue` 仅绑定单选弹幕。`collectFollowSources` 遍历工程根轨道树（含隐藏、子轨与嵌套分组），先列出合并实例覆盖的路径，再列母版。引用的是静态几何快照，不建立持续跟随关系。预设支持以窗口起点的片段位置对齐首个采样点或以参照框中心布局。子片段只用预设，按父级定义尺寸生成局部百分比，缺少父级尺寸时禁止应用并提示。纯 2D 父级的预览和参照框共用 `childDragGeometry` 从子级到 `.bas-danmaku` 内部的变换矩阵，排除舞台自身的居中定位；不能得到可靠矩阵时不画错位的轨迹。
+
+`timeline.followPreview` 只传递临时轨迹，`TransformControls.vue` 在暂停态渲染虚线、起止箭头及朝向标记，不触发编译、历史或自动保存。关闭浮层、取消、卸载或切换作用域时清除。`applyFollowPath` 复查单选、资源和祖先锁，空路径、跨父级引用、无效时间与进度、精度不足时拒绝写入；成功后单次应用[路径关键帧](timeline-model.md)，退出路径节点编辑，交回 Motion Path 选点及拖动。`PreviewPanel.vue` 的轮廓线不占用逻辑画布尺寸，确保百分比和像素投影一致。密集短段按整段等时距显示速度点。
 
 ## 重要约束与已知演进点
 
@@ -150,6 +166,8 @@
 ## Verification
 
 ```sh
+node --import tsx --test tests/numeric-expression.test.ts
+pnpm test:e2e:web inspector-numeric preview-reference-media batch-clip-properties camera-easing canvas-transform-align-shortcuts
 node --import tsx --test tests/onion-skin.test.ts
 pnpm test:e2e:web onion-skin.spec.ts
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/audio-scrub.test.ts tests/timeline-store.test.ts

@@ -92,6 +92,8 @@
 
 ### 5. 文本拆分与片段启用态
 
+- **文本锚点事务**：`useTimelineStore.updateTextClipsAnchor` 仅处理当前层级未锁定的文本实例，检查 `effectScopeLocked` 与 `isTrackLocked`，跳过重复 ID、非文本与未选中的共享实例。保持位置时先按当前时刻（片段外取临近端点）的尺寸、缩放和旋转计算每个实例的补偿，再同步写入 `overrides` 与所有显式位置关键帧，包括裁剪窗口外的帧。只平移已有的关键帧轴，保留时间、缓动、其他属性、选区与基态时间；无论是否自动打帧均不插帧。固定尺寸和变换下整条轨迹原位，尺寸或变换随时间变化时以当前帧为准，其余位置帧应用同一位移。关闭保持位置时仅修改锚点。批量操作共用一次历史快照，工程版本仍为 7。
+
 - **文本拆分**：`src/core/textSplit.ts`（`planTextSplitLayout`）只负责按字或按行拆分文本、测量单位宽度、应用锚点与旋转并返回百分比坐标。`src/utils/textMeasure.ts`（`createTextMeasure`）在浏览器 Canvas 可用时测量字体，测试与无 DOM 环境使用确定性回退值。
 - **拆分编排**：`src/stores/timeline.ts`（`splitTextClipToGroup`）读取资源与片段覆盖值，按 `staggerMs` 创建独立文本资源、子轨道和分组。默认替换源片段，关闭替换时在同层新建轨道。动画关键帧、特效和三维标记按 `inheritAnimation` 控制深拷贝，任何中途失败都会删除已创建资源并恢复原片段。
 - **片段启用态**：`src/types/timeline.ts`（`TimelineClipBase.disabled`）以可选布尔字段保存非破坏性禁用状态，缺省和 `false` 都表示启用。`src/stores/timeline.ts`（`setClipsDisabled`、`toggleClipsDisabled`）批量更新时跳过锁定轨道和锁定作用域，`Shift+E` 与 `src/config/menus.ts`（`clip.toggleDisabled`）共用同一入口。
@@ -131,6 +133,13 @@
 `useTimelineStore.canDrawPath` 供钢笔、铅笔的工具栏与落轨入口共同检查。播放期间、路径节点编辑中、祖先轨锁定或所在分组被禁用时，收笔不创建任何资产或轨道。
 
 `useTimelineStore.insertFreehandPath` 拒绝空路径和外层轨锁定的分组。优先复用当前层选中的可见、未锁定普通弹幕轨或未定类型空轨。选中音频轨、摄像机子轨、锁定或不可见轨以及无选中轨道时，新建普通弹幕轨；存在弹幕独奏时新轨加入独奏集合，以便立即看到笔迹。通过 `useDanmuStore.add` 和 `addClip` 在当前局部播放头创建一个路径素材和一个 3 秒片段，保留子帧精度并选中，失败时清理本次新增项。同步写入由工程历史合并为一步，沿用 V7 格式和嵌套分组时长重算。
+### 路径关键帧的写入边界
+
+`src/core/followPath.ts` 的 `mergeFollowPath` 按 0.1ms 时间网格合并。只有窗口内的位置及启用的朝向参与替换；命中 `baseKeyframeTimeMs` 的值写入实例 `overrides`，保留窗口外帧、其他通道原始端点、特效及共享素材。同刻多帧按原 ID 顺序给首帧加位置，保留紧随的瞬变。窗口首帧入段保留原插值方式，若在贝塞尔段内切入，则用 `sliceEasingRange` 截取前段。
+
+若片段左侧扩展后首个显式帧位于基态之前，新增的更早路点继承该首帧保持的非路径属性。向基态过渡时，深度以 `clip.z`（缺省为 0）为终值，与 `evaluateClipZAtTime` 一致。
+
+BAS 同一微段共用插值进度，插入位置帧会切断其他通道的动画，因此在相交处同步补采原有连续通道，非线性段分段线性逼近，阶梯按跳变前后补点；文字、字号等瞬时字段仍只在原时刻出现。固定段数指生成的路径段数，保留既有通道时最终时间点数可增加。超过 20 圈、1024 段自适应采样、窗口内相交阶梯缓动累计超过 1024 阶或精度不足时阻止应用。覆盖测试：`tests/follow-path.test.ts`。
 
 ## Verification
 

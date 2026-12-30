@@ -24,6 +24,8 @@
  * danmaku kind names reuse `danmu.type.*`.
  */
 const zhCN = {
+  numericHint: '左右拖动标签或按 ↑ ↓ 调节，Shift 加速，Alt 微调。可输入四则算式，回车确认，Esc 取消。',
+  expressionHint: '输入数值或四则算式，回车确认，Esc 取消。',
   /** Panel header. */
   title: '属性设置',
   parentClip: '父片段',
@@ -99,6 +101,12 @@ const zhCN = {
     scale: '缩放 (Scale)',
     zIndex: '层级 (Z-Index)',
     anchorX: '锚点 X',
+    anchor: {
+      title: '锚点', keep: '保持位置',
+      topLeft: '左上', top: '上中', topRight: '右上',
+      left: '左中', center: '居中', right: '右中',
+      bottomLeft: '左下', bottom: '下中', bottomRight: '右下',
+    },
     anchorY: '锚点 Y',
     anchorHint: '以百分比编辑锚点；BAS 会保存为 0–1 的归一化值',
     rotateX: '旋转 X',
@@ -205,6 +213,20 @@ const zhCN = {
     repeatCount: '次数',
     repeatFillClip: '填满片段',
     repeatApply: '应用',
+    follow: {
+      title: '沿路径运动', path: '工程路径', preset: '曲线预设', clip: '片段', asset: '素材', subpath: '子路径 {index}',
+      orbit: '圆周 / 椭圆', arc: '抛物弧线', wave: '正弦波浪', figure8: '∞ 字回环', spiral: '螺旋线',
+      anchor: '基准', center: '画布中心', current: '从片段当前位置出发', localCenter: '父级中心',
+      width: '宽度 (px)', height: '高度 (px)', rotation: '旋转 (°)', turns: '周期 / 圈数',
+      startMs: '起点 (ms)', endMs: '终点 (ms)', playhead: '从播放头', full: '片段全长',
+      startProgress: '起始进度 (%)', endProgress: '结束进度 (%)', reverse: '反向', easing: '整体缓动',
+      sampling: '采样', adaptive: '自适应', fixed: '固定段数', tolerance: '误差 (px)', segments: '段数 (4–60)',
+      orient: '切线朝向', offset: '角度偏移 (°)', count: '{count} 段', locked: '请先解锁目标轨道',
+      local: '按父级局部坐标生成，尺寸相对父级。', parent: '引用工程路径时，源和目标都须独立于父级。',
+      unmeasured: '无法获取父级尺寸，请先在画布中显示父级。',
+      empty: '请选择含有效线段的路径。', invalid: '请检查尺寸、段数、时间和进度范围。',
+      precision: '采样无法表示这段轨迹。请调整精度、时长或圈数。'
+    },
     repeatConflict: '无法重复：与未选通道的缓动区间冲突。',
     repeatInsufficientRemaining: '片段末尾剩余时长不足一个周期。',
     markerBeat: '节拍关键帧',
@@ -298,6 +320,8 @@ const zhCN = {
 }
 
 const en: typeof zhCN = {
+  numericHint: 'Drag the label or press ↑ ↓ to adjust. Hold Shift for larger steps or Alt for finer steps. Enter accepts arithmetic; Esc cancels.',
+  expressionHint: 'Enter a number or arithmetic expression. Press Enter to apply or Esc to cancel.',
   parentClip: 'Parent clip',
   noParent: 'None',
   locateParent: 'Locate and select parent clip',
@@ -371,6 +395,12 @@ const en: typeof zhCN = {
     scale: 'Scale',
     zIndex: 'Z-index',
     anchorX: 'Anchor X',
+    anchor: {
+      title: 'Anchor', keep: 'Keep position',
+      topLeft: 'Top left', top: 'Top center', topRight: 'Top right',
+      left: 'Middle left', center: 'Center', right: 'Middle right',
+      bottomLeft: 'Bottom left', bottom: 'Bottom center', bottomRight: 'Bottom right',
+    },
     anchorY: 'Anchor Y',
     anchorHint: 'Edit the anchor as a percentage; BAS stores it as a normalized 0–1 value',
     rotateX: 'Rotate X',
@@ -476,6 +506,20 @@ const en: typeof zhCN = {
     repeatCount: 'Count',
     repeatFillClip: 'Fill clip',
     repeatApply: 'Apply',
+    follow: {
+      title: 'Follow path', path: 'Project path', preset: 'Presets', clip: 'Clip', asset: 'Asset', subpath: 'Subpath {index}',
+      orbit: 'Orbit / ellipse', arc: 'Parabolic arc', wave: 'Sine wave', figure8: 'Figure eight', spiral: 'Spiral',
+      anchor: 'Origin', center: 'Canvas center', current: 'Start at clip position', localCenter: 'Parent center',
+      width: 'Width (px)', height: 'Height (px)', rotation: 'Rotation (°)', turns: 'Cycles / turns',
+      startMs: 'Start (ms)', endMs: 'End (ms)', playhead: 'From playhead', full: 'Full clip',
+      startProgress: 'Start (%)', endProgress: 'End (%)', reverse: 'Reverse', easing: 'Overall easing',
+      sampling: 'Sampling', adaptive: 'Adaptive', fixed: 'Fixed segments', tolerance: 'Error (px)', segments: 'Segments (4–60)',
+      orient: 'Auto-orient', offset: 'Angle offset (°)', count: '{count} segments', locked: 'Unlock the target track first',
+      local: 'Positions and sizes are relative to the parent.', parent: 'Project paths require a source and target without parents.',
+      unmeasured: 'Show the parent on the canvas to measure its size.',
+      empty: 'Choose a path with nonzero length.', invalid: 'Check dimensions, segments, time and progress ranges.',
+      precision: 'Cannot represent this motion. Adjust sampling, duration or turns.'
+    },
     repeatConflict: 'Cannot repeat: easing conflicts with unselected channels.',
     repeatInsufficientRemaining: 'Remaining clip duration is shorter than one cycle.',
     markerBeat: 'Beat keyframes',
@@ -568,6 +612,8 @@ const en: typeof zhCN = {
 }
 
 const ja: typeof zhCN = {
+  numericHint: 'ラベルを左右にドラッグするか ↑ ↓ で調整。Shift で大きく、Alt で細かく調整できます。四則演算に対応。Enter で確定、Esc で取消。',
+  expressionHint: '数値または四則演算の式を入力。Enter で確定、Esc で取消。',
   parentClip: '親クリップ',
   noParent: 'なし',
   locateParent: '親クリップへ移動して選択',
@@ -641,6 +687,12 @@ const ja: typeof zhCN = {
     scale: '拡大率',
     zIndex: '重なり順 (Z)',
     anchorX: 'アンカー X',
+    anchor: {
+      title: 'アンカー', keep: '位置を維持',
+      topLeft: '左上', top: '上中央', topRight: '右上',
+      left: '左中央', center: '中央', right: '右中央',
+      bottomLeft: '左下', bottom: '下中央', bottomRight: '右下',
+    },
     anchorY: 'アンカー Y',
     anchorHint: 'アンカーを割合で編集します。BAS には 0〜1 の正規化値として保存されます',
     rotateX: 'X 軸回転',
@@ -746,6 +798,20 @@ const ja: typeof zhCN = {
     repeatCount: '回数',
     repeatFillClip: '末尾まで埋める',
     repeatApply: '適用',
+    follow: {
+      title: 'パスに沿って移動', path: 'プロジェクト内', preset: 'プリセット', clip: 'クリップ', asset: '素材', subpath: 'サブパス {index}',
+      orbit: '円 / 楕円', arc: '放物線', wave: '正弦波', figure8: '8 の字', spiral: 'らせん',
+      anchor: '基準', center: 'キャンバス中央', current: 'クリップの位置から', localCenter: '親の中央',
+      width: '幅 (px)', height: '高さ (px)', rotation: '回転 (°)', turns: '周期 / 周回数',
+      startMs: '開始 (ms)', endMs: '終了 (ms)', playhead: '再生ヘッドから', full: 'クリップ全体',
+      startProgress: '開始位置 (%)', endProgress: '終了位置 (%)', reverse: '逆方向', easing: '全体のイージング',
+      sampling: 'サンプリング', adaptive: '自動', fixed: '分割数を指定', tolerance: '誤差 (px)', segments: '分割数 (4–60)',
+      orient: '接線に合わせる', offset: '角度補正 (°)', count: '{count} 区間', locked: '対象トラックのロックを解除してください',
+      local: '親を基準に位置とサイズを設定します。', parent: 'プロジェクト内のパスを使うには、参照元と対象の親を解除してください。',
+      unmeasured: 'サイズを取得するため、親をキャンバスに表示してください。',
+      empty: '長さのあるパスを選択してください。', invalid: '寸法、分割数、時間、進行範囲を確認してください。',
+      precision: 'この軌跡を表現できません。精度、時間、周回数を調整してください。'
+    },
     repeatConflict: '反復できません：未選択チャンネルのイージング区間と競合しています。',
     repeatInsufficientRemaining: 'クリップ末尾の残り時間が 1 周期未満です。',
     markerBeat: 'ビートキーフレーム',

@@ -2,6 +2,8 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ArrowLeftRight, Plus, Trash2 } from "lucide-vue-next";
+import ScrubNumberInput from "@/components/ui/scrub-number-input/ScrubNumberInput.vue";
+import { useNumericPreview } from "@/composables/useInspectorPreview";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -34,6 +36,7 @@ import { formatEasingBadge, getClipChannelLabel, translateChannelLabelKey } from
 import KeyframeChannelFilterBar from "./KeyframeChannelFilterBar.vue";
 import KeyframeEasingControls from "./KeyframeEasingControls.vue";
 import KeyframeRepeatPopover from "./KeyframeRepeatPopover.vue";
+import FollowPathPopover from "./FollowPathPopover.vue";
 import MarkerBeatPopover from "./MarkerBeatPopover.vue";
 import { formatTimelineTime, getFrameDurationMs, roundTimelineMs } from "@/core/timeline";
 import { useTimelineStore } from "@/stores/timeline";
@@ -53,7 +56,6 @@ import {
   formatAnimationSeconds,
   formatColorHexInput,
   handleColorInputChange,
-  handleNumericInputChange,
   handleNumericInputFocus,
   handleNumericInputKeydown,
   isUnsetPropertyValue,
@@ -63,6 +65,7 @@ import {
 } from "./propertyInputHelpers";
 
 const props = defineProps<{
+  locked?: boolean;
   selected: AnyDanmu;
   resolvedSelected: ResolvedDanmu<AnyDanmu> | null;
   selectedClip: TimelineClip | null;
@@ -500,6 +503,10 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
     updateKeyframeProperty(field, value, false);
   }
 };
+
+const preview = useNumericPreview(() => [{
+  clip: props.selectedClip, resource: props.selected, keyframeId: activeKeyframeId.value, channel: activeChannel.value
+}]);
 </script>
 
 <template>
@@ -551,9 +558,13 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
       </div>
 
       <div class="space-y-2">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-xs text-muted-foreground font-medium">{{ t("properties.animation.keyframes") }}</span>
-          <div class="flex items-center gap-1.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-xs text-muted-foreground font-medium">
+            {{ t("properties.animation.keyframes") }} <span class="font-mono tabular-nums">{{ keyframeRows.length }}</span>
+          </span>
+          <div class="flex flex-wrap items-center gap-1">
+            <FollowPathPopover v-if="props.selectedClip.kind === 'resource'" :key="props.selectedClip.id"
+              :clip="props.selectedClip" :resource="props.selected" />
             <KeyframeRepeatPopover
               :disabled="!canRepeatKeyframes"
               :max-fill-count="repeatInspection?.maxFillCount ?? 0"
@@ -604,7 +615,6 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
             >
               <ArrowLeftRight class="size-3.5" />
             </button>
-            <span class="text-xs text-muted-foreground font-mono tabular-nums">{{ keyframeRows.length }}</span>
           </div>
         </div>
         <p v-if="reverseError" role="alert" class="text-xs text-destructive">
@@ -697,40 +707,37 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
           class="grid gap-3"
           :class="isChannelVisible('opacity') ? 'grid-cols-2' : 'grid-cols-1'"
         >
-          <div class="space-y-1">
-            <Label class="text-xs text-muted-foreground">{{ t("properties.animation.timeMs") }}</Label>
-            <Input
-              type="number"
-              :step="keyframeTimeStep"
-              :disabled="activeKeyframeId === BASE_KEYFRAME_ID"
-              :model-value="
-                activeKeyframeId === BASE_KEYFRAME_ID
-                  ? getBaseKeyframeTimeMs(props.selectedClip)
-                  : keyframeRows.find(item => item.id === activeKeyframeId)?.timeMs
-              "
-              @update:model-value="updateKeyframeTime"
-              class="h-8 text-xs font-mono"
-            />
-          </div>
+          <ScrubNumberInput
+            field="timeMs"
+            :label="t('properties.animation.timeMs')"
+            :disabled="props.locked || activeKeyframeId === BASE_KEYFRAME_ID"
+            :step="keyframeTimeStep"
+            :precision="1"
+            :model-value="activeKeyframeId === BASE_KEYFRAME_ID
+              ? getBaseKeyframeTimeMs(props.selectedClip)
+              : activeKeyframeRecord?.timeMs"
+            @preview="v => preview('timeMs', v)"
+            @commit="updateKeyframeTime"
+          />
           <div v-if="isChannelVisible('opacity')" class="space-y-1">
-            <Label class="text-xs text-muted-foreground">{{ t("properties.style.opacity") }}</Label>
-            <Input
-              type="number"
-              step="0.1"
+            <ScrubNumberInput
+              field="opacity"
+              :label="t('properties.style.opacity')"
+              data-kf-input="opacity"
+              :disabled="props.locked"
+              :step="0.1"
               :min="0"
               :max="1"
               :model-value="activeKeyframeProperties.opacity"
-              data-kf-input="opacity"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateKeyframeProperty('opacity', v))"
-              class="h-8 text-xs font-mono"
+              @preview="v => preview('opacity', v)"
+              @commit="v => updateKeyframeProperty('opacity', v)"
             />
           </div>
         </div>
 
         <KeyframeEasingControls
           v-if="isBatchEasingMode || activeKeyframeId !== BASE_KEYFRAME_ID"
+          :disabled="props.locked"
           :interpolation="
             isBatchEasingMode
               ? batchSummary.isMixed
@@ -772,32 +779,24 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
         </div>
 
         <div v-if="isChannelVisible('position')" class="grid grid-cols-2 gap-3">
-          <div class="space-y-1">
-            <Label class="text-xs text-muted-foreground">{{ t("properties.transform.x") }}</Label>
-            <div class="flex gap-2">
-              <Input
-                :model-value="getKeyframePercentageInputValue('x')"
-                data-kf-input="x"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateKeyframePercentageValue('x', v))"
-                class="h-8 min-w-0 flex-1 text-xs font-mono"
-              />
-            </div>
-          </div>
-          <div class="space-y-1">
-            <Label class="text-xs text-muted-foreground">{{ t("properties.transform.y") }}</Label>
-            <div class="flex gap-2">
-              <Input
-                :model-value="getKeyframePercentageInputValue('y')"
-                data-kf-input="y"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => updateKeyframePercentageValue('y', v))"
-                class="h-8 min-w-0 flex-1 text-xs font-mono"
-              />
-            </div>
-          </div>
+          <ScrubNumberInput
+            field="x"
+            :label="t('properties.transform.x')"
+            data-kf-input="x"
+            :disabled="props.locked"
+            :model-value="getKeyframePercentageInputValue('x')"
+            @preview="v => preview('x', v, true)"
+            @commit="v => updateKeyframePercentageValue('x', v)"
+          />
+          <ScrubNumberInput
+            field="y"
+            :label="t('properties.transform.y')"
+            data-kf-input="y"
+            :disabled="props.locked"
+            :model-value="getKeyframePercentageInputValue('y')"
+            @preview="v => preview('y', v, true)"
+            @commit="v => updateKeyframePercentageValue('y', v)"
+          />
         </div>
 
         <div
@@ -817,32 +816,29 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
           "
         >
           <div v-if="props.selected.type === 'text' && isChannelVisible('scale')" class="space-y-1">
-            <Label class="text-xs text-muted-foreground">{{ t("properties.animation.scale") }}</Label>
-            <Input
-              type="number"
-              step="0.1"
-              :model-value="activeKeyframeProperties.scale"
+            <ScrubNumberInput
+              field="scale"
+              :label="t('properties.animation.scale')"
               data-kf-input="scale"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateKeyframeProperty('scale', v))"
-              class="h-8 text-xs font-mono"
+              :disabled="props.locked"
+              :step="0.1"
+              :model-value="activeKeyframeProperties.scale"
+              @preview="v => preview('scale', v)"
+              @commit="v => updateKeyframeProperty('scale', v)"
             />
           </div>
           <div
             v-if="props.selectedClip?.kind === 'resource' && props.selectedClip.threeD && isChannelVisible('position')"
             class="space-y-1"
           >
-            <Label class="text-xs text-muted-foreground">{{ t("camera.danmu3d.z") }}</Label>
-            <Input
-              type="number"
-              step="1"
-              :model-value="activeKeyframeZ"
+            <ScrubNumberInput
+              field="z"
+              :label="t('camera.danmu3d.z')"
               data-kf-input="z"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, updateKeyframeZ)"
-              class="h-8 text-xs font-mono"
+              :disabled="props.locked"
+              :model-value="activeKeyframeZ"
+              @preview="v => preview('z', v)"
+              @commit="updateKeyframeZ"
             />
           </div>
         </div>
@@ -851,65 +847,55 @@ const setKeyframePercentageMode = (field: KeyframePercentageField, enabled: bool
           v-if="(props.selected.type === 'text' || props.selected.type === 'button') && isChannelVisible('style')"
           class="space-y-1"
         >
-          <Label class="text-xs text-muted-foreground">{{ t("properties.style.fontSize") }}</Label>
-          <div class="flex gap-2">
-            <Input
-              :model-value="getKeyframePercentageInputValue('fontSize')"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateKeyframePercentageValue('fontSize', v))"
-              class="h-8 min-w-0 flex-1 text-xs font-mono"
-              :placeholder="t('properties.animation.fontSizePlaceholder')"
-            />
+          <ScrubNumberInput
+            field="fontSize"
+            :label="t('properties.style.fontSize')"
+            :placeholder="t('properties.animation.fontSizePlaceholder')"
+            :disabled="props.locked"
+            :model-value="getKeyframePercentageInputValue('fontSize')"
+            @preview="v => preview('fontSize', v, isKeyframePercentageValue('fontSize'))"
+            @commit="v => updateKeyframePercentageValue('fontSize', v)"
+          >
             <label
               class="flex items-center gap-1 text-xs text-muted-foreground"
               :title="t('properties.animation.fontSizePercentHint')"
               ><Switch
                 :model-value="isKeyframePercentageValue('fontSize')"
-                :disabled="!props.canvasReferenceSize"
+                :disabled="props.locked || !props.canvasReferenceSize"
                 @update:model-value="setKeyframePercentageMode('fontSize', $event)"
               />%</label
             >
-          </div>
+          </ScrubNumberInput>
         </div>
 
         <div v-if="props.selected.type === 'text' && isChannelVisible('rotation')" class="grid grid-cols-3 gap-2">
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.transform.rotateX") }}</span>
-            <Input
-              type="number"
-              :model-value="activeKeyframeProperties.rotateX"
-              data-kf-input="rotateX"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateKeyframeProperty('rotateX', v))"
-              class="h-8 text-xs font-mono"
-            />
-          </div>
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.transform.rotateY") }}</span>
-            <Input
-              type="number"
-              :model-value="activeKeyframeProperties.rotateY"
-              data-kf-input="rotateY"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateKeyframeProperty('rotateY', v))"
-              class="h-8 text-xs font-mono"
-            />
-          </div>
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.transform.rotateZ") }}</span>
-            <Input
-              type="number"
-              :model-value="activeKeyframeProperties.rotateZ"
-              data-kf-input="rotateZ"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => updateKeyframeProperty('rotateZ', v))"
-              class="h-8 text-xs font-mono"
-            />
-          </div>
+          <ScrubNumberInput
+            field="rotateX"
+            :label="t('properties.transform.rotateX')"
+            data-kf-input="rotateX"
+            :disabled="props.locked"
+            :model-value="activeKeyframeProperties.rotateX"
+            @preview="v => preview('rotateX', v)"
+            @commit="v => updateKeyframeProperty('rotateX', v)"
+          />
+          <ScrubNumberInput
+            field="rotateY"
+            :label="t('properties.transform.rotateY')"
+            data-kf-input="rotateY"
+            :disabled="props.locked"
+            :model-value="activeKeyframeProperties.rotateY"
+            @preview="v => preview('rotateY', v)"
+            @commit="v => updateKeyframeProperty('rotateY', v)"
+          />
+          <ScrubNumberInput
+            field="rotateZ"
+            :label="t('properties.transform.rotateZ')"
+            data-kf-input="rotateZ"
+            :disabled="props.locked"
+            :model-value="activeKeyframeProperties.rotateZ"
+            @preview="v => preview('rotateZ', v)"
+            @commit="v => updateKeyframeProperty('rotateZ', v)"
+          />
         </div>
 
         <div v-if="props.selected.type === 'text' && isChannelVisible('style')" class="space-y-1">

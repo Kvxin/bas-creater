@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { isCoordinateField } from "@/core/coordinates";
-import { computed, ref, watch } from "vue";
+import { computed, provide, ref, watch } from "vue";
+import { numericEditScope } from "@/composables/useNumericScrub";
+import { useNumericPreview } from "@/composables/useInspectorPreview";
+import ScrubNumberInput from "@/components/ui/scrub-number-input/ScrubNumberInput.vue";
 import { useI18n } from "vue-i18n";
 import {
   Settings,
@@ -32,12 +35,13 @@ import type {
 } from "@/types/timeline";
 import { VOLUME_STEP } from "@/utils/audio/constants";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
+import type { TextAnchor } from "@/core/canvasAnchor";
 import {
   resolveBatchEditableTargets,
   resolveBoundResourceClip,
   summarizeBatchClipFields
 } from "@/core/batchClipProperties";
-import { parseEditableSvgPath } from "@/core/svgPath";
+import { parseEditableSvgPath, parseViewBox } from "@/core/svgPath";
 import { collectProjectFontFamilies } from "@/core/fontFamily";
 import { getMinClipDurationMs } from "@/core/timeline";
 import { countResourceReferences } from "@/core/timelineGroups";
@@ -211,6 +215,26 @@ const batchTargets = computed(() =>
 
 const batchSummary = computed(() => summarizeBatchClipFields(batchTargets.value.editable));
 
+const batchAnchor = computed(() => {
+  const { editable, commonType } = batchTargets.value;
+  if (commonType !== "text") return null;
+  const anchors = editable.map(({ clip, resource }) => ({
+    anchorX: clip.overrides?.anchorX ?? resource.anchorX ?? 0,
+    anchorY: clip.overrides?.anchorY ?? resource.anchorY ?? 0
+  }));
+  const first = anchors[0]!;
+  return anchors.every(a => a.anchorX === first.anchorX && a.anchorY === first.anchorY) ? first : null;
+});
+
+const updateAnchor = (anchor: Partial<TextAnchor>, keepPosition: boolean) => {
+  const clip = boundSelectedClip.value;
+  if (clip || timelineStore.selectedClipIds.length > 1) {
+    timelineStore.updateTextClipsAnchor(clip ? [clip.id] : timelineStore.selectedClipIds, anchor, { keepPosition });
+  } else if (selected.value?.type === "text") {
+    danmuStore.updateSelected(anchor);
+  }
+};
+
 const projectFontFamilies = computed(() => collectProjectFontFamilies(danmuStore.danmus, timelineStore.tracks));
 
 const handleBatchOverrideUpdate = (key: string, value: unknown) => {
@@ -226,8 +250,8 @@ const handleBatchDurationUpdate = (durationMs: number) => {
 };
 
 const minClipDurationMs = computed(() => getMinClipDurationMs(timelineStore.fps));
-const batchEqualDurationInput = ref<number | string>(3000);
-const batchStaggerStepInput = ref<number | string>(100);
+const batchEqualDurationInput = ref(3000);
+const batchStaggerStepInput = ref(100);
 const markerFilter = ref<"all" | "beat" | "manual">("beat");
 const markerStrideInput = ref<number | string>(1);
 const markerToleranceInput = ref<number | string>(15);
@@ -266,21 +290,13 @@ const handleBatchAlignPlayhead = () => {
 };
 
 const handleBatchEqualDuration = () => {
-  const raw = String(batchEqualDurationInput.value).trim();
-  if (!raw) return;
-  const parsed = Number.parseFloat(raw);
-  if (!Number.isFinite(parsed)) return;
-  const clamped = Math.max(minClipDurationMs.value, parsed);
+  const clamped = Math.max(minClipDurationMs.value, batchEqualDurationInput.value);
   batchEqualDurationInput.value = clamped;
   timelineStore.setClipsEqualDuration(timelineStore.selectedClipIds, clamped);
 };
 
 const handleBatchStagger = () => {
-  const raw = String(batchStaggerStepInput.value).trim();
-  const parsed = raw ? Number.parseFloat(raw) : 0;
-  if (!Number.isFinite(parsed) || parsed < 0) return;
-  batchStaggerStepInput.value = parsed;
-  timelineStore.staggerClips(timelineStore.selectedClipIds, parsed);
+  timelineStore.staggerClips(timelineStore.selectedClipIds, batchStaggerStepInput.value);
 };
 
 const handleArrangeToMarkers = () => {
@@ -385,7 +401,7 @@ const updateParentClip = (parentClipId: string | undefined) => {
 
 const isSelectedTrackLocked = computed(() => {
   const activeClip = selectedGroup.value ?? selectedCameraClip.value ?? selectedAudioClip.value ?? boundSelectedClip.value;
-  return activeClip ? timelineStore.isTrackLocked(activeClip.trackId) : false;
+  return activeClip ? timelineStore.effectScopeLocked || timelineStore.isTrackLocked(activeClip.trackId) : false;
 });
 
 const updateGroupStart = (value: string | number) => {
@@ -398,6 +414,12 @@ const updateGroupStart = (value: string | number) => {
 type PropertyTabId = "identity" | "transform" | "style" | "animation" | "effects";
 
 const activeTab = ref<PropertyTabId>("identity");
+const previewGroup = useNumericPreview(() => [{ clip: selectedGroup.value }]);
+provide(numericEditScope, () => [
+  activeTab.value, danmuStore.selectedId, timelineStore.activeGroupPath.join("/"), timelineStore.selectedClipIds.join(","),
+  timelineStore.selectedKeyframeId, timelineStore.selectedKeyframeChannel, timelineStore.autoKeyframe,
+  timelineStore.isPlaying ? null : timelineStore.currentTime, isSelectedTrackLocked.value, batchTargets.value.lockedCount
+]);
 
 const propertyTabs = computed(
   () =>
@@ -663,6 +685,22 @@ const isPercentageValue = (field: PercentageField) => {
   return typeof value === "string" && value.trim().endsWith("%");
 };
 
+// BAS sizes an unspecified path from its viewBox. Preserve the blank input until a real edit.
+const pathDimension = (field: "width" | "height") => {
+  const path = resolvedSelected.value;
+  const box = path?.type === "path" && parseViewBox(path.viewBox);
+  if (!box || !isUnsetPropertyValue(getRawPercentageValue(field))) return;
+  const reference = timelineStore.canvasReferenceSize;
+  const other = field === "width" ? "height" : "width";
+  const otherValue = getRawPercentageValue(other);
+  const pixels = isUnsetPropertyValue(otherValue)
+    ? Math.trunc(box[2])
+    : Number(convertPercentagePropertyValue(other, otherValue, false, reference)) * (other === "height" ? box[2] / box[3] : 1);
+  const size = field === "width" ? pixels : pixels * box[3] / box[2];
+  const converted = convertPercentagePropertyValue(field, size, isPercentageValue(field), reference);
+  return typeof converted === "string" || typeof converted === "number" ? converted : undefined;
+};
+
 const updatePercentageValue = (field: PercentageField, value: string | number) => {
   const numericValue = Number.parseFloat(String(value));
   if (!Number.isFinite(numericValue)) return;
@@ -673,7 +711,7 @@ const updatePercentageValue = (field: PercentageField, value: string | number) =
 const setPercentageMode = (field: PercentageField, enabled: boolean) => {
   const value = convertPercentagePropertyValue(
     field,
-    getPercentageInputValue(field),
+    getPercentageInputValue(field) ?? (field === "width" || field === "height" ? pathDimension(field) : undefined),
     enabled,
     timelineStore.canvasReferenceSize
   );
@@ -840,17 +878,18 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
         >
           {{ t("properties.timing.alignPlayhead") }}
         </Button>
-        <div class="flex items-center gap-1.5">
-          <Input
-            v-model="batchEqualDurationInput"
-            type="number"
-            :min="minClipDurationMs"
-            step="100"
-            :aria-label="t('properties.timing.durationLabel')"
-            class="h-7 min-w-0 flex-1 text-xs font-mono tabular-nums"
-            data-ui="batch-equal-duration-input"
-            @keydown.enter.prevent.stop="handleBatchEqualDuration"
-          />
+        <ScrubNumberInput
+          v-slot="{ submit }"
+          field="equalDuration"
+          :model-value="batchEqualDurationInput"
+          :disabled="unlockedDurationClipCount === 0"
+          :min="minClipDurationMs"
+          :step="100"
+          :aria-label="t('properties.timing.durationLabel')"
+          data-ui="batch-equal-duration-input"
+          @commit="v => batchEqualDurationInput = v"
+          @submit="handleBatchEqualDuration"
+        >
           <Button
             type="button"
             variant="outline"
@@ -858,22 +897,24 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
             class="h-7 shrink-0 px-2.5 text-xs"
             data-ui="batch-equal-duration-apply"
             :disabled="unlockedDurationClipCount === 0"
-            @click="handleBatchEqualDuration"
+            @pointerdown.prevent
+            @click="submit"
           >
             {{ t("properties.timing.equalDuration") }}
           </Button>
-        </div>
-        <div class="flex items-center gap-1.5">
-          <Input
-            v-model="batchStaggerStepInput"
-            type="number"
-            min="0"
-            step="50"
-            :aria-label="t('properties.timing.staggerStepLabel')"
-            class="h-7 min-w-0 flex-1 text-xs font-mono tabular-nums"
-            data-ui="batch-stagger-step-input"
-            @keydown.enter.prevent.stop="handleBatchStagger"
-          />
+        </ScrubNumberInput>
+        <ScrubNumberInput
+          v-slot="{ submit }"
+          field="staggerStep"
+          :model-value="batchStaggerStepInput"
+          :disabled="unlockedTimingClipCount < 2"
+          :min="0"
+          :step="50"
+          :aria-label="t('properties.timing.staggerStepLabel')"
+          data-ui="batch-stagger-step-input"
+          @commit="v => batchStaggerStepInput = v"
+          @submit="handleBatchStagger"
+        >
           <Button
             type="button"
             variant="outline"
@@ -881,11 +922,12 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
             class="h-7 shrink-0 px-2.5 text-xs"
             data-ui="batch-stagger-apply"
             :disabled="unlockedTimingClipCount < 2"
-            @click="handleBatchStagger"
+            @pointerdown.prevent
+            @click="submit"
           >
             {{ t("properties.timing.stagger") }}
           </Button>
-        </div>
+        </ScrubNumberInput>
         <div class="space-y-1.5 rounded-sm border border-border/70 bg-surface/50 p-1.5" data-ui="marker-choreography-controls">
           <Label class="text-[11px] font-medium text-muted-foreground">{{ t("properties.timing.markerTitle") }}</Label>
           <div class="grid grid-cols-3 gap-0.5 rounded-sm border border-border bg-surface p-0.5" role="group" :aria-label="t('properties.timing.markerFilter')">
@@ -951,9 +993,12 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
       <BatchClipProperties
         v-if="batchTargets.editable.length > 0 || batchTargets.lockedCount > 0"
         :editable-count="batchTargets.editable.length"
+        :targets="batchTargets.editable"
         :locked-count="batchTargets.lockedCount"
         :total-count="timelineStore.selectedClipIds.length"
         :summary="batchSummary"
+        :anchor="batchAnchor"
+        @update-anchor="updateAnchor"
         :has-canvas-reference-size="Boolean(timelineStore.canvasReferenceSize)"
         :canvas-reference-size="timelineStore.canvasReferenceSize"
         :used-font-families="projectFontFamilies"
@@ -974,15 +1019,16 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
         />
       </div>
       <div class="space-y-2">
-        <Label for="group-start">{{ t("groups.start") }}</Label>
-        <Input
+        <ScrubNumberInput
           id="group-start"
-          type="number"
-          min="0"
-          step="1"
+          field="startTime"
+          :label="t('groups.start')"
+          :min="0"
+          :precision="1"
           :model-value="selectedGroup.startTime"
           :disabled="isSelectedTrackLocked"
-          @update:model-value="updateGroupStart"
+          @preview="v => previewGroup('startTime', v)"
+          @commit="updateGroupStart"
         />
       </div>
       <div class="space-y-2">
@@ -1107,6 +1153,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
 
         <PropertiesTransformTab
           v-show="activeTab === 'transform'"
+          :locked="isSelectedTrackLocked"
           :selected="selected"
           :resolved-selected="resolvedSelected"
           :selected-clip="boundSelectedClip"
@@ -1116,7 +1163,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :get-percentage-input-value="getPercentageInputValue"
           :inert="effectiveSelection.error"
           @update-field="updateField"
-          @update-resource-field="updateResourceField"
+          @update-anchor="updateAnchor"
           @update-clip-3d="updateClip3d"
           @update-percentage-value="updatePercentageValue"
           @update-anchor-percentage-mode="updateAnchorPercentageMode"
@@ -1132,6 +1179,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
           :used-font-families="projectFontFamilies"
           :locked="isSelectedTrackLocked"
           :get-percentage-input-value="getPercentageInputValue"
+          :path-dimension="pathDimension"
           :is-percentage-value="isPercentageValue"
           :inert="effectiveSelection.error"
           @update-field="updateField"
@@ -1143,6 +1191,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
 
         <PropertiesAnimationTab
           v-show="activeTab === 'animation'"
+          :locked="isSelectedTrackLocked"
           :selected="selected"
           :resolved-selected="resolvedSelected"
           :selected-clip="boundSelectedClip"

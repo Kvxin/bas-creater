@@ -20,7 +20,9 @@ import {
   Upload
 } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import ScrubNumberInput from "@/components/ui/scrub-number-input/ScrubNumberInput.vue";
+import { useInspectorPreview } from "@/composables/useInspectorPreview";
+import { getTrackLanes } from "@/core/timelineGroups";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import CameraScene from "./preview/CameraScene.vue";
@@ -69,7 +71,6 @@ import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import { isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { hasTextContentEffect } from "@/core/effects";
-import { normalizeBasFontFamily } from "@/core/fontFamily";
 import type { AnyDanmu } from "@/types/danmu";
 import type { TimelineClip } from "@/types/timeline";
 import {
@@ -143,12 +144,8 @@ const refreshParentReferenceSizes = () => {
       let width = numeric(attrs.width, canvas.offsetWidth);
       let height = numeric(attrs.height, canvas.offsetHeight);
       if (!width || !height) {
-        const normalizedFontFamily = normalizeBasFontFamily(attrs.fontFamily) ?? "SimHei";
-        const fontStack = normalizedFontFamily
-          .split(",")
-          .map(family => `"${family}"`)
-          .join(", ");
-        context.font = `${numeric(attrs.bold, canvas.offsetWidth) ? "bold " : ""}${fontSize}px ${fontStack}, sans-serif`;
+        // 子坐标参照 BAS defSize 的 Canvas 字体串。只有渲染内层会额外追加 sans-serif。
+        context.font = `${numeric(attrs.bold, canvas.offsetWidth) ? "bold " : ""}${fontSize}px ${attrs.fontFamily}`;
         width = context.measureText(String(attrs.content)).width;
         height = fontSize;
       }
@@ -174,7 +171,8 @@ const onionSkin = ref<OnionSkinConfig>({ ...DEFAULT_ONION_SKIN });
 const onionRevision = ref(0);
 const transforming = ref(false);
 
-const danmuById = computed(() => new Map(danmuStore.danmus.map(item => [item.id, item])));
+const { draft: inspectorDraft, tracks: previewTracks, rootTracks: previewRoot, danmus: previewDanmus } = useInspectorPreview();
+const danmuById = computed(() => new Map(previewDanmus.value.map(item => [item.id, item])));
 
 const syncCanvasReferenceSize = (): boolean => {
   const canvas = danmakuRef.value;
@@ -193,7 +191,7 @@ const syncCanvasReferenceSize = (): boolean => {
 };
 
 const previewCameraScene = computed(() => {
-  const tracks = timelineStore.rootTracks;
+  const tracks = previewRoot.value;
   const target = resolveGroupTarget(tracks, timelineStore.activeGroupPath);
   return buildCameraSceneContext(scopedCameraTracks(tracks, target, groupContextEnabled.value), {
     disabled: !timelineStore.cameraPreviewEnabled || timelineStore.activeScopeDisabled
@@ -233,8 +231,8 @@ const previewEntryMeta = computed(() => {
     trackLocked: boolean;
   }> = [];
 
-  for (const track of timelineStore.trackLanes) {
-    if (!isDanmuTrackEffectivelyVisible(timelineStore.tracks, track)) continue;
+  for (const track of getTrackLanes(previewTracks.value)) {
+    if (!isDanmuTrackEffectivelyVisible(previewTracks.value, track)) continue;
     const trackLocked = timelineStore.isTrackLocked(track.id);
     for (const localClip of track.clips) {
       if (localClip.disabled || localClip.kind !== "resource") continue;
@@ -424,6 +422,12 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
     if (!clip || clip.kind !== "resource") continue;
     const resource = danmuById.value.get(clip.resourceId);
     if (!resource) continue;
+    const { anchorX, anchorY } = update.changes;
+    if (resource.type === "text" && (anchorX !== undefined || anchorY !== undefined)) {
+      // 锚点为片段静态属性，补偿必须覆盖完整位移轨迹，不能按游标写入单帧。
+      timelineStore.updateTextClipsAnchor([clip.id], { anchorX, anchorY });
+      continue;
+    }
     let resolvedChanges = update.changes;
     if (
       timelineStore.cameraPreviewEnabled &&
@@ -496,7 +500,6 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
 const isReferenceMenuOpen = ref(false);
 const referencePopoverRef = ref<HTMLElement | null>(null);
 const referenceFileInputRef = ref<HTMLInputElement | null>(null);
-const referenceOffsetDraft = ref<string | number>(0);
 const scene = ref<InstanceType<typeof CameraScene>>();
 const sceneZoom = ref(100);
 const displayZoom = computed(() => sceneMode.value ? sceneZoom.value + "%" : zoomDisplayLabel.value);
@@ -579,13 +582,6 @@ const {
   isPublishingClock: () => publishingClock
 });
 
-watch(
-  referenceOffsetMs,
-  value => {
-    referenceOffsetDraft.value = value;
-  },
-  { immediate: true }
-);
 
 watch(sceneMode, inScene => {
   if (inScene) isReferenceMenuOpen.value = false;
@@ -626,17 +622,6 @@ const reviewShotFrame = (timeMs: number) => {
 const handleReferenceOpacityChange = (values: number[] | undefined) => {
   if (!values?.length) return;
   setReferenceOpacity(values[0]!);
-};
-
-const commitReferenceOffsetDraft = () => {
-  const trimmed = String(referenceOffsetDraft.value ?? "").trim();
-  const parsed = Number(trimmed);
-  if (!trimmed || !Number.isFinite(parsed)) {
-    referenceOffsetDraft.value = referenceOffsetMs.value;
-    return;
-  }
-  setReferenceOffsetMs(parsed);
-  referenceOffsetDraft.value = referenceOffsetMs.value;
 };
 
 const schedulePreview = () => {
@@ -851,8 +836,8 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
   try {
     const compileStart = measurement ? performance.now() : 0;
     const code = compileTimelineToBas(
-      timelineStore.activeScopeDisabled ? [] : timelineStore.rootTracks,
-      danmuStore.danmus,
+      timelineStore.activeScopeDisabled ? [] : previewRoot.value,
+      previewDanmus.value,
       {
         audioResourceIds: audioStore.audioResources.map(resource => resource.id),
         reference: timelineStore.canvasReferenceSize ?? undefined,
@@ -938,6 +923,12 @@ watch(
     if (basInitialized.value && basService.isReady()) schedulePreview();
   }
 );
+
+watch(inspectorDraft, () => {
+  ++previewRevision;
+  needsRecompile.value = true;
+  if (!timelineStore.isPlaying && basInitialized.value && basService.isReady()) schedulePreview();
+});
 
 watch(
   [() => danmuStore.danmus, () => timelineStore.rootTracks, () => audioStore.audioResources, () => timelineStore.cameraPreviewEnabled],
@@ -1539,16 +1530,15 @@ const handleTimecodeJump = (timeMs: number) => {
                     {{ t("preview.reference.offsetMs") }}
                   </label>
                   <div class="flex items-center gap-1">
-                    <Input
+                    <ScrubNumberInput
                       id="preview-reference-offset"
-                      v-model="referenceOffsetDraft"
-                      type="number"
-                      step="10"
+                      field="offsetMs"
+                      :model-value="referenceOffsetMs"
+                      :step="10"
+                      :precision="0"
                       data-ui="reference-offset-input"
-                      class="h-7 w-24 px-2 font-mono text-xs tabular-nums"
-                      @change="commitReferenceOffsetDraft"
-                      @keydown.enter.prevent="commitReferenceOffsetDraft"
-                      @blur="commitReferenceOffsetDraft"
+                      class="w-24 flex-none px-2"
+                      @commit="setReferenceOffsetMs"
                     />
                     <span class="font-mono text-[11px] text-muted-foreground">ms</span>
                   </div>

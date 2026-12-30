@@ -2626,6 +2626,32 @@ export const reverseSvgSubpathCommands = (commands: readonly SvgPathSegment[]): 
   return result;
 };
 
+/** 按子路径返回绝对坐标曲线，反射控制柄和闭合边与节点编辑共用同一解析。 */
+export const getSvgSubpathCurves = (d: string) => {
+  const paths: Array<Array<(t: number) => SvgPathPoint>> = [];
+  for (const ctx of resolveSegmentContexts(parseEditableSvgPath(d).segments)) {
+    const { segment: seg, start, end } = ctx;
+    if (seg.kind === "M") {
+      paths.push([]);
+      continue;
+    }
+    const curves = paths[ctx.subpathIndex];
+    if (!curves) return [];
+    if (seg.kind === "C" || seg.kind === "S") {
+      const cp2 = { x: seg.x2, y: seg.y2 };
+      curves.push(t => evaluateCubicPoint(start, ctx.resolvedCubicCp1!, cp2, end, t));
+    } else if (seg.kind === "Q" || seg.kind === "T") {
+      curves.push(t => evaluateQuadPoint(start, ctx.resolvedQuadCp1!, end, t));
+    } else {
+      const arc = seg.kind === "A"
+        ? resolveArcCenterParams(start.x, start.y, seg.rx, seg.ry, seg.rot, seg.largeArc, seg.sweep, end.x, end.y)
+        : null;
+      curves.push(arc ? t => evaluateArcCenterPoint(arc, t) : t => lerpPoint(start, end, t));
+    }
+  }
+  return paths;
+};
+
 const materializeFollowingReflectionIfNeeded = (
   nextSegments: SvgPathSegment[],
   contexts: readonly ResolvedSegmentContext[],

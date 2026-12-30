@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
+import { mergeFollowPath, planFollowPath, type FollowPathOptions, type FollowPreview } from "@/core/followPath";
 import type {
   CameraModel,
   CameraScopeMode,
@@ -18,7 +19,7 @@ import type {
   TimelineSettings,
   TimelineSubTrack
 } from "@/types/timeline";
-import type { AnyDanmu, PathDanmu } from "@/types/danmu";
+import type { AnyDanmu, PathDanmu, TextDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import {
   buildCameraMovePresetKeyframes,
@@ -47,10 +48,12 @@ import { getItemName } from "@/utils/resourceUtils";
 import { useDanmuStore } from "@/stores/danmu";
 import { findEffectTimingConflict } from "@/core/compiler";
 import type { CanvasAlignAction, CanvasAlignTarget } from "@/core/canvasAlign";
+import { buildAnchorCompensationPatch, type TextAnchor } from "@/core/canvasAnchor";
+import { resolveDanmuDefaults } from "@/core/danmuDefaults";
 import { splitCameraClip, splitClipAnimation, splitTimelineClipParts } from "@/core/splitClip";
 import { planTextSplitLayout, type TextSplitMode } from "@/core/textSplit";
 import { buildPenPath, type PenAnchor } from "@/core/svgPath";
-import { createTextMeasure } from "@/utils/textMeasure";
+import { createTextMeasure, estimateTextAnchorSize } from "@/utils/textMeasure";
 import { createDanmuByKey } from "@/core/danmuFactory";
 import {
   filterCompatibleBatchOverrides,
@@ -71,7 +74,7 @@ import {
   clampCanvasDimension,
   type CoordinateReferenceSize
 } from "@/core/coordinates";
-import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, roundKeyframeTime } from "@/core/keyframes";
+import { BASE_KEYFRAME_ID, getBaseKeyframeTimeMs, getEffectiveDanmuAtTime, roundKeyframeTime } from "@/core/keyframes";
 import {
   DEFAULT_EXPANDED_CAMERA_CHANNELS,
   DEFAULT_EXPANDED_DANMU_CHANNELS,
@@ -229,6 +232,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const canvasReferenceSize = ref<{ width: number; height: number } | null>(null);
   // BAS 在生成父子动画时按父文本定义基态计算局部尺寸，而非 DOM 的实时尺寸。
   const parentReferenceSizes = ref<Record<string, { width: number; height: number }>>({});
+  const followPreview = shallowRef<FollowPreview | null>(null);
   // 运行时画布多选对齐桥接与路径节点编辑态（不写入工程文件）。
   const canvasAlignTargetIds = ref<string[]>([]);
   const pathNodeEditClipId = ref<string | null>(null);
@@ -250,6 +254,10 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
   const alignCanvasSelection = (action: CanvasAlignAction, target: CanvasAlignTarget = "selection"): boolean => {
     return canvasAlignHandler ? canvasAlignHandler(action, target) : false;
+  };
+  let textSizeHandler: ((clipId: string) => CoordinateReferenceSize | null) | null = null;
+  const registerTextSizeHandler = (handler: typeof textSizeHandler) => {
+    textSizeHandler = handler;
   };
   const isPlaying = ref(false);
   const playbackRate = ref<number>(DEFAULT_PREVIEW_PLAYBACK_RATE);
@@ -446,6 +454,24 @@ export const useTimelineStore = defineStore("timeline", () => {
   });
 
   type EffectTarget = { track: TimelineTrack; clip: TimelineResourceClip; resource: AnyDanmu };
+
+  const applyFollowPath = (clipId: string, options: FollowPathOptions) => {
+    if (selectedClipIds.value.length !== 1 || selectedClipId.value !== clipId) return false;
+    const target = getEffectTarget(clipId);
+    if (!target) return false;
+    const { clip, resource } = target;
+    const parent = clip.parentClipId ? parentReferenceSizes.value[clip.parentClipId] : null;
+    if (clip.parentClipId && !parent) return false;
+    const plan = planFollowPath(clip, resource, parent ?? projectCanvas.value, options);
+    if (typeof plan === "string") return false;
+    Object.assign(clip, mergeFollowPath(clip, resource, plan));
+    selectedKeyframeId.value = BASE_KEYFRAME_ID;
+    selectedKeyframeKeys.value = [];
+    selectedKeyframeChannel.value = "position";
+    pathNodeEditClipId.value = null;
+    followPreview.value = null;
+    return true;
+  };
 
   function getEffectTarget(clipId: string | null): EffectTarget | null {
     const location = clipId ? findClipLocation(clipId) : null;
@@ -1650,6 +1676,37 @@ export const useTimelineStore = defineStore("timeline", () => {
     return entries;
   };
 
+  const resolveTextAnchorGeometry = (clip: TimelineResourceClip, resource: TextDanmu) => {
+    const canvas = canvasReferenceSize.value ?? projectCanvas.value;
+    const reference = clip.parentClipId ? parentReferenceSizes.value[clip.parentClipId] : canvas;
+    if (!reference) return;
+    // 只求值宿主及其特效；透视由摄像机在局部补偿完成后应用一次。
+    const local = resolveDanmuDefaults(getEffectiveDanmuAtTime(resource, clip, currentTime.value, null, canvas));
+    if (local.type !== "text") return;
+    const size = textSizeHandler?.(clip.id) ?? estimateTextAnchorSize(local, canvas.width);
+    return { canvas, size, reference, scale: local.scale, rotateZ: local.rotateZ ?? 0 };
+  };
+
+  const updateTextClipsAnchor = (
+    clipIds: readonly string[],
+    target: Partial<TextAnchor>,
+    { keepPosition = true }: { keepPosition?: boolean } = {}
+  ): number => {
+    const canvas = canvasReferenceSize.value ?? projectCanvas.value;
+    const resources = new Map(useDanmuStore().danmus.map(resource => [resource.id, resource]));
+    const updates = [];
+    for (const { clip } of collectUnlockedTimingEntries(clipIds)) {
+      if (clip.kind !== "resource") continue;
+      const resource = resources.get(clip.resourceId);
+      if (resource?.type !== "text") continue;
+      const geometry = keepPosition ? resolveTextAnchorGeometry(clip, resource) : undefined;
+      const patch = buildAnchorCompensationPatch(clip, resource, target, canvas, geometry);
+      if (patch) updates.push({ clip, patch });
+    }
+    for (const { clip, patch } of updates) Object.assign(clip, patch);
+    return updates.length;
+  };
+
   /** 同步将所选未锁定片段的起点统一对齐到播放头，保持多选状态并生成单步撤销。 */
   const alignClipsStartToPlayhead = (clipIds: readonly string[], playheadMs = currentTime.value): number => {
     const entries = collectUnlockedTimingEntries(clipIds);
@@ -2570,6 +2627,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const clearEditingState = () => {
+    followPreview.value = null;
     isPlaying.value = false;
     pathNodeEditClipId.value = null;
     clearWorkArea();
@@ -3288,11 +3346,16 @@ export const useTimelineStore = defineStore("timeline", () => {
     setProjectCanvas,
     canvasReferenceSize,
     parentReferenceSizes,
+    followPreview,
+    applyFollowPath,
     canvasAlignTargetIds,
     setCanvasAlignTargetIds,
     pathNodeEditClipId,
     setPathNodeEditClip,
     registerCanvasAlignHandler,
+    registerTextSizeHandler,
+    resolveTextAnchorGeometry,
+    updateTextClipsAnchor,
     alignCanvasSelection,
     isPlaying,
     playbackRate,

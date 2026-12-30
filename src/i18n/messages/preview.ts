@@ -19,6 +19,7 @@ const zhCN = {
     volume: '主监听音量', clickVolume: '节拍器音量', signature: '拍号', noAccent: '无重音',
     source: '触发源', beat: '仅节拍', all: '全部标记', manual: '仅手动',
     noMarkers: '当前时间轴没有匹配的标记。',
+  },
   pen: {
     title: '钢笔绘制',
     hint: '钢笔绘制：单击落点，拖出曲线，Alt 调整单侧手柄，Shift 约束角度。点击起点闭合，双击或 Enter 完成，退格删点，Esc 取消。',
@@ -103,6 +104,7 @@ const zhCN = {
     scaleHandle: '缩放 {corner}',
     rotateHandle: '旋转',
     anchorHandle: '移动变换锚点',
+    anchorHint: '拖动锚点，按住 Shift 暂停吸附，双击居中',
     pathNodeHandle: '拖拽路径节点 {index}',
     pathControlHandle: '拖拽贝塞尔控制柄',
     pathSegmentMidpoint: '在此线段插入节点',
@@ -127,6 +129,7 @@ const en: typeof zhCN = {
     volume: 'Monitor volume', clickVolume: 'Metronome volume', signature: 'Time signature', noAccent: 'No accent',
     source: 'Source', beat: 'Beats only', all: 'All markers', manual: 'Manual only',
     noMarkers: 'No matching markers in this timeline.',
+  },
   pen: {
     title: 'Pen tool',
     hint: 'Pen tool: click to add a point, drag for curves, Alt to split handles, Shift to constrain angles. Click the first point to close, double-click or press Enter to finish, Backspace to remove a point, Esc to cancel.',
@@ -196,6 +199,7 @@ const en: typeof zhCN = {
     scaleHandle: 'Scale {corner}',
     rotateHandle: 'Rotate',
     anchorHandle: 'Move transform anchor',
+    anchorHint: 'Drag the anchor, hold Shift to disable snapping, or double-click to center',
     pathNodeHandle: 'Drag path node {index}',
     pathControlHandle: 'Drag Bezier control handle',
     pathSegmentMidpoint: 'Insert node on segment',
@@ -220,6 +224,7 @@ const ja: typeof zhCN = {
     volume: 'モニター音量', clickVolume: 'メトロノーム音量', signature: '拍子', noAccent: '強拍なし',
     source: '対象', beat: 'ビートのみ', all: '全マーカー', manual: '手動のみ',
     noMarkers: '現在のタイムラインに該当するマーカーがありません。',
+  },
   pen: {
     title: 'ペンツール',
     hint: 'ペンツール：クリックで点を追加、ドラッグで曲線、Alt で片側のハンドルを調整、Shift で角度を固定。始点で閉じ、ダブルクリックまたは Enter で確定、Backspace で点を削除、Esc で中止。',
@@ -289,6 +294,7 @@ const ja: typeof zhCN = {
     scaleHandle: '拡大縮小 {corner}',
     rotateHandle: '回転',
     anchorHandle: '変形の基準点を移動',
+    anchorHint: 'アンカーをドラッグ、Shift でスナップを解除、ダブルクリックで中央に移動',
     pathNodeHandle: 'パスノード {index} をドラッグ',
     pathControlHandle: 'ベジェ制御ハンドルをドラッグ',
     pathSegmentMidpoint: 'このセグメントにノードを挿入',

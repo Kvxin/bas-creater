@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import ScrubNumberInput from "@/components/ui/scrub-number-input/ScrubNumberInput.vue";
+import { useNumericPreview } from "@/composables/useInspectorPreview";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
@@ -13,7 +15,6 @@ import type { TimelineClip } from "@/types/timeline";
 import {
   formatColorHexInput,
   handleColorInputChange,
-  handleNumericInputChange,
   handleNumericInputFocus,
   handleNumericInputKeydown,
   toHtmlColor,
@@ -29,6 +30,7 @@ const props = defineProps<{
   usedFontFamilies: readonly ProjectFontFamily[];
   locked?: boolean;
   getPercentageInputValue: (field: PercentageField) => string | number | undefined;
+  pathDimension: (field: "width" | "height") => string | number | undefined;
   isPercentageValue: (field: PercentageField) => boolean;
   inert?: boolean;
 }>();
@@ -63,6 +65,8 @@ const selectedFontFamily = computed(() => {
   if (props.resolvedSelected?.type !== "text") return "";
   return props.resolvedSelected.fontFamily ?? "";
 });
+
+const preview = useNumericPreview(() => [{ clip: props.selectedClip, resource: props.selected }]);
 </script>
 
 <template>
@@ -86,6 +90,7 @@ const selectedFontFamily = computed(() => {
           </div>
           <Slider
             data-ui="style-opacity-slider"
+            :disabled="props.locked"
             :model-value="[props.resolvedSelected?.opacity ?? 1]"
             :max="1"
             :step="0.01"
@@ -93,44 +98,44 @@ const selectedFontFamily = computed(() => {
             class="w-full h-7"
           />
         </div>
-        <div class="space-y-1">
-          <span class="text-xs text-muted-foreground">{{ t("properties.style.durationMs") }}</span>
-          <Input
-            type="number"
-            step="100"
-            :model-value="
-              props.selectedClip?.kind === 'resource' ? props.selectedClip.duration : props.selected.durationMs
-            "
-            @update:model-value="v => emit('update-duration', v)"
-            class="h-7 text-xs font-mono"
-          />
-        </div>
+        <ScrubNumberInput
+          field="durationMs"
+          :label="t('properties.style.durationMs')"
+          :disabled="props.locked"
+          native-number
+          :step="100"
+          :precision="0"
+          :min-step="1"
+          :min="0"
+          :model-value="props.selectedClip?.kind === 'resource' ? props.selectedClip.duration : props.selected.durationMs"
+          @preview="v => preview('durationMs', v)"
+          @commit="v => emit('update-duration', v)"
+        />
       </div>
 
       <!-- 文本样式 -->
       <div v-if="props.selected.type === 'text'" class="space-y-4 pt-2">
         <div class="grid grid-cols-2 gap-4">
           <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.fontSize") }}</span>
-            <div class="flex gap-2">
-              <Input
-                :model-value="props.getPercentageInputValue('fontSize')"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => emit('update-percentage-value', 'fontSize', v))"
-                class="h-7 min-w-0 flex-1 text-xs font-mono"
-                :placeholder="t('properties.style.fontSizePlaceholder')"
-              />
+            <ScrubNumberInput
+              field="fontSize"
+              :label="t('properties.style.fontSize')"
+              :placeholder="t('properties.style.fontSizePlaceholder')"
+              :disabled="props.locked"
+              :model-value="props.getPercentageInputValue('fontSize')"
+              @preview="v => preview('fontSize', v, props.isPercentageValue('fontSize'))"
+              @commit="v => emit('update-percentage-value', 'fontSize', v)"
+            >
               <label
                 class="flex items-center gap-1 text-xs text-muted-foreground"
                 :title="t('properties.style.fontSizePercentHint')"
                 ><Switch
                   :model-value="props.isPercentageValue('fontSize')"
-                  :disabled="!props.hasCanvasReferenceSize"
+                  :disabled="props.locked || !props.hasCanvasReferenceSize"
                   @update:model-value="emit('set-percentage-mode', 'fontSize', $event)"
                 />%</label
               >
-            </div>
+            </ScrubNumberInput>
           </div>
           <div class="space-y-1">
             <span class="text-xs text-muted-foreground">{{ t("properties.style.fontFamily") }}</span>
@@ -216,16 +221,17 @@ const selectedFontFamily = computed(() => {
               />
             </div>
           </div>
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.strokeWidth") }}</span>
-            <Input
-              type="number"
-              step="0.5"
-              :model-value="(props.resolvedSelected as any)?.strokeWidth"
-              @update:model-value="v => emit('update-field', 'strokeWidth', v, true)"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
+          <ScrubNumberInput
+            field="strokeWidth"
+            :label="t('properties.style.strokeWidth')"
+            :disabled="props.locked"
+            native-number
+            :step="0.5"
+            :min="0"
+            :model-value="props.resolvedSelected?.type === 'text' ? props.resolvedSelected.strokeWidth : undefined"
+            @preview="v => preview('strokeWidth', v)"
+            @commit="v => emit('update-field', 'strokeWidth', v, true)"
+          />
         </div>
       </div>
 
@@ -233,26 +239,25 @@ const selectedFontFamily = computed(() => {
       <div v-if="props.selected.type === 'button'" class="space-y-4 pt-2">
         <div class="grid grid-cols-2 gap-4">
           <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.fontSize") }}</span>
-            <div class="flex gap-2">
-              <Input
-                :model-value="props.getPercentageInputValue('fontSize')"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => emit('update-percentage-value', 'fontSize', v))"
-                class="h-7 min-w-0 flex-1 text-xs font-mono"
-                :placeholder="t('properties.style.fontSizePlaceholder')"
-              />
+            <ScrubNumberInput
+              field="fontSize"
+              :label="t('properties.style.fontSize')"
+              :placeholder="t('properties.style.fontSizePlaceholder')"
+              :disabled="props.locked"
+              :model-value="props.getPercentageInputValue('fontSize')"
+              @preview="v => preview('fontSize', v, props.isPercentageValue('fontSize'))"
+              @commit="v => emit('update-percentage-value', 'fontSize', v)"
+            >
               <label
                 class="flex items-center gap-1 text-xs text-muted-foreground"
                 :title="t('properties.style.fontSizePercentHint')"
                 ><Switch
                   :model-value="props.isPercentageValue('fontSize')"
-                  :disabled="!props.hasCanvasReferenceSize"
+                  :disabled="props.locked || !props.hasCanvasReferenceSize"
                   @update:model-value="emit('set-percentage-mode', 'fontSize', $event)"
                 />%</label
               >
-            </div>
+            </ScrubNumberInput>
           </div>
           <div class="space-y-1">
             <span class="text-xs text-muted-foreground">{{ t("properties.style.textColor") }}</span>
@@ -281,30 +286,28 @@ const selectedFontFamily = computed(() => {
             </div>
           </div>
           <div class="grid grid-cols-2 gap-2">
-            <div class="space-y-1">
-              <span class="text-xs text-muted-foreground">{{ t("properties.style.buttonTextAlpha") }}</span>
-              <Input
-                type="number"
-                step="0.1"
-                :min="0"
-                :max="1"
-                :model-value="(props.resolvedSelected as any)?.textAlpha"
-                @update:model-value="v => emit('update-field', 'textAlpha', v, true)"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
-            <div class="space-y-1">
-              <span class="text-xs text-muted-foreground">{{ t("properties.style.buttonFillAlpha") }}</span>
-              <Input
-                type="number"
-                step="0.1"
-                :min="0"
-                :max="1"
-                :model-value="(props.resolvedSelected as any)?.fillAlpha"
-                @update:model-value="v => emit('update-field', 'fillAlpha', v, true)"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
+            <ScrubNumberInput
+              field="textAlpha"
+              :label="t('properties.style.buttonTextAlpha')"
+              :disabled="props.locked"
+              :step="0.1"
+              :min="0"
+              :max="1"
+              :model-value="props.resolvedSelected?.type === 'button' ? props.resolvedSelected.textAlpha : undefined"
+              @preview="v => preview('textAlpha', v)"
+              @commit="v => emit('update-field', 'textAlpha', v, true)"
+            />
+            <ScrubNumberInput
+              field="fillAlpha"
+              :label="t('properties.style.buttonFillAlpha')"
+              :disabled="props.locked"
+              :step="0.1"
+              :min="0"
+              :max="1"
+              :model-value="props.resolvedSelected?.type === 'button' ? props.resolvedSelected.fillAlpha : undefined"
+              @preview="v => preview('fillAlpha', v)"
+              @commit="v => emit('update-field', 'fillAlpha', v, true)"
+            />
           </div>
         </div>
       </div>
@@ -313,52 +316,52 @@ const selectedFontFamily = computed(() => {
       <div v-if="props.selected.type === 'path'" class="space-y-4 pt-2">
         <div class="grid grid-cols-2 gap-4">
           <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.width") }}</span>
-            <div class="flex gap-2">
-              <Input
-                data-ui="path-width-input"
-                :disabled="!hasPathViewBox"
-                :model-value="props.getPercentageInputValue('width')"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => emit('update-percentage-value', 'width', v))"
-                class="h-7 min-w-0 flex-1 text-xs font-mono"
-              />
+            <ScrubNumberInput
+              field="width"
+              :label="t('properties.style.width')"
+              data-ui="path-width-input"
+              :fallback="props.pathDimension('width')"
+              :disabled="props.locked || !hasPathViewBox"
+              :min="0"
+              :model-value="props.getPercentageInputValue('width')"
+              @preview="v => preview('width', v, props.isPercentageValue('width'))"
+              @commit="v => emit('update-percentage-value', 'width', v)"
+            >
               <label
                 class="flex items-center gap-1 text-xs text-muted-foreground"
                 :class="!hasPathViewBox ? 'opacity-50' : ''"
                 :title="t('properties.style.widthPercentHint')"
                 ><Switch
                   :model-value="props.isPercentageValue('width')"
-                  :disabled="!hasPathViewBox || !props.hasCanvasReferenceSize"
+                  :disabled="props.locked || !hasPathViewBox || !props.hasCanvasReferenceSize"
                   @update:model-value="emit('set-percentage-mode', 'width', $event)"
                 />%</label
               >
-            </div>
+            </ScrubNumberInput>
           </div>
           <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.height") }}</span>
-            <div class="flex gap-2">
-              <Input
-                data-ui="path-height-input"
-                :disabled="!hasPathViewBox"
-                :model-value="props.getPercentageInputValue('height')"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, v => emit('update-percentage-value', 'height', v))"
-                class="h-7 min-w-0 flex-1 text-xs font-mono"
-              />
+            <ScrubNumberInput
+              field="height"
+              :label="t('properties.style.height')"
+              data-ui="path-height-input"
+              :fallback="props.pathDimension('height')"
+              :disabled="props.locked || !hasPathViewBox"
+              :min="0"
+              :model-value="props.getPercentageInputValue('height')"
+              @preview="v => preview('height', v, props.isPercentageValue('height'))"
+              @commit="v => emit('update-percentage-value', 'height', v)"
+            >
               <label
                 class="flex items-center gap-1 text-xs text-muted-foreground"
                 :class="!hasPathViewBox ? 'opacity-50' : ''"
                 :title="t('properties.style.heightPercentHint')"
                 ><Switch
                   :model-value="props.isPercentageValue('height')"
-                  :disabled="!hasPathViewBox || !props.hasCanvasReferenceSize"
+                  :disabled="props.locked || !hasPathViewBox || !props.hasCanvasReferenceSize"
                   @update:model-value="emit('set-percentage-mode', 'height', $event)"
                 />%</label
               >
-            </div>
+            </ScrubNumberInput>
           </div>
         </div>
         <div class="grid grid-cols-2 gap-4">
@@ -375,18 +378,17 @@ const selectedFontFamily = computed(() => {
               }}</span>
             </div>
           </div>
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.pathFillAlpha") }}</span>
-            <Input
-              type="number"
-              step="0.1"
-              :min="0"
-              :max="1"
-              :model-value="(props.resolvedSelected as any)?.fillAlpha"
-              @update:model-value="v => emit('update-field', 'fillAlpha', v, true)"
-              class="h-7 text-xs font-mono"
-            />
-          </div>
+          <ScrubNumberInput
+            field="fillAlpha"
+            :label="t('properties.style.pathFillAlpha')"
+            :disabled="props.locked"
+            :step="0.1"
+            :min="0"
+            :max="1"
+            :model-value="props.resolvedSelected?.type === 'path' ? props.resolvedSelected.fillAlpha : undefined"
+            @preview="v => preview('fillAlpha', v)"
+            @commit="v => emit('update-field', 'fillAlpha', v, true)"
+          />
           <div class="space-y-1">
             <span class="text-xs text-muted-foreground">{{ t("properties.style.strokeColor") }}</span>
             <div class="flex items-center gap-2">
@@ -401,28 +403,27 @@ const selectedFontFamily = computed(() => {
             </div>
           </div>
           <div class="grid grid-cols-2 gap-2">
-            <div class="space-y-1">
-              <span class="text-xs text-muted-foreground">{{ t("properties.style.borderWidth") }}</span>
-              <Input
-                type="number"
-                step="0.5"
-                :model-value="(props.resolvedSelected as any)?.borderWidth"
-                @update:model-value="v => emit('update-field', 'borderWidth', v, true)"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
-            <div class="space-y-1">
-              <span class="text-xs text-muted-foreground">{{ t("properties.style.borderAlpha") }}</span>
-              <Input
-                type="number"
-                step="0.1"
-                :min="0"
-                :max="1"
-                :model-value="(props.resolvedSelected as any)?.borderAlpha"
-                @update:model-value="v => emit('update-field', 'borderAlpha', v, true)"
-                class="h-7 text-xs font-mono"
-              />
-            </div>
+            <ScrubNumberInput
+              field="borderWidth"
+              :label="t('properties.style.borderWidth')"
+              :disabled="props.locked"
+              :step="0.5"
+              :min="0"
+              :model-value="props.resolvedSelected?.type === 'path' ? props.resolvedSelected.borderWidth : undefined"
+              @preview="v => preview('borderWidth', v)"
+              @commit="v => emit('update-field', 'borderWidth', v, true)"
+            />
+            <ScrubNumberInput
+              field="borderAlpha"
+              :label="t('properties.style.borderAlpha')"
+              :disabled="props.locked"
+              :step="0.1"
+              :min="0"
+              :max="1"
+              :model-value="props.resolvedSelected?.type === 'path' ? props.resolvedSelected.borderAlpha : undefined"
+              @preview="v => preview('borderAlpha', v)"
+              @commit="v => emit('update-field', 'borderAlpha', v, true)"
+            />
           </div>
         </div>
       </div>

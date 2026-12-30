@@ -123,6 +123,7 @@
 ## 重要不变量、失败语义与边界条件
 
 - **变速预览**：`src/utils/bas.ts` 的 `VirtualClock.setRate` 用同一次单调时间采样结算旧速度，再按新速度推进。运行中的 `timeSyncFunc` 同步外部引擎的 `cTime`、`time0` 和 `startTime`，保留 `updateTime` 维护的 `pTime`，避免墙钟与工程时间相差超过一秒时清屏。`BasService.setPlaybackRate` 仅更新 BAS 舞台子树的 Web Animations 播放速率，正负延迟、寿命与瞬时属性切换仍由原动画处理。变速时起播、跳转、调整尺寸、恢复可见后立即同步，`MutationObserver` 补齐后续插入的弹幕；恢复原速、`reset` 或 `dispose` 时断开观察器。原速下拖动播放头不扫描动画列表。
+- **文本锚点与位置**：`src/core/canvasAnchor.ts` 的 `computeAnchorPositionDeltaPercent` 按 `DefText` 内层百分比平移、外层缩放与 Z 轴旋转的顺序计算位移。未投影的弹幕局部尺寸和变换用于计算，摄像机在之后统一投影。独立文本以实际画布为坐标系；子文本以父定义的静态 `defSize` 为坐标系，缺少有效参照时仅改锚点。`PreviewPanel.vue` 的画布轮廓不占布局尺寸，保证 `.bas-danmaku` 的百分比参照与工程宽高相同。`buildAnchorCompensationPatch` 通过 `toPercentCoordinate` 量化到四位小数。仅使用已有的 `anchorX`、`anchorY`、`x`、`y` 字段，不改变 BAS 语法或导入约定。
 
 - **严禁修改 `public/bas.js`**：所有兼容工作（如 `VirtualClock` 解决暂停恢复弹幕消失、`noRefresh: true` 解决拖拽播放双绘制、通道合流规避 `setsIntervals` 冲突）必须在应用层或编译器完成。
 - **对象名碰撞防护**：`basNameForClip` 对合法标识符且不以 `encoded_` 开头的 ID 输出 `obj_<id>`，其余编码为 `obj_encoded_<hex>`，防止不同 clip ID 碰撞。
@@ -154,6 +155,12 @@
 ## Work-area export contract
 
 `compileTimelineToBas` with `scope: "workArea"` clips the `[In, Out)` window in a compile-only copy, shifts implicit base time across In, and leaves the source timeline unchanged. An empty work area is surfaced by `BasExportDialog.vue` as an explicit empty export state with disabled actions.
+
+## 沿路径运动（#126）
+
+`src/core/svgPath.ts` 的 `getSvgSubpathCurves` 复用节点编辑的绝对段、反射控制柄和弧心参数。`src/core/followPath.ts` 的 `vectorArcTables` 按 `DefPath` 的宽高、比例和单边尺寸回推规则，经 `projectPathPointToCanvas` 做 `xMidYMid meet` 映射，在画布像素空间累计弧长。零长度段跳过，闭合边参与，保留原始子路径编号。未给宽高时按整数 viewBox 宽度；无 viewBox 时按原点缩放。
+
+`planFollowPath` 让曲线预设和工程路径共用弧长采样，先用 `evaluateEasing` 计算整体进度，再映射到正向或逆向的弧长区间。切线按像素计算并展开连续角度；只对 `ANIMATABLE_KEYS_BY_TYPE` 含 `rotateZ` 的目标写入朝向。固定 4–60 段，自适应同时控制同一时刻的像素偏差与转角偏差，保留变速直线上的必要点。最终输出标准的百分比坐标、线性微段和可选角度，BAS 编译、导入与 v7 格式沿用现有契约。`node --import tsx --test tests/follow-path.test.ts` 通过真实解析器校验圆周和贝塞尔的时间、位置与旋转往返。
 
 ## Verification
 

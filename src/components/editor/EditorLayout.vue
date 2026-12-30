@@ -14,6 +14,7 @@ import ParametricShapeDialog from "@/components/dialogs/ParametricShapeDialog.vu
 import { useParametricShapesStore } from "@/stores/parametricShapes";
 import { bundleProject } from "@/services/storage/projectBundle";
 import { useTitleBarDrag } from "@/composables/useTitleBarDrag";
+import { provideInspectorPreview } from "@/composables/useInspectorPreview";
 import { useI18n } from "vue-i18n";
 import SettingsView from "@/views/SettingsView.vue";
 import { registerUpdatePreparation } from "@/services/updatePreparation";
@@ -44,6 +45,7 @@ const loadFailed = ref(false);
 const isLeaving = ref(false);
 const timelineStore = useTimelineStore();
 const shapes = useParametricShapesStore();
+provideInspectorPreview();
 const audioStore = useAudioStore();
 const appDialog = useAppDialogStore();
 const isExportDialogOpen = ref(false);

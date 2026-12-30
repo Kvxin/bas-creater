@@ -281,6 +281,8 @@ test("SVG export: round trip independent path paints and precision, infer bounds
   const defaults = importXml(serializePathDanmuToSvg({ id: "def", type: "path", d: path.d })).paths[0]!.resource;
   assert.equal(defaults.fillColor, 0xffffff);
   assert.equal(defaults.borderWidth, 0);
+});
+
 import { visitTimelineClips } from "../src/core/timelineGroups";
 import fadeIn from "../src/effects/plugins/fade-in";
 

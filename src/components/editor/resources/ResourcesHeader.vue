@@ -14,7 +14,6 @@ import {
   ImagePlus,
   Captions
 } from "lucide-vue-next";
-import { Button } from "@/components/ui/button";
 import type { DanmuType } from "@/types/danmu";
 import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 

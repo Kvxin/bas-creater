@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import type { BatchClipFieldsSummary, BatchEditableFieldKey } from "@/core/batchClipProperties";
+import { BASE_KEYFRAME_ID } from "@/core/keyframes";
+import type { BatchEditableClipTarget, BatchClipFieldsSummary, BatchEditableFieldKey } from "@/core/batchClipProperties";
 import type { CoordinateReferenceSize } from "@/core/coordinates";
 import type { ProjectFontFamily } from "@/core/fontFamily";
+import ScrubNumberInput from "@/components/ui/scrub-number-input/ScrubNumberInput.vue";
+import { useNumericPreview } from "@/composables/useInspectorPreview";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
@@ -13,24 +16,28 @@ import {
   convertPercentagePropertyValue,
   formatColorHexInput,
   handleColorInputChange,
-  handleNumericInputChange,
   handleNumericInputFocus,
   handleNumericInputKeydown,
   toHtmlColor
 } from "./propertyInputHelpers";
 import FontFamilyPicker from "./FontFamilyPicker.vue";
+import TextAnchorControl from "./TextAnchorControl.vue";
+import type { TextAnchor } from "@/core/canvasAnchor";
 
 const props = defineProps<{
+  targets: readonly BatchEditableClipTarget[];
   editableCount: number;
   lockedCount: number;
   totalCount: number;
   summary: BatchClipFieldsSummary;
+  anchor: TextAnchor | null;
   hasCanvasReferenceSize: boolean;
   canvasReferenceSize: CoordinateReferenceSize | null;
   usedFontFamilies: readonly ProjectFontFamily[];
 }>();
 
 const emit = defineEmits<{
+  (e: "update-anchor", anchor: TextAnchor, keepPosition: boolean): void;
   (e: "update-override", key: string, value: unknown): void;
   (e: "update-duration", durationMs: number): void;
 }>();
@@ -64,29 +71,7 @@ const isFontSizePercent = computed(() => {
   return typeof entry.value === "string" && entry.value.trim().endsWith("%");
 });
 
-const commitCoordinate = (key: "x" | "y", raw: string) => {
-  const numericValue = Number.parseFloat(raw);
-  if (!Number.isFinite(numericValue)) return;
-  emit("update-override", key, `${numericValue}%`);
-};
-
-const commitNumber = (key: string, raw: string) => {
-  const parsed = Number.parseFloat(raw);
-  if (!Number.isFinite(parsed)) return;
-  emit("update-override", key, parsed);
-};
-
-const commitDuration = (raw: string) => {
-  const parsed = Number.parseFloat(raw);
-  if (!Number.isFinite(parsed)) return;
-  emit("update-duration", Math.max(0, parsed));
-};
-
-const commitFontSize = (raw: string) => {
-  const trimmed = raw.trim();
-  const numericValue = Number.parseFloat(trimmed);
-  if (!Number.isFinite(numericValue)) return;
-  const explicitPercent = trimmed.endsWith("%");
+const commitFontSize = (numericValue: number, explicitPercent: boolean) => {
   const wantsPercent = explicitPercent || isFontSizePercent.value;
   if (explicitPercent) {
     fontSizePercentOverride.value = true;
@@ -126,12 +111,9 @@ const displayColorInputValue = (key: BatchEditableFieldKey): string => {
   return formatColorHexInput(entry.value as string | number);
 };
 
-const opacityPercentLabel = computed(() => {
-  const entry = field("opacity");
-  if (!entry || entry.mixed) return t("properties.batch.mixed");
-  const numeric = typeof entry.value === "number" ? entry.value : 1;
-  return `${(numeric * 100).toFixed(0)}%`;
-});
+const opacity = computed(() => Number(field("opacity")?.value ?? 1));
+
+const preview = useNumericPreview(() => props.targets.map(({ clip, resource }) => ({ clip, resource, keyframeId: BASE_KEYFRAME_ID })));
 </script>
 
 <template>
@@ -156,88 +138,92 @@ const opacityPercentLabel = computed(() => {
     </p>
 
     <div v-else class="space-y-3">
+      <TextAnchorControl v-if="props.summary.commonType === 'text'" :anchor="props.anchor"
+        @change="(target, keep) => emit('update-anchor', target, keep)" />
       <!-- 通用变换、不透明度与时长 -->
       <div class="grid grid-cols-2 gap-2">
-        <div class="space-y-1">
-          <span class="text-xs text-muted-foreground">{{ t("properties.transform.x") }}</span>
-          <Input
-            data-ui="batch-field-x"
-            :model-value="displayInputValue('x')"
-            :placeholder="fieldPlaceholder('x')"
-            @focus="handleNumericInputFocus"
-            @keydown="handleNumericInputKeydown"
-            @change="(e: Event) => handleNumericInputChange(e, v => commitCoordinate('x', v))"
-            class="h-7 text-xs font-mono tabular-nums"
-          />
-        </div>
-        <div class="space-y-1">
-          <span class="text-xs text-muted-foreground">{{ t("properties.transform.y") }}</span>
-          <Input
-            data-ui="batch-field-y"
-            :model-value="displayInputValue('y')"
-            :placeholder="fieldPlaceholder('y')"
-            @focus="handleNumericInputFocus"
-            @keydown="handleNumericInputKeydown"
-            @change="(e: Event) => handleNumericInputChange(e, v => commitCoordinate('y', v))"
-            class="h-7 text-xs font-mono tabular-nums"
-          />
-        </div>
-        <div class="space-y-1">
-          <span class="text-xs text-muted-foreground">{{ t("properties.transform.scale") }}</span>
-          <Input
-            data-ui="batch-field-scale"
-            type="number"
-            step="0.1"
-            :model-value="displayInputValue('scale')"
-            :placeholder="fieldPlaceholder('scale')"
-            @focus="handleNumericInputFocus"
-            @keydown="handleNumericInputKeydown"
-            @change="(e: Event) => handleNumericInputChange(e, v => commitNumber('scale', v))"
-            class="h-7 text-xs font-mono tabular-nums"
-          />
-        </div>
-        <div class="space-y-1">
-          <span class="text-xs text-muted-foreground">{{ t("properties.transform.zIndex") }}</span>
-          <Input
-            data-ui="batch-field-zIndex"
-            type="number"
-            step="1"
-            :model-value="displayInputValue('zIndex')"
-            :placeholder="fieldPlaceholder('zIndex')"
-            @focus="handleNumericInputFocus"
-            @keydown="handleNumericInputKeydown"
-            @change="(e: Event) => handleNumericInputChange(e, v => commitNumber('zIndex', v))"
-            class="h-7 text-xs font-mono tabular-nums"
-          />
-        </div>
+        <ScrubNumberInput
+          field="x"
+          :label="t('properties.transform.x')"
+          data-ui="batch-field-x"
+          :placeholder="fieldPlaceholder('x')"
+          :mixed="field('x')?.mixed"
+          :model-value="displayInputValue('x')"
+          @preview="v => preview('x', v, true)"
+          @commit="v => emit('update-override', 'x', `${v}%`)"
+        />
+        <ScrubNumberInput
+          field="y"
+          :label="t('properties.transform.y')"
+          data-ui="batch-field-y"
+          :placeholder="fieldPlaceholder('y')"
+          :mixed="field('y')?.mixed"
+          :model-value="displayInputValue('y')"
+          @preview="v => preview('y', v, true)"
+          @commit="v => emit('update-override', 'y', `${v}%`)"
+        />
+        <ScrubNumberInput
+          field="scale"
+          :label="t('properties.transform.scale')"
+          data-ui="batch-field-scale"
+          :placeholder="fieldPlaceholder('scale')"
+          :mixed="field('scale')?.mixed"
+          :step="0.1"
+          :model-value="displayInputValue('scale')"
+          @preview="v => preview('scale', v)"
+          @commit="v => emit('update-override', 'scale', v)"
+        />
+        <ScrubNumberInput
+          field="zIndex"
+          :label="t('properties.transform.zIndex')"
+          data-ui="batch-field-zIndex"
+          :placeholder="fieldPlaceholder('zIndex')"
+          :mixed="field('zIndex')?.mixed"
+          :precision="0"
+          :min-step="1"
+          :model-value="displayInputValue('zIndex')"
+          @preview="v => preview('zIndex', v)"
+          @commit="v => emit('update-override', 'zIndex', v)"
+        />
         <div class="col-span-2 space-y-1">
-          <span class="text-xs text-muted-foreground">{{ t("properties.style.durationMs") }}</span>
-          <Input
+          <ScrubNumberInput
+            field="duration"
+            :label="t('properties.style.durationMs')"
             data-ui="batch-field-duration"
-            type="number"
-            min="0"
-            step="100"
-            :model-value="displayInputValue('duration')"
             :placeholder="fieldPlaceholder('duration')"
-            @focus="handleNumericInputFocus"
-            @keydown="handleNumericInputKeydown"
-            @change="(e: Event) => handleNumericInputChange(e, commitDuration)"
-            class="h-7 text-xs font-mono tabular-nums"
+            :mixed="field('duration')?.mixed"
+            :step="100"
+            :precision="0"
+            :min-step="1"
+            :min="0"
+            :model-value="displayInputValue('duration')"
+            @preview="v => preview('duration', v)"
+            @commit="v => emit('update-duration', v)"
           />
         </div>
         <div class="col-span-2 space-y-1">
-          <div class="flex items-center justify-between">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.opacity") }}</span>
-            <span class="text-xs text-muted-foreground font-mono tabular-nums">{{ opacityPercentLabel }}</span>
-          </div>
-          <Slider
-            data-ui="batch-field-opacity"
-            :model-value="[field('opacity')?.mixed ? 1 : Number(field('opacity')?.value ?? 1)]"
-            :max="1"
-            :step="0.01"
-            @update:model-value="v => v && emit('update-override', 'opacity', v[0])"
-            class="w-full h-7"
-          />
+          <ScrubNumberInput
+            field="opacity"
+            :label="t('properties.style.opacity')"
+            :mixed="field('opacity')?.mixed"
+            :placeholder="fieldPlaceholder('opacity')"
+            :model-value="`${Number((opacity * 100).toFixed(4))}%`"
+            :min="0"
+            :max="100"
+            class="w-20 flex-none"
+            @preview="v => preview('opacity', v === null ? null : v / 100)"
+            @commit="v => emit('update-override', 'opacity', v / 100)"
+          >
+            <Slider
+              data-ui="batch-field-opacity"
+              :model-value="[field('opacity')?.mixed ? 1 : opacity]"
+              :max="1"
+              :step="0.01"
+              :aria-label="t('properties.style.opacity')"
+              @update:model-value="v => v && emit('update-override', 'opacity', v[0])"
+              class="min-w-0 flex-1 h-7"
+            />
+          </ScrubNumberInput>
         </div>
       </div>
 
@@ -245,29 +231,28 @@ const opacityPercentLabel = computed(() => {
       <div v-if="props.summary.commonType === 'text'" class="space-y-2.5 border-t border-border/70 pt-3">
         <div class="grid grid-cols-2 gap-2">
           <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.fontSize") }}</span>
-            <div class="flex gap-1.5">
-              <Input
-                data-ui="batch-field-fontSize"
-                :model-value="displayInputValue('fontSize')"
-                :placeholder="fieldPlaceholder('fontSize', t('properties.style.fontSizePlaceholder'))"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, commitFontSize)"
-                class="h-7 min-w-0 flex-1 text-xs font-mono tabular-nums"
-              />
-              <label
-                class="flex items-center gap-1 text-xs text-muted-foreground shrink-0"
-                :title="t('properties.style.fontSizePercentHint')"
-              >
-                <Switch
-                  data-ui="batch-field-fontSize-percent"
-                  :model-value="isFontSizePercent"
-                  :disabled="!props.hasCanvasReferenceSize"
-                  @update:model-value="toggleFontSizePercentMode"
-                />%
-              </label>
-            </div>
+            <ScrubNumberInput
+              field="fontSize"
+              :label="t('properties.style.fontSize')"
+              data-ui="batch-field-fontSize"
+              :placeholder="fieldPlaceholder('fontSize', t('properties.style.fontSizePlaceholder'))"
+              :mixed="field('fontSize')?.mixed"
+              :model-value="displayInputValue('fontSize')"
+              @preview="v => preview('fontSize', v, isFontSizePercent)"
+              @commit="commitFontSize"
+            >
+            <label
+              class="flex items-center gap-1 text-xs text-muted-foreground shrink-0"
+              :title="t('properties.style.fontSizePercentHint')"
+            >
+              <Switch
+                data-ui="batch-field-fontSize-percent"
+                :model-value="isFontSizePercent"
+                :disabled="!props.hasCanvasReferenceSize"
+                @update:model-value="toggleFontSizePercentMode"
+              />%
+            </label>
+            </ScrubNumberInput>
           </div>
 
           <div class="space-y-1">
@@ -331,21 +316,18 @@ const opacityPercentLabel = computed(() => {
             </div>
           </div>
 
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.strokeWidth") }}</span>
-            <Input
-              data-ui="batch-field-strokeWidth"
-              type="number"
-              min="0"
-              step="0.5"
-              :model-value="displayInputValue('strokeWidth')"
-              :placeholder="fieldPlaceholder('strokeWidth')"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => commitNumber('strokeWidth', v))"
-              class="h-7 text-xs font-mono tabular-nums"
-            />
-          </div>
+          <ScrubNumberInput
+            field="strokeWidth"
+            :label="t('properties.style.strokeWidth')"
+            data-ui="batch-field-strokeWidth"
+            :placeholder="fieldPlaceholder('strokeWidth')"
+            :mixed="field('strokeWidth')?.mixed"
+            :step="0.5"
+            :min="0"
+            :model-value="displayInputValue('strokeWidth')"
+            @preview="v => preview('strokeWidth', v)"
+            @commit="v => emit('update-override', 'strokeWidth', v)"
+          />
 
           <div class="space-y-1">
             <span class="text-xs text-muted-foreground">{{ t("properties.style.strokeColor") }}</span>
@@ -375,29 +357,28 @@ const opacityPercentLabel = computed(() => {
       <div v-else-if="props.summary.commonType === 'button'" class="space-y-2.5 border-t border-border/70 pt-3">
         <div class="grid grid-cols-2 gap-2">
           <div class="col-span-2 space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.fontSize") }}</span>
-            <div class="flex gap-1.5">
-              <Input
-                data-ui="batch-field-fontSize"
-                :model-value="displayInputValue('fontSize')"
-                :placeholder="fieldPlaceholder('fontSize', t('properties.style.fontSizePlaceholder'))"
-                @focus="handleNumericInputFocus"
-                @keydown="handleNumericInputKeydown"
-                @change="(e: Event) => handleNumericInputChange(e, commitFontSize)"
-                class="h-7 min-w-0 flex-1 text-xs font-mono tabular-nums"
-              />
-              <label
-                class="flex items-center gap-1 text-xs text-muted-foreground shrink-0"
-                :title="t('properties.style.fontSizePercentHint')"
-              >
-                <Switch
-                  data-ui="batch-field-fontSize-percent"
-                  :model-value="isFontSizePercent"
-                  :disabled="!props.hasCanvasReferenceSize"
-                  @update:model-value="toggleFontSizePercentMode"
-                />%
-              </label>
-            </div>
+            <ScrubNumberInput
+              field="fontSize"
+              :label="t('properties.style.fontSize')"
+              data-ui="batch-field-fontSize"
+              :placeholder="fieldPlaceholder('fontSize', t('properties.style.fontSizePlaceholder'))"
+              :mixed="field('fontSize')?.mixed"
+              :model-value="displayInputValue('fontSize')"
+              @preview="v => preview('fontSize', v, isFontSizePercent)"
+              @commit="commitFontSize"
+            >
+            <label
+              class="flex items-center gap-1 text-xs text-muted-foreground shrink-0"
+              :title="t('properties.style.fontSizePercentHint')"
+            >
+              <Switch
+                data-ui="batch-field-fontSize-percent"
+                :model-value="isFontSizePercent"
+                :disabled="!props.hasCanvasReferenceSize"
+                @update:model-value="toggleFontSizePercentMode"
+              />%
+            </label>
+            </ScrubNumberInput>
           </div>
 
           <div class="space-y-1">
@@ -432,39 +413,33 @@ const opacityPercentLabel = computed(() => {
             </div>
           </div>
 
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.buttonTextAlpha") }}</span>
-            <Input
-              data-ui="batch-field-textAlpha"
-              type="number"
-              step="0.1"
-              min="0"
-              max="1"
-              :model-value="displayInputValue('textAlpha')"
-              :placeholder="fieldPlaceholder('textAlpha')"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => commitNumber('textAlpha', v))"
-              class="h-7 text-xs font-mono tabular-nums"
-            />
-          </div>
+          <ScrubNumberInput
+            field="textAlpha"
+            :label="t('properties.style.buttonTextAlpha')"
+            data-ui="batch-field-textAlpha"
+            :placeholder="fieldPlaceholder('textAlpha')"
+            :mixed="field('textAlpha')?.mixed"
+            :step="0.1"
+            :min="0"
+            :max="1"
+            :model-value="displayInputValue('textAlpha')"
+            @preview="v => preview('textAlpha', v)"
+            @commit="v => emit('update-override', 'textAlpha', v)"
+          />
 
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.buttonFillAlpha") }}</span>
-            <Input
-              data-ui="batch-field-fillAlpha"
-              type="number"
-              step="0.1"
-              min="0"
-              max="1"
-              :model-value="displayInputValue('fillAlpha')"
-              :placeholder="fieldPlaceholder('fillAlpha')"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => commitNumber('fillAlpha', v))"
-              class="h-7 text-xs font-mono tabular-nums"
-            />
-          </div>
+          <ScrubNumberInput
+            field="fillAlpha"
+            :label="t('properties.style.buttonFillAlpha')"
+            data-ui="batch-field-fillAlpha"
+            :placeholder="fieldPlaceholder('fillAlpha')"
+            :mixed="field('fillAlpha')?.mixed"
+            :step="0.1"
+            :min="0"
+            :max="1"
+            :model-value="displayInputValue('fillAlpha')"
+            @preview="v => preview('fillAlpha', v)"
+            @commit="v => emit('update-override', 'fillAlpha', v)"
+          />
         </div>
       </div>
 
@@ -487,22 +462,19 @@ const opacityPercentLabel = computed(() => {
             </div>
           </div>
 
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.pathFillAlpha") }}</span>
-            <Input
-              data-ui="batch-field-fillAlpha"
-              type="number"
-              step="0.1"
-              min="0"
-              max="1"
-              :model-value="displayInputValue('fillAlpha')"
-              :placeholder="fieldPlaceholder('fillAlpha')"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => commitNumber('fillAlpha', v))"
-              class="h-7 text-xs font-mono tabular-nums"
-            />
-          </div>
+          <ScrubNumberInput
+            field="fillAlpha"
+            :label="t('properties.style.pathFillAlpha')"
+            data-ui="batch-field-fillAlpha"
+            :placeholder="fieldPlaceholder('fillAlpha')"
+            :mixed="field('fillAlpha')?.mixed"
+            :step="0.1"
+            :min="0"
+            :max="1"
+            :model-value="displayInputValue('fillAlpha')"
+            @preview="v => preview('fillAlpha', v)"
+            @commit="v => emit('update-override', 'fillAlpha', v)"
+          />
 
           <div class="space-y-1">
             <span class="text-xs text-muted-foreground">{{ t("properties.style.strokeColor") }}</span>
@@ -520,38 +492,32 @@ const opacityPercentLabel = computed(() => {
             </div>
           </div>
 
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.borderWidth") }}</span>
-            <Input
-              data-ui="batch-field-borderWidth"
-              type="number"
-              min="0"
-              step="0.5"
-              :model-value="displayInputValue('borderWidth')"
-              :placeholder="fieldPlaceholder('borderWidth')"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => commitNumber('borderWidth', v))"
-              class="h-7 text-xs font-mono tabular-nums"
-            />
-          </div>
+          <ScrubNumberInput
+            field="borderWidth"
+            :label="t('properties.style.borderWidth')"
+            data-ui="batch-field-borderWidth"
+            :placeholder="fieldPlaceholder('borderWidth')"
+            :mixed="field('borderWidth')?.mixed"
+            :step="0.5"
+            :min="0"
+            :model-value="displayInputValue('borderWidth')"
+            @preview="v => preview('borderWidth', v)"
+            @commit="v => emit('update-override', 'borderWidth', v)"
+          />
 
-          <div class="space-y-1">
-            <span class="text-xs text-muted-foreground">{{ t("properties.style.borderAlpha") }}</span>
-            <Input
-              data-ui="batch-field-borderAlpha"
-              type="number"
-              step="0.1"
-              min="0"
-              max="1"
-              :model-value="displayInputValue('borderAlpha')"
-              :placeholder="fieldPlaceholder('borderAlpha')"
-              @focus="handleNumericInputFocus"
-              @keydown="handleNumericInputKeydown"
-              @change="(e: Event) => handleNumericInputChange(e, v => commitNumber('borderAlpha', v))"
-              class="h-7 text-xs font-mono tabular-nums"
-            />
-          </div>
+          <ScrubNumberInput
+            field="borderAlpha"
+            :label="t('properties.style.borderAlpha')"
+            data-ui="batch-field-borderAlpha"
+            :placeholder="fieldPlaceholder('borderAlpha')"
+            :mixed="field('borderAlpha')?.mixed"
+            :step="0.1"
+            :min="0"
+            :max="1"
+            :model-value="displayInputValue('borderAlpha')"
+            @preview="v => preview('borderAlpha', v)"
+            @commit="v => emit('update-override', 'borderAlpha', v)"
+          />
         </div>
       </div>
     </div>

@@ -129,7 +129,7 @@ const resolvePointZ = (point: KeyframeTimelinePoint, baseZ: number): number => {
   return typeof z === "number" && Number.isFinite(z) ? z : baseZ;
 };
 
-const projectWorldPositionToCanvas = (params: {
+export const projectWorldPositionToCanvas = (params: {
   x: number | string | undefined;
   y: number | string | undefined;
   z: number;
@@ -436,8 +436,13 @@ export const buildClipMotionPath = (params: {
       MAX_SPEED_DOT_INTERVAL_MS
     );
 
+    // 密集生成的路点可能每一段都短于点距。此时沿整条轨迹按等时距采样，避免每段重置后看不到速度点。
+    const dense = continuousIntervals.every(seg => seg.span <= dotIntervalMs);
+    let nextDot = dotIntervalMs / 2;
     for (const seg of continuousIntervals) {
-      for (let elapsed = dotIntervalMs; elapsed < seg.span - 1e-3; elapsed += dotIntervalMs) {
+      const first = dense ? nextDot : dotIntervalMs;
+      if (dense) nextDot = (nextDot + dotIntervalMs - seg.span) % dotIntervalMs;
+      for (let elapsed = first; elapsed < seg.span - 1e-3; elapsed += dotIntervalMs) {
         const rawProgress = clamp(elapsed / seg.span, 0, 1);
         const progress = evaluateEasing(seg.next.easing, rawProgress);
         const dot = sampleInterpolatedCanvasPoint({

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { parseBas } from "../../tests/helpers/basParser";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
 import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
 
@@ -15,6 +16,158 @@ const createFreshProject = async (page: Page, workspaceName: string, projectName
 
   await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
 };
+
+test("#126 previews and applies a preset and an instance path, plays, edits and undoes", async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors: Error[] = [];
+  page.on("pageerror", error => errors.push(error));
+  await createFreshProject(page, `e2e-follow-${Date.now()}`, "沿路径运动");
+  const ui = (id: string) => page.locator(`[data-ui="${id}"]`);
+  const add = async (name: string) => {
+    await ui("resources-header").locator(`button[title="添加${name}弹幕"]`).click();
+    const row = ui("resources-list").locator(".resource-item").last();
+    await row.hover();
+    await row.locator('button[aria-label="添加到新轨道"]').click();
+  };
+  await add("路径");
+  await ui("path-d-input").fill("M1 1Z M5 85 C5 0 95 0 95 85 M10 10H90");
+  await ui("path-d-input").blur();
+  await page.getByRole("tab", { name: "动画" }).click();
+  await ui("follow-path").click();
+  await expect(ui("follow-ghost")).toBeVisible();
+  expect(await ui("follow-ghost").evaluate(node => {
+    const stage = document.querySelector<HTMLElement>("#danmaku .bas-danmaku")!;
+    const ghost = node.getBoundingClientRect();
+    const box = stage.getBoundingClientRect();
+    return [stage.offsetWidth, stage.offsetHeight, box.width - ghost.width, box.height - ghost.height];
+  })).toEqual([800, 450, 0, 0]);
+  await expect(ui("follow-orient")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(ui("follow-ghost")).toHaveCount(0);
+  await add("文本");
+  await page.getByRole("tab", { name: "动画" }).click();
+  await expect(ui("follow-path")).toBeVisible({ timeout: 3000 });
+  await ui("follow-path").click();
+  await expect(ui("follow-ghost")).toBeVisible();
+  const line = ui("follow-ghost").locator("polyline");
+  const initial = await line.getAttribute("points");
+  await ui("follow-width").fill("300");
+  await expect(line).not.toHaveAttribute("points", initial!);
+  await ui("follow-height").fill("300");
+  await ui("follow-endProgress").fill("0");
+  await expect(ui("follow-apply")).toBeDisabled();
+  await ui("follow-endProgress").fill("100");
+  await ui("follow-sampling").click();
+  await page.locator('[role="option"][data-value="fixed"]').click();
+  await ui("follow-segments").fill("20");
+  await ui("follow-orient").click();
+  await expect(ui("follow-heading")).toHaveCount(2);
+  await ui("follow-offset").fill("-90");
+  await ui("follow-apply").click();
+  await expect(ui("follow-ghost")).toHaveCount(0);
+  await expect(ui("motion-path-overlay")).toBeVisible();
+  const waypoints = ui("motion-path-waypoint");
+  await expect(waypoints).toHaveCount(21);
+  await expect(ui("motion-path-speed-dot").first()).toBeVisible();
+  await page.locator(".preview-play-button").click();
+  const motion = await page.evaluate(async () => {
+    const samples = [];
+    const start = performance.now();
+    while (performance.now() - start < 850) {
+      await new Promise(requestAnimationFrame);
+      const text = document.querySelector("#danmaku .bas-danmaku-item-text")!;
+      const m = new DOMMatrix(getComputedStyle(text).transform);
+      samples.push({ x: m.e, y: m.f, angle: Math.atan2(m.b, m.a) * 180 / Math.PI });
+    }
+    return samples;
+  });
+  await page.locator(".preview-play-button").click();
+  expect(motion.length).toBeGreaterThan(5);
+  expect(motion[motion.length - 1]!.angle - motion[0]!.angle).toBeGreaterThan(30);
+  for (const p of motion) {
+    const theta = p.angle * Math.PI / 180;
+    expect(Math.abs(p.x - 400 - Math.cos(theta) * 150)).toBeLessThan(3);
+    expect(Math.abs(p.y - 225 - Math.sin(theta) * 150)).toBeLessThan(3);
+  }
+  // 选取远离当前文字缩放手柄的非当前路点，确认只改该帧。
+  const handle = waypoints.nth(9);
+  await handle.click({ trial: true });
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 36, box.y + box.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => (await handle.boundingBox())!.x).toBeGreaterThan(box.x + 30);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(async () => (await handle.boundingBox())!.x).toBeCloseTo(box.x, 0);
+  await waypoints.nth(3).click();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(waypoints).toHaveCount(0);
+  await ui("follow-path").click();
+  await ui("follow-path-tab").click();
+  await expect(ui("follow-source")).toContainText("片段");
+  await expect(ui("follow-subpath")).toContainText("子路径 2");
+  await ui("follow-subpath").click();
+  await page.getByRole("option", { name: "子路径 3" }).click();
+  await expect(ui("follow-subpath")).toContainText("子路径 3");
+  await ui("follow-source").click();
+  await page.getByRole("option", { name: /素材/ }).click();
+  await expect(ui("follow-subpath")).toHaveCount(0);
+  await ui("follow-source").click();
+  await page.getByRole("option", { name: /片段/ }).click();
+  await expect(ui("follow-subpath")).toContainText("子路径 2");
+  await ui("follow-playhead").click();
+  expect(Number(await ui("follow-startMs").inputValue())).toBeGreaterThan(0);
+  await ui("follow-full").click();
+  await expect(ui("follow-startMs")).toHaveValue("0");
+  await expect(line).toBeVisible();
+  const error = await line.evaluate(node => {
+    const ghost = node as SVGPolylineElement;
+    const drawing = document.querySelector<SVGPathElement>("#danmaku .bas-danmaku-item-path svg path")!;
+    const a = ghost.points[0]!.matrixTransform(ghost.getScreenCTM()!);
+    const b = new DOMPoint(5, 85).matrixTransform(drawing.getScreenCTM()!);
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  });
+  expect(error).toBeLessThan(0.1);
+  const forward = await line.getAttribute("points");
+  await ui("follow-reverse").click();
+  await expect(line).not.toHaveAttribute("points", forward!);
+  await ui("follow-apply").click();
+  await expect(ui("motion-path-overlay")).toBeVisible();
+  await expect(waypoints.nth(5)).toBeVisible();
+  await ui("editor-shell").getByRole("button", { name: "导出", exact: true }).click();
+  const code = await ui("bas-export-preview").inputValue();
+  expect(parseBas(code).defs).toHaveLength(2);
+  await ui("bas-export-dialog").getByRole("button", { name: "取消" }).click();
+  await expect(ui("bas-export-dialog")).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(waypoints).toHaveCount(0);
+  await add("按钮");
+  await page.getByRole("tab", { name: "内容" }).click();
+  await ui("parent-clip-select").click();
+  await page.getByRole("option").last().click();
+  await page.getByRole("tab", { name: "动画" }).click();
+  await ui("follow-path").click();
+  await expect(ui("follow-panel")).toContainText("按父级局部坐标生成");
+  await expect(ui("follow-orient")).toHaveCount(0);
+  await expect(ui("follow-ghost").locator("g").first()).toHaveAttribute("transform", /^matrix\(/);
+  await ui("follow-anchor").click();
+  await page.locator('[role="option"][data-value="current"]').click();
+  const childError = await line.evaluate(node => {
+    const ghost = node as SVGPolylineElement;
+    const start = ghost.points[0]!.matrixTransform(ghost.getScreenCTM()!);
+    const child = document.querySelector("#danmaku .bas-danmaku-item-button")!.getBoundingClientRect();
+    return Math.hypot(start.x - child.left, start.y - child.top);
+  });
+  expect(childError).toBeLessThan(0.1);
+  await ui("follow-path-tab").click();
+  await expect(ui("follow-apply")).toBeDisabled();
+  await expect(ui("follow-panel")).toContainText("源和目标都须独立于父级");
+  await page.keyboard.press("Escape");
+  await expect(ui("follow-panel")).toHaveCount(0);
+  expect(errors).toEqual([]);
+  await holdEndFrame();
+});
 
 test.describe("Canvas Motion Path Visualization & Waypoint Manipulation (#99)", () => {
   test("renders eased & stepped motion paths, seeks on waypoint click, drags non-current waypoints with Shift/Escape/Undo, and blocks drag when locked", async ({
@@ -148,6 +301,9 @@ test.describe("Canvas Motion Path Visualization & Waypoint Manipulation (#99)", 
     const trackHeader = page.locator('[data-track-header-id]:not([data-sub-track-kind])').last();
     await trackHeader.locator('[data-ui="track-lock-toggle"]').click();
     await expect(motionOverlay).toBeVisible();
+    await expect(page.locator('[data-ui="follow-path"]')).toBeDisabled();
+    await expect(page.locator('[data-ui="follow-path"]')).toHaveAttribute("title", "请先解锁目标轨道");
+    await expect(page.locator('[data-ui="follow-path"]')).toHaveCSS("pointer-events", "auto");
 
     await waypoints.nth(0).click();
     await expect(timecodeBtn).toHaveText("00:00:00:00");
