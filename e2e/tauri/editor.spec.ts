@@ -137,14 +137,15 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     });
 
     // 4. 等待真实磁盘 `.basproj` 落盘包含新内容（覆盖 Ctrl+S 与自动保存链路）
+    const hasEditedText = (snapshot: ReturnType<typeof readDiskProjectSnapshot>) => snapshot.assets.some(
+      asset => asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText
+    );
     console.log("[e2e-tauri] Step 4: waiting for disk .basproj persistence");
     await browser.waitUntil(
       () => {
         try {
           const snapshot = readDiskProjectSnapshot(state.projectFilePath);
-          return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.content === editedText
-          );
+          return hasEditedText(snapshot);
         } catch {
           return false;
         }
@@ -226,13 +227,39 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     const rotated = clips.find(clip => clip.name === "Turn");
     assert.ok(rotated?.kind === "resource");
     assert.match(rotated.keyframes?.[0]?.easing ?? "", /^cubic-bezier/);
+    const undoImport = async () => {
+      await browser.execute(() => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true }));
+      });
+      const restored = await waitForTracks(beforeImport.tracks.length);
+      assert.deepEqual(restored.assets, beforeImport.assets);
+      assert.deepEqual(restored.tracks, beforeImport.tracks);
+      assert.ok(hasEditedText(restored));
+    };
+    await undoImport();
+
+    // #168：桌面工程的原生音频路径限制不能误拦 XML。验证混合条目落盘及一次撤销。
+    await waitForVisible('[data-ui="import-xml-btn"]');
     await browser.execute(() => {
-      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true }));
+      const transfer = new DataTransfer();
+      const xml = `<i><d p="0,7,25,0">[0.25,0.5,"1-0",2,"Desktop XML"]</d>
+        <d p="1.2345,9,25,0">def text x { content = &quot;Desktop BAS&quot; }</d></i>`;
+      transfer.items.add(new File([xml], "desktop.XML", { type: "application/xml" }));
+      document.querySelector('[data-ui="resources-panel"]')!.dispatchEvent(
+        new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer })
+      );
     });
-    const restored = await waitForTracks(beforeImport.tracks.length);
-    assert.deepEqual(restored.assets, beforeImport.assets);
-    assert.deepEqual(restored.tracks, beforeImport.tracks);
+    await waitForVisible('[data-ui="xml-summary"]');
+    await pauseForVideo();
+    await (await $('[data-ui="xml-import-confirm"]')).click();
+    await waitForVisible('[data-ui="timeline-tracks"] [data-clip-kind="group"]');
+    const importedXml = await waitForTracks(beforeImport.tracks.length + 1);
+    assert.equal(importedXml.assets.length, beforeImport.assets.length + 2);
+    assert.ok(importedXml.tracks.some(track => track.clips.some(clip =>
+      clip.kind === "group" && clip.name === "desktop" && clip.tracks.some(child =>
+        child.clips.some(item => item.kind === "resource" && item.startTime === 1234.5)))));
+    await undoImport();
 
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");

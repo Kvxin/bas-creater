@@ -8,8 +8,10 @@ import {
   Waypoints,
   AudioLines,
   FileCode2,
+  FileInput,
   Captions
 } from "lucide-vue-next";
+import { Button } from "@/components/ui/button";
 import type { DanmuType } from "@/types/danmu";
 import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 
@@ -24,11 +26,20 @@ const emit = defineEmits<{
   (e: "upload-audio", file: File, path?: string): void;
   (e: "import-svg", file: File): void;
   (e: "import-subtitle", file: File): void;
+  (e: "import-xml", file: File): void;
 }>();
 
 const audioInputRef = ref<HTMLInputElement | null>(null);
 const svgInputRef = ref<HTMLInputElement | null>(null);
 const subtitleInputRef = ref<HTMLInputElement | null>(null);
+const xmlInputRef = ref<HTMLInputElement | null>(null);
+
+const handleXmlUpload = () => {
+  const input = xmlInputRef.value;
+  if (!input?.files?.[0]) return;
+  emit("import-xml", input.files[0]);
+  input.value = "";
+};
 
 const { t } = useI18n();
 
@@ -153,7 +164,7 @@ const handleSubtitleUpload = (event: Event) => {
         />
       </div>
     </div>
-    <div class="relative mx-2 my-1.5">
+    <div class="relative mx-2 my-1.5 flex items-center gap-1">
       <Search class="size-3.5 absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
       <input
         :value="searchQuery"
@@ -161,8 +172,15 @@ const handleSubtitleUpload = (event: Event) => {
         type="text"
         :aria-label="t('resources.search')"
         :placeholder="t('resources.search')"
-        class="h-7 w-full bg-input border border-border rounded-sm pl-7 pr-2 text-xs outline-none focus:border-primary"
+        class="h-7 min-w-0 flex-1 bg-input border border-border rounded-sm pl-7 pr-2 text-xs outline-none focus:border-primary"
       />
+      <Button
+        variant="ghost" size="icon" data-ui="import-xml-btn" class="text-muted-foreground"
+        :title="t('xmlImport.title')" :aria-label="t('xmlImport.title')" @click="xmlInputRef?.click()"
+      >
+        <FileInput />
+      </Button>
+      <input type="file" ref="xmlInputRef" accept=".xml" data-ui="import-xml-input" class="hidden" @change="handleXmlUpload" />
     </div>
   </div>
 </template>
