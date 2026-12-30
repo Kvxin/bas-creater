@@ -1,12 +1,15 @@
 <script lang="ts">
-export const DEFAULT_TRACK_HEIGHT = 40;
-const MIN_TRACK_HEIGHT = 36;
-const MAX_TRACK_HEIGHT = 160;
+export interface TrackResize {
+  height: number;
+  shiftKey: boolean;
+  phase: "preview" | "commit" | "cancel";
+}
 const KEYBOARD_STEP = 8;
 </script>
 
 <script setup lang="ts">
-import { ref } from "vue";
+import { onBeforeUnmount, ref } from "vue";
+import { DEFAULT_TRACK_HEIGHT, MAX_TRACK_HEIGHT, MIN_TRACK_HEIGHT } from "@/services/storage/trackHeights";
 import { useI18n } from "vue-i18n";
 
 const props = defineProps<{
@@ -14,35 +17,51 @@ const props = defineProps<{
   trackName: string;
   controls?: string;
 }>();
-const emit = defineEmits<{ resize: [height: number] }>();
+const emit = defineEmits<{ resize: [change: TrackResize] }>();
 const { t } = useI18n();
-const drag = ref<{ pointerId: number; startY: number; startHeight: number } | null>(null);
+const drag = ref<{ pointerId: number; startY: number; startHeight: number; handle: HTMLElement } | null>(null);
+let frame = 0;
+let nextHeight = 0;
+let shift = false;
 
-const resize = (height: number) => {
-  const nextHeight = Math.min(MAX_TRACK_HEIGHT, Math.max(MIN_TRACK_HEIGHT, Math.round(height)));
-  if (nextHeight !== props.height) emit("resize", nextHeight);
+const resize = (height: number, shiftKey = false, phase: TrackResize["phase"] = "commit") => {
+  emit("resize", { height: Math.min(MAX_TRACK_HEIGHT, Math.max(MIN_TRACK_HEIGHT, Math.round(height))), shiftKey, phase });
 };
 
 const startResize = (event: PointerEvent) => {
   if (event.button !== 0 || !event.isPrimary || drag.value) return;
-  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-  drag.value = { pointerId: event.pointerId, startY: event.clientY, startHeight: props.height };
+  const handle = event.currentTarget as HTMLElement;
+  handle.setPointerCapture(event.pointerId);
+  drag.value = { pointerId: event.pointerId, startY: event.clientY, startHeight: props.height, handle };
 };
 
 const moveResize = (event: PointerEvent) => {
   const active = drag.value;
   if (active?.pointerId !== event.pointerId) return;
-  resize(active.startHeight + event.clientY - active.startY);
+  nextHeight = active.startHeight + event.clientY - active.startY;
+  shift = event.shiftKey;
+  if (!frame) frame = requestAnimationFrame(() => {
+    frame = 0;
+    resize(nextHeight, shift, "preview");
+  });
 };
 
-const endResize = (event: PointerEvent) => {
-  if (drag.value?.pointerId === event.pointerId) drag.value = null;
+const endResize = (event?: PointerEvent) => {
+  const active = drag.value;
+  if (!active || (event && active.pointerId !== event.pointerId)) return;
+  cancelAnimationFrame(frame);
+  frame = 0;
+  drag.value = null;
+  if (active.handle.hasPointerCapture(active.pointerId)) active.handle.releasePointerCapture(active.pointerId);
+  if (event?.type === "pointerup") resize(active.startHeight + event.clientY - active.startY, event.shiftKey);
+  else resize(active.startHeight, false, "cancel");
 };
+onBeforeUnmount(() => endResize());
 </script>
 
 <template>
   <div
-    class="track-resize-handle absolute inset-x-0 -bottom-1 z-40 h-2 cursor-row-resize select-none touch-pan-x"
+    class="track-resize-handle absolute inset-x-0 -bottom-1 z-40 h-2 cursor-row-resize select-none touch-none"
     :class="{ 'is-resizing': drag }"
     data-track-resize-handle
     :role="controls ? 'separator' : undefined"

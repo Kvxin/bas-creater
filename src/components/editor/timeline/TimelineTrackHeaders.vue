@@ -30,7 +30,7 @@ import { isPropertyKeyframeChannel } from "@/core/keyframeChannels";
 import { getChannelDiamondClass, getChannelDotClass, getTrackChannelLabel } from "@/utils/keyframeChannelUi";
 import { areSubTracksExpanded, hasSoloAudioTrack, isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import TimelineTrackResizeHandle from "./TimelineTrackResizeHandle.vue";
+import TimelineTrackResizeHandle, { type TrackResize } from "./TimelineTrackResizeHandle.vue";
 
 const props = defineProps<{
   tracks: TimelineTrack[];
@@ -61,7 +61,7 @@ const emit = defineEmits<{
   (e: "toggle-sub-tracks", trackId: string): void;
   (e: "add-track"): void;
   (e: "track-contextmenu", event: MouseEvent, trackId: string): void;
-  (e: "resize-track", trackId: string, height: number): void;
+  (e: "resize-track", trackId: string, change: TrackResize): void;
   (e: "scroll-tracks", scrollTop: number): void;
   (e: "focus-channel", trackId: string, channel: KeyframeChannelId): void;
   (e: "toggle-channel-keyframe", trackId: string, channel: PropertyKeyframeChannelId): void;
@@ -328,7 +328,8 @@ onBeforeUnmount(() => {
           :id="`timeline-track-header-${track.id}`"
           :data-track-header-id="track.id"
           :data-track-locked="track.locked ? 'true' : undefined"
-          :style="{ height: `${getTrackHeight(track.id)}px` }"
+          :data-track-label="track.labelColor"
+          :style="{ height: `${getTrackHeight(track.id)}px`, boxShadow: track.labelColor && `inset 3px 0 var(--clip-label-${track.labelColor}-border)` }"
           @mousedown="startTrackDrag($event, track.id)"
           @click.capture="handleTrackHeaderClickCapture"
           @contextmenu="emit('track-contextmenu', $event, track.id)"
@@ -566,7 +567,8 @@ onBeforeUnmount(() => {
             :data-track-header-id="subTrack.id"
             :data-track-locked="props.isTrackLocked(subTrack.id) ? 'true' : undefined"
             :data-sub-track-kind="subTrack.kind"
-            :style="{ height: `${getTrackHeight(subTrack.id)}px` }"
+            :data-track-label="subTrack.labelColor"
+            :style="{ height: `${getTrackHeight(subTrack.id)}px`, boxShadow: subTrack.labelColor && `inset 3px 0 var(--clip-label-${subTrack.labelColor}-border)` }"
             @contextmenu="emit('track-contextmenu', $event, subTrack.id)"
           >
             <span

@@ -362,7 +362,7 @@ const controls = computed(() => [
 
       <!-- Bottom Panel: Timeline -->
       <div v-show="visible.bottomHeight" class="shrink-0 relative px-1.5" :style="{ height: `${visible.bottomHeight}px` }">
-        <TimelinePanel />
+        <TimelinePanel :project-id="props.projectId" />
       </div>
     </div>
   </div>

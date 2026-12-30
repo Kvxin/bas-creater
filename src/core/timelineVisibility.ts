@@ -11,11 +11,12 @@ export const hasSoloDanmuTrack = (tracks: ReadonlyArray<TimelineTrack>): boolean
 /** 统一判断弹幕轨道是否应参与当前层级的预览、导出和时间轴显示。 */
 export const isDanmuTrackEffectivelyVisible = (
   tracks: ReadonlyArray<TimelineTrack>,
-  track: TimelineTrack
+  track: TimelineTrack,
+  hasSolo = hasSoloDanmuTrack(tracks)
 ): boolean => {
   if (!track.visible) return false;
   if (track.kind === "camera" || track.type === "audio") return true;
-  return !hasSoloDanmuTrack(tracks) || (track.type === "danmu" && Boolean(track.solo));
+  return !hasSolo || (track.type === "danmu" && Boolean(track.solo));
 };
 
 /** 统一轨道有效可听性判断，确保音频独奏与弹幕视觉独奏互不干扰。 */

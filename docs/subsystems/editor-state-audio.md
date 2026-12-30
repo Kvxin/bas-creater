@@ -32,6 +32,9 @@
 - 新建工程预填逻辑见[工程存储](project-storage.md)。用户主动调用 `useDanmuStore.add` 新建文本、按钮或路径时，默认时长为 5000 毫秒（可设 500–60000），上轨时 `addClip` 读取资源时长。固定像素模式沿用 BAS 的隐式字号；百分比模式仅将文本与按钮的 BAS 初始字号按当前 `projectCanvas.width` 换算，显式字段优先。BAS、SVG 和字幕导入传入 `imported: true`，与选中策略 `select` 独立；复制、恢复和已存在的素材不重新套用偏好。
 
 ### 1. 水合、撤销重做与自动保存协同（`isHydrating` 护栏）
+
+- 时间轴 `setTrackLabelColor`、`setClipsLabelColor` 经过分组作用域和父子轨道锁检查，修改 `rootTracks`，沿用自动保存与历史快照。多选同一次操作的变更在同一步撤销，清除用删除字段表示。选择同色片段只改变选区。
+- 缩略导览拖动期间 `TimelinePanel.vue` 只更新视图草稿和滚动位置，松手由 `setMinimapZoom` 写入当前层级临时倍率。`zoomScale` 反映生效倍率；`getTimelineSettings` 仍返回上一次普通缩放的 `projectZoom`。`rememberView` 和 `restoreView` 按分组路径保留两种倍率与滚动位置。工具栏、滚轮和 `Shift+Z` 使用普通缩放，清除临时倍率。导览与调高不改工程树、不排队保存或重编译，也不进入历史。
 - `useProjectAutoSave` 内部持有 `isHydrating: Ref<boolean>` 并实例化 `useProjectHistory(isHydrating, projectId)`。
 - **水合期隔离**：加载/切换工程或执行撤销/重做时将 `isHydrating = true`，屏蔽自动保存监听并重置/冻结历史基线；水合结束置为 `false` 后采样初始 `baseline`。
 - **历史快照边界（`useProjectHistory`）**：

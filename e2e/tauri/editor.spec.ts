@@ -138,13 +138,13 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
 
     // 4. 等待真实磁盘 `.basproj` 落盘包含新内容（覆盖 Ctrl+S 与自动保存链路）
     console.log("[e2e-tauri] Step 4: waiting for disk .basproj persistence");
+    const hasEditedText = (snapshot: ReturnType<typeof readDiskProjectSnapshot>) => snapshot.assets.some(
+      asset => asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText
+    );
     await browser.waitUntil(
       () => {
         try {
-          const snapshot = readDiskProjectSnapshot(state.projectFilePath);
-          return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText
-          );
+          return hasEditedText(readDiskProjectSnapshot(state.projectFilePath));
         } catch {
           return false;
         }
@@ -187,6 +187,30 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     });
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
+
+    // #189：桌面原生 WebView 的导览条、轨高和颜色标签持久化。
+    await waitForVisible('[data-ui="timeline-minimap"] canvas');
+    await (await $('[data-ui="collapse-channels"]')).click();
+    await browser.waitUntil(async () => browser.execute(() => !document.querySelector("[data-timeline-channel]")));
+    await (await $('[data-track-height="76"]')).click();
+    await waitForVisible(`${clipSelector}[data-clip-mode="filmstrip"]`);
+    await browser.execute((selector: string) => {
+      document.querySelector(selector)!.dispatchEvent(new MouseEvent("contextmenu", {
+        bubbles: true, cancelable: true, clientX: 300, clientY: 250, button: 2
+      }));
+    }, clipSelector);
+    await waitForVisible('[data-label-color="teal"]');
+    await (await $('[data-label-color="teal"]')).click();
+    await waitForVisible(`${clipSelector}[data-clip-label="teal"]`);
+    await browser.waitUntil(() => {
+      try {
+        const snapshot = readDiskProjectSnapshot(state.projectFilePath);
+        return hasEditedText(snapshot) && snapshot.version === 7 && snapshot.tracks[0]?.clips[0]?.labelColor === "teal" &&
+          !("height" in snapshot.tracks[0]);
+      } catch {
+        return false;
+      }
+    }, { timeout: 15_000, interval: 300, timeoutMsg: "Expected V7 clip label on disk without track height" });
 
     // #184: 面板切换和创建偏好不能污染当前工程或触发标题栏拖动。
     const saved = readDiskProjectSnapshot(state.projectFilePath);

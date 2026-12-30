@@ -58,6 +58,9 @@
 
 ## 重要不变量与失败语义
 
+- **时间轴标签与布局**：V7 的 `TimelineTrack`、子轨道和 `TimelineClipBase` 可省略 `labelColor`。`validateTracks` 递归检查显式值为 `red`、`orange`、`yellow`、`green`、`teal`、`blue`、`purple`、`pink` 之一，否则 `normalizeProjectData` 抛出 `INVALID_PROJECT_SCHEMA`。旧摄像机轨迁至子轨时保留标签。只存显式值，继承和类型色在显示时解析，BAS 输出不携带标签。
+- `src/services/storage/trackHeights.ts` 将视图偏好保存在当前来源的 `localStorage` 键 `danmakucut:track-heights:v1`。按工程 ID 隔离，最多保留最近写入的 32 个工程，每个工程最多 1024 个非默认轨高。读取只接受 36–160 的整数，未知轨道不参与渲染，下一次提交轨高时按完整轨道树清理已删除 ID。数据损坏时使用默认值，存储不可用时可继续调整当前会话布局。偏好不进 `.basproj`、历史或备份。
+
 - 所有持久化和迁移读写必须经 `src/services/storage/` 与 `src/core/projectSchema.ts`，严禁在组件中直读写工程 JSON 或 `localStorage` 工程数据。
 - 磁盘读取/解析失败、外部并发修改或版本不支持时严禁静默覆盖原文件。
 - 升级 `PROJECT_VERSION` 时必须同步扩展允许版本列表、补充迁移与往返测试（由 `pnpm test:guards` 校验 `1..PROJECT_VERSION` 连续兼容及 `PROJECT_VERSION + 1` 拒绝）。

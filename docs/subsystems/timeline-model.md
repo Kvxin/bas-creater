@@ -80,10 +80,19 @@
 
 ---
 
+### 7. 缩略导览、颜色标签与轨道密度
+
+- `src/core/timelineMinimap.ts` 负责视口几何。`TimelinePanel.vue` 与 `TimelineMinimap.vue` 共用当前层级时长加右侧 10 秒操作余量，空工程为零。滑窗宽度最低 20 个 CSS 像素（槽宽不足时占满），平移以剩余行程比例换算；点击用真实时间居中。缩放始终从按下时的实际可视时间跨度、对侧时间和累计位移求解，受内容边界与倍率上下限约束。拖动不累加取整误差，最终滚动精度由浏览器决定。
+- `collectMinimapOverviewItems` 按当前层级遍历可见主轨和摄像机子轨，折叠的子轨仍参与，分组仅画自身。按资源类型或标签着色，禁用片段降低不透明度。手动标记、节拍、工作区 `[startMs, endMs)` 和播放头均使用当前层级时间。单个 Canvas 按设备像素比绘制，布局、主题或数据改变才更新矩形缓存。播放头刷新和拖动各用 `requestAnimationFrame` 合帧，松手同步取末次指针，取消恢复原视口。双击与 `Shift+Z` 复用 `zoomToFit` 的适配计算。
+- `src/core/timelineLabels.ts` 提供 `TIMELINE_LABEL_COLORS` 和可见轨道判定。片段显式 `labelColor` 优先，未设置时继承所在轨道，两者都未设置时沿用类型色。轨道头 3px 色条标识轨色，片段 2px 左边框标识覆盖。清除片段色恢复继承。主轨、摄像机子轨、弹幕、分组、摄像机、音频的右键色带共用 `resolveLabelMenu`；多选只写可编辑片段。`selectClipsByLabelColor` 匹配当前层级同一生效标签，跳过隐藏及被视觉独奏排除的轨道和其子轨，允许只读选中锁定片段。无标签时禁止按类型色批选。拆分和克隆保留显式色，换轨后无显式色的片段继承新轨道。
+- 头部列下方提供 36、40、76px 轨高和收起全部属性通道；后者复用 `setTrackExpandedChannels`。`TimelineTrackResizeHandle.vue` 在左右两列共用指针捕获，拖动时按住 Shift 统一当前层级主轨和子轨的高度，预览只写本地草稿。松手提交，取消或丢失捕获丢弃草稿。36–160px 的高度由两列共用，胶片条阈值仍为 56px。偏好与标签的存储边界见 [工程存储](project-storage.md)。
+
 ## Verification
 
 ```sh
 node --import tsx --test tests/timeline-store.test.ts tests/timeline-trim-ripple.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts tests/timeline-zoom-follow.test.ts tests/batch-clip-properties.test.ts
+node --import tsx --test tests/timeline-minimap.test.ts tests/project-schema.test.ts
+pnpm test:e2e:web timeline-minimap.spec.ts timeline-zoom-fit-follow.spec.ts
 pnpm test:storage
 pnpm test:architecture
 pnpm type-check
