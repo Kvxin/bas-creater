@@ -12,6 +12,7 @@ import {
   Minimize,
   Minus,
   Plus,
+  Scan,
   Trash2,
   Upload
 } from "lucide-vue-next";
@@ -20,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import CameraScene from "./preview/CameraScene.vue";
+import ShotCutDetectDialog from "./preview/ShotCutDetectDialog.vue";
 import basService, { parseBasDSL } from "@/utils/bas";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
@@ -553,6 +555,12 @@ const handleClearReferenceMedia = () => {
   }
 };
 
+const reviewShotFrame = (timeMs: number) => {
+  if (sceneMode.value) toggleScene();
+  if (timelineStore.isPlaying) stopPlayback();
+  timelineStore.seekToMarker(timeMs, true);
+};
+
 const handleReferenceOpacityChange = (values: number[] | undefined) => {
   if (!values?.length) return;
   setReferenceOpacity(values[0]!);
@@ -994,6 +1002,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   previewUnmounted = true;
+  timelineStore.shotCutDialogOpen = false;
   ++previewRevision;
   if (previewFrame !== null) cancelAnimationFrame(previewFrame);
   unmountViewportListeners();
@@ -1127,6 +1136,14 @@ const handleTimecodeJump = (timeMs: number) => {
 
 <template>
   <div class="preview-panel panel workbench-panel flex h-full w-full flex-col overflow-hidden" data-ui="preview-panel">
+    <ShotCutDetectDialog
+      v-if="timelineStore.shotCutDialogOpen"
+      :video-url="referenceMedia?.kind === 'video' ? referenceMedia.url : undefined"
+      :reference-offset-ms="referenceOffsetMs"
+      :portal-target="isFullscreen ? containerRef ?? undefined : undefined"
+      @seek="reviewShotFrame"
+      @close="timelineStore.shotCutDialogOpen = false"
+    />
     <!-- Canvas Area -->
     <div
       ref="containerRef"
@@ -1356,6 +1373,10 @@ const handleTimecodeJump = (timeMs: number) => {
                     @update:model-value="value => setReferenceMuted(Boolean(value))"
                   />
                 </div>
+                <Button class="w-full" size="sm" variant="outline" data-ui="reference-detect-shots"
+                  @click="isReferenceMenuOpen = false; timelineStore.shotCutDialogOpen = true">
+                  <Scan />{{ t("timeline.shots.title") }}
+                </Button>
               </template>
             </template>
           </div>
@@ -1539,6 +1560,7 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 .preview-viewport {
+  container-type: size;
   background-image: radial-gradient(
     circle,
     color-mix(in oklab, var(--muted-foreground) 25%, transparent) 0.75px,
@@ -1571,6 +1593,8 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 .preview-reference-popover {
+  max-height: calc(100cqh - 4rem);
+  overflow-y: auto;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.24);
 }
 

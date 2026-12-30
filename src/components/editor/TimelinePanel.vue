@@ -22,11 +22,12 @@ import {
   getKeyframeToleranceMs,
   getMinClipDurationMs,
   isBeatMarker,
+  isCutMarker,
+  isManualMarker,
   isHorizontalTimelineWheelGesture,
   MAX_TIMELINE_ZOOM,
   MIN_TIMELINE_ZOOM,
   normalizeMarqueeRect,
-  parseTimelineJumpInput,
   resolvePlayheadFollowScrollLeft,
   resolveTimelineSnap,
   roundTimelineMs,
@@ -282,7 +283,7 @@ const beginMarkerEdit = (marker: TimelineMarker | string) => {
     : marker;
   if (!target) return;
   editingMarkerId.value = target.id;
-  editingMarkerLabel.value = target.label && !isBeatMarker(target) ? target.label : "";
+  editingMarkerLabel.value = target.label && isManualMarker(target) ? target.label : "";
   editingMarkerTime.value = formatTimelineTime(target.timeMs, {
     mode: timelineStore.timeDisplayMode,
     fps: timelineStore.fps
@@ -297,11 +298,7 @@ const beginMarkerEdit = (marker: TimelineMarker | string) => {
 const confirmMarkerEdit = () => {
   const markerId = editingMarkerId.value;
   if (!markerId) return;
-  const nextTimeMs = parseTimelineJumpInput(editingMarkerTime.value, {
-    mode: timelineStore.timeDisplayMode,
-    fps: timelineStore.fps,
-    durationMs: timelineStore.duration
-  });
+  const nextTimeMs = timelineStore.parseMarkerTime(markerId, editingMarkerTime.value);
   if (nextTimeMs === null) {
     editingMarkerError.value = t("timeline.markers.invalidTime");
     return;
@@ -388,10 +385,14 @@ const TIMELINE_END_PADDING_MS = 10000;
 const pixelsPerSecond = computed(() => timelineStore.zoomScale * 2);
 const { width: timelineViewportWidth } = useElementSize(timelineContentRef);
 
-// 内容宽度由真实时长驱动，右侧余量只用于视图操作，不写入项目时长。
+// 完整参考视频可能长于弹幕。让最后一个切点可以滚入视口，不改变工程时长或播放终点。
+const rulerEndMs = computed(() => timelineStore.markers.reduce(
+  (end, marker) => isCutMarker(marker) ? Math.max(end, marker.timeMs) : end,
+  timelineStore.duration
+));
 const totalWidth = computed(() => {
-  const viewPaddingMs = timelineStore.duration > 0 ? TIMELINE_END_PADDING_MS : 0;
-  const contentWidth = ((timelineStore.duration + viewPaddingMs) / 1000) * pixelsPerSecond.value;
+  const viewPaddingMs = rulerEndMs.value > 0 ? TIMELINE_END_PADDING_MS : 0;
+  const contentWidth = ((rulerEndMs.value + viewPaddingMs) / 1000) * pixelsPerSecond.value;
   return Math.max(timelineViewportWidth.value, contentWidth, 1);
 });
 
@@ -405,7 +406,8 @@ const visibleMarkerGuides = computed(() => {
     .map(marker => ({
       id: marker.id,
       leftPx: (marker.timeMs / 1000) * pps,
-      isBeat: isBeatMarker(marker)
+      isBeat: isBeatMarker(marker),
+      isCut: isCutMarker(marker)
     }))
     .filter(guide => guide.leftPx >= minLeft && guide.leftPx <= maxLeft);
 });
@@ -1262,7 +1264,7 @@ const handleMarkerUpdate = (markerId: string, timeMs: number) => {
 const handleMarkerContextMenu = (event: MouseEvent, marker: TimelineMarker) => {
   contextMenu.show(event, "timeline-marker", marker, {
     "marker.edit": () => beginMarkerEdit(marker),
-    "marker.seek": () => timelineStore.setCurrentTime(marker.timeMs),
+    "marker.seek": () => timelineStore.seekToMarker(marker.timeMs),
     "marker.delete": () => timelineStore.removeMarker(marker.id)
   });
 };
@@ -2212,7 +2214,7 @@ function handleVolumeSelect(clipId: string) {
           :work-area="timelineStore.workArea"
           :loop-enabled="timelineStore.loopEnabled"
           @click="handleRulerClick"
-          @select-marker="timeMs => timelineStore.setCurrentTime(timeMs)"
+          @select-marker="timeMs => timelineStore.seekToMarker(timeMs)"
           @remove-marker="markerId => timelineStore.removeMarker(markerId)"
           @update-marker="handleMarkerUpdate"
           @edit-marker="beginMarkerEdit"
@@ -2299,7 +2301,7 @@ function handleVolumeSelect(clipId: string) {
             v-for="guide in visibleMarkerGuides"
             :key="`guide-${guide.id}`"
             class="timeline-marker-guide absolute top-0 bottom-0 w-px z-20 pointer-events-none"
-            :class="{ 'timeline-marker-guide--beat': guide.isBeat }"
+            :class="{ 'timeline-marker-guide--beat': guide.isBeat, 'timeline-marker-guide--cut': guide.isCut }"
             :style="{ left: `${guide.leftPx}px` }"
           ></div>
 
@@ -2997,7 +2999,7 @@ function handleVolumeSelect(clipId: string) {
               id="timeline-marker-label-input"
               ref="markerEditInputRef"
               v-model="editingMarkerLabel"
-              :disabled="Boolean(editingMarker && isBeatMarker(editingMarker))"
+              :disabled="Boolean(editingMarker && !isManualMarker(editingMarker))"
               :placeholder="t('timeline.markers.labelPlaceholder')"
               maxlength="80"
               autocomplete="off"
@@ -3017,8 +3019,8 @@ function handleVolumeSelect(clipId: string) {
               @input="editingMarkerError = ''"
             />
           </div>
-          <p v-if="editingMarker && isBeatMarker(editingMarker)" class="text-xs text-muted-foreground">
-            {{ t("timeline.markers.beatLabelLocked") }}
+          <p v-if="editingMarker && !isManualMarker(editingMarker)" class="text-xs text-muted-foreground">
+            {{ t(isCutMarker(editingMarker) ? "timeline.shots.locked" : "timeline.markers.beatLabelLocked") }}
           </p>
           <p v-if="editingMarkerError" role="alert" class="text-xs text-destructive">{{ editingMarkerError }}</p>
           <DialogFooter>
@@ -3053,6 +3055,9 @@ function handleVolumeSelect(clipId: string) {
 }
 .timeline-marker-guide--beat {
   border-left-color: color-mix(in oklab, var(--constructive) 35%, transparent);
+}
+.timeline-marker-guide--cut {
+  border-left-color: color-mix(in oklab, var(--primary) 60%, transparent);
 }
 .timeline-playhead::before {
   position: absolute;

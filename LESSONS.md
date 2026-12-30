@@ -15,6 +15,13 @@
 
 ---
 
+## 本地参考视频的离屏取帧
+
+**不要只看 `seeked` 或 `currentTime` 判断像素已更新。**
+- **原因与证据**：在 Chromium 反复扫描同一个含摇镜、闪帧和硬切的 600 帧本地 WebM，`seeked` 后立即 `drawImage(video)` 偶尔读到上一个采样位置的画面，导致摇镜多出切点、硬切晚一帧。
+- **防护方式**：`src/utils/videoShotDetector.ts` 的 `detectVideoShots` 用 `VideoFrame` 固定读取的画面，发现时间戳沿用上次结果时等待一次刷新；没有该能力时等刷新再用 Canvas 取帧。必须释放帧、回调与超时，并用 `e2e/web/shot-cut-detection.spec.ts` 覆盖迟到画面和兼容路径。
+- **Seen**: 1×（2026-12-29，参考视频切点检测）
+
 ## `public/bas.js` 运行时边界
 
 **不要靠 `basService.reset()` 期望重置内部播放时钟，也不要在重编译加载或暂停刷新与播放之间触发多次绘制与 `0s` 时钟归零。**

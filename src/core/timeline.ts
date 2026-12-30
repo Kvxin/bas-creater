@@ -1016,11 +1016,20 @@ export const MAX_BEAT_BPM = 300;
 export const DEFAULT_BEAT_BPM = 120;
 export const MAX_GENERATED_BEAT_MARKERS = 512;
 export const BEAT_MARKER_LABEL = "beat";
+export const CUT_MARKER_LABEL = "cut";
 export const BEAT_MARKER_DEDUPE_TOLERANCE_MS = 0.5;
 export const BEAT_SUBDIVISION_OPTIONS = [0.5, 1, 2] as const;
 export type BeatSubdivision = (typeof BEAT_SUBDIVISION_OPTIONS)[number];
 export const TAP_TEMPO_RESET_MS = 2000;
 export const TAP_TEMPO_MAX_SAMPLES = 8;
+
+export function isCutMarker(marker: Pick<TimelineMarker, "label">): boolean {
+  return marker.label === CUT_MARKER_LABEL;
+}
+
+export function isManualMarker(marker: Pick<TimelineMarker, "label">): boolean {
+  return !isBeatMarker(marker) && !isCutMarker(marker);
+}
 
 export function isBeatMarker(marker: Pick<TimelineMarker, "label">): boolean {
   return marker.label?.trim().toLowerCase() === BEAT_MARKER_LABEL;
@@ -1120,34 +1129,50 @@ const isTimeInOptionalScope = (timeMs: number, scopeRangeMs?: { minMs: number; m
   return timeMs >= scopeRangeMs.minMs - 1e-6 && timeMs <= scopeRangeMs.maxMs + 1e-6;
 };
 
-/**
- * 将新生成的节拍时刻合并进现有标记列表：
- * - 始终保留手动标记与作用域外标记；
- * - 按 `toleranceMs` 容差去重，冲突时优先保留既有手动标记/作用域外标记。
- */
-export function mergeBeatMarkers(options: {
+interface MarkerMergeOptions {
   existingMarkers: readonly TimelineMarker[];
-  beatTimesMs: readonly number[];
   toleranceMs?: number;
-  replaceExistingBeats?: boolean;
   scopeRangeMs?: { minMs: number; maxMs: number } | null;
   createId?: () => string;
+}
+
+export function mergeBeatMarkers(options: MarkerMergeOptions & {
+  beatTimesMs: readonly number[];
+  replaceExistingBeats?: boolean;
 }): TimelineMarker[] {
+  return mergeGeneratedMarkers(options, options.beatTimesMs, BEAT_MARKER_LABEL, options.replaceExistingBeats ?? true);
+}
+
+export function mergeCutMarkers(options: MarkerMergeOptions & {
+  cutTimesMs: readonly number[];
+  replaceExistingCuts?: boolean;
+}): TimelineMarker[] {
+  return mergeGeneratedMarkers(options, options.cutTimesMs, CUT_MARKER_LABEL, options.replaceExistingCuts ?? true);
+}
+
+// 仅替换同类、同作用域标记。去重时优先保留手动标记和其他类型已存在的标记。
+function mergeGeneratedMarkers(
+  options: MarkerMergeOptions,
+  times: readonly number[],
+  label: typeof BEAT_MARKER_LABEL | typeof CUT_MARKER_LABEL,
+  replace: boolean
+): TimelineMarker[] {
   const toleranceMs = options.toleranceMs ?? BEAT_MARKER_DEDUPE_TOLERANCE_MS;
-  const replaceExistingBeats = options.replaceExistingBeats ?? true;
+  const matches = label === CUT_MARKER_LABEL ? isCutMarker : isBeatMarker;
   const makeId = options.createId ?? (() => createTimelineId("marker"));
 
   const preserved: TimelineMarker[] = [];
   for (const marker of options.existingMarkers) {
     const inScope = isTimeInOptionalScope(marker.timeMs, options.scopeRangeMs);
-    if (replaceExistingBeats && inScope && isBeatMarker(marker)) {
+    if (replace && inScope && matches(marker)) {
       continue;
     }
     preserved.push({ ...marker });
   }
 
   const added: TimelineMarker[] = [];
-  for (const rawTime of options.beatTimesMs) {
+  for (const rawTime of times) {
+    if (!Number.isFinite(rawTime) || rawTime < 0) continue;
     const timeMs = roundTimelineMs(rawTime);
     if (!isTimeInOptionalScope(timeMs, options.scopeRangeMs)) continue;
     const collidesWithPreserved = preserved.some((item) => Math.abs(item.timeMs - timeMs) <= toleranceMs);
@@ -1157,7 +1182,7 @@ export function mergeBeatMarkers(options: {
     added.push({
       id: makeId(),
       timeMs,
-      label: BEAT_MARKER_LABEL
+      label
     });
   }
 
@@ -1174,6 +1199,15 @@ export function removeBeatMarkers(
   return existingMarkers
     .filter((marker) => !(isBeatMarker(marker) && isTimeInOptionalScope(marker.timeMs, scopeRangeMs)))
     .map((marker) => ({ ...marker }));
+}
+
+export function removeCutMarkers(
+  existingMarkers: readonly TimelineMarker[],
+  scopeRangeMs?: { minMs: number; maxMs: number } | null
+): TimelineMarker[] {
+  return existingMarkers
+    .filter(marker => !(isCutMarker(marker) && isTimeInOptionalScope(marker.timeMs, scopeRangeMs)))
+    .map(marker => ({ ...marker }));
 }
 
 export interface TimelineMarqueeRect {

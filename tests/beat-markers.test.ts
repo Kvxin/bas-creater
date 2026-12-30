@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createRenderer, defineComponent, h, nextTick, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { useProjectHistory } from "../src/composables/useProjectHistory";
+import { normalizeProjectData, serializeProjectData } from "../src/core/projectSchema";
 import {
   BEAT_MARKER_LABEL,
   clampBeatBpm,
@@ -190,7 +191,7 @@ test("store generateBeatMarkers & clearBeatMarkers integrate with snapping, mark
     }
   };
 
-  const { timeline } = setup();
+  const { timeline, assets } = setup();
   const isHydrating = ref(true);
   const mounted = mountComposable(() => useProjectHistory(isHydrating, "proj_beat_test"));
 
@@ -268,6 +269,30 @@ test("store generateBeatMarkers & clearBeatMarkers integrate with snapping, mark
       timeline.markers.map((m) => ({ id: m.id, timeMs: m.timeMs })),
       [{ id: manual.id, timeMs: 1000 }]
     );
+
+    timeline.addMarker(1250, "beat");
+    await nextTick();
+    for (const [write, expected] of [
+      [() => timeline.writeCutMarkers([500, 999.5, 1250, 2000, 2000.5], false), [500, 1000, 1250, 2000]],
+      [() => timeline.writeCutMarkers([250, 750], true), [250, 750, 1000, 1250]],
+      [() => timeline.clearCutMarkers(), [1000, 1250]]
+    ] as const) {
+      const before = structuredClone(timeline.rootMarkers.map(m => ({ ...m })));
+      write();
+      await nextTick();
+      const after = timeline.rootMarkers.map(m => ({ ...m }));
+      assert.deepEqual(after.map(m => m.timeMs), expected);
+      const saved = serializeProjectData(normalizeProjectData({
+        version: 7, id: "cuts", name: "cuts", assets: assets.assets, bins: assets.bins,
+        tracks: timeline.rootTracks, timeline: { ...timeline.getTimelineSettings(), duration: timeline.rootDuration }
+      }));
+      assert.equal(saved.version, 7);
+      assert.deepEqual(normalizeProjectData(JSON.parse(JSON.stringify(saved))).timeline?.markers, after);
+      await dispatchKey("z");
+      assert.deepEqual(timeline.rootMarkers, before);
+      await dispatchKey("z", true);
+      assert.deepEqual(timeline.rootMarkers, after);
+    }
   } finally {
     mounted.unmount();
     if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
