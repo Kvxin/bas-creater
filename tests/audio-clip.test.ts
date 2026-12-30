@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
 import { createRenderer, defineComponent, h, ref } from "vue";
-import { useAudioStore } from "../src/stores/audio";
+import { releaseAudioResourceUrl, useAudioStore } from "../src/stores/audio";
 import { useTimelineStore } from "../src/stores/timeline";
 import { useAssetsStore } from "../src/stores/assets";
 import { useProjectAutoSave } from "../src/composables/useProjectAutoSave";
@@ -48,7 +48,7 @@ function createInMemoryDirectoryHandle(name = "project"): FileSystemDirectoryHan
         name: fileName,
         getFile: async () => new File([new Uint8Array(files.get(fileName) ?? [])], fileName),
         createWritable: async () => {
-          let bytes = new Uint8Array();
+          let bytes: Uint8Array = new Uint8Array();
           return {
             write: async (value: string | Blob | ArrayBuffer | ArrayBufferView) => {
               if (typeof value === "string") {
@@ -88,6 +88,7 @@ function installAudioTestGlobals() {
   const prevLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
 
   const fetchedUrls: string[] = [];
+  let decodes = 0;
   const revokedUrls: string[] = [];
   const stoppedClips: string[] = [];
   let createdContexts = 0;
@@ -147,6 +148,7 @@ function installAudioTestGlobals() {
       this.state = "running";
     }
     async decodeAudioData(_arrayBuffer: ArrayBuffer): Promise<AudioBuffer> {
+      decodes++;
       const url = fetchedUrls[fetchedUrls.length - 1] ?? "unknown";
       if (!deferDecode) {
         return createMockAudioBuffer(url);
@@ -226,6 +228,7 @@ function installAudioTestGlobals() {
 
   return {
     fetchedUrls,
+    get decodes() { return decodes; },
     revokedUrls,
     stoppedClips,
     get createdContexts() {
@@ -322,6 +325,67 @@ test("splitting a trimmed audio clip preserves the source file and advances the 
   assert.equal(audio.audioResources[0]?.sourcePath, "C:/music.wav");
 });
 
+test("waveform and playback share one pending and resolved decode in either order", async () => {
+  const env = installAudioTestGlobals();
+  const engine = getAudioEngine();
+  try {
+    const url = "blob:shared";
+    const [summary] = await Promise.all([waveformCache.getSourceSummary(url), engine.loadAudioBuffer(url)]);
+    assert.deepEqual(env.fetchedUrls, [url]);
+    assert.equal(env.decodes, 1);
+    assert.equal(await waveformCache.getSourceSummary(url), summary);
+    waveformCache.invalidate(url);
+    assert.equal(engine.hasCachedBuffer(url), false);
+    await engine.loadAudioBuffer(url);
+    await waveformCache.getSourceSummary(url);
+    assert.equal(env.decodes, 2);
+    assert.equal(env.createdContexts, 1);
+    waveformCache.clear();
+    assert.equal(engine.hasCachedBuffer(url), false);
+  } finally {
+    waveformCache.clear();
+    engine.dispose();
+    env.restore();
+  }
+});
+
+test("peak preview precedes details; release cancels pending enrichment, FFT and playback together", async () => {
+  const env = installAudioTestGlobals();
+  const engine = getAudioEngine();
+  const url = "blob:peaks";
+  try {
+    const pending = engine.loadAudioBuffer(url);
+    assert.equal(engine.loadAudioBuffer(url), pending);
+    let firstTile: Float32Array | undefined;
+    const stale = waveformCache.getSourceSummary(url, preview => {
+      assert.equal(preview.spectrum, undefined);
+      assert.equal(preview.amplitudes[0], 0.5);
+      firstTile = waveformCache.getSpectrogram(url, 0, 256, 2);
+      assert.ok(firstTile?.length);
+      assert.equal(waveformCache.getSpectrogram(url, 0, 256, 2), firstTile);
+      releaseAudioResourceUrl(url);
+      assert.equal(waveformCache.size, 0);
+      assert.equal(engine.hasCachedBuffer(url), false);
+      assert.equal(waveformCache.getSpectrogram(url, 0, 256, 2), undefined);
+    });
+    assert.equal((await stale).spectrum, undefined);
+    assert.deepEqual(env.revokedUrls, [url]);
+    const fresh = await waveformCache.getSourceSummary(url);
+    assert.equal(fresh.spectrum?.rms[0], 0.5);
+    const tile = waveformCache.getSpectrogram(url, 0, 256, 2);
+    assert.ok(tile && tile !== firstTile);
+    for (let i = 0; i < 256; i++) waveformCache.getSpectrogram(url, i, i + 1, 1);
+    assert.notEqual(waveformCache.getSpectrogram(url, 0, 256, 2), tile, "LRU evicts the oldest view");
+    assert.equal(env.decodes, 2);
+    engine.clearBufferCache();
+    assert.equal(waveformCache.size, 0);
+    assert.equal(waveformCache.getSpectrogram(url, 0, 256, 2), undefined);
+  } finally {
+    engine.dispose();
+    env.restore();
+  }
+});
+
 test("WaveformCache invalidates, clears, and prevents stale in-flight decodes from repopulating cache", async () => {
   const env = installAudioTestGlobals();
   const cache = new WaveformCache();
@@ -367,8 +431,11 @@ test("WaveformCache invalidates, clears, and prevents stale in-flight decodes fr
     env.resolveNextDecode("stale-after-clear");
     await afterClearStale;
     assert.equal(cache.has("blob:wave-cleared"), false);
+    assert.equal(getAudioEngine().hasCachedBuffer("blob:wave-cleared"), false);
     assert.equal(cache.size, 0);
   } finally {
+    cache.clear();
+    getAudioEngine().dispose();
     env.restore();
   }
 });

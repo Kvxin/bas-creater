@@ -90,9 +90,36 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       }
     );
 
+    // Exercise actual desktop WAV restoration, Web Audio decoding and Canvas 2D output.
+    const waveform = '[data-ui="waveform-view"]';
+    await waitForVisible(waveform);
+    for (const mode of ["frequency", "classic", "spectrogram"] as const) {
+      if (mode !== "frequency") {
+        await (await $(waveform)).click();
+        const option = `[role="option"][data-value="${mode}"]`;
+        await waitForVisible(option);
+        await (await $(option)).click();
+      }
+      await browser.waitUntil(async () => browser.execute((view: string) => {
+        const canvas = document.querySelector<HTMLCanvasElement>('[data-clip-id="clip196"] canvas');
+        const ctx = canvas?.getContext("2d");
+        if (!canvas?.width || !canvas.height || !ctx) return false;
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        const alpha = new Set<number>();
+        let colored = false;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (!pixels[i + 3]) continue;
+          alpha.add(pixels[i + 3]!);
+          if (pixels[i + 1]! > pixels[i]! + 20) colored = true;
+        }
+        return view === "spectrogram" ? alpha.size > 2 : alpha.size === 2 && colored === (view === "frequency");
+      }, mode), { timeout: 15_000, timeoutMsg: `Missing ${mode} waveform pixels` });
+      await pauseForVideo();
+    }
+
     // 3. 选中预置文本弹幕并在右侧属性面板修改内容（点击首个 <td> 单元格避免 WebKitWebDriver 对 <tr> 点击报不可交互，且满足 WDIO v10 strictSelectors）
     console.log("[e2e-tauri] Step 3: selecting seeded resource & editing danmaku content");
-    const resourceCellSelector = '[data-ui="resources-list"] .resource-item td:first-child';
+    const resourceCellSelector = '[data-ui="resources-list"] .resource-item td:first-child:has([title*="开场字幕"])';
     await waitForVisible(resourceCellSelector, 15_000);
     await pauseForVideo();
     const resourceCell = await $(resourceCellSelector);
@@ -143,7 +170,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
         try {
           const snapshot = readDiskProjectSnapshot(state.projectFilePath);
           return snapshot.assets.some(
-            (asset) => asset.type === "text" && asset.danmu.content === editedText
+            (asset) => asset.type === "text" && asset.danmu.type === "text" && asset.danmu.content === editedText
           );
         } catch {
           return false;
@@ -159,7 +186,7 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
 
     // 4b. 验证时间轴 AE 风格独立关键帧通道快捷键（P / Shift+S / Shift+R / U）
     console.log("[e2e-tauri] Step 4b: exercising AE keyframe channel shortcuts (P / Shift+S / Shift+R / U)");
-    const clipSelector = '[data-ui="timeline-tracks"] [data-clip-id]';
+    const clipSelector = '[data-ui="timeline-tracks"] [data-clip-id="e2e_clip_1"]';
     await waitForVisible(clipSelector, 10_000);
     const clipEl = await $(clipSelector);
     await clipEl.click();

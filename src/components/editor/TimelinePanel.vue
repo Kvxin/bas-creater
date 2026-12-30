@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
-import { useElementSize } from "@vueuse/core";
+import { useElementSize, useStorage } from "@vueuse/core";
 import { Camera, EyeOff, FolderOpen, Link2, Lock, Sparkles } from "lucide-vue-next";
 import { ArrowDown, ArrowUp, Search, X } from "lucide-vue-next";
 import TimeRuler from "./TimeRuler.vue";
@@ -10,7 +10,7 @@ import TimelineTrackHeaders from "./timeline/TimelineTrackHeaders.vue";
 import TimelineTrackResizeHandle, { DEFAULT_TRACK_HEIGHT } from "./timeline/TimelineTrackResizeHandle.vue";
 import TimelineClipFilmstrip from "./timeline/TimelineClipFilmstrip.vue";
 import { DEFAULT_COORDINATE_REFERENCE } from "@/core/coordinates";
-import { CLIP_FILMSTRIP_HEADER_HEIGHT, isClipFilmstripExpanded } from "@/core/filmstrip";
+import { CLIP_FILMSTRIP_HEADER_HEIGHT, CLIP_FILMSTRIP_HEIGHT_THRESHOLD, isClipFilmstripExpanded } from "@/core/filmstrip";
 import {
   collectTimelineSnapCandidates,
   collectRazorSplitClipIds,
@@ -88,7 +88,7 @@ import {
   DialogHeader,
   DialogTitle
 } from "@/components/ui/dialog";
-import { WAVEFORM_GAIN_SAMPLE_COUNT } from "@/utils/audio/constants";
+import { isWaveformView, type WaveformView } from "@/utils/audio/constants";
 
 const { t, locale } = useI18n();
 
@@ -2005,19 +2005,18 @@ function isClipMuted(clip: TimelineClip): boolean {
   return timelineStore.isClipMuted(clip);
 }
 
-function buildGainSamples(clip: TimelineClip): number[] {
-  const volumeDb = getClipVolume(clip);
-  const muted = clip.disabled || isClipMuted(clip);
+const waveformView = useStorage<WaveformView>("danmakucut:waveform-view", "frequency", undefined, {
+  writeDefaults: false,
+  serializer: { read: value => isWaveformView(value) ? value : "frequency", write: value => value }
+});
 
-  const track = clipLaneById.value.get(clip.id)?.track;
-  const trackAudible = track ? isAudioTrackAudible(timelineStore.tracks, track) : false;
+const audioTracks = computed(() => timelineStore.tracks.filter(track => getTrackType(track) === "audio"));
+const audibleTracks = computed(() => new Set(
+  audioTracks.value.filter(track => isAudioTrackAudible(timelineStore.tracks, track)).map(track => track.id)
+));
 
-  if (muted || !trackAudible) {
-    return new Array(WAVEFORM_GAIN_SAMPLE_COUNT).fill(0);
-  }
-
-  const linearGain = dBToLinear(volumeDb);
-  return new Array(WAVEFORM_GAIN_SAMPLE_COUNT).fill(linearGain);
+function waveformGain(trackId: string, clip: TimelineClip): number {
+  return !clip.disabled && !isClipMuted(clip) && audibleTracks.value.has(trackId) ? dBToLinear(getClipVolume(clip)) : 0;
 }
 
 function handleVolumeChange(clipId: string, db: number) {
@@ -2046,6 +2045,8 @@ function handleVolumeSelect(clipId: string) {
   <div class="panel workbench-panel h-full w-full overflow-hidden flex flex-col select-none relative" data-ui="timeline-panel">
     <p v-if="effectDropError" role="alert" class="px-3 py-1 text-xs text-destructive">{{ effectDropError }}</p>
     <TimelineToolbar
+      v-model:waveform-view="waveformView"
+      :has-audio-track="audioTracks.length > 0"
       :current-time-display="currentTimeDisplay"
       @zoom-in="zoomIn"
       @zoom-out="zoomOut"
@@ -2373,7 +2374,9 @@ function handleVolumeSelect(clipId: string) {
                       : 0
                   "
                   :clip-start-ms="getDisplayClipStartMs(clip)"
-                  :gain-samples="buildGainSamples(clip)"
+                  :gain-linear="waveformGain(track.id, clip)"
+                  :view="waveformView"
+                  :split-stereo="getTrackHeight(track.id) > CLIP_FILMSTRIP_HEIGHT_THRESHOLD"
                   :pixels-per-second="pixelsPerSecond"
                   :scroll-left="scrollLeft"
                   :track-width="timelineViewportWidth"

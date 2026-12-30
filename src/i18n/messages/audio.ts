@@ -16,14 +16,26 @@
 const zhCN = {
   /** Tooltip of the draggable volume line over an audio clip. */
   volumeDrag: '拖动调整片段音量',
+  view: '波形视图：{mode}',
+  frequency: '频谱着色',
+  classic: '经典',
+  spectrogram: '频谱图',
 }
 
 const en: typeof zhCN = {
   volumeDrag: 'Drag to adjust clip volume',
+  view: 'Waveform view: {mode}',
+  frequency: 'Frequency bands',
+  classic: 'Classic',
+  spectrogram: 'Spectrogram',
 }
 
 const ja: typeof zhCN = {
   volumeDrag: 'ドラッグしてクリップの音量を調整',
+  view: '波形表示：{mode}',
+  frequency: '周波数帯別',
+  classic: 'クラシック',
+  spectrogram: 'スペクトログラム',
 }
 
 export default { 'zh-CN': zhCN, en, ja }

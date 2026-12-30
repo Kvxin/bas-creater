@@ -51,6 +51,8 @@
 
 ### 3. 音频瞬态节拍检测
 
+当前层级有音频轨道时，`TimelineToolbar.vue` 显示波形视图选择器。`TimelinePanel.vue` 用 `useStorage` 在 `localStorage` 的 `danmakucut:waveform-view` 记忆 `frequency`（默认）、`classic` 或 `spectrogram`，非法值回退到 `frequency`。偏好不进入工程、选区、撤销或自动保存；三种视图的采样和失效见[编辑器状态与音频](editor-state-audio.md)。
+
 `src/core/audioBeats.ts` 的 `computeRmsEnvelope` 与 `detectAudioBeatsFromEnvelope` 使用对数能量通量、局部均值/标准差阈值和最小间隔峰值拾取，在 `[sourceInMs, sourceInMs + clipDurationMs)` 音源窗口内检测并映射到根时间轴，结果量化到 `0.1ms` 且受 `MAX_AUDIO_BEAT_MARKERS = 512` 限制；`src/utils/audio/audio-beats.ts` 仅负责从 `AudioBuffer` 提取多声道 PCM，`useTimelineStore.detectBeatMarkersFromClip` 通过 `mergeBeatMarkers` 追加检测结果并保留手动标记，工具栏与音频片段右键菜单共用该入口。
 
 ### 4. 非破坏性裁剪、同轨涟漪删除与拆分
