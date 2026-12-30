@@ -31,7 +31,6 @@ import {
 import type { EffectPoint } from "@/types/effects";
 import type {
   TimelineClip,
-  TimelineGroupClip,
   TimelineResourceClip,
   TimelineKeyframe,
   TimelineKeyframeProperties,
@@ -65,6 +64,13 @@ import {
   type AnimatableKey
 } from "@/core/danmuProperties";
 import { flattenTimelineClips, visitTimelineClips } from "@/core/timelineGroups";
+import {
+  resolveGroupPreviewCompilation,
+  resolveGroupTarget,
+  scopedCameraTracks,
+  type GroupPreviewOptions,
+  type ResolvedGroupTarget
+} from "@/core/groupPreview";
 import { isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { isValidBvid } from "@/core/buttonTarget";
 import { normalizeViewBoxString } from "@/core/svgPath";
@@ -2259,12 +2265,6 @@ export interface BasExportScopeOptions {
   rebaseToZero?: boolean;
 }
 
-interface ResolvedGroupTarget {
-  group: TimelineGroupClip;
-  offsetMs: number;
-  ancestorsVisible: boolean;
-}
-
 const collectAudioClipIds = (tracks: TimelineTrack[]): Set<string> => {
   const audioIds = new Set<string>();
   const walk = (scope: TimelineTrack[]) => {
@@ -2277,37 +2277,6 @@ const collectAudioClipIds = (tracks: TimelineTrack[]): Set<string> => {
   };
   walk(tracks);
   return audioIds;
-};
-
-const resolveGroupTarget = (
-  rootTracks: TimelineTrack[],
-  activeGroupPath: readonly string[]
-): ResolvedGroupTarget | null => {
-  if (activeGroupPath.length === 0) return null;
-  let scopeTracks = rootTracks;
-  let offsetMs = 0;
-  let ancestorsVisible = true;
-  let currentGroup: TimelineGroupClip | null = null;
-  for (const groupId of activeGroupPath) {
-    let matchedTrack: TimelineTrack | null = null;
-    let matchedGroup: TimelineGroupClip | null = null;
-    for (const track of scopeTracks) {
-      const found = track.clips.find(
-        (clip): clip is TimelineGroupClip => clip.kind === "group" && clip.id === groupId
-      );
-      if (found) {
-        matchedTrack = track;
-        matchedGroup = found;
-        break;
-      }
-    }
-    if (!matchedTrack || !matchedGroup) return null;
-    if (!isDanmuTrackEffectivelyVisible(scopeTracks, matchedTrack)) ancestorsVisible = false;
-    offsetMs += matchedGroup.startTime;
-    currentGroup = matchedGroup;
-    scopeTracks = matchedGroup.tracks;
-  }
-  return currentGroup ? { group: currentGroup, offsetMs, ancestorsVisible } : null;
 };
 
 const collectSelectedExportClips = (
@@ -2389,14 +2358,21 @@ const clipResourceClipToWindow = (
 
 const resolveScopedExportClips = (
   tracks: TimelineTrack[],
-  options: BasExportScopeOptions & { audioResourceIds?: Iterable<string> } = {}
+  options: BasExportScopeOptions & { audioResourceIds?: Iterable<string>; groupPreview?: GroupPreviewOptions } = {}
 ): {
   clips: TimelineResourceClip[];
   rebaseOffsetMs: number;
-  fallbackGroupTarget: ResolvedGroupTarget | null;
+  cameraTracks: TimelineTrack[];
 } => {
   const audioClipIds = collectAudioClipIds(tracks);
   const audioResourceIds = new Set(options.audioResourceIds);
+  if (options.groupPreview) {
+    const preview = resolveGroupPreviewCompilation(tracks, options.groupPreview);
+    return {
+      ...preview,
+      clips: preview.clips.filter(clip => !audioClipIds.has(clip.id) && !audioResourceIds.has(clip.resourceId))
+    };
+  }
   const scope = options.scope ?? "project";
   const activeGroupPath = options.activeGroupPath ?? [];
   let clips: TimelineResourceClip[] = [];
@@ -2471,7 +2447,7 @@ const resolveScopedExportClips = (
           : 0
       : 0;
 
-  return { clips, rebaseOffsetMs, fallbackGroupTarget };
+  return { clips, rebaseOffsetMs, cameraTracks: scopedCameraTracks(tracks, fallbackGroupTarget) };
 };
 
 export const countScopedExportClips = (
@@ -2482,15 +2458,11 @@ export const countScopedExportClips = (
 export const compileTimelineToBas = (
   tracks: TimelineTrack[],
   resources: AnyDanmu[],
-  options: {
+  options: BasExportScopeOptions & {
     audioResourceIds?: Iterable<string>;
     reference?: KeyframeReferenceSize;
     disableCamera?: boolean;
-    scope?: BasExportScope;
-    activeGroupPath?: readonly string[];
-    selectedClipIds?: readonly string[];
-    workArea?: TimelineWorkAreaRange | null;
-    rebaseToZero?: boolean;
+    groupPreview?: GroupPreviewOptions;
     format?: BasExportFormat;
     onError?: (message: string, clipId?: string) => void;
     onDiagnostic?: (diagnostic: BasDiagnostic) => void;
@@ -2503,26 +2475,7 @@ export const compileTimelineToBas = (
     options.onError?.(message, clipId);
     options.onDiagnostic?.({ message, ...(clipId ? { clipId } : {}) });
   };
-  const { clips, rebaseOffsetMs, fallbackGroupTarget } = resolveScopedExportClips(tracks, options);
-  const cameraTracks: TimelineTrack[] = fallbackGroupTarget
-    ? [
-        {
-          id: "__scoped_export_root__",
-          name: "",
-          type: "danmu",
-          visible: true,
-          muted: false,
-          locked: false,
-          clips: [
-            {
-              ...fallbackGroupTarget.group,
-              startTime: fallbackGroupTarget.offsetMs,
-              cameraPassthrough: false
-            }
-          ]
-        }
-      ]
-    : tracks;
+  const { clips, rebaseOffsetMs, cameraTracks } = resolveScopedExportClips(tracks, options);
   const cameraScene = buildCameraSceneContext(cameraTracks, { disabled: options.disableCamera });
   const byId = new Map(clips.map(clip => [clip.id, clip]));
   if (byId.size !== clips.length) {
@@ -2543,6 +2496,8 @@ export const compileTimelineToBas = (
   let line = 1;
   return clips
     .map(clip => {
+      // 展平后的片段已有名称，组内预览无需为每条诊断上下文再次遍历整棵根轨道树。
+      const clipLabel = clip.name ? `${clip.id} / ${clip.name}` : clip.id;
       try {
         const resource = resourceById.get(clip.resourceId);
         if (!resource) throw new Error(`Missing resource for clip ${clip.id}`);
@@ -2572,7 +2527,7 @@ export const compileTimelineToBas = (
           options.onDiagnostic
             ? {
                 clipId: clip.id,
-                clipLabel: describeClip(tracks, clip.id),
+                clipLabel,
                 hasChildren: parentClipIds.has(clip.id),
                 onWarning: options.onDiagnostic
               }
@@ -2586,7 +2541,7 @@ export const compileTimelineToBas = (
         line += lineCount;
         return code;
       } catch (error) {
-        const message = `Clip ${describeClip(tracks, clip.id)}: ${error instanceof Error ? error.message : String(error)}`;
+        const message = `Clip ${clipLabel}: ${error instanceof Error ? error.message : String(error)}`;
         reportError(message, clip.id);
         return "";
       }

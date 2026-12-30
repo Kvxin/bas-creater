@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, nextTick, watch } from "vue";
+import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick, watch } from "vue";
 import { onClickOutside } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import {
@@ -8,6 +8,7 @@ import {
   CornerUpRight,
   Grid3x3,
   Image as ImageIcon,
+  Layers,
   Maximize,
   Minimize,
   Minus,
@@ -32,6 +33,7 @@ import {
 } from "@/core/previewReference";
 import { isSafeSeekParsedTarget } from "@/core/buttonTarget";
 import { buildCameraSceneContext, unprojectScreenDanmuChanges } from "@/core/camera";
+import { resolveGroupTarget, scopedCameraTracks, type GroupPreviewOptions } from "@/core/groupPreview";
 import { getActiveEffects } from "@/core/effects";
 import {
   basNameForClip,
@@ -85,6 +87,7 @@ const containerRef = ref<HTMLElement | null>(null);
 const danmakuRef = ref<HTMLElement | null>(null);
 let canvasObserver: ResizeObserver | null = null;
 let measuredDefinitions: Array<{ name: string; type: string; attrs: Record<string, unknown> }> = [];
+const measuredClipIds = shallowRef(new Map<string, string>());
 let seekButtonNames = new Set<string>();
 
 const {
@@ -114,12 +117,6 @@ const refreshParentReferenceSizes = () => {
   const context = document.createElement("canvas").getContext("2d");
   const sizes: Record<string, { width: number; height: number }> = {};
   if (canvas && context && canvas.offsetWidth > 0) {
-    const names = new Map(
-      timelineStore.tracks
-        .flatMap(track => track.clips)
-        .filter(clip => clip.kind === "resource")
-        .map(clip => [basNameForClip(clip.id), clip.id])
-    );
     const numeric = (value: unknown, proportion: number) => {
       if (typeof value === "number") return value;
       if (!value || typeof value !== "object" || !("value" in value)) return NaN;
@@ -127,7 +124,7 @@ const refreshParentReferenceSizes = () => {
       return item.numType === "percent" ? (item.value * proportion) / 100 : item.value;
     };
     for (const definition of measuredDefinitions) {
-      const id = names.get(definition.name);
+      const id = measuredClipIds.value.get(definition.name);
       if (!id || definition.type !== "DefText") continue;
       const attrs = definition.attrs;
       const fontSize = numeric(attrs.fontSize, canvas.offsetWidth);
@@ -152,6 +149,15 @@ const refreshParentReferenceSizes = () => {
 const isPlaying = computed(() => timelineStore.isPlaying);
 const sceneMode = ref(false);
 const compositionGuidesEnabled = ref(false);
+const groupContextEnabled = ref(false);
+const groupPreview = computed<GroupPreviewOptions | undefined>(() => timelineStore.activeGroupPath.length
+  ? { path: timelineStore.activeGroupPath, mode: groupContextEnabled.value ? "context" : "isolated" }
+  : undefined);
+const rootTimeMs = computed(() => timelineStore.activeGroupOffsetMs + timelineStore.currentTime);
+// Store 始终使用组内播放头；参考视频独立对齐根时间，仅上下文舞台保留 BAS 根时钟。
+const stageOriginMs = computed(() => groupPreview.value?.mode === "context" ? timelineStore.activeGroupOffsetMs : 0);
+const stageSeconds = (localMs: number) => (stageOriginMs.value + localMs) / 1000;
+const localClockMs = () => Math.max(0, basService.getCurrentTime() - stageOriginMs.value);
 
 const danmuById = computed(() => new Map(danmuStore.danmus.map(item => [item.id, item])));
 
@@ -171,11 +177,13 @@ const syncCanvasReferenceSize = (): boolean => {
   return true;
 };
 
-const previewCameraScene = computed(() =>
-  buildCameraSceneContext(timelineStore.tracks, {
+const previewCameraScene = computed(() => {
+  const tracks = timelineStore.rootTracks;
+  const target = resolveGroupTarget(tracks, timelineStore.activeGroupPath);
+  return buildCameraSceneContext(scopedCameraTracks(tracks, target, groupContextEnabled.value), {
     disabled: !timelineStore.cameraPreviewEnabled || timelineStore.activeScopeDisabled
-  })
-);
+  });
+});
 
 const previewEntryMeta = computed(() => {
   if (timelineStore.activeScopeDisabled) return [];
@@ -183,6 +191,7 @@ const previewEntryMeta = computed(() => {
   const cameraScene = previewCameraScene.value;
   const resources = danmuById.value;
   const cameraEnabled = timelineStore.cameraPreviewEnabled;
+  const offset = timelineStore.activeGroupOffsetMs;
 
   const entries: Array<{
     clip: Extract<TimelineClip, { kind: "resource" }>;
@@ -195,8 +204,9 @@ const previewEntryMeta = computed(() => {
   for (const track of timelineStore.trackLanes) {
     if (!isDanmuTrackEffectivelyVisible(timelineStore.tracks, track)) continue;
     const trackLocked = timelineStore.isTrackLocked(track.id);
-    for (const clip of track.clips) {
-      if (clip.disabled || clip.kind !== "resource") continue;
+    for (const localClip of track.clips) {
+      if (localClip.disabled || localClip.kind !== "resource") continue;
+      const clip = offset ? { ...localClip, startTime: localClip.startTime + offset } : localClip;
       const resource = resources.get(clip.resourceId);
       if (!resource) continue;
       const danmu = (clip.overrides ? { ...resource, ...clip.overrides } : resource) as AnyDanmu;
@@ -228,7 +238,7 @@ const previewEntryMeta = computed(() => {
 const previewTransformItems = computed(() => {
   if (isPlaying.value || sceneMode.value) return [];
 
-  const currentTime = timelineStore.currentTime;
+  const currentTime = rootTimeMs.value;
   const reference = timelineStore.canvasReferenceSize ?? undefined;
   const cameraScene = previewCameraScene.value;
   const items: Array<{
@@ -243,6 +253,8 @@ const previewTransformItems = computed(() => {
 
   for (const entry of previewEntryMeta.value) {
     const { clip, danmu, staticEffectiveDanmu, cameraRig, trackLocked } = entry;
+    // 隔离模式下若父链在组外，BAS 没有这个子元素，也不能为其保留命中区域。
+    if (groupPreview.value && clip.parentClipId && !measuredClipIds.value.has(basNameForClip(clip.id))) continue;
     let effectiveDanmu = staticEffectiveDanmu;
     if (!effectiveDanmu) {
       try {
@@ -296,7 +308,7 @@ const handleSelectMotionPathWaypoint = (payload: {
   absoluteTimeMs: number;
 }) => {
   timelineStore.selectChannelKeyframe(payload.clipId, payload.waypointId, "position");
-  timelineStore.setCurrentTime(Math.max(0, payload.absoluteTimeMs));
+  timelineStore.setCurrentTime(Math.max(0, payload.absoluteTimeMs - timelineStore.activeGroupOffsetMs));
 };
 
 const handleCommitMotionPathWaypoint = (payload: {
@@ -394,7 +406,7 @@ const handleTransformCommit = (updates: Array<{ clipId: string; changes: Partial
           currentScreenDanmu: screenItem.danmu,
           zWorld: evaluateClipZAtTime(clip, localTimeMs),
           clipId: clip.id,
-          timelineTimeMs: timelineStore.currentTime,
+          timelineTimeMs: rootTimeMs.value,
           scene: previewCameraScene.value,
           reference: timelineStore.canvasReferenceSize ?? undefined
         });
@@ -492,6 +504,7 @@ let previewFrame: number | null = null;
 let previewUnmounted = false;
 let previewRequestedAt: number | undefined;
 let loadedCode: string | undefined;
+let loadedScope: string | undefined;
 
 const {
   backdropMode,
@@ -596,14 +609,17 @@ async function startAudioPlayback(startTimeMs: number) {
   const loopBounds = activeLoopBounds.value;
   await scheduleAudioPlayback({
     audioEngine,
-    tracks: timelineStore.tracks,
+    tracks: timelineStore.rootTracks,
+    group: groupPreview.value
+      ? { offsetMs: timelineStore.activeGroupOffsetMs, durationMs: timelineStore.duration }
+      : undefined,
     audioResources: audioStore.audioResources,
     startTimeMs,
     windowEndMs: loopBounds?.endMs ?? null,
     isStillActive: () => requestId === audioPlaybackRequestId && timelineStore.isPlaying,
     isClipMuted: clip => timelineStore.isClipMuted(clip),
     getEffectiveVolume: clip => timelineStore.getEffectiveVolume(clip),
-    getCurrentTimeMs: () => basService.getCurrentTime(),
+    getCurrentTimeMs: localClockMs,
     onLoadError: (clipId, err) => {
       console.warn(`[PreviewPanel] Failed to load audio for clip ${clipId}:`, err);
     }
@@ -619,7 +635,7 @@ const startSyncLoop = () => {
   if (animationFrameId) cancelAnimationFrame(animationFrameId);
   const loop = () => {
     if (timelineStore.isPlaying) {
-      const currentTime = basService.getCurrentTime();
+      const currentTime = localClockMs();
       const loopBounds = activeLoopBounds.value;
 
       if (loopBounds) {
@@ -657,7 +673,7 @@ function stopPlayback(seekTimeMs?: number) {
   timelineStore.isPlaying = false;
   stopSyncLoop();
 
-  const targetTime = Math.max(0, Math.min(seekTimeMs ?? basService.getCurrentTime(), timelineStore.duration));
+  const targetTime = Math.max(0, Math.min(seekTimeMs ?? localClockMs(), timelineStore.duration));
   seekTimeline(targetTime);
 }
 
@@ -669,7 +685,7 @@ function seekTimeline(timeMs: number) {
   const previousTime = timelineStore.currentTime;
   timelineStore.setCurrentTime(timeMs);
   if (timelineStore.currentTime === previousTime && basInitialized.value) {
-    basService.seek(timelineStore.currentTime / 1000, true);
+    basService.seek(stageSeconds(timelineStore.currentTime), true);
     syncReferenceVideoNow(true);
     if (timelineStore.isPlaying) void startAudioPlayback(timelineStore.currentTime);
   }
@@ -677,11 +693,11 @@ function seekTimeline(timeMs: number) {
 
 const handleBasPlayerSeek = (sec: number) => {
   if (!timelineStore.isPlaying || !basInitialized.value || !Number.isFinite(sec)) return;
-  const clampedMs = Math.max(0, Math.min(sec * 1000, timelineStore.duration));
+  const clampedMs = Math.max(0, Math.min(sec * 1000 - stageOriginMs.value, timelineStore.duration));
   const loopBounds = activeLoopBounds.value;
   if (loopBounds) {
     const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
-    if (clampedMs >= loopBounds.endMs - epsilonMs) {
+    if (clampedMs >= loopBounds.endMs - epsilonMs || (groupPreview.value && clampedMs < loopBounds.startMs)) {
       seekTimeline(loopBounds.startMs);
       return;
     }
@@ -732,35 +748,49 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
   }
   const diagnostics: BasDiagnostic[] = [];
   const ranges: Array<{ clipId: string; startLine: number; endLine: number }> = [];
+  const scope = JSON.stringify(groupPreview.value ?? null);
+  const fail = async (errors: BasDiagnostic[]) => {
+    if (revision !== previewRevision || previewUnmounted) {
+      if (measurement) measurement.outcome = "superseded";
+      return false;
+    }
+    if (measurement) measurement.outcome = "error";
+    measurePreviewPaint(measurement);
+    previewErrors.value = errors;
+    needsRecompile.value = true;
+    // 同一范围仍可查看上次成功帧；跨范围时旧舞台的对象与时钟已不适用。
+    if (loadedScope !== undefined && loadedScope !== scope) {
+      loadedScope = undefined;
+      loadedCode = undefined;
+      measuredDefinitions = [];
+      measuredClipIds.value = new Map();
+      seekButtonNames.clear();
+      timelineStore.parentReferenceSizes = {};
+      await basService.replaceParsed(null, stageSeconds(timelineStore.currentTime));
+    }
+    return false;
+  };
   try {
     const compileStart = measurement ? performance.now() : 0;
     const code = compileTimelineToBas(
-      timelineStore.activeScopeDisabled ? [] : timelineStore.tracks,
+      timelineStore.activeScopeDisabled ? [] : timelineStore.rootTracks,
       danmuStore.danmus,
       {
         audioResourceIds: audioStore.audioResources.map(resource => resource.id),
         reference: timelineStore.canvasReferenceSize ?? undefined,
         disableCamera: !timelineStore.cameraPreviewEnabled,
+        groupPreview: groupPreview.value,
         onDiagnostic: diag => diagnostics.push(diag),
         onRange: (clipId, startLine, endLine) => ranges.push({ clipId, startLine, endLine })
       }
     );
     if (measurement) measurement.compileMs = performance.now() - compileStart;
     const blockingDiagnostics = diagnostics.filter(diag => diag.severity !== "warning");
-    if (blockingDiagnostics.length) {
-      if (revision !== previewRevision || previewUnmounted) {
-        if (measurement) measurement.outcome = "superseded";
-        return false;
-      }
-      if (measurement) measurement.outcome = "error";
-      measurePreviewPaint(measurement);
-      previewErrors.value = blockingDiagnostics;
-      needsRecompile.value = true;
-      return false;
-    }
+    if (blockingDiagnostics.length) return fail(blockingDiagnostics);
     if (code === loadedCode) {
+      loadedScope = scope;
       refreshParentReferenceSizes();
-      if (seekToCurrent) basService.seek(timelineStore.currentTime / 1000, true);
+      if (seekToCurrent) basService.seek(stageSeconds(timelineStore.currentTime), true);
       previewErrors.value = [];
       needsRecompile.value = false;
       if (measurement) measurement.outcome = "unchanged";
@@ -772,15 +802,7 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
     try {
       parsed = code.trim() ? await parseBasDSL(code) : { defs: [], sets: [] };
     } catch (error) {
-      if (revision !== previewRevision || previewUnmounted) {
-        if (measurement) measurement.outcome = "superseded";
-        return false;
-      }
-      if (measurement) measurement.outcome = "error";
-      measurePreviewPaint(measurement);
-      previewErrors.value = [resolveBasParseError(error, code, ranges, timelineStore.tracks)];
-      needsRecompile.value = true;
-      return false;
+      return fail([resolveBasParseError(error, code, ranges, timelineStore.rootTracks)]);
     } finally {
       if (measurement) measurement.parseMs = performance.now() - parseStart;
     }
@@ -801,7 +823,7 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
         .map(definition => String(definition.name))
     );
     const loadStart = measurement ? performance.now() : 0;
-    const targetSec = seekToCurrent ? timelineStore.currentTime / 1000 : basService.getCurrentTime() / 1000;
+    const targetSec = seekToCurrent ? stageSeconds(timelineStore.currentTime) : basService.getCurrentTime() / 1000;
     loadedCode = undefined;
     try {
       await basService.replaceParsed(code.trim() ? { ...parsed, stime: 0 } : null, targetSec);
@@ -813,30 +835,25 @@ const compileAndLoad = async (seekToCurrent = true): Promise<boolean> => {
       return false;
     }
     measuredDefinitions = definitions;
+    measuredClipIds.value = new Map(ranges.map(({ clipId }) => [basNameForClip(clipId), clipId]));
     seekButtonNames = nextSeekButtonNames;
     refreshParentReferenceSizes();
     loadedCode = code;
+    loadedScope = scope;
     previewErrors.value = [];
     needsRecompile.value = false;
     if (measurement) measurement.outcome = "loaded";
     measurePreviewPaint(measurement);
     return true;
   } catch (error) {
-    if (revision !== previewRevision || previewUnmounted) {
-      if (measurement) measurement.outcome = "superseded";
-      return false;
-    }
-    if (measurement) measurement.outcome = "error";
-    measurePreviewPaint(measurement);
-    previewErrors.value = [{ message: error instanceof Error ? error.message : String(error) }];
-    needsRecompile.value = true;
-    return false;
+    return fail([{ message: error instanceof Error ? error.message : String(error) }]);
   }
 };
 
 watch(
-  () => [timelineStore.activeGroupPath.join("/"), timelineStore.activeScopeDisabled] as const,
+  [() => timelineStore.activeGroupPath.join("/"), () => timelineStore.activeScopeDisabled],
   () => {
+    groupContextEnabled.value = false;
     stopPlayback(timelineStore.currentTime);
     ++previewRevision;
     needsRecompile.value = true;
@@ -845,7 +862,7 @@ watch(
 );
 
 watch(
-  [() => danmuStore.danmus, () => timelineStore.tracks, () => audioStore.audioResources, () => timelineStore.cameraPreviewEnabled],
+  [() => danmuStore.danmus, () => timelineStore.rootTracks, () => audioStore.audioResources, () => timelineStore.cameraPreviewEnabled],
   () => {
     ++previewRevision;
     timelineStore.parentReferenceSizes = {};
@@ -856,13 +873,19 @@ watch(
 );
 
 watch(
-  [() => timelineStore.tracks, () => audioStore.audioResources, activeLoopBounds, () => timelineStore.activeScopeDisabled],
-  ([, , loopBounds]) => {
+  [() => timelineStore.rootTracks, () => audioStore.audioResources, activeLoopBounds,
+    () => timelineStore.activeGroupOffsetMs, () => timelineStore.activeScopeDisabled],
+  ([, , loopBounds, offset], [, , , previousOffset]) => {
     if (!timelineStore.isPlaying) return;
-    const currentMs = basService.getCurrentTime();
+    if (groupPreview.value && offset !== previousOffset) {
+      // 原点已移动，旧舞台时钟不能减去新偏移。按组内播放头重建镜头、上下文和音频。
+      void refreshGroupPreview(groupContextEnabled.value, timelineStore.currentTime);
+      return;
+    }
+    const currentMs = localClockMs();
     if (loopBounds) {
       const epsilonMs = getPlaybackLoopEpsilonMs(timelineStore.fps, loopBounds);
-      if (currentMs >= loopBounds.endMs - epsilonMs) {
+      if (currentMs >= loopBounds.endMs - epsilonMs || (groupPreview.value && currentMs < loopBounds.startMs)) {
         seekTimeline(loopBounds.startMs);
         return;
       }
@@ -876,7 +899,13 @@ watch(
   () => timelineStore.currentTime,
   time => {
     if (publishingClock || !basInitialized.value) return;
-    basService.seek(time / 1000, true);
+    // 播放中从时间尺或快捷键跳到循环窗外时，须在重排根音频前回到入点。
+    const bounds = timelineStore.isPlaying && groupPreview.value && activeLoopBounds.value;
+    if (bounds && (time < bounds.startMs || time >= bounds.endMs)) {
+      seekTimeline(bounds.startMs);
+      return;
+    }
+    basService.seek(stageSeconds(time), true);
     if (timelineStore.isPlaying) void startAudioPlayback(time);
   },
   { flush: "sync" }
@@ -1048,6 +1077,20 @@ const togglePlay = async () => {
   }
 };
 
+const refreshGroupPreview = async (context: boolean, localMs: number) => {
+  const resume = timelineStore.isPlaying;
+  if (resume) stopPlayback(localMs);
+  groupContextEnabled.value = context;
+  const revision = ++previewRevision;
+  needsRecompile.value = true;
+  if (resume) {
+    await nextTick();
+    if (!previewUnmounted && revision === previewRevision) await togglePlay();
+  } else {
+    schedulePreview();
+  }
+};
+
 const playFromStart = async () => {
   if (!basInitialized.value) return;
   if (timelineStore.duration <= 0) {
@@ -1057,7 +1100,7 @@ const playFromStart = async () => {
   stopPlayback();
   const requestId = ++playbackRequestId;
 
-  seekTimeline(0);
+  seekTimeline(groupPreview.value ? activeLoopBounds.value?.startMs ?? 0 : 0);
 
   if (needsRecompile.value) {
     const compiled = await compileAndLoad(true);
@@ -1166,6 +1209,12 @@ const handleTimecodeJump = (timeMs: number) => {
 
       <!-- Controls Overlay: Camera View + Zoom + Fullscreen -->
       <div class="preview-view-tools absolute top-2.5 right-2.5 z-10 flex items-center gap-0.5 rounded-lg border p-0.5" @mousedown.stop @wheel.stop>
+        <Button v-if="groupPreview" type="button" variant="ghost" size="icon" data-ui="toggle-group-context"
+          class="size-7" :class="{ 'bg-secondary text-secondary-foreground': groupContextEnabled }"
+          :aria-pressed="groupContextEnabled" :aria-label="t('preview.groupContext')" :title="t('preview.groupContext')"
+          @click="refreshGroupPreview(!groupContextEnabled, localClockMs())">
+          <Layers class="size-3.5" />
+        </Button>
         <Button type="button" variant="ghost" size="sm" data-ui="toggle-camera-scene"
           class="px-1.5 text-[11px]" :class="{ 'bg-secondary text-secondary-foreground': sceneMode }"
           :aria-pressed="sceneMode" :title="t('camera.scene.hint')" @click="toggleScene">
@@ -1396,7 +1445,7 @@ const handleTimecodeJump = (timeMs: number) => {
         <div
           ref="danmakuRef"
           id="danmaku"
-          class="preview-canvas group relative flex items-center justify-center border select-none"
+          class="preview-canvas group relative flex items-center justify-center select-none"
           :class="backdropMode === 'checkerboard' ? 'preview-canvas--checkerboard' : 'bg-black'"
           :style="{ width: canvasWidth + 'px', height: canvasHeight + 'px' }"
           @click.capture="handleDanmakuClickCapture"
@@ -1490,7 +1539,7 @@ const handleTimecodeJump = (timeMs: number) => {
             :canvas-scale="scale"
             :motion-path-context="selectedMotionPathContext"
             :selected-keyframe-id="timelineStore.selectedKeyframeId"
-            :current-time-ms="timelineStore.currentTime"
+            :current-time-ms="rootTimeMs"
             :keyframe-tolerance-ms="getKeyframeToleranceMs(timelineStore.fps)"
             @select="handleTransformSelection"
             @commit="handleTransformCommit"
@@ -1500,6 +1549,7 @@ const handleTimecodeJump = (timeMs: number) => {
         </div>
       </div>
       <CameraScene v-if="sceneMode" ref="scene" v-model:zoom="sceneZoom"
+        :group-preview="groupPreview"
         :canvas-width="canvasWidth" :canvas-height="canvasHeight" />
     </div>
 
@@ -1549,7 +1599,9 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 .preview-canvas {
-  border-color: color-mix(in oklab, var(--muted-foreground) 40%, var(--preview));
+  /* BAS 的百分比与选框必须共用整个工程画布，边线不能占用布局尺寸。 */
+  outline: 1px solid color-mix(in oklab, var(--muted-foreground) 40%, var(--preview));
+  outline-offset: -1px;
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.16), 0 8px 24px rgb(0 0 0 / 0.24);
 }
 

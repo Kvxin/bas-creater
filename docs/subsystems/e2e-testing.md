@@ -24,7 +24,10 @@
 - 自动拉起 Vite 开发服务器（`127.0.0.1:5173/bas-creater/`），在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
 - 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。
 
+- `e2e/web/group-preview.spec.ts` 使用静音 PCM 文件和浏览器真实 Web Audio，记录音源偏移、时长、停止及循环重排；同时验证分组内外镜头、路点、2D/3D 拖拽、上下文只读、跨组父框、导出隔离、两层嵌套和播放态按钮跳转。用例清理音频 URL 并恢复原型方法。
+
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
+- `e2e/tauri/editor.spec.ts` 在隔离的磁盘工程中成组并复用同一素材，验证进组、上下文开关及返回根层时的 BAS 实例数量与可编辑选框数量。
 - **Linux 无 GUI 环境**：`pnpm test:e2e:tauri` 执行 `e2e/shared/tauriRunner.ts`，检测到 `platform === "linux"` 且未设置 `DISPLAY` 时，自动通过 `xvfb-run`（或在缺少 `xauth` 时直接拉起 `Xvfb`）提供 `1440x900x24` 虚拟 X11 显示并启动 WDIO；`wdio.conf.ts` 在无头 Xvfb 下若检测到 `openbox` 会一并拉起轻量窗口管理器以确保 GTK 窗口正确居中与获焦，在 `beforeTest` 启动 `ffmpeg -f x11grab -i $DISPLAY` 全程录屏，在 `afterTest` 向 `ffmpeg.stdin` 发送 `q` 优雅落盘 MP4（含 `+faststart` 索引）。
 - **Windows 本地与 CI**：直接启动 WDIO 与 `tauri-driver`（依赖与本机 WebView2 Runtime 主版本匹配的 `msedgedriver`，微软官方下载地址为 `https://msedgedriver.microsoft.com/`），`recorder.ts` 自动切换为 `ffmpeg -f gdigrab -i desktop` 全程录制 MP4。由于 WebView2 Runtime 150+ 会对提权进程忽略 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`（`--remote-debugging-port`），Windows CI 通过 `e2e/tauri/helpers/runMediumIntegrity.ps1` 将测试步骤降权至标准用户（Medium Integrity）运行；本地非管理员开发机无需降权，直接运行 `pnpm test:e2e:tauri` 即可。
 - **WebDriver Classic 与串行查询约束**：`wdio.conf.ts` 显式设置 `"wdio:enforceWebDriverClassic": true`，且桌面用例通过串行 `waitForVisible` 替代 WDIO v10 内置的 `waitForDisplayed()`（其内部 `Promise.all` 并发 `executeScript` 会在单线程 `WebKitWebDriver` 下死锁）；Linux 失败时直接依靠全程 MP4 录像而不调用在软件渲染下会阻塞的 `WebKitWebDriver` `GET /screenshot`。

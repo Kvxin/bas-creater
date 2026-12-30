@@ -13,6 +13,7 @@ import {
 import { sampleClipDanmusAtTime } from "@/core/filmstrip";
 import { evaluateClipZAtTime } from "@/core/keyframes";
 import { flattenTimelineClips } from "@/core/timelineGroups";
+import { resolveGroupPreviewCompilation, type GroupPreviewOptions } from "@/core/groupPreview";
 
 /** 正交观察器的两个屏幕基向量。投影与拖动逆变换使用相同的基。 */
 export const sceneView = (yaw: number, pitch: number) => {
@@ -79,11 +80,14 @@ export const sampleSceneLayers = (
   tracks: TimelineTrack[],
   resources: AnyDanmu[],
   time: number,
-  reference: CoordinateReferenceSize
+  reference: CoordinateReferenceSize,
+  groupPreview?: GroupPreviewOptions
 ) => {
-  const scene = buildCameraSceneContext(tracks);
+  const preview = groupPreview && resolveGroupPreviewCompilation(tracks, groupPreview);
+  const scene = buildCameraSceneContext(preview?.cameraTracks ?? tracks);
+  const cameras = new Map([...scene.camerasByScope.values()].flat().map(entry => [entry.clip.id, entry.clip]));
   const resourcesById = new Map(resources.map(resource => [resource.id, resource]));
-  const clips = flattenTimelineClips(tracks).filter(clip =>
+  const clips = (preview?.clips ?? flattenTimelineClips(tracks)).filter(clip =>
     resourcesById.has(clip.resourceId) && time >= clip.startTime && time <= clip.startTime + clip.duration
   );
   const byId = new Map(clips.map(clip => [clip.id, clip]));
@@ -109,7 +113,8 @@ export const sampleSceneLayers = (
       (parsePercentOrPixels(base.y, "y", reference) - 50) * reference.height / reference.width,
       z
     ];
-    return [{ clip, root, item, camera, point, base }];
+    const cameraClip = camera?.cameraClipId ? cameras.get(camera.cameraClipId) : undefined;
+    return [{ clip, root, item, camera, cameraClip, point, base }];
   }).sort((a, b) => (a.item.danmu.zIndex ?? 0) - (b.item.danmu.zIndex ?? 0));
 };
 

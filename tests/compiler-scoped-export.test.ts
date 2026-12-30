@@ -153,6 +153,64 @@ test("Issue #84: currentGroup export isolates nested group clips, supports rebas
   assert.equal(nestedGroup.startTime, 1500);
 });
 
+test("#134 context keeps overlapping root timestamps, visible parent chains and a hidden host's own group", () => {
+  const resources: AnyDanmu[] = [{ id: "r", type: "text", content: "Layer" }];
+  const group: TimelineGroupClip = {
+    kind: "group", name: "G", id: "G", trackId: "host", startTime: 10000, duration: 4000,
+    tracks: [
+      makeTrack("fg", [makeResourceClip("A", "fg", "r", { startTime: 500, parentClipId: "OuterParent" })]),
+      makeTrack("tail", [makeResourceClip("B", "tail", "r", { startTime: 2000 })]),
+      makeTrack("off", [makeResourceClip("hidden", "off", "r")], { visible: false })
+    ]
+  };
+  const tracks = [
+    makeTrack("host", [group]),
+    makeTrack("bg", [
+      makeResourceClip("OutEarly", "bg", "r", { duration: 5000 }),
+      makeResourceClip("Bg", "bg", "r", { startTime: 8000, duration: 8000 }),
+      makeResourceClip("OutLate", "bg", "r", { startTime: 20000 })
+    ]),
+    makeTrack("family", [
+      makeResourceClip("Grand", "family", "r", { startTime: 4000 }),
+      makeResourceClip("OuterParent", "family", "r", { startTime: 8000, parentClipId: "Grand" }),
+      makeResourceClip("AtEnd", "family", "r", { startTime: 14000 })
+    ]),
+    makeTrack("silent", [makeResourceClip("muted", "silent", "r", { startTime: 11000, disabled: true })]),
+    makeTrack("sound", [makeResourceClip("audio", "sound", "audio", { duration: 30000 })], { type: "audio" })
+  ];
+  const preview = (mode: "context" | "isolated") => compileTimelineToBas(tracks, resources, {
+    groupPreview: { path: ["G"], mode }
+  });
+  for (const visible of [true, false]) {
+    tracks[0]!.visible = visible;
+    const before = JSON.stringify(tracks);
+    const code = preview("context");
+    // Hidden ancestors must not lift the group above its siblings in the equal-zIndex DOM order.
+    assert.deepEqual(Array.from(parseBas(code).defs, def => def.name), [
+      "obj_A", "obj_B", "obj_Bg", "obj_Grand", "obj_OuterParent"
+    ]);
+    assert.match(code, /set obj_A \{\} 10\.5s/);
+    assert.match(code, /set obj_Bg \{\} 8s/);
+    assert.match(code, /parent = "obj_OuterParent"/);
+    assert.match(code, /parent = "obj_Grand"/);
+    const isolated = preview("isolated");
+    assert.deepEqual(Array.from(parseBas(isolated).defs, def => def.name), ["obj_B"]);
+    assert.match(isolated, /set obj_B \{\} 2s/);
+    assert.equal(JSON.stringify(tracks), before);
+  }
+  group.disabled = true;
+  assert.equal(preview("isolated"), "");
+  assert.equal(preview("context"), "");
+  group.disabled = false;
+  assert.equal(compileTimelineToBas(tracks, resources, { groupPreview: { path: ["G", "gone"], mode: "context" } }), "");
+  const grand = tracks[2]!.clips[0]!;
+  assert.equal(grand.kind, "resource");
+  grand.parentClipId = "A";
+  assert.throws(() => preview("context"), /Cyclic parent/);
+  grand.parentClipId = "missing";
+  assert.throws(() => preview("context"), /Missing or hidden parent clip missing/);
+});
+
 test("Issue #84: selection export handles individual clips, group selection, audio filtering, and parent diagnostics", () => {
   const resources: AnyDanmu[] = [
     { id: "r_p", type: "text", content: "Parent", x: "50%", y: "40%" },

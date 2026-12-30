@@ -16,9 +16,10 @@ import {
 } from "@/core/camera";
 import { frameLayer, sampleSceneLayers, sceneCameraChanges, sceneLayerItem, sceneView, type SceneLayer } from "@/core/cameraScene";
 import { drawDanmuItem } from "@/utils/danmuFilmstripRenderer";
+import type { GroupPreviewOptions } from "@/core/groupPreview";
 import type { CameraTransformProperties, TimelineCameraClip } from "@/types/timeline";
 
-const props = defineProps<{ canvasWidth: number; canvasHeight: number }>();
+const props = defineProps<{ canvasWidth: number; canvasHeight: number; groupPreview?: GroupPreviewOptions }>();
 const zoom = defineModel<number>("zoom", { required: true });
 const { t } = useI18n();
 const timeline = useTimelineStore();
@@ -31,7 +32,9 @@ const reference = computed(() => ({ width: props.canvasWidth, height: props.canv
 const aspect = computed(() => props.canvasHeight / props.canvasWidth);
 const layers = computed(() => timeline.activeScopeDisabled
   ? []
-  : sampleSceneLayers(timeline.tracks, danmus.danmus, timeline.currentTime, reference.value));
+  : sampleSceneLayers(timeline.rootTracks, danmus.danmus, timeline.activeGroupOffsetMs + timeline.currentTime,
+    reference.value, props.groupPreview));
+const localIds = computed(() => new Set(timeline.tracks.flatMap(track => track.clips.map(clip => clip.id))));
 const editableIds = computed(() =>
   timeline.activeScopeDisabled
     ? new Set<string>()
@@ -51,13 +54,16 @@ const current = computed(() => {
   const selected = list.find(clip => clip.id === timeline.selectedClipId);
   if (selected) return selected;
   const layer = layers.value.find(layer => layer.clip.id === timeline.selectedClipId);
-  return list.find(clip => clip.id === layer?.camera?.cameraClipId) ??
-    list.find(clip => timeline.currentTime < clip.startTime + clip.duration) ?? list[0];
+  return (props.groupPreview ? layer?.cameraClip : list.find(clip => clip.id === layer?.camera?.cameraClipId)) ??
+    list.find(clip => timeline.currentTime < clip.startTime + clip.duration) ?? list[0] ??
+    (props.groupPreview ? layers.value.find(item => localIds.value.has(item.clip.id) && item.cameraClip)?.cameraClip : undefined);
 });
-const locked = computed(() => timeline.isTrackLocked(current.value?.trackId));
+const external = computed(() => !!current.value && !cameras.value.includes(current.value));
+const locked = computed(() => external.value || timeline.isTrackLocked(current.value?.trackId));
 const camera = computed<ActiveCameraSample | null>(() => {
   const clip = current.value;
   if (!clip) return null;
+  if (external.value) return layers.value.find(layer => layer.cameraClip?.id === clip.id)?.camera ?? null;
   return {
     cameraClipId: clip.id,
     model: clip.cameraModel ?? "one-node",
@@ -327,7 +333,7 @@ const finish = (event: PointerEvent) => {
   if (timeline.isPlaying) return;
   if (g.action === "depth" && depth && g.depth && depth.z !== g.depth.z && editableIds.value.has(depth.id)) {
     timeline.editDepthAtPlayhead(depth.id, depth.z);
-  } else if (current.value && Object.keys(changes).length) {
+  } else if (current.value && !locked.value && Object.keys(changes).length) {
     timeline.editCameraAtPlayhead(current.value.id, changes);
   }
 };
@@ -412,7 +418,7 @@ watch([() => current.value?.id, aspect], () => {
         <span class="absolute bottom-full mb-1.5 max-w-36 truncate rounded-sm bg-panel/80 px-1 text-[11px]">{{ current.name }}</span>
       </Button>
     </template>
-    <div v-else class="scene-add absolute left-3 top-12" @pointerdown.stop>
+    <div v-if="!current || !cameras.length" class="scene-add absolute left-3 top-12" @pointerdown.stop>
       <Button type="button" size="sm" variant="outline" @click="timeline.addCameraClip({ visibleOnly: true })">
         <Plus />{{ t("camera.scene.add") }}
       </Button>

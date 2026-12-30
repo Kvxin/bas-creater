@@ -1501,6 +1501,73 @@ test("early v7 camera tracks are not moved under a hidden track", () => {
   assert.equal(resolveActiveCameraForClipAtTime(scene, "c_title", 1000).cameraClipId, "cam");
 });
 
+test("#134 group previews preserve leading silence and sample the inherited or composition camera in root time", () => {
+  const text = makeText("title");
+  const camera = makeCameraClip("pan", "cam", {
+    duration: 20000, keyframes: [{ id: "end", timeMs: 20000, properties: { camX: 20 } }]
+  });
+  const group: TimelineGroupClip = {
+    kind: "group", id: "G", trackId: "host", name: "G", startTime: 10000, duration: 4000,
+    tracks: [makeTrack("fg", [makeResourceClip("A", "fg", text.id, { startTime: 500, duration: 2000, threeD: true })])]
+  };
+  const tracks = [makeTrack("cam", [camera]), makeTrack("host", [group]),
+    makeTrack("bg", [makeResourceClip("B", "bg", text.id, { duration: 20000 })])];
+  const groupPreview = { path: ["G"], mode: "isolated" } as const;
+  const preview = () => compileTimelineToBas(tracks, [text], { reference: REF, groupPreview });
+  for (const scope of ["composition", "track"] as const) {
+    camera.scope = scope;
+    if (scope === "track") camera.inheritedTargets = { trackId: "cam_host", clipIds: ["A"] };
+    const full = compileTimelineToBas(tracks, [text], { reference: REF });
+    const local = preview();
+    assert.deepEqual(Array.from(parseBas(local).defs, def => def.name), ["obj_A"]);
+    assert.match(local, /set obj_A \{\} 0\.5s/);
+    for (const sec of [0.5, 1, 2.5]) {
+      const x = basValueAt(local, "obj_A", "x", sec);
+      assert.ok(Math.abs(x - (40 - sec)) < 0.01);
+      assert.equal(x, basValueAt(full, "obj_A", "x", sec + 10));
+    }
+    const layers = sampleSceneLayers(tracks, [text], 11000, REF, groupPreview);
+    assert.deepEqual(layers.map(l => l.clip.id), ["A"]);
+    assert.equal(layers[0]?.camera?.cameraClipId, "pan");
+    assert.equal(layers[0]?.camera?.transform.camX, 11);
+  }
+  group.cameraPassthrough = false;
+  assert.equal(basValueAt(preview(), "obj_A", "x", 1), 50);
+  group.cameraPassthrough = true;
+  tracks[1]!.visible = false;
+  camera.scope = "composition";
+  tracks[2]!.clips[0] = makeResourceClip("B", "bg", text.id, { duration: 20000, threeD: true });
+  const context = { ...groupPreview, mode: "context" } as const;
+  const code = compileTimelineToBas(tracks, [text], { reference: REF, groupPreview: context });
+  assert.equal(basValueAt(code, "obj_A", "x", 11), 50);
+  assert.equal(basValueAt(code, "obj_B", "x", 11), 39);
+  const layers = sampleSceneLayers(tracks, [text], 11000, REF, context);
+  assert.equal(layers.find(l => l.clip.id === "A")?.camera?.cameraClipId, null);
+  assert.equal(layers.find(l => l.clip.id === "B")?.camera?.cameraClipId, "pan");
+  tracks[1]!.visible = true;
+  tracks[2]!.solo = true;
+  assert.equal(basValueAt(preview(), "obj_A", "x", 1), 50);
+  tracks[2]!.solo = false;
+  group.startTime = 1500;
+  const outer: TimelineGroupClip = {
+    kind: "group", id: "outer", trackId: "outerTrack", startTime: 10000, duration: 5500,
+    tracks: [tracks[1]!]
+  };
+  const nested = [tracks[0]!, makeTrack("outerTrack", [outer])];
+  const options = { ...groupPreview, path: ["outer", "G"] };
+  const renderNested = () => compileTimelineToBas(nested, [text], { reference: REF, groupPreview: options });
+  assert.equal(basValueAt(renderNested(), "obj_A", "x", 1), 37.5);
+  assert.equal(sampleSceneLayers(nested, [text], 12500, REF, options)[0]?.camera?.transform.camX, 12.5);
+  outer.cameraPassthrough = false;
+  assert.equal(basValueAt(renderNested(), "obj_A", "x", 1), 50);
+  outer.tracks.push(makeTrack("innerCam", [makeCameraClip("tilt", "innerCam", { camera: { camX: 4 } })]));
+  assert.equal(basValueAt(renderNested(), "obj_A", "x", 1), 46);
+  assert.equal(sampleSceneLayers(nested, [text], 12500, REF, options)[0]?.cameraClip?.id, "tilt");
+  outer.disabled = true;
+  assert.equal(renderNested(), "");
+  assert.deepEqual(sampleSceneLayers(nested, [text], 12500, REF, options), []);
+});
+
 test("Issue #84: scoped group export preserves full-project camera projection when rebased to 0s and respects cameraPassthrough", () => {
   setActivePinia(createPinia());
   const assets = useAssetsStore();

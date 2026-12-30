@@ -10,6 +10,8 @@ export interface ScheduleAudioPlaybackOptions {
   audioResources: AudioResource[];
   startTimeMs: number;
   windowEndMs?: number | null;
+  /** 有分组时，起点、循环出点和播放时钟均为组内时间，轨道始终来自根工程。 */
+  group?: { offsetMs: number; durationMs: number };
   isStillActive: () => boolean;
   isClipMuted: (clip: TimelineClip) => boolean;
   getEffectiveVolume: (clip: TimelineClip) => number;
@@ -25,8 +27,7 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
     audioEngine,
     tracks,
     audioResources,
-    startTimeMs,
-    windowEndMs,
+    group,
     isStillActive,
     isClipMuted,
     getEffectiveVolume,
@@ -39,6 +40,11 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
 
   if (!isStillActive()) return;
 
+  const originMs = group?.offsetMs ?? 0;
+  const startTimeMs = originMs + options.startTimeMs;
+  const windowEndMs = group
+    ? originMs + Math.min(options.windowEndMs ?? group.durationMs, group.durationMs)
+    : options.windowEndMs;
   const hasWindowEnd = windowEndMs !== null && windowEndMs !== undefined && Number.isFinite(windowEndMs);
   const resourceById = new Map(audioResources.map((resource) => [resource.id, resource]));
 
@@ -68,7 +74,7 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
               clipDurationMs: clip.duration,
               sourceInMs: clip.sourceInMs ?? 0,
               bufferDurationSec: buffer.duration,
-              playbackTimeMs: getCurrentTimeMs(),
+              playbackTimeMs: originMs + getCurrentTimeMs(),
               audioContextTimeSec: audioEngine.getCurrentTime(),
               windowEndMs
             });
