@@ -24,6 +24,7 @@
 - 音频对轨（#182）：`e2e/web/audio-scrub.spec.ts` 上传合成 WAV，通过真实 Web Audio 调度参数与波形画布检查擦洗、停止、分组偏移、周边试播回位/中断、锁定、滑移、撤销与重开。`e2e/web/preview-reference-media.spec.ts` 在可编译分组中核对视频播放与回位。`e2e/tauri/editor.spec.ts` 另在桌面窗口检查擦洗快捷键、按钮和试播时间码。
 - `e2e/web/camera-scene.spec.ts` 使用三条不同 Z 深度的文本轨道与全局摄像机，覆盖环绕、拖动取消、单步撤销、侧视深度拖动、逐帧自动关键帧、瞄准、返回 BAS 播放、导出解析及重开工程。可用 `pnpm test:e2e:web camera-scene.spec.ts` 单独运行。
 - 自动拉起 Vite 开发服务器（`127.0.0.1:5173/bas-creater/`），在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
+- CI 使用两个 Playwright worker 按文件并行，同一文件内的用例仍按顺序执行。本地默认单 worker，可设置 `CI=true` 复现并行模式。每个用例使用隔离的浏览器上下文，所有录像汇入同一份报告，给 15 分钟作业内的索引生成与上传留出时间。
 - 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。
 
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
