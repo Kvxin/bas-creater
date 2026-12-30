@@ -1,19 +1,31 @@
-export interface AudioSpectrumSummary {
+interface ChannelEnvelope {
   peaks: Float32Array;
   rms: Float32Array;
   lowBand: Uint8Array;
   midBand: Uint8Array;
   highBand: Uint8Array;
+}
+
+export interface AudioSpectrumSummary extends ChannelEnvelope {
   stereo?: [ChannelEnvelope, ChannelEnvelope];
 }
 
-interface ChannelEnvelope {
-  peaks: Float32Array;
-  rms: Float32Array;
+function envelope(count: number): ChannelEnvelope {
+  return {
+    peaks: new Float32Array(count),
+    rms: new Float32Array(count),
+    lowBand: new Uint8Array(count),
+    midBand: new Uint8Array(count),
+    highBand: new Uint8Array(count)
+  };
 }
 
-function envelope(count: number): ChannelEnvelope {
-  return { peaks: new Float32Array(count), rms: new Float32Array(count) };
+function writeBands(target: ChannelEnvelope, index: number, low: number, mid: number, high: number) {
+  const total = low + mid + high;
+  if (!total) return;
+  target.lowBand[index] = Math.round(255 * low / total);
+  target.midBand[index] = Math.round(255 * mid / total);
+  target.highBand[index] = Math.round(255 * high / total);
 }
 
 // Second-order Butterworth, transposed direct form II. Each channel and branch owns its delay state.
@@ -49,9 +61,6 @@ export function createSpectrumAnalyzer(length: number, sampleRate: number, chann
   const count = Math.ceil(length / bucketSize);
   const summary: AudioSpectrumSummary = {
     ...envelope(count),
-    lowBand: new Uint8Array(count),
-    midBand: new Uint8Array(count),
-    highBand: new Uint8Array(count),
     stereo: channelCount === 2 ? [envelope(count), envelope(count)] : undefined
   };
   const filters = Array.from({ length: channelCount }, () => splitBands(sampleRate));
@@ -66,31 +75,31 @@ export function createSpectrumAnalyzer(length: number, sampleRate: number, chann
         const data = channels[c]!;
         const f = filters[c]!;
         let channelPeak = 0, channelPower = 0;
+        let channelLow = 0, channelMid = 0, channelHigh = 0;
         for (let j = start; j < end; j++) {
           const raw = data[j]!;
           const x = Number.isFinite(raw) ? raw : 0;
           channelPeak = Math.max(channelPeak, Math.abs(x));
           channelPower += x * x;
-          low += f.low(x) ** 2;
-          mid += f.midLowPass(f.midHighPass(x)) ** 2;
-          high += f.high(x) ** 2;
+          channelLow += f.low(x) ** 2;
+          channelMid += f.midLowPass(f.midHighPass(x)) ** 2;
+          channelHigh += f.high(x) ** 2;
         }
         peak = Math.max(peak, channelPeak);
         power += channelPower;
+        low += channelLow;
+        mid += channelMid;
+        high += channelHigh;
         const stereo = summary.stereo?.[c];
         if (stereo) {
           stereo.peaks[index] = channelPeak;
           stereo.rms[index] = Math.sqrt(channelPower / (end - start));
+          if (channelPower > 0) writeBands(stereo, index, channelLow, channelMid, channelHigh);
         }
       }
       summary.peaks[index] = peak;
       summary.rms[index] = Math.sqrt(power / ((end - start) * channelCount));
-      const total = low + mid + high;
-      if (power > 0 && total > 0) {
-        summary.lowBand[index] = Math.round(255 * low / total);
-        summary.midBand[index] = Math.round(255 * mid / total);
-        summary.highBand[index] = Math.round(255 * high / total);
-      }
+      if (power > 0) writeBands(summary, index, low, mid, high);
     }
     return index === count;
   }

@@ -131,6 +131,23 @@ test("audio views share playback decode, follow edits and theme, and stay idle d
   await expect.poll(async () => (await pixels(canvas, 20)).levels).toBeGreaterThanOrEqual(2);
   const header = page.locator("[data-track-header-id]").nth(1);
   const resize = header.locator("[data-track-resize-handle]");
+  // #184 / #189: resetting the outer layout leaves track density and the audio view intact.
+  const panel = page.locator('[data-ui="panel-bottom"]');
+  const settings = page.locator('[data-ui="editor-settings"]');
+  await panel.click();
+  await expect(panel).toHaveAttribute("aria-pressed", "true");
+  await page.locator('[data-track-height="76"]').click();
+  await expect(resize).toHaveAttribute("aria-valuenow", "76");
+  await expect.poll(async () => (await pixels(canvas, 20)).bottom).toBe(0);
+  await settings.click();
+  await page.locator('[data-ui="reset-layout"]').click();
+  await settings.click();
+  await expect(panel).toHaveAttribute("aria-pressed", "false");
+  await expect(resize).toHaveAttribute("aria-valuenow", "76");
+  await expect(mode).toHaveAttribute("title", /经典/);
+  await expect.poll(async () => (await pixels(canvas, 20)).top).toBeGreaterThan(0);
+  await page.locator('[data-track-height="40"]').click();
+  await expect.poll(async () => (await pixels(canvas, 20)).bottom).toBeGreaterThan(0);
   for (let i = 0; i < 5; i++) await resize.press("ArrowDown");
   await expect(resize).toHaveAttribute("aria-valuenow", "80");
   await expect.poll(async () => (await pixels(canvas, 20)).bottom).toBe(0);
@@ -184,6 +201,7 @@ test("audio views share playback decode, follow edits and theme, and stay idle d
   await page.reload();
   await page.getByRole("article").filter({ hasText: "Waveform" }).click();
   await expect(mode).toHaveAttribute("title", /频谱图/);
+  await expect(resize).toHaveAttribute("aria-valuenow", "80");
   await expect.poll(async () => (await pixels(canvas)).ink).toBeGreaterThan(0);
   expect(errors).toEqual([]);
   await holdEndFrame();

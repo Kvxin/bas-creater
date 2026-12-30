@@ -112,13 +112,13 @@ export function sampleWaveformBar(summary: SourceWaveformSummary, bucket: Sample
   const limit = end > start ? Math.ceil(end / bucketSize) : 0;
   for (let i = Math.floor(start / bucketSize); i < limit; i++) {
     peak = Math.max(peak, peaks[i]!);
-    if (!envelope || !spectrum) continue;
+    if (!envelope) continue;
     const samples = Math.min(end, (i + 1) * bucketSize) - Math.max(start, i * bucketSize);
     const weight = samples * envelope.rms[i]! ** 2;
     power += weight;
-    low += weight * spectrum.lowBand[i]!;
-    mid += weight * spectrum.midBand[i]!;
-    high += weight * spectrum.highBand[i]!;
+    low += weight * envelope.lowBand[i]!;
+    mid += weight * envelope.midBand[i]!;
+    high += weight * envelope.highBand[i]!;
   }
   return { peak, rms: end > start ? Math.sqrt(power / (end - start)) : 0, low, mid, high };
 }

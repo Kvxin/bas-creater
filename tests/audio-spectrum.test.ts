@@ -67,6 +67,26 @@ test("FFT maps visible column centres onto logarithmic bins with Hann gain corre
   }
 });
 
+test("expanded stereo waveforms use each channel's own band colors and compact waveforms keep the mix", () => {
+  const sampleRate = 48000;
+  const channels = [tone(80, sampleRate), tone(8000, sampleRate)];
+  const spectrum = analyzeAudioSpectrumSummary(channels, sampleRate);
+  const summary = {
+    sourceKey: "stereo", totalSamples: sampleRate, sampleRate, bucketSize: 128, amplitudes: spectrum.peaks, spectrum
+  };
+  const bucket = { bucketStart: 0, bucketEnd: sampleRate };
+  const left = sampleWaveformBar(summary, bucket, 0);
+  const right = sampleWaveformBar(summary, bucket, 1);
+  const mix = sampleWaveformBar(summary, bucket);
+  assert.ok(left.low > 19 * (left.mid + left.high), "left channel should be predominantly bass");
+  assert.ok(right.high > 19 * (right.low + right.mid), "right channel should be predominantly treble");
+  assert.ok(mix.low > mix.high * 0.9 && mix.high > mix.low * 0.9);
+  const sliced = createSpectrumAnalyzer(sampleRate, sampleRate, 2, 128);
+  assert.equal(sliced.advance(channels, 31), false);
+  assert.equal(sliced.advance(channels, Infinity), true);
+  assert.deepEqual(sliced.summary, spectrum);
+});
+
 test("viewport sampling preserves source trim, stereo peaks, energy and partial bucket RMS", () => {
   const channels = [Float32Array.of(0, 0, 1, 1, 0), Float32Array.of(0, 0, 0, 0, 0)];
   const spectrum = analyzeAudioSpectrumSummary(channels, 1000, 2);
