@@ -359,7 +359,7 @@ const clipLaneById = computed(() => {
 const trackLockMap = computed(() => {
   const map = new Map<string, boolean>();
   for (const track of timelineStore.tracks) {
-    const parentLocked = Boolean(track.locked);
+    const parentLocked = timelineStore.effectScopeLocked || Boolean(track.locked);
     map.set(track.id, parentLocked);
     for (const sub of track.subTracks ?? []) {
       map.set(sub.id, parentLocked || Boolean(sub.locked));

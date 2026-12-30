@@ -2,10 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DOMParser as XmlParser } from "@xmldom/xmldom";
 import { parseSvgMarkup } from "../src/utils/svgImport";
+import { readFileSync } from "node:fs";
+import * as svg from "../src/core/svgPath";
 import { createPinia, setActivePinia } from "pinia";
 import type { PathDanmu } from "../src/types/danmu";
 import type { TimelineResourceClip } from "../src/types/timeline";
 import { compileClipToBas, compileTimelineToBas } from "../src/core/compiler";
+import { convertParsedBas } from "../src/core/basImport";
 import { createPathDanmu } from "../src/core/danmuFactory";
 import {
   applySimpleTransformToPathD,
@@ -278,6 +281,453 @@ test("SVG export: round trip independent path paints and precision, infer bounds
   const defaults = importXml(serializePathDanmuToSvg({ id: "def", type: "path", d: path.d })).paths[0]!.resource;
   assert.equal(defaults.fillColor, 0xffffff);
   assert.equal(defaults.borderWidth, 0);
+import { visitTimelineClips } from "../src/core/timelineGroups";
+import fadeIn from "../src/effects/plugins/fade-in";
+
+function setupPaths() {
+  setActivePinia(createPinia());
+  const store = useTimelineStore();
+  const assets = useAssetsStore();
+  const danmus = useDanmuStore();
+  store.setProjectCanvas(1920, 1080);
+  const bin = assets.createBin("Shapes");
+  const { groupClipId, clipIds } = store.importSvgPaths(
+    parts.map((path, i) => ({ name: `path${i}`, resource: path })),
+    { binId: bin.id }
+  );
+  store.enterGroup(groupClipId!);
+  store.setSelectedClips(clipIds);
+  const snapshot = () => JSON.stringify([assets.assets, store.rootTracks]);
+  const source = store.tracks[0]!.clips[0]!;
+  assert.ok(source.kind === "resource");
+  return { store, assets, danmus, source, snapshot, clipIds, bin };
+}
+
+test("#131 guards nested scopes, mixed targets, locked tracks, child and 3D merges without writes", () => {
+  const { store, source, snapshot, clipIds } = setupPaths();
+  for (const t of [store.tracks[0]!, store.rootTracks.find(t => t.clips.some(c => c.kind === "group"))!]) {
+    t.locked = true;
+    const before = snapshot();
+    assert.equal(store.mergeSelectedPathClips().ok, false);
+    assert.equal(store.simplifyPath(source.resourceId, source.id, 0.5, 2), false);
+    assert.equal(snapshot(), before);
+    t.locked = false;
+  }
+  for (const flag of [{ parentClipId: "other" }, { threeD: true }]) {
+    Object.assign(source, flag);
+    assert.equal(store.canMergePathClips(clipIds), false);
+    delete source.parentClipId;
+    delete source.threeD;
+  }
+  assert.equal(store.canMergePathClips([source.id, source.id]), false);
+  assert.equal(store.canMergePathClips([source.id, "missing"]), false);
+  source.overrides = { d: "M0 0H2V5ZM2 2H3V4Z" };
+  store.tracks[0]!.locked = true;
+  const before = snapshot();
+  assert.equal(store.splitPathClipSubpaths(source.id).ok, false);
+  assert.equal(snapshot(), before);
+});
+
+test("#115 #131 a locked ancestor also protects node edits and geometry changes after a split", () => {
+  const { store, source, snapshot } = setupPaths();
+  source.overrides = { d: "M0 0H2V5ZM2 2H3V4Z" };
+  const camera = store.addCameraClip({ trackId: source.trackId })!;
+  const split = store.splitPathClipSubpaths(source.id);
+  assert.ok(split.ok);
+  const root = store.rootTracks.find(t => t.clips.some(c => c.kind === "group"))!;
+  root.locked = true;
+  const before = snapshot();
+  for (const id of split.clipIds) {
+    store.setPathNodeEditClip(id);
+    store.updateClip(id, { overrides: { d: "M1 1L2 3" } });
+  }
+  assert.equal(snapshot(), before);
+  assert.equal(store.pathNodeEditClipId, null);
+  assert.equal(store.isTrackLocked(camera.trackId), true);
+  root.locked = false;
+  assert.equal(store.isTrackLocked(camera.trackId), false);
+  store.setPathNodeEditClip(split.clipIds[0]!);
+  assert.equal(store.pathNodeEditClipId, split.clipIds[0]);
+});
+
+test("#131 compound replacement keeps primary track, sparse motion, effects, bins and camera references", () => {
+  const { store, assets, danmus, source, bin, clipIds } = setupPaths();
+  const master = JSON.stringify(danmus.danmus);
+  source.startTime = 400;
+  source.duration = 2500;
+  source.overrides = { zIndex: 17, opacity: 0.75 };
+  source.keyframes = [
+    { id: "kf_x", timeMs: 800, properties: { x: "25%" } },
+    { id: "kf_y", timeMs: 1800, properties: { y: "15%" } }
+  ];
+  const camera = store.addCameraClip({ trackId: source.trackId, startTime: 0 });
+  assert.ok(camera?.kind === "camera");
+  camera.targetClipIds = [...clipIds];
+  camera.inheritedTargets = { trackId: source.trackId, clipIds: [...clipIds] };
+  store.setSelectedClips(clipIds);
+  assert.equal(store.mergeSelectedPathClips().ok, true);
+  const merged = store.tracks[0]!.clips[0]!;
+  assert.ok(merged.kind === "resource");
+  assert.deepEqual([merged.startTime, merged.duration, merged.trackId], [400, 2500, source.trackId]);
+  assert.equal(store.tracks.flatMap(t => t.clips).length, 1);
+  assert.deepEqual(camera.targetClipIds, []);
+  assert.deepEqual(camera.inheritedTargets.clipIds, []);
+  const compound = danmus.danmus.find(item => item.id === merged.resourceId)!;
+  assert.equal(compound.zIndex, 17);
+  assert.equal(compound.opacity, 0.75);
+  assert.equal(parseBas(compileTimelineToBas(store.tracks, danmus.danmus)).defs.length, 1);
+  camera.targetClipIds = [merged.id];
+  store.attachEffectToClips([merged.id], fadeIn);
+  const result = store.splitPathClipSubpaths(merged.id);
+  assert.ok(result.ok);
+  assert.equal(result.clipIds.length, 3);
+  assert.deepEqual(camera.targetClipIds, result.clipIds);
+  const ids = new Set<string>();
+  visitTimelineClips(store.rootTracks, clip => {
+    if (clip.kind !== "resource") return;
+    assert.ok(result.clipIds.includes(clip.id));
+    const asset = assets.assets.find(a => a.id === clip.resourceId)!;
+    assert.ok(asset.type === "path");
+    assert.equal(asset.binId, bin.id);
+    assert.equal(asset.danmu.opacity, 0.75);
+    assert.deepEqual([clip.startTime, clip.duration], [400, 2500]);
+    assert.equal(clip.effects?.[0]?.pluginId, "core.fade-in");
+    assert.equal(clip.keyframes?.[0]?.properties.y, undefined);
+    assert.equal(clip.keyframes?.[1]?.properties.x, undefined);
+    for (const [i, axis, delta] of [
+      [0, "x", 15],
+      [1, "y", -5]
+    ] as const) {
+      assert.ok(
+        Math.abs(
+          parseFloat(String(clip.keyframes?.[i]?.properties[axis])) - parseFloat(String(asset.danmu[axis])) - delta
+        ) < 0.0002
+      );
+    }
+    for (const entry of [clip, ...clip.effects!, ...clip.keyframes!]) {
+      assert.ok(!ids.has(entry.id));
+      ids.add(entry.id);
+    }
+  });
+  assert.equal(ids.size, 12);
+  assert.equal(JSON.stringify(danmus.danmus.slice(0, 3)), master);
+  assert.equal(parseBas(compileTimelineToBas(store.rootTracks, danmus.danmus)).defs.length, 3);
+});
+
+test("#131 simplifies an override independently, handles master edits and refuses invalid offsets atomically", () => {
+  const { store, source, danmus, snapshot } = setupPaths();
+  const d = "M0 0H1H2H3V2Z M4 4H6V8Z";
+  danmus.updateDanmu(source.resourceId, { d });
+  assert.equal(store.simplifyPath(source.resourceId, source.id, 0.1, 2), true);
+  assert.equal((danmus.danmus[0] as PathDanmu).d, d);
+  assert.equal((source.overrides as PathDanmu).d, "M0 0H3V2ZM4 4H6V8Z");
+  store.setSelectedClip(null);
+  assert.equal(store.simplifyPath(source.resourceId, null, 0.1, 2), true);
+  assert.equal((danmus.danmus[0] as PathDanmu).d, "M0 0H3V2ZM4 4H6V8Z");
+  source.keyframes = [{ id: "bad", timeMs: 200, properties: { x: "bad%" } }];
+  const before = snapshot();
+  assert.equal(store.splitPathClipSubpaths(source.id).ok, false);
+  assert.equal(snapshot(), before);
+});
+
+test("#131 split uses parent text dimensions for offsets but canvas dimensions for SVG size", () => {
+  const { store, source, danmus } = setupPaths();
+  source.parentClipId = "caption";
+  store.parentReferenceSizes.caption = { width: 120, height: 40 };
+  source.overrides = {
+    x: "10%",
+    y: "20%",
+    viewBox: "0 0 192 108",
+    width: "10%",
+    height: "10%",
+    scale: 1,
+    borderWidth: 0,
+    d: "M12 8h10v10z M30 20h12v6z"
+  };
+  source.keyframes = [{ id: "move", timeMs: 200, properties: { x: "50%" } }];
+  const result = store.splitPathClipSubpaths(source.id);
+  assert.ok(result.ok);
+  const part = store.tracks[0]!.clips[0]!;
+  const asset = danmus.danmus.find(d => d.id === part.resourceId)!;
+  assert.deepEqual([asset.x, asset.y], ["20%", "40%"]);
+  assert.equal(part.parentClipId, "caption");
+  assert.equal(part.keyframes![0]!.properties.x, "60%");
+});
+
+test("#131 simplifies dense independent runs, protects corners, rings, reflections and precision", () => {
+  const run = Array.from({ length: 150 }, (_, i) => `L${i + 1}.0001 ${i % 2 ? 0.0123 : 0.0034}`).join("");
+  const d = `m0 0h0${run}v80H0z m20 20l10 0 0 10z M0 5Q2 5.01 4 5T8 5L10 5`;
+  const result = svg.simplifySvgPath(d, "0 0 200 100", 0.1)!;
+  assert.equal(result.beforeChars, d.length);
+  assert.equal(result.afterChars, result.d.length);
+  assert.equal(result.beforeNodes, parseEditableSvgPath(d).nodes.length);
+  assert.equal(result.afterNodes, 9);
+  assert.ok(result.afterChars < d.length / 10);
+  assert.deepEqual(
+    getSvgPathSubpathStates(result.d).map(s => [s.closed, s.nodeCount]),
+    [
+      [true, 4],
+      [true, 3],
+      [false, 2]
+    ]
+  );
+  assert.ok(parseEditableSvgPath(result.d).nodes.some(n => Math.hypot(n.x - 150, n.y - 80) < 0.1));
+  assert.equal(
+    getSvgPathSubpathStates(svg.simplifySvgPath("M0 0H1V1H0Z", undefined, 100, 0)!.d)[0]!.nodeCount >= 3,
+    true
+  );
+  assert.equal(svg.simplifySvgPath("M0 0L1 0L2 3broken", undefined, 1), null);
+  for (const precision of [0, 1, 2, 3]) {
+    const sample = svg.simplifySvgPath("M0 0L12.3456 2.1234A8 9 0 0 1 13 8", undefined, 0, precision)!;
+    assert.equal(parseEditableSvgPath(sample.d).nodes[1]!.x, Number((12.3456).toFixed(precision)));
+  }
+  const resource = createPathDanmu({ d: result.d, viewBox: "0 0 200 100" });
+  assert.equal(
+    parseBas(
+      compileClipToBas(
+        { kind: "resource", id: "piece", resourceId: resource.id, trackId: "t", startTime: 0, duration: 3000 },
+        resource
+      )
+    ).defs[0]!.attrs.d,
+    result.d
+  );
+});
+
+test("#131 combines smooth cubic and quadratic subdivisions without straightening a loop", () => {
+  for (const d of ["M0 0C0 4 2 6 4 6S8 4 8 0", "M0 0Q2 4 4 4T8 0"]) {
+    const result = svg.simplifySvgPath(d, undefined, 0.01, 3)!;
+    assert.equal(result.afterNodes, 2);
+    assert.ok(Math.abs(computePathBoundingBox(result.d)!.height - computePathBoundingBox(d)!.height) < 0.01);
+  }
+  assert.match(svg.simplifySvgPath("M0 0C10 20 10 -20 0 0", undefined, 0.1)!.d, /C/);
+});
+
+test("#131 rounds once, keeps single quadratics and never creates a part from a zero-length contour", () => {
+  assert.equal(svg.simplifySvgPath("M0 0L4.4999 5.4449", undefined, 0, 0)?.d, "M0 0L4 5");
+  assert.equal(svg.simplifySvgPath("M0 0Q2 10 4 0", undefined, 0, 0)?.d, "M0 0Q2 10 4 0");
+  const d = "M0 0H1V1H0Z M1 1L1 1";
+  assert.equal(svg.simplifySvgPath(d, undefined, 0)?.d, "M0 0H1V1H0Z");
+  assert.equal(svg.splitCompoundPathDanmu(createPathDanmu({ d }), reference).ok, false);
+  assert.equal(svg.simplifySvgPath("M0 0L.1 .1V.2Z", undefined, 0, 0), null);
+  const circle = svg.simplifySvgPath("M1 3A2 2 0 1 1 5 3A2 2 0 1 1 1 3Z", undefined, 0.5)!;
+  const points = parseEditableSvgPath(circle.d).nodes;
+  assert.ok(new Set(points.map(p => `${p.x},${p.y}`)).size >= 3);
+  assert.ok(Math.abs(computePathBoundingBox(circle.d)!.height - 4) < 0.01);
+});
+
+test("#131 reduces 128 smooth quadratic sections without moving their extrema", () => {
+  const y = (x: number) => (x * (128 - x)) / 32;
+  const d =
+    "M0 0" +
+    Array.from(
+      { length: 128 },
+      (_, i) => `Q${i + 0.5} ${(y(i) + (64 - i) / 32).toFixed(4)} ${i + 1} ${y(i + 1).toFixed(4)}`
+    ).join("");
+  const simplified = svg.simplifySvgPath(d, undefined, 0.2, 3)!;
+  assert.ok(simplified.afterNodes < 20);
+  assert.ok(simplified.afterChars < d.length / 3);
+  assert.ok(Math.abs(computePathBoundingBox(simplified.d)!.height - 128) < 0.2);
+});
+
+test("#131 rejects a flattened polygon instead of inserting a third point on its remaining line", () => {
+  assert.equal(svg.simplifySvgPath("M0 0H2V.0001Z M2 2H3V5Z", undefined, 0, 2), null);
+  assert.equal(svg.simplifySvgPath("M0 0H2V3Z", "broken 0 0 2 3", 1), null);
+  assert.equal(svg.hasMultiplePathContours("M0 0H3V4ZM2 2H4V6Z M"), false);
+});
+
+test("#131 drops coincident nodes after rounding and guards arcs against losing their radii", () => {
+  const compact = svg.simplifySvgPath("M0 0L.01 .01H10V10Z", undefined, 0, 0)!;
+  assert.equal(compact.d, "M0 0H10V10Z");
+  assert.equal(compact.afterNodes, 3);
+  assert.equal(svg.simplifySvgPath("M0 0A.001 .01 0 0 0 10 0V20Z", undefined, 0, 0), null);
+});
+
+test("#131 validates the parent measurement and the whole split limit before creating any assets", () => {
+  const { store, source, snapshot, assets } = setupPaths();
+  const one = "M0 0H2V5Z";
+  source.overrides = { d: one.repeat(MAX_SVG_IMPORT_PATHS + 1) };
+  const before = snapshot();
+  assert.deepEqual(store.splitPathClipSubpaths(source.id), { ok: false, reason: "limit", count: MAX_SVG_IMPORT_PATHS + 1 });
+  assert.equal(snapshot(), before);
+  source.parentClipId = "offstage";
+  source.overrides = { d: one.repeat(MAX_SVG_IMPORT_PATHS) };
+  const withParent = snapshot();
+  assert.deepEqual(store.splitPathClipSubpaths(source.id), { ok: false, reason: "parent" });
+  assert.equal(snapshot(), withParent);
+  delete source.parentClipId;
+  const result = store.splitPathClipSubpaths(source.id);
+  assert.ok(result.ok);
+  assert.equal(result.clipIds.length, MAX_SVG_IMPORT_PATHS);
+  assert.equal(assets.assets.length, parts.length + MAX_SVG_IMPORT_PATHS);
+});
+
+test("#131 tiny contours retain a valid viewport and renderable dimensions", () => {
+  const path = createPathDanmu({ d: "M0 0H2V.0001Z M2 2h.02v2Z", x: "10%", y: "20%" });
+  const result = svg.splitCompoundPathDanmu(path, reference);
+  assert.ok(result.ok);
+  assertScreenBounds(result.paths[0]!, [192, 216, 2, 0.0001]);
+  assertScreenBounds(result.paths[1]!, [194, 218, 0.02, 2]);
+  assert.equal(svg.mergePathDanmusToCompound([{ ...path, viewBox: "bad 0 0 1 2" }, path], reference), null);
+});
+
+const reference = { width: 1920, height: 1080 };
+const parts = [
+  createPathDanmu({
+    d: "M-10 5H10V15H-10Z",
+    viewBox: "-10 5 20 10",
+    width: "10%",
+    height: "20%",
+    x: "10%",
+    y: "20%",
+    scale: 1.5,
+    borderWidth: 2,
+    fillColor: 0xaabbcc
+  }),
+  createPathDanmu({ d: "m0 0h30v30z", viewBox: "0 0 30 30", height: "10%", x: "65%", scale: 2 }),
+  createPathDanmu({ d: "M0 0L20 0L20 40Z", viewBox: "0 0 20.5 41", x: "-5%", y: "3%" })
+];
+
+function assertScreenBounds(path: PathDanmu, bounds: number[]) {
+  const box = computePathBoundingBox(path.d!)!;
+  const [vx, vy, vw] = svg.parseViewBox(path.viewBox)!;
+  const s = (parseFloat(String(path.width)) * 19.2) / vw;
+  const x = parseFloat(String(path.x)) * 19.2;
+  const y = parseFloat(String(path.y)) * 10.8;
+  assert.ok(vw >= 1);
+  const actual = [x + (box.minX - vx) * s, y + (box.minY - vy) * s, box.width * s, box.height * s];
+  actual.forEach((v, i) => assert.ok(Math.abs(v - bounds[i]!) < 0.1, `${actual} vs ${bounds}`));
+  return s;
+}
+
+test("#131 rebasing a long circular arc includes its exact extrema between sample points", () => {
+  // Circle centered at (0, 0). The first quadrant contains y=500, away from uniform samples.
+  const path = createPathDanmu({ d: "M500 0A500 500 0 0 1 -300 400M0 0H10" });
+  const split = svg.splitCompoundPathDanmu(path, reference);
+  assert.ok(split.ok);
+  const part = split.paths[0]!;
+  const [, , , height] = svg.parseViewBox(part.viewBox)!;
+  assert.ok(height >= 500, `arc clipped at ${height}`);
+});
+
+test("#131 meets mixed BAS viewports, preserves stroke, rebases and compiles a single compound", () => {
+  const merged = svg.mergePathDanmusToCompound(parts, reference)!;
+  assert.equal(merged.fillColor, parts[0]!.fillColor);
+  assert.equal(merged.height, undefined);
+  assert.equal(merged.scale, 1);
+  assert.match(merged.viewBox!, /^0 0 /);
+  const split = svg.splitCompoundPathDanmu(merged, reference);
+  assert.ok(split.ok);
+  const expected = [
+    [192, 306, 288, 144],
+    [1248, 0, 216, 216],
+    [-96, 32.4, (20 * 20) / 20.5, (40 * 20) / 20.5]
+  ];
+  assert.equal(split.paths.length, 3);
+  split.paths.forEach((path, i) => {
+    const scale = assertScreenBounds(path, expected[i]!);
+    assert.ok(Math.abs(path.borderWidth! * scale - 28.8) < 0.01);
+  });
+  const code = compileClipToBas(
+    { kind: "resource", id: "c", trackId: "t", resourceId: merged.id, duration: 2000, startTime: 0 },
+    merged
+  );
+  assert.deepEqual(
+    Array.from(parseBas(code).defs, def => def.type),
+    ["DefPath"]
+  );
+});
+
+test("#131 splits the guide's nine contours without shifting and refuses oversized or incomplete paths", () => {
+  const guide = readFileSync("docs/document/guide.md", "utf8").match(/def path p \{[^}]*\}/)![0];
+  const imported = convertParsedBas(parseBas(guide), { startTimeMs: 0, referenceSize: reference });
+  assert.deepEqual(imported.warnings, []);
+  const sample = imported.objects[0]!.resource;
+  assert.ok(sample.type === "path" && sample.d);
+  const d = sample.d;
+  const icon = createPathDanmu(sample);
+  const split = svg.splitCompoundPathDanmu(icon, reference);
+  assert.ok(split.ok);
+  assert.equal(split.paths.length, 9);
+  split.paths.forEach((path, i) => {
+    const box = computePathBoundingBox(`M${d.split("M")[i + 1]}`)!;
+    const scale = assertScreenBounds(path, [864 + box.minX * 3, 486 + box.minY * 3, box.width * 3, box.height * 3]);
+    assert.ok(Math.abs(path.borderWidth! * scale - 3) < 0.01);
+    assert.equal(path.fillAlpha, 0.8);
+    assert.equal(path.borderAlpha, 0.8);
+    assert.equal(path.fillColor, 0x00a1d6);
+  });
+  const compact = (resource: PathDanmu) => compileClipToBas(
+    { kind: "resource", id: "p", trackId: "t", resourceId: resource.id, startTime: 0, duration: 2000 },
+    resource, reference, undefined, "compact"
+  );
+  const joined = svg.mergePathDanmusToCompound(split.paths, reference)!;
+  const code = compact(joined);
+  assert.ok(code.length < split.paths.map(compact).join("").length);
+  const roundTrip = convertParsedBas(parseBas(code));
+  assert.deepEqual(roundTrip.warnings, []);
+  assert.equal(roundTrip.objects.length, 1);
+  const output = roundTrip.objects[0]!.resource;
+  assert.ok(output.type === "path");
+  assert.equal(output.d, joined.d);
+  assert.deepEqual(
+    svg.splitCompoundPathDanmu({ ...icon, d: "M0 0H1V1Z".repeat(MAX_SVG_IMPORT_PATHS + 1) }, reference),
+    { ok: false, reason: "limit", count: MAX_SVG_IMPORT_PATHS + 1 }
+  );
+  assert.equal(svg.splitCompoundPathDanmu({ ...icon, d: "M1 1M2 2h3z" }, reference).ok, false);
+  assert.equal(svg.splitCompoundPathDanmu({ ...icon, d: "M1 1H2M3 3H4L" }, reference).ok, false);
+});
+
+test("pen path preserves clicks, symmetric controls, broken tangents and a curved closing edge (#115)", () => {
+  assert.equal(typeof svg.penPathData, "function");
+  const first = { x: 10, y: 20, incoming: { x: 0, y: 10 }, outgoing: { x: 20, y: 30 } };
+  const second = { x: 60, y: 50, incoming: { x: 45, y: 50 }, outgoing: { x: 70, y: 40 } };
+  const anchors = [first, second, { x: 70, y: 60 }, { x: 30, y: 60 }];
+  const open = "M10 20 C20 30 45 50 60 50 C70 40 70 60 70 60 L30 60";
+  assert.equal(svg.penPathData(anchors, false), open);
+  assert.equal(svg.penPathData(anchors, true), `${open} C30 60 0 10 10 20 Z`);
+  assert.equal(svg.penPathData(anchors.slice(2), true), "M70 60 L30 60 Z");
+});
+
+test("pen path rebases to an integer viewBox without moving fractional, narrow or horizontal/vertical strokes (#115)", () => {
+  assert.equal(typeof svg.buildPenPath, "function");
+  const reference = { width: 1280, height: 720 };
+  const start = { x: 0.125, y: 10.875 };
+  const end = { x: 110.75, y: 45.625 };
+  for (const anchors of [
+    [start, { ...start, x: 45.9 }],
+    [start, { ...start, y: 95 }],
+    [start, { x: 0.13, y: 23.5 }],
+    [start, { x: 12, y: 39, incoming: { x: 2, y: 100 }, outgoing: { x: 22, y: -22 } }, end]
+  ]) {
+    const closed = anchors.length > 2;
+    const path = svg.buildPenPath(anchors, closed, reference);
+    assert.ok(path);
+    assert.match(path.viewBox, /^0 0 [1-9]\d* [1-9]\d*$/);
+    assert.match(path.x, /%$/);
+    assert.match(path.y, /%$/);
+    assert.ok(path.borderWidth > 0 && path.borderAlpha > 0);
+    assert.equal(path.fillAlpha > 0, closed);
+    const dx = parseFloat(path.x) * reference.width / 100;
+    const dy = parseFloat(path.y) * reference.height / 100;
+    const { nodes } = parseEditableSvgPath(path.d);
+    assert.equal(nodes.length, anchors.length);
+    anchors.forEach(({ x, y }, index) => {
+      assert.ok(Math.abs(nodes[index]!.x + dx - x) < 0.002);
+      assert.ok(Math.abs(nodes[index]!.y + dy - y) < 0.002);
+    });
+    const bounds = computePathBoundingBox(path.d)!;
+    const [, , width, height] = svg.parseViewBox(path.viewBox)!;
+    assert.ok(bounds.minX >= 1 && bounds.minY >= 1 && bounds.maxX <= width - 1 && bounds.maxY <= height - 1);
+    const resource = createPathDanmu(path);
+    const parsed = parseBas(compileClipToBas({ kind: "resource", id: "pen", trackId: "t", resourceId: resource.id,
+      startTime: 0, duration: 2000 }, resource));
+    assert.equal(parsed.defs[0]!.attrs.d, path.d);
+    assert.equal(parsed.defs[0]!.attrs.viewBox, path.viewBox);
+  }
+  for (const points of [[], [start], [start, start], [start, { x: NaN, y: 0 }]]) {
+    assert.equal(svg.buildPenPath(points, false, reference), null);
+  }
+  assert.equal(svg.buildPenPath([start, end], true, { width: 0, height: 1 }), null);
 });
 
 test("createPathDanmu sets default single-space viewBox matching default path geometry", () => {

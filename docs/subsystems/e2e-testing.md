@@ -22,6 +22,9 @@
 **BAS 导出体检（#138）**：`e2e/web/bas-profiler.spec.ts` 导入含嵌套分组、长路径、跨父文本起止范围的子片段、无目标按钮与自定义字体的工程，校验默认代码、指标、活跃列表、预检、定位与跳帧。覆盖完整工程、分组、选区、工作区、归零、精简、空范围和编译错误，并逐字比对剪贴板和下载文件。`e2e/tauri/editor.spec.ts` 在真实磁盘工程上往返切换页签并跳到峰值，对照操作前后的脚本、轨道和资产。桌面用例等待排行中的片段名称可见，再逐字核对名称的 `innerText` 和 `title`，两者均须包含完整的素材名、分隔符和编辑后的文本。
 
 ### 1. Web 端（Playwright）
+
+- `pnpm test:e2e:web canvas-pen.spec.ts` 验证参考底图上三档缩放落点与真实 BAS 路径的屏幕投影、对称与单侧控制柄、退点和取消、起点吸附、双击与键盘收笔、播放和场景互斥、节点拓扑与镜像、导出及单步撤销（#115）。
+- `pnpm test:e2e:web compound-paths.spec.ts` 验证多图元 SVG 进组后合并、画布及属性栏拆分，测量每个轮廓的屏幕位置和尺寸，测试独立拖动、关键帧、单步撤销和重开工程。另核对锁定、超限提示、嵌套分组与实例覆盖、简化拖动期间的画布草稿、取消恢复、精度切换、应用和导出 BAS 解析。
 - `pnpm test:e2e:web svg-roundtrip.spec.ts` 验证带内嵌样式和符号实例的 SVG 在真实舞台的几何、颜色与描边，单次撤销多图元导入，节点与配色编辑后的双入口下载、母版隔离、重导入及下载失败重试（#129）。
 - `pnpm test:e2e:web parametric-shapes.spec.ts` 验证图形与遮罩参数、描边与填充、固定画幅、无面积路径提示、新建与覆盖、单步撤销、锁定、普通缩放及复合岛屿。聚光灯用例从拖动预览中心、画布平移到添加位置帧，播放期间逐帧将四角映射到 SVG 检查填充，再刷新重开并跳转验证位移。
 - `e2e/web/raster-to-path.spec.ts` 在临时工程内生成棋盘格，验证 PNG、JPEG、WebP 和 GIF 的文件、拖入与剪贴板入口，损坏与透明图阻断、实时预算、缩放对比、剪影选色、反选、平滑、多层预览与实际 BAS 舞台路径一致，以及单步撤销和重做。可用 `pnpm test:e2e:web raster-to-path.spec.ts` 单独运行。
@@ -53,6 +56,8 @@
 - `e2e/tauri/editor.spec.ts` 向资源栏投递内存 SVG 文件，检查单路径导出按钮可见及样式、坐标和描边实际写入临时 `.basproj`；自动化套件不操作系统保存对话框。
 - `pnpm test:e2e:tauri` 的 `e2e/tauri/editor.spec.ts` 通过资源栏新建聚光灯，比较实际 SVG 与舞台尺寸，核实磁盘工程内的单条路径、百分比位置、宽度、省略高度及片段引用。
 - `e2e/tauri/editor.spec.ts` 在桌面工程内把本地生成的双颜色 PNG 拖入素材库，经文件输入和粘贴事件重新加载，检查每次转换结果，确认两条路径写入磁盘，并用一次撤销移除分组和新增素材。文件与剪贴板均由测试在 WebView 内构造，不调用系统选择框或覆盖用户剪贴板。
+- `e2e/tauri/editor.spec.ts` 在已有片段的时间范围内用钢笔绘制开放路径，核对 BAS 实际渲染、`.basproj` 中的路径素材、非退化 `viewBox` 和新轨片段引用，再单步撤销并检查落盘恢复（#115）。
+- `e2e/tauri/editor.spec.ts` 在临时工程中简化双轮廓路径母版，确认属性显示与磁盘 `assets` 中的路径一致，原文本仍然存在。
 - **Linux 无 GUI 环境**：`pnpm test:e2e:tauri` 执行 `e2e/shared/tauriRunner.ts`，检测到 `platform === "linux"` 且未设置 `DISPLAY` 时，自动通过 `xvfb-run`（或在缺少 `xauth` 时直接拉起 `Xvfb`）提供 `1440x900x24` 虚拟 X11 显示并启动 WDIO；`wdio.conf.ts` 在无头 Xvfb 下若检测到 `openbox` 会一并拉起轻量窗口管理器以确保 GTK 窗口正确居中与获焦，在 `beforeTest` 启动 `ffmpeg -f x11grab -i $DISPLAY` 全程录屏，在 `afterTest` 向 `ffmpeg.stdin` 发送 `q` 优雅落盘 MP4（含 `+faststart` 索引）。
 - **Windows 本地与 CI**：直接启动 WDIO 与 `tauri-driver`（依赖与本机 WebView2 Runtime 主版本匹配的 `msedgedriver`，微软官方下载地址为 `https://msedgedriver.microsoft.com/`），`recorder.ts` 自动切换为 `ffmpeg -f gdigrab -i desktop` 全程录制 MP4。由于 WebView2 Runtime 150+ 会对提权进程忽略 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`（`--remote-debugging-port`），Windows CI 通过 `e2e/tauri/helpers/runMediumIntegrity.ps1` 将测试步骤降权至标准用户（Medium Integrity）运行；本地非管理员开发机无需降权，直接运行 `pnpm test:e2e:tauri` 即可。
 - **WebDriver Classic 与串行查询约束**：`wdio.conf.ts` 显式设置 `"wdio:enforceWebDriverClassic": true`，且桌面用例通过串行 `waitForVisible` 替代 WDIO v10 内置的 `waitForDisplayed()`（其内部 `Promise.all` 并发 `executeScript` 会在单线程 `WebKitWebDriver` 下死锁）；Linux 失败时直接依靠全程 MP4 录像而不调用在软件渲染下会阻塞的 `WebKitWebDriver` `GET /screenshot`。
@@ -83,6 +88,12 @@ Web 作业的 40 分钟上限涵盖浏览器安装、全部用例和录像上传
 索引页同时展示本次 Actions 运行的 PR、分支、提交 SHA、运行链接和测试源位置。`e2e/web/`、`e2e/shared/` 与 `playwright.config.ts` 会随产物保留，`playwright-report/web/index.html` 仍是原始 Playwright 报告，`test-results/web/` 保存原始录像。Playwright JSON reporter 输出的 `test-results/web/results.json` 作为索引数据源，避免被 HTML reporter 清理报告目录时删除。
 
 ---
+
+### 自由手绘回归（#208）
+
+`freehand-pencil.spec.ts` 也覆盖钢笔与铅笔往返切换时仅保留已抬笔的铅笔笔画、各工具互斥且未提交不创建片段。
+
+`pnpm test:e2e:web freehand-pencil.spec.ts` 用实际鼠标拖动检查 50%、100%、200% 单笔与多笔。该文件默认连续输入，保留全程录像与末帧停留；显式指定 `E2E_SLOW_MO` 仍可慢放操作。通过 `getScreenCTM` 将运行时路径首尾映回屏幕，并检查描边留白、原生双击、控制柄编辑、合并、撤回、取消不清空重做。另在真实捕获期间派发合并采样，覆盖平滑度重拟合、自动闭合、失焦、播放与 3D 切换及窄屏入口。`pnpm test:e2e:tauri` 在临时工程使用 WebDriver 指针绘制，核对落盘路径、轨道引用以及一步撤销后原字幕编辑仍保留。
 
 ## Verification
 

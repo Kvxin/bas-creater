@@ -1402,16 +1402,19 @@ function commitDrafts(
   return true
 }
 
-function capturePointer(pointerId: number) {
+let captureTarget: Element | null = null
+function capturePointer(pointerId: number, target = overlayRootRef.value) {
   try {
-    overlayRootRef.value?.setPointerCapture(pointerId)
+    target?.setPointerCapture(pointerId)
+    captureTarget = target
   } catch {
     // Pointer capture can fail if the pointer is already gone.
   }
 }
 
 function releasePointer(pointerId: number) {
-  const root = overlayRootRef.value
+  const root = captureTarget
+  captureTarget = null
   if (!root) return
   try {
     if (root.hasPointerCapture(pointerId)) {
@@ -1482,7 +1485,10 @@ function startDragGesture(event: PointerEvent, clipId: string) {
     snapTargets: collectSnapTargets(dragClipIds),
     moved: false,
   }
-  capturePointer(event.pointerId)
+  // Capturing on the overlay retargets the browser's native dblclick away from the path.
+  const target = event.currentTarget
+  const pathTarget = itemByClipId.value.get(clipId)?.danmu.type === 'path' && target instanceof HTMLElement
+  capturePointer(event.pointerId, pathTarget ? target : overlayRootRef.value)
 }
 
 function onCornerPointerDown(event: PointerEvent, corner: Corner) {
@@ -2641,6 +2647,7 @@ onBeforeUnmount(() => {
   timelineStore.registerCanvasAlignHandler(null)
   timelineStore.setCanvasAlignTargetIds([])
   const gesture = activeGesture.value
+  if (gesture) releasePointer(gesture.pointerId)
   if (gesture?.type === 'path-node') {
     applyLivePathDomD(gesture.clipId, gesture.startD)
   }

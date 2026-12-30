@@ -17,6 +17,16 @@ import type { TimelineResourceClip, TimelineTrack } from "../src/types/timeline"
 
 const rootDir = path.resolve(import.meta.dirname, "..");
 
+test("#115 #131 #208 the BAS drawing stage keeps the full project size for percentage geometry", () => {
+  const preview = fs.readFileSync(path.join(rootDir, "src/components/editor/PreviewPanel.vue"), "utf8");
+  const stage = preview.match(/<div\s+[^>]*id="danmaku"[^>]*>/)?.[0];
+  assert.ok(stage);
+  // The absolute BAS wrapper and drawing overlays fill the padding box. A border on
+  // this border-box element would shrink 800×450 to 798×448 before a path merge.
+  const classes = stage.match(/\sclass="([^"]+)"/)?.[1] ?? "";
+  assert.doesNotMatch(classes, /(?:^|\s)border(?:$|\s|-[1-9])/);
+});
+
 test("main.css prefers-reduced-motion rule exempts #danmaku and .bas-danmaku subtrees so BAS lifetime animations survive", () => {
   const css = fs.readFileSync(path.join(rootDir, "src", "assets", "main.css"), "utf8");
   const mediaMatch = css.match(/@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)\s*\{([\s\S]*?)\n\}/);

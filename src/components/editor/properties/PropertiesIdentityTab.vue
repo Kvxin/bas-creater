@@ -26,6 +26,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useSvgExport } from "@/composables/useSvgExport";
+import PathEditingTools from "./PathEditingTools.vue";
 import { formatStartTimeInput, parseStartTimeInput } from "@/core/basImport";
 import {
   formatVideoTargetId,
@@ -739,6 +740,13 @@ const updateTextField = (key: "content" | "text", value: unknown) => {
             >
               <Download class="size-3.5" />
             </Button>
+            <PathEditingTools
+              :resource-id="props.selected.id"
+              :clip-id="props.selectedClip?.id ?? null"
+              :d="resolvedPathD"
+              :view-box="resolvedPathViewBox"
+              :locked="props.locked"
+            />
           </div>
         </div>
       </template>

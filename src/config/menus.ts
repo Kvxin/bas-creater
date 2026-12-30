@@ -8,6 +8,7 @@ import type { KeyframeEasingPatch } from "@/core/keyframeChannels";
 import { findTrackLocation, isTrackEmpty } from "@/core/timelineTracks";
 import type { KeyframeSelectionKey } from "@/types/timeline";
 import { runSplitAction } from "@/utils/splitAction";
+import { confirmPathEdit } from "@/utils/pathActions";
 
 const resolveMenuKeyframeKeys = (store: ReturnType<typeof useTimelineStore>, data: any): KeyframeSelectionKey[] => {
   if (store.selectedKeyframeKeys.length > 0) {
@@ -152,6 +153,24 @@ export interface MenuConfig {
 }
 
 // --- 1. 菜单定义 (结构) ---
+const pathItems: MenuItem[] = [
+  {
+    id: "mergePaths",
+    labelKey: "menus.mergePaths",
+    action: "clip.editPaths",
+    hidden: clip => !useTimelineStore().canMergePathClips(resolveTargetClipIds(clip))
+  },
+  {
+    id: "splitPaths",
+    labelKey: "menus.splitPaths",
+    action: "clip.editPaths",
+    hidden: clip => {
+      const ids = resolveTargetClipIds(clip);
+      return ids.length !== 1 || !useTimelineStore().canSplitPathClip(ids[0]!);
+    }
+  }
+];
+
 export const MENU_REGISTRY: Record<string, MenuConfig> = {
   // 轨道列表相关右键菜单区域
   "track-header": {
@@ -233,6 +252,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
     labelKey: "menus.clipActions",
     items: [
       { id: "detail", labelKey: "common.details", action: "clip.viewDetails" },
+      ...pathItems,
       {
         id: "invertPath",
         labelKey: "shapes.invert",
@@ -521,6 +541,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "canvas-item": {
     labelKey: "menus.canvasItemActions",
     items: [
+      ...pathItems,
       {
         id: "bringToFront",
         labelKey: "menus.bringToFront",
@@ -726,6 +747,9 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   "clip.viewDetails": (clip) => {
     const store = useClipDetailsStore();
     store.open(clip);
+  },
+  "clip.editPaths": clip => {
+    void confirmPathEdit(resolveTargetClipIds(clip));
   },
   "clip.splitText": (clip) => {
     if (typeof clip?.id === "string") useSplitTextStore().open(clip.id);

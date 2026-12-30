@@ -32,6 +32,10 @@
 - **原因与证据**：`src/components/editor/PreviewPanel.vue` 的 `#danmaku` 使用边框时，800×450 的工程内容区只有 798×448；`public/bas.js` 计算出的 `300%` 路径宽度变成了 2394，预览尺寸与工程坐标系产生偏差。
 - **防护方式**：舞台边缘用 `outline` 绘制。`e2e/web/parametric-shapes.spec.ts` 和 `e2e/tauri/editor.spec.ts` 比较实际 SVG 和舞台的尺寸比，Web 另测播放期间四角是否持续被遮罩覆盖。
 - **Seen**: 1×（2026-12-30）
+**重新计算路径视口时，文本子级的百分比位置与 SVG 的百分比尺寸要分别换算。**
+- **原因与证据**：`public/bas.js` 的 `percentObj2Num` 用画布尺寸计算 `width`、`height`，而 `itemsTemplateOne` 递归渲染子级时传入父文本测量宽高。按 1920×1080 画布拆分挂在 120×40 文本上的路径，偏移 12×8 像素会把目标 `20%, 40%` 错算成 `10.625%, 20.7407%`。
+- **防护方式**：`splitCompoundPathDanmu` 分开接收画布和位置参考尺寸，Store 从 `parentReferenceSizes` 读取父级测量值，缺失时阻止写入。`tests/svg-path.test.ts` 同时校验基点与稀疏位置关键帧。
+- **Seen**: 1×（2026-12-30，#131）
 
 **不要靠 `basService.reset()` 期望重置内部播放时钟，也不要在重编译加载或暂停刷新与播放之间触发多次绘制与 `0s` 时钟归零。**
 - **原因与证据**：`public/bas.js` 的 `reset()`/`clear()` 不重置 `pTime`/`cTime` 且无 DOM 去重；`add()` 默认立刻调用 `refresh()`，若 `BasService.reset()` 先清空舞台并将 `VirtualClock` 归零（`clock.seek(0)`），随后 `addParsed()` 未传 `noRefresh: true` 又在回调中执行 `refreshPausedFrame()`，最后外部再 `seek(currentTime, true)`，会导致单次重编译连续 4 次清空 `#danmaku` 并在 `currentTime > 0` 时肉眼可见闪回一帧 `0s` 画面。此外，预览态中的负 `animation-delay = delay - startTime` 是 BAS 快进到中段状态的刻意特性，绝不可强制归零。（见 `src/utils/bas.ts` 的 `BasService.replaceParsed`、`src/components/editor/PreviewPanel.vue` 的 `compileAndLoad`）
@@ -118,6 +122,10 @@
 - **原因与证据**：`src/utils/svgImport.ts` 的 `parseSvgMarkup` 在 16 层引用之间各夹数百层普通分组时，递归遍历会在节点限额以内耗尽调用栈；重复引用空分组时又可能始终达不到路径数量上限。
 - **防护方式**：用显式栈按文档顺序遍历，引用 ID 只在当前分支活跃，空节点也计入展开预算。`tests/svg-path.test.ts` 同时验证深分组、空分支扇出、循环、同一图形多次引用和正常兄弟图元。
 - **Seen**: 1×（2026-12-29，Issue #129）
+**画布绘制的坐标原点和百分比参照要与实际 BAS 容器一致，原生双击测试还需覆盖指针捕获。**
+- **原因与证据**：`#danmaku` 的 `offsetWidth` 含边框，`.bas-danmaku` 填满内框。800×450 工程中实测运行时为 798×448，按外框反算会使 200% 视图中央的笔迹偏移约 2 个屏幕像素。路径拖拽在覆盖层根节点捕获指针还会让浏览器把 `dblclick` 派发给根节点，直接向路径派发合成双击无法复现。
+- **防护方式**：`PreviewPanel.vue` 用不参与布局的 `outline` 绘制边线，防止按工程尺寸合并、拆分时缩小笔迹。`FreehandPencil.vue` 和 `PenOverlay.vue` 使用填满内框的 SVG 读取 `clientWidth` / `clientHeight` 和 `getBoundingClientRect`。`TransformControls.vue` 在路径命中节点捕获拖拽。`e2e/web/freehand-pencil.spec.ts` 以 `getScreenCTM` 核验实际落点，通过浏览器原生双击后拖动控制柄。
+- **Seen**: 1×（2026-12-30，Issue #208）
 
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。

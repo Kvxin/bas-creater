@@ -30,6 +30,8 @@
 `src/core/bilibiliXmlTimeline.ts` 的 `buildXmlTimeline` 按起点顺序将片段放入首条已有片段均结束的新建轨道，保留原轨道。默认分组时用真实外轨 ID，组内起点为相对首条有效 `stime` 的差值加 BAS 对象内部延迟；关闭分组时加回批次起点。批次起点默认是首条有效 `stime`，可改为当前层游标。模式 9 每条独立生成 `parentClipId` 映射，其余模式按字体、字号、颜色和阴影共享文本资产，文案、锚点、位姿和透明度存入实例 `overrides`。入轨 ID 统一使用 `createTimelineId`。
 
 ### 1. 轨道树、子轨道与分组约束
+
+- `useTimelineStore.addPenPath` 在当前层级播放头插入一条普通路径，复用路径工厂的时长与 `addClip` 的选中、基帧和分组时长更新。优先使用目标主轨，其次按顺序找有完整空档的可见弹幕轨或空轨；跳过锁定、隐藏、未参与当前独奏、音频、摄像机和重叠轨。没有空档时新建轨道，若正在独奏则新轨同步加入独奏。播放、路径节点编辑、锁定祖先、禁用分组和无效几何均不落地。素材、必要的新轨道与片段同步写入，可一步撤销；见 `tests/timeline-store.test.ts`。
 - **普通轨道与子轨道**：普通轨道 `type` 为 `undefined | "danmu" | "audio"`；只有非音频普通轨道可挂 `subTracks`（目前仅 `kind: "camera"`），子轨道不可再嵌套子轨道。
 - **轨道重排（`moveTrack` / `moveTrackBy`）**：支持在当前层级（根时间轴或已进入的分组内部）通过 `track-header` 右键「上移轨道 / 下移轨道」或 `TimelineTrackHeaders.vue` 本地 `requestAnimationFrame` 合帧拖拽重排普通轨道顺序；重排时普通轨道连同其 `subTracks` 一并移动（不允许将子轨道拖离父轨道），保持 `selectedTrackId`、`expandedTrackChannels` 与选区不变并单步入历史栈；由于 `buildCameraSceneContext` 按轨道索引升序作最后 tie-break，重排后自动触发预览重编译对齐摄像机优先级。
 - **音频轨道独奏（Solo）**：`TimelineTrack.solo?: boolean` 作为可选布尔字段写入 `.basproj`（兼容既有 `PROJECT_VERSION = 7` 工程，子轨道禁止设置 `solo`），通过 `toggleTrackSolo` 切换；同一层级存在任意 `solo === true` 的音频轨道时，由 `isAudioTrackAudible` 统一判定仅 `solo && !muted` 的音频轨出声，同时驱动 `scheduleAudioPlayback` 播放调度、`TimelinePanel.vue` 波形增益归零以及 `AudioClipProperties.vue` 静音状态提示。当音轨被清空恢复为空轨道时自动清除 `solo`。
@@ -80,6 +82,14 @@
 - **同轨涟漪删除（`Shift+Delete` / `Shift+Backspace`）**：`computeSameTrackRippleDeletePlan` 按各自轨道（含 `group` 与未锁定摄像机子轨，跳过锁定轨及父轨锁定的子轨）移除选中片段，并将同轨后序片段按非负无重叠边界左移闭合空隙（保留未删区间相对间距、不跨轨联动）；Store 层 `rippleRemoveSelectedClips` 同步复用 `cleanupRemovedClipReferences` 级联清理悬空 `parentClipId` 与摄像机目标并在无剩余子片段时清理空子轨，整次操作单步撤销可完整还原。
 - **片段拆分**：`splitClipAnimation` 在切点求值写入右段 `overrides`（不修改共享 `resource`），按需在左段末尾补关键帧保斜率，遇到切点落在三次贝塞尔缓动段中间时经 `splitEasingAtTime`（De Casteljau 细分）拆分为左右两段 `cubic-bezier(...)`，遇到切点落在 `steps(...)` 阶梯缓动段中间时按 `getStepsJumpTimesMs` 将左右两半精确展开为离散 `interpolation: "step"` 关键帧，并平移右段关键帧与 `baseKeyframeTimeMs`。`splitTimelineClipParts` 先在内存中生成左右段，`useTimelineStore.splitClips` 只有在所有计划成功后才替换轨道数组，批量操作一次重算时长并将 `parentClipId`、`targetClipIds`、`inheritedTargets` 对同批右段做 ID 映射，锁定或无效片段只跳过。Store 层同步更新音频 `sourceInMs`、摄像机引用与特效切片，失败经 `useAppDialogStore` 呈现应用内提示；拆分、变速伸缩和跨片段关键帧事务都由 `useProjectHistory` 作为单步可撤销/重做快照。
 
+### 路径片段替换
+
+进入分组后，`isTrackLocked` 和 `TimelinePanel.vue` 的 `trackLockMap` 同时检查 `effectScopeLocked`，使嵌套分组的主轨与摄像机子轨继承祖先锁。路径片段替换后，属性栏、画布节点编辑和 `updateClip` 继续遵守同一锁定状态，不能绕过简化、合并或拆分入口直接改写路径。
+
+`src/stores/timeline/pathEditing.ts` 的 `createTimelinePathEditing` 仅操作当前作用域的弹幕主轨，受本轨和祖先分组锁保护。`mergeSelectedPathClips` 要求至少两个独立的 2D 路径片段，按选择顺序取首项作为样式、轨道、时段、层级、动画与特效来源。`splitPathClipSubpaths` 在原轨放第一段，其余段插入紧邻新轨，保留轨道可见性、独奏状态与片段启用态；父文本测量不可用时返回 `parent`。两者均保留原素材，在首项素材箱新建独立资产，使用 `cloneClip` 重建片段、关键帧、特效 ID，按基点差只平移关键帧中显式存在的 `x`、`y`。失败不写入，成功同步替换并选中新片段。
+
+合并清理被移除片段的父级和摄像机引用。拆分时将显式目标和继承目标扩展到全部部件，原轨摄像机对相邻新轨的部件通过 `inheritedTargets` 继续生效。`cleanupRemovedClipReferences` 在根轨道树递归清理旧 ID。撤销重做仍走工程快照，使用 V7 既有字段。验证：`node --import tsx --test tests/svg-path.test.ts`。
+
 ### 5. 文本拆分与片段启用态
 
 - **文本拆分**：`src/core/textSplit.ts`（`planTextSplitLayout`）只负责按字或按行拆分文本、测量单位宽度、应用锚点与旋转并返回百分比坐标。`src/utils/textMeasure.ts`（`createTextMeasure`）在浏览器 Canvas 可用时测量字体，测试与无 DOM 环境使用确定性回退值。
@@ -116,6 +126,11 @@
 - `src/stores/timeline.ts` 的 `writeCutMarkers` 接收组内时刻，默认界面选择追加。替换与 `clearCutMarkers` 按当前组（含尾点）或工作区 `[startMs, endMs)` 操作，加组偏移转为根时刻并按 `0.1ms` 量化。空结果或全越界写入不清除旧切点。每次操作只替换一次 `rootMarkers`，沿用 V7 的 `TimelineMarker`、历史与自动保存。参考视频、帧特征与缩略图不落盘。
 - `TimeRuler.vue`、`TimelinePanel.vue` 和 `TimelineToolbar.vue` 以 `primary` 区分切点，保留磁吸、方括号导航、点击跳转、Alt 点击删除和右键编辑时间。自动标记的类型不可改名或拖动。参考视频比工程长时，`rulerEndMs` 将可滚动宽度扩展至最后一个切点，`seekToMarker` 允许在根时间轴暂停时复核，`parseMarkerTime` 与 `updateMarker` 允许编辑这些切点。工程时长、播放终点、其他跳转的钳制规则不变。
 - 算法和解码生命周期见[编辑器状态与音频](editor-state-audio.md)。专项检查：`node --import tsx --test tests/shot-cut-detection.test.ts tests/marker-editing.test.ts tests/beat-markers.test.ts tests/marker-choreography.test.ts`。
+### 手绘路径落轨
+
+`useTimelineStore.canDrawPath` 供钢笔、铅笔的工具栏与落轨入口共同检查。播放期间、路径节点编辑中、祖先轨锁定或所在分组被禁用时，收笔不创建任何资产或轨道。
+
+`useTimelineStore.insertFreehandPath` 拒绝空路径和外层轨锁定的分组。优先复用当前层选中的可见、未锁定普通弹幕轨或未定类型空轨。选中音频轨、摄像机子轨、锁定或不可见轨以及无选中轨道时，新建普通弹幕轨；存在弹幕独奏时新轨加入独奏集合，以便立即看到笔迹。通过 `useDanmuStore.add` 和 `addClip` 在当前局部播放头创建一个路径素材和一个 3 秒片段，保留子帧精度并选中，失败时清理本次新增项。同步写入由工程历史合并为一步，沿用 V7 格式和嵌套分组时长重算。
 
 ## Verification
 

@@ -18,7 +18,7 @@ import type {
   TimelineSettings,
   TimelineSubTrack
 } from "@/types/timeline";
-import type { AnyDanmu } from "@/types/danmu";
+import type { AnyDanmu, PathDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import {
   buildCameraMovePresetKeyframes,
@@ -49,6 +49,7 @@ import { findEffectTimingConflict } from "@/core/compiler";
 import type { CanvasAlignAction, CanvasAlignTarget } from "@/core/canvasAlign";
 import { splitCameraClip, splitClipAnimation, splitTimelineClipParts } from "@/core/splitClip";
 import { planTextSplitLayout, type TextSplitMode } from "@/core/textSplit";
+import { buildPenPath, type PenAnchor } from "@/core/svgPath";
 import { createTextMeasure } from "@/utils/textMeasure";
 import { createDanmuByKey } from "@/core/danmuFactory";
 import {
@@ -165,6 +166,7 @@ import { createTimelineGroups } from "@/stores/timeline/groups";
 import { createTimelineBasImport } from "@/stores/timeline/basImport";
 import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
 import { createScreenTransitionActions } from "@/stores/timeline/screenTransitions";
+import { createTimelinePathEditing } from "@/stores/timeline/pathEditing";
 import { createTimelineSubtitleImport } from "@/stores/timeline/subtitleImport";
 import { createTimelineXmlImport } from "@/stores/timeline/bilibiliXmlImport";
 import { createTimelineKeyframes } from "@/stores/timeline/keyframes";
@@ -231,6 +233,10 @@ export const useTimelineStore = defineStore("timeline", () => {
   const canvasAlignTargetIds = ref<string[]>([]);
   const pathNodeEditClipId = ref<string | null>(null);
   const setPathNodeEditClip = (clipId: string | null) => {
+    if (clipId) {
+      const location = findClipLocation(clipId);
+      if (!location || isTrackLocked(location.track.id)) return;
+    }
     pathNodeEditClipId.value = clipId;
   };
   let canvasAlignHandler: ((action: CanvasAlignAction, target: CanvasAlignTarget) => boolean) | null = null;
@@ -391,10 +397,10 @@ export const useTimelineStore = defineStore("timeline", () => {
   /** 当前层级按显示顺序展开的普通轨道与子轨道。 */
   const trackLanes = computed(() => getTrackLanes(tracks.value));
 
-  /** 子轨道随父轨道一起锁定。 */
+  /** 当前作用域的主轨和子轨都继承外层分组所在轨道的锁。 */
   const isTrackLocked = (trackId: string | null | undefined) => {
     const location = trackId ? findTrackLocation(tracks.value, trackId) : null;
-    return Boolean(location?.track.locked || location?.parentTrack?.locked);
+    return Boolean(location && (location.track.locked || location.parentTrack?.locked || effectScopeLocked.value));
   };
   const clipboard = createTimelineClipboard(context);
   const preview = createTimelinePreview(context);
@@ -814,6 +820,59 @@ export const useTimelineStore = defineStore("timeline", () => {
     setSelectedClip(newClip.id);
     selectedKeyframeId.value = BASE_KEYFRAME_ID;
     return newClip;
+  };
+
+  const canDrawPath = computed(() =>
+    !isPlaying.value && !pathNodeEditClipId.value && !effectScopeLocked.value && !activeScopeDisabled.value
+  );
+
+  /** 只在收笔时同步创建素材、可见轨道和选区，让历史记录收为一步。 */
+  const addPenPath = (anchors: readonly PenAnchor[], closed: boolean, reference = projectCanvas.value) => {
+    if (!canDrawPath.value) return null;
+    const path = buildPenPath(anchors, closed, reference);
+    if (!path) return null;
+
+    const danmu = useDanmuStore();
+    const resource = danmu.add("path", path, { select: false });
+    const start = currentTime.value;
+    const end = start + resource.durationMs!;
+    const solo = hasSoloDanmu.value;
+    const available = (track: TimelineTrack) =>
+      !track.kind && track.type !== "audio" && !track.locked && track.visible && (!solo || track.solo) &&
+      track.clips.every(clip => clip.startTime >= end || clip.startTime + clip.duration <= start);
+    const target = tracks.value.find(track => track.id === selectedTrackId.value && available(track)) ??
+      tracks.value.find(available);
+    const trackId = target?.id ?? addTrack(undefined, "danmu");
+    const clip = trackId && addClip(resource, trackId, start);
+    if (!clip) {
+      if (!target && trackId) removeTrack(trackId);
+      danmu.remove(resource.id);
+      return null;
+    }
+    // addClip 为首次落片的空轨初始化类型，会清除 solo；新轨也应进入已有独奏集合。
+    if (solo) tracks.value.find(track => track.id === trackId)!.solo = true;
+    return clip;
+  };
+
+  const insertFreehandPath = (path: Omit<PathDanmu, "id">) => {
+    if (!canDrawPath.value || !path.d) return null;
+    const selected = tracks.value.find(track => track.id === selectedTrackId.value);
+    const canReuse = selected && !selected.kind && selected.type !== "audio" && !isTrackLocked(selected.id) &&
+      isDanmuTrackEffectivelyVisible(tracks.value, selected);
+    const solo = hasSoloDanmuTrack(tracks.value);
+    const trackId = canReuse ? selected.id : addTrack(path.name, "danmu");
+    if (!trackId) return null;
+    const danmus = useDanmuStore();
+    const resource = danmus.add("path", path, { select: false });
+    const clip = addClip(resource, trackId, currentTime.value);
+    if (!clip) {
+      danmus.remove(resource.id);
+      if (!canReuse) removeTrack(trackId);
+      return null;
+    }
+    // A new track must participate in an existing solo set to keep the stroke visible.
+    if (solo) tracks.value.find(track => track.id === trackId)!.solo = true;
+    return clip;
   };
 
   const cleanupCameraTargets = (removedClipIds: Iterable<string>) => {
@@ -3175,6 +3234,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     ...basImport,
     ...svgImport,
     ...createScreenTransitionActions(context, () => projectCanvas.value),
+    ...createTimelinePathEditing(context, projectCanvas, parentReferenceSizes, cleanupRemovedClipReferences),
     ...subtitleImport,
     ...xmlImport,
     ...keyframes,
@@ -3293,6 +3353,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     addTrack,
     removeTrack,
     addClip,
+    canDrawPath,
+    addPenPath,
+    insertFreehandPath,
     addCameraClip,
     editCameraAtPlayhead,
     applyCameraMove,

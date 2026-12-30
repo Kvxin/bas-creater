@@ -74,6 +74,14 @@
    - 校验 `parentName` 仅允许指向同批次 `text` 对象，否则警告 `invalidParent` 并剥离。
 5. Store 层 `src/stores/timeline/basImport.ts` 的 `importBasObjects` 将单对象按 `startTimeMs + (object.startTimeOffsetMs ?? 0)` 插入轨道、多对象打组为 `TimelineGroupClip`（组内子片段起点设为 `object.startTimeOffsetMs ?? 0`，组时长由 `getTimelineDuration(childTracks)` 推导），建立 `parentClipId` 后调用 `compileTimelineToBas` 回编译校验，失败则整体回滚；SVG 矢量导入则走 `src/stores/timeline/svgImport.ts` 的 `importSvgPaths` 同步批量写入实现单次原子撤销。
 
+### 3. SVG 路径简化、合并与拆分
+
+- `src/core/svgPath.ts` 的 `simplifySvgPath` 接受 `d`、`viewBox`、局部容差和小数位数（0–3，默认 2）。严格解析完整输入并按 `M` 分段；在删点前展开相对坐标与 `S/T` 反射控制点。相邻同向贝塞尔按接缝切柄反推细分参数，比较重新细分后的控制多边形并累计误差。近直曲线与折线合并时，在容差中扣除曲线到弦的误差，再做迭代 RDP。量化单独发生在末尾，过低精度可能移动拐角。每段至少保留两个不同锚点，闭合段至少三个；必要时回退并细分曲线。无法保留拓扑或输入不完整时返回 `null`，成功时返回 `d` 及前后节点数、字符数。
+- `mergePathDanmusToCompound` 和 `splitCompoundPathDanmu` 使用工程画布换算百分比尺寸，按只读 `public/bas.js` 的 `DefPath` 规则处理仅宽、仅高、无尺寸时截断视口宽度、`scale || 1` 和 `xMidYMid meet` 居中。无视口时只应用缩放和位移。文本子级的位置使用父文本测量尺寸，宽高仍按画布换算。`applyTransformToPathD` 在复合路径模式始终展开初始相对 `m`，并保留两次投影之间的精度。`computeAutoPathViewBox` 计算含描边的范围，输出零原点视口、百分比位置与宽度、单位缩放，窄视口同步放大路径与描边。
+- 合并取首选样式；复合路径遵循 SVG 非零环绕，重叠轮廓可能改变填充。拆分仅计算有效绘制子路径，各部件独立填充，孔洞可能变为实心。超过 `MAX_SVG_IMPORT_PATHS` 返回 `limit` 和实际数量，不截断。`tests/svg-path.test.ts` 使用 `docs/document/guide.md` 的九段图标、混合尺寸和真实 BAS 解析器验证，运行 `pnpm test:compiler`。
+
+`addArcBounds` 计算旋转椭圆在实际扫过角度内的横纵极值，避免重新裁边时漏掉弧顶。合并与拆分和钢笔一样按 SVG 默认斜接限制为尖角留边，描边粗细仍按原投影换算。`computeAutoPathViewBox` 为合并与拆分设置 `minHeight` 为 0.001，避免三位小数舍入让极薄图形失效。`compactProjectedContour` 在两次投影后按轮廓去掉换算产生的尾数；圆弧或会产生坐标重合的轮廓保留投影精度。简化后再清理一次因舍入而重合的零长段；若弧半径会变为零，提示提高精度。
+
 ---
 
 ### 3. ASS/SSA → 可编辑文本与矢量片段
@@ -133,6 +141,15 @@
 - `src/core/svgPath.ts` 的 `sampleSvgSubpath` 对直线取端点，对贝塞尔和椭圆弧分 64 段采样；`computeSvgSubpathSignedArea` 按屏幕坐标计算有向面积，顺时针为正。`reverseSvgSubpathCommands` 对单条绝对命令序列反向，显式展开 `S/T` 的反射控制点，交换三次曲线控制点并翻转圆弧 `sweep`，保留开闭状态。采样只用于判向与包含测试，输出保留曲线。
 - `invertPathDanmuToCutoutMask` 与 SVG 导出共用 `parseViewBox` 的严格模式，拒绝含多余字符的视口参数。反转以 `projectPathPointToCanvas` 的 `xMidYMid meet`、位置和缩放映射到画布后再量化。宽高保留原始精度；视口短边小于一个逻辑单位时，按相同整数倍放大内孔、外框与 `viewBox`，保持实际画面比例及百分比位置。无 `viewBox` 时按原坐标缩放；非法视口、无效命令及无面积的轮廓无法生成遮罩，返回 `null` 并在弹窗提示。有面积的开放轮廓按 SVG 填充语义自动闭合。对分离及嵌套的轮廓，按祖先环绕数保留填充变化的边界：逆时针孔抵消顺时针外框，顺时针岛恢复填充，同向嵌套不会额外开孔。相交或自交轮廓没有布尔裁剪步骤，需查看预览确认效果。
 - `compileTimelineToBas` 直接编译标准单条 `def path`。参数草稿、遮罩种类及反转标记均不落盘，沿用现有工程版本、节点编辑、胶片条及运行时。`pnpm test:compiler` 含 `tests/parametric-shapes.test.ts`、`tests/svg-path.test.ts` 与 `tests/compiler-golden.test.ts`，用真实 `parseBas` 与 `convertParsedBas` 核对六类图形、固定画幅、带位移动画的聚光灯与反转遮罩。
+## 钢笔路径与 BAS 几何
+
+`src/core/svgPath.ts` 的 `penPathData` 按画布锚点先后顺序连接 `L` 或 `C`，有出柄或入柄时使用三次贝塞尔，另一侧缺柄时用端点本身。闭合时有柄的末段显式回到起点，再写 `Z`。`buildPenPath` 忽略无效坐标、无效画布尺寸及按路径精度取整后不足两个不同点的草稿。用 `computeAutoPathViewBox` 包含曲线极值和尖角描边，平移 `d` 至原点为零的局部空间，宽高向上取整，避免 `DefPath` 隐式宽度截断引起的缩放。移出的原点经 `toPercentCoordinate` 保存为 `x`/`y`。开放路径只描边，闭合路径另加半透明填充。输出沿用现有 `PathDanmu`、编译和节点编辑链路；回归验证见 `tests/svg-path.test.ts`。
+
+## 手绘复合路径
+
+`src/core/freehandPath.ts` 的 `fitFreehandStrokesToPath` 接收画布坐标与每笔抬笔时的缩放倍率。先剔除距离过近的点，在转向至少 60° 处保留折角，其余点用三点加权平均预滤波。`fitSpan` 按弦长参数化，在端点切向上解两个控制柄长度，用保留一位小数的三次贝塞尔对照未平滑的采样点；超过 1–12 画布像素的容差预算则从最大误差处拆分，递归过深时改为二分。无有效线段时返回 `null`。启用闭合时，每笔至少三个点、累计长度至少 24 屏幕像素且终点距起点小于 8 屏幕像素，才追加 `Z`。
+
+多笔共用一条 `M/C/Z` 路径。`strokeBounds` 在曲线极值外预留 `ceil(borderWidth / 2 + 1)`，无描边时为零；锐角另计 SVG 默认斜接尖端。将边界向外取整，平移路径至局部原点，`viewBox` 宽高至少 1。`x`、`y`、`width` 按与 BAS 一致的舞台尺寸调用 `toPercentCoordinate`。按当前起点及标准短名调用 `compileClipToBas` 估算单对象可读代码字符数，结果同时返回锚点和三次曲线段数。仅标准 `PathDanmu` 进入工程，后续节点编辑、镜像、旋转、导出与回导复用普通路径链路。
 
 ## Work-area export contract
 

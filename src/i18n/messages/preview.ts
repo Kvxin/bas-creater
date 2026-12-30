@@ -19,6 +19,16 @@ const zhCN = {
     volume: '主监听音量', clickVolume: '节拍器音量', signature: '拍号', noAccent: '无重音',
     source: '触发源', beat: '仅节拍', all: '全部标记', manual: '仅手动',
     noMarkers: '当前时间轴没有匹配的标记。',
+  pen: {
+    title: '钢笔绘制',
+    hint: '钢笔绘制：单击落点，拖出曲线，Alt 调整单侧手柄，Shift 约束角度。点击起点闭合，双击或 Enter 完成，退格删点，Esc 取消。',
+    requires2d: '请切换到 2D 正交视图绘制路径',
+  },
+  pencil: {
+    tool: '自由手绘（铅笔）', name: '手绘路径', stroke: '描边色', width: '线宽', smooth: '平滑度',
+    fill: '填充色', opacity: '填充不透明度', close: '靠近起点时闭合', multi: '多笔连绘',
+    undo: '撤回上一笔 (Backspace)', apply: '合并成片 (Enter)', cancel: '取消绘制 (Esc)',
+    stats: '{anchors} 点 · {curves} 段 · 约 {chars} 字符'
   },
   zoom: {
     /** Tooltip of the "+" button in the stage overlay. */
@@ -117,6 +127,16 @@ const en: typeof zhCN = {
     volume: 'Monitor volume', clickVolume: 'Metronome volume', signature: 'Time signature', noAccent: 'No accent',
     source: 'Source', beat: 'Beats only', all: 'All markers', manual: 'Manual only',
     noMarkers: 'No matching markers in this timeline.',
+  pen: {
+    title: 'Pen tool',
+    hint: 'Pen tool: click to add a point, drag for curves, Alt to split handles, Shift to constrain angles. Click the first point to close, double-click or press Enter to finish, Backspace to remove a point, Esc to cancel.',
+    requires2d: 'Switch to 2D Front to draw a path',
+  },
+  pencil: {
+    tool: 'Freehand pencil', name: 'Freehand path', stroke: 'Stroke color', width: 'Width', smooth: 'Smoothing',
+    fill: 'Fill color', opacity: 'Fill opacity', close: 'Close near start', multi: 'Multiple strokes',
+    undo: 'Undo stroke (Backspace)', apply: 'Combine into one clip (Enter)', cancel: 'Cancel drawing (Esc)',
+    stats: 'Points: {anchors} · Curves: {curves} · ~{chars} chars'
   },
   zoom: {
     in: 'Zoom in',
@@ -200,6 +220,16 @@ const ja: typeof zhCN = {
     volume: 'モニター音量', clickVolume: 'メトロノーム音量', signature: '拍子', noAccent: '強拍なし',
     source: '対象', beat: 'ビートのみ', all: '全マーカー', manual: '手動のみ',
     noMarkers: '現在のタイムラインに該当するマーカーがありません。',
+  pen: {
+    title: 'ペンツール',
+    hint: 'ペンツール：クリックで点を追加、ドラッグで曲線、Alt で片側のハンドルを調整、Shift で角度を固定。始点で閉じ、ダブルクリックまたは Enter で確定、Backspace で点を削除、Esc で中止。',
+    requires2d: 'パスを描くには 2D 正面ビューに切り替えてください',
+  },
+  pencil: {
+    tool: 'フリーハンド（鉛筆）', name: '手描きパス', stroke: '線の色', width: '線幅', smooth: '滑らかさ',
+    fill: '塗りの色', opacity: '塗りの不透明度', close: '始点の近くで閉じる', multi: '複数のストローク',
+    undo: '最後の線を取り消す (Backspace)', apply: '一つのクリップにまとめる (Enter)', cancel: '描画を中止 (Esc)',
+    stats: '{anchors} 点 · {curves} 曲線 · 約 {chars} 文字'
   },
   zoom: {
     in: '拡大',

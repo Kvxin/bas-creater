@@ -12,6 +12,8 @@ import {
   Maximize,
   Minimize,
   Minus,
+  PenTool,
+  Pencil,
   Plus,
   Scan,
   Trash2,
@@ -26,6 +28,7 @@ import OnionSkinCanvas from "./preview/OnionSkinCanvas.vue";
 import OnionSkinSettings from "./preview/OnionSkinSettings.vue";
 import { DEFAULT_ONION_SKIN, type OnionSkinConfig } from "@/core/onionSkin";
 import ShotCutDetectDialog from "./preview/ShotCutDetectDialog.vue";
+import FreehandPencil from "./preview/FreehandPencil.vue";
 import basService, { parseBasDSL } from "@/utils/bas";
 import { useTimelineStore } from "@/stores/timeline";
 import { useDanmuStore } from "@/stores/danmu";
@@ -54,6 +57,7 @@ import { useAudioScrub } from "@/composables/useAudioScrub";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
 import { isEditableEventTarget } from "@/utils/keyboard";
 import TransformControls from "./controls/TransformControls.vue";
+import PenOverlay from "./controls/PenOverlay.vue";
 import PreviewPlaybackBar from "./preview/PreviewPlaybackBar.vue";
 import {
   PREVIEW_RULE_OF_THIRDS_PERCENTS,
@@ -194,6 +198,23 @@ const previewCameraScene = computed(() => {
   return buildCameraSceneContext(scopedCameraTracks(tracks, target, groupContextEnabled.value), {
     disabled: !timelineStore.cameraPreviewEnabled || timelineStore.activeScopeDisabled
   });
+});
+
+const drawingTool = ref<"pen" | "pencil" | null>(null);
+const cameraInView = computed(() => {
+  if (isPlaying.value || !timelineStore.cameraPreviewEnabled) return false;
+  for (const cameras of previewCameraScene.value.camerasByScope.values()) {
+    if (cameras.some(({ absStartMs, absEndMs }) =>
+      timelineStore.currentTime >= absStartMs && timelineStore.currentTime < absEndMs)) return true;
+  }
+  return false;
+});
+const canDraw = computed(() => timelineStore.canDrawPath && !sceneMode.value && !cameraInView.value);
+const finishDrawing = (...args: Parameters<typeof timelineStore.addPenPath>) => {
+  if (drawingTool.value === "pen" && canDraw.value && timelineStore.addPenPath(...args)) drawingTool.value = null;
+};
+watch([canDraw, canvasWidth, canvasHeight, () => timelineStore.navigationRevision, () => timelineStore.rootTracks], () => {
+  drawingTool.value = null;
 });
 
 const previewEntryMeta = computed(() => {
@@ -1318,7 +1339,7 @@ const handleTimecodeJump = (timeMs: number) => {
         <Button type="button" variant="ghost" size="sm" data-ui="toggle-camera-scene"
           class="px-1.5 text-[11px]" :class="{ 'bg-secondary text-secondary-foreground': sceneMode }"
           :aria-pressed="sceneMode" :aria-label="t('camera.scene.title')" :title="t('camera.scene.hint')" @click="toggleScene">
-          <Box /><span>{{ t("camera.scene.title") }}</span>
+          <Box /><span class="view-label">{{ t("camera.scene.title") }}</span>
         </Button>
         <button
           v-if="!sceneMode"
@@ -1336,11 +1357,42 @@ const handleTimecodeJump = (timeMs: number) => {
           data-ui="toggle-camera-view"
         >
           <Camera class="size-3.5" />
-          <span>{{
+          <span class="view-label">{{
             timelineStore.cameraPreviewEnabled ? t("camera.preview.activeCamera") : t("camera.preview.orthographic2d")
           }}</span>
         </button>
 
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          data-ui="toggle-pen-tool"
+          class="size-7 p-0"
+          :class="{ 'bg-secondary text-secondary-foreground': drawingTool === 'pen' }"
+          :disabled="!canDraw"
+          :aria-pressed="drawingTool === 'pen'"
+          :aria-label="t('preview.pen.title')"
+          :title="cameraInView || sceneMode ? t('preview.pen.requires2d') : t('preview.pen.hint')"
+          @click="drawingTool = drawingTool === 'pen' ? null : 'pen'"
+        >
+          <PenTool />
+        </Button>
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          data-ui="toggle-freehand"
+          class="size-7 p-0"
+          :class="{ 'bg-secondary text-secondary-foreground': drawingTool === 'pencil' }"
+          :disabled="!canDraw"
+          :aria-pressed="drawingTool === 'pencil'"
+          :aria-label="t('preview.pencil.tool')"
+          :title="cameraInView || sceneMode ? t('preview.pen.requires2d') : t('preview.pencil.tool')"
+          @click="drawingTool = drawingTool === 'pencil' ? null : 'pencil'"
+        >
+          <Pencil />
+        </Button>
         <button
           v-if="!sceneMode"
           type="button"
@@ -1650,9 +1702,21 @@ const handleTimecodeJump = (timeMs: number) => {
             />
           </div>
 
-          <!-- Transform Controls Overlay -->
+          <FreehandPencil
+            v-if="containerRef"
+            :active="drawingTool === 'pencil' && canDraw"
+            :viewport="containerRef"
+            :scale="scale"
+            @cancel="drawingTool = null"
+          />
+          <PenOverlay
+            v-if="drawingTool === 'pen' && canDraw"
+            :scale="scale"
+            @cancel="drawingTool = null"
+            @finish="finishDrawing"
+          />
           <TransformControls
-            v-if="!isPlaying && !sceneMode && previewTransformItems.length"
+            v-if="!drawingTool && !isPlaying && !sceneMode && previewTransformItems.length"
             :items="previewTransformItems"
             :selected-clip-id="timelineStore.selectedClipId"
             :selected-clip-ids="timelineStore.selectedClipIds"
@@ -1748,6 +1812,9 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 .preview-view-tools {
+  max-width: calc(100% - 1.25rem);
+  flex-wrap: wrap;
+  justify-content: flex-end;
   border-color: var(--border);
   background: var(--panel);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
@@ -1769,6 +1836,12 @@ const handleTimecodeJump = (timeMs: number) => {
   max-height: calc(100cqh - 4rem);
   overflow-y: auto;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.24);
+}
+
+@container preview-panel (max-width: 480px) {
+  .preview-view-tools .view-label {
+    display: none;
+  }
 }
 
 .preview-view-tools button:focus-visible {
