@@ -698,8 +698,9 @@ const handleTrackHeaderScroll = (scrollTop: number) => {
 };
 
 // 缩放控制：常规缩放保持 Playhead 在视口中的横向位置不变；适配全长时将 scrollLeft 归零。
-const setTimelineZoom = async (nextZoom: number, options: { anchor?: "playhead" | "start" } = {}) => {
+const setTimelineZoom = async (nextZoom: number, options: { anchor?: "playhead" | "start"; temporary?: boolean } = {}) => {
   if (isUnmounted) return;
+  const revision = timelineStore.navigationRevision;
   const anchor = options.anchor ?? "playhead";
   const previousPixelsPerSecond = pixelsPerSecond.value;
   const currentScrollLeft = timelineContentRef.value?.scrollLeft ?? scrollLeft.value;
@@ -710,10 +711,11 @@ const setTimelineZoom = async (nextZoom: number, options: { anchor?: "playhead" 
   pendingProgrammaticScrollCount += 1;
   try {
     // 普通缩放即使恰好等于导览条的临时倍率，也要恢复原有的工程倍率语义。
-    timelineStore.zoomScale = clampedZoom;
+    if (options.temporary) timelineStore.setMinimapZoom(clampedZoom);
+    else timelineStore.zoomScale = clampedZoom;
     if (zoomChanged) await nextTick();
 
-    if (isUnmounted) return;
+    if (isUnmounted || revision !== timelineStore.navigationRevision) return;
     const container = timelineContentRef.value;
     if (!container) return;
 
@@ -770,8 +772,7 @@ const zoomToFit = (fromMinimap = false) => {
     tracks: timelineStore.tracks
   });
   isPlayheadFollowSuppressed.value = false;
-  if (fromMinimap) void applyMinimapView(fitZoom, 0, true);
-  else void setTimelineZoom(fitZoom, { anchor: "start" });
+  void setTimelineZoom(fitZoom, { anchor: "start", temporary: fromMinimap });
 };
 
 const handleTimelineWheel = (event: WheelEvent) => {

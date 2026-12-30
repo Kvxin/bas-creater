@@ -39,7 +39,7 @@
 - 默认 `DEFAULT_TIMELINE_FPS = 30`，预设 `TIMELINE_FPS_PRESETS = [24, 25, 30, 60]`，钳制区间 `[1, 240]`。
 - 缩放倍率区间 `[MIN_TIMELINE_ZOOM, MAX_TIMELINE_ZOOM] = [0.1, 1200]`（默认 `DEFAULT_TIMELINE_ZOOM = 50`），保留 `0.01%` 小数精度（`roundTimelineZoom`）并随 `.basproj` `timeline.zoomScale` 持久化恢复；`getRulerTicks` 在低 `pps` 下自动切换 `1s`–`60s` 粗粒度刻度，保证主刻度标签间距不重叠。
 - **适配全长缩放（`computeFitTimelineZoom` / `TimelineToolbar.vue` / `Shift+Z`）**：按视口宽度与全长及片段最小渲染宽度（普通 `2px`、分组 `28px`）向下保留两位小数计算倍率并将 `scrollLeft` 归零，空工程回退 `DEFAULT_TIMELINE_ZOOM`（`50%`）。
-- **播放态自动跟随（`resolvePlayheadFollowScrollLeft` / `TimelinePanel.vue`）**：仅在 `isPlaying` 为 `true` 且播放头越出可视安全区时执行翻页式横向滚动（不扰动 `scrollTop`）；用户播放中主动横向滚动后本轮播放让位，直到重新起播或触发适配全长后恢复。
+- **播放态自动跟随（`resolvePlayheadFollowScrollLeft` / `TimelinePanel.vue`）**：仅在 `isPlaying` 为 `true` 且播放头越出可视安全区时执行翻页式横向滚动（不扰动 `scrollTop`）；播放中主动横向滚动或拖动导览条后，本轮播放让位。重新起播、工具栏适配、`Shift+Z` 或双击导览条适配全长均恢复跟随。双击只更新当前层级的临时倍率。
 - 关键帧合并容差 `getKeyframeToleranceMs` 动态随帧率收缩（`min(15, max(1, floor(450 / fps)))`），防止 60fps 相邻单帧（`16.7ms`）被误合并。
 - `formatFrameTimecode` 含 `+1e-2` 帧补偿消除 `0.1ms` 量化截断漂移；`parseTimelineJumpInput` 统一解析 `HH:MM:SS:FF`、`MM:SS:FF`（`frames` 模式）、`f<N>`/`frames` 纯整数帧号以及 `parseStartTimeInput` 复合时长文本，并量化钳制到 `[0, durationMs]`；`stepFrameTimeMs` 在偏离帧边界 `> 0.02` 帧时先落到紧邻帧边界。
 - **工作区入/出点与循环区间**：`normalizeWorkArea` / `resolvePlaybackLoopBounds` 将工作区定为左闭右开 `[inMs, outMs)`（未设工作区时循环回退至 `[0, durationMs)`），自动交换反序 `in > out` 并钳制最小跨度 `>= max(100ms, getMinClipDurationMs(fps))`；工作区与循环开关均为纯运行时状态，切换嵌套分组或加载工程时自动清空工作区，不写入 `.basproj` 亦不污染撤销栈。

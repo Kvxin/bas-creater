@@ -89,6 +89,15 @@ test("#189 400% long timeline: center, pan, zoom about either end, follow the pl
     const [red, green, blue] = ctx.getImageData(Math.floor(canvas.width / 2), 2, 1, 1).data;
     return red! > green! && red! > blue!;
   })).toBe(true);
+
+  // Double-clicking to fit resumes follow after manual navigation, even within the same playback.
+  const play = page.locator(".preview-play-button");
+  await play.click();
+  await expect(play).toHaveAttribute("title", "暂停");
+  await bar.dblclick();
+  await page.setViewportSize({ width: 720, height: 900 });
+  await expect.poll(async () => (await view(page)).left).toBeGreaterThan(50);
+  await play.click();
 });
 
 test("#189 track inheritance, multi-clip labels, undo/redo, selection, filmstrip and Shift height persist across reopen", async ({ page }) => {
