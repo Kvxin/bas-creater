@@ -1,9 +1,14 @@
 import type { AnyDanmu } from "@/types/danmu";
-import type { CameraTransformProperties, TimelineTrack } from "@/types/timeline";
+import type { CameraTransformProperties, TimelineCameraClip, TimelineTrack } from "@/types/timeline";
+import { evaluateEasing, getStepsJumpEvents, parseStepsEasing } from "@/core/easing";
 import type { CoordinateReferenceSize } from "@/core/coordinates";
 import {
   buildCameraSceneContext,
+  CAMERA_BASE_KEYFRAME_ID,
+  CAMERA_FADE_END_NORM,
   cameraFrustum,
+  getCameraKeyframeTimelinePoints,
+  interpolateCameraPose,
   parsePercentOrPixels,
   projectDanmuForCameraSample,
   resolveActiveCameraForClipAtTime,
@@ -11,7 +16,7 @@ import {
   type Vec3
 } from "@/core/camera";
 import { sampleClipDanmusAtTime } from "@/core/filmstrip";
-import { evaluateClipZAtTime } from "@/core/keyframes";
+import { evaluateClipZAtTime, roundKeyframeTime } from "@/core/keyframes";
 import { flattenTimelineClips } from "@/core/timelineGroups";
 import { resolveGroupPreviewCompilation, type GroupPreviewOptions } from "@/core/groupPreview";
 
@@ -85,7 +90,16 @@ export const sampleSceneLayers = (
 ) => {
   const preview = groupPreview && resolveGroupPreviewCompilation(tracks, groupPreview);
   const scene = buildCameraSceneContext(preview?.cameraTracks ?? tracks);
-  const cameras = new Map([...scene.camerasByScope.values()].flat().map(entry => [entry.clip.id, entry.clip]));
+  const cameras = new Map<string, TimelineCameraClip>();
+  for (const entries of scene.camerasByScope.values()) {
+    for (const { clip, scopeKey, absStartMs } of entries) {
+      // 外层镜头仅作参照，路点时间要落在当前分组的时钟上，允许负起点。可编辑镜头保留原对象。
+      const camera = preview?.target && scopeKey !== preview.target.group.id
+        ? { ...clip, startTime: roundKeyframeTime(absStartMs - preview.target.offsetMs) }
+        : clip;
+      cameras.set(clip.id, camera);
+    }
+  }
   const resourcesById = new Map(resources.map(resource => [resource.id, resource]));
   const clips = (preview?.clips ?? flattenTimelineClips(tracks)).filter(clip =>
     resourcesById.has(clip.resourceId) && time >= clip.startTime && time <= clip.startTime + clip.duration
@@ -119,6 +133,134 @@ export const sampleSceneLayers = (
 };
 
 export type SceneLayer = ReturnType<typeof sampleSceneLayers>[number];
+
+export interface CameraWaypoint {
+  id: string;
+  timeMs: number;
+  absoluteTimeMs: number;
+  isBase: boolean;
+  isOutOfBounds: boolean;
+  kind: "origin" | "poi";
+  point: Vec3;
+  sample: ActiveCameraSample;
+}
+
+export interface CameraWaypointDraft {
+  id: string;
+  changes: CameraTransformProperties;
+}
+
+/** 在累计稀疏属性之前覆写，保证拖动预演与松手后的继承关系相同。 */
+export const previewCameraWaypoint = (clip: TimelineCameraClip, draft?: CameraWaypointDraft): TimelineCameraClip => {
+  if (!draft) return clip;
+  if (draft.id === CAMERA_BASE_KEYFRAME_ID) return { ...clip, camera: { ...clip.camera, ...draft.changes } };
+  return { ...clip, keyframes: clip.keyframes?.map(k => k.id === draft.id
+    ? { ...k, properties: { ...k.properties, ...draft.changes } } : k) };
+};
+
+interface CameraTrace {
+  kind: CameraWaypoint["kind"];
+  polylines: Vec3[][];
+  stepJumps: Vec3[][];
+  stepMarkers: Vec3[];
+  speedDots: Vec3[];
+}
+
+const differs = (a: Vec3, b: Vec3) => a.some((v, i) => Math.abs(v - b[i]!) > 1e-8);
+
+export const buildCameraMotionPath = ({ clip, aspect, waypointOverride, layers = [] }: {
+  clip: TimelineCameraClip;
+  aspect: number;
+  waypointOverride?: CameraWaypointDraft;
+  layers?: readonly Pick<SceneLayer, "point" | "camera">[];
+}) => {
+  const points = getCameraKeyframeTimelinePoints(previewCameraWaypoint(clip, waypointOverride));
+  const model = clip.cameraModel ?? "one-node";
+  const targets = layers.filter(layer => layer.camera?.cameraClipId === clip.id).map(layer => layer.point);
+  const sampleAt = (transform: Required<CameraTransformProperties>, timeMs: number) => {
+    const sample = { cameraClipId: clip.id, model, transform };
+    const { origin, target: poi } = cameraFrustum(sample, aspect);
+    const x = poi[0] - origin[0], y = poi[1] - origin[1], z = poi[2] - origin[2];
+    const length = Math.hypot(x, y, z);
+    const risk = targets.some(([px, py, pz]) => {
+      const depth = length < 1e-8 ? pz - origin[2] : ((px - origin[0]) * x + (py - origin[1]) * y + (pz - origin[2]) * z) / length;
+      return depth <= CAMERA_FADE_END_NORM;
+    });
+    return { sample, origin, poi, risk, timeMs };
+  };
+  const poses = points.map(p => sampleAt(p.properties, p.timeMs));
+  const trace = (kind: CameraTrace["kind"]): CameraTrace => ({ kind, polylines: [], stepJumps: [], stepMarkers: [], speedDots: [] });
+  const traces = [trace("origin")];
+  if (model === "two-node" && poses.some(p => differs(p.poi, poses[0]!.poi))) traces.push(trace("poi"));
+  const waypoints: CameraWaypoint[] = traces.flatMap(({ kind }) => points.map((p, i) => ({
+    id: p.id, timeMs: p.timeMs, absoluteTimeMs: clip.startTime + p.timeMs,
+    isBase: p.isBase, isOutOfBounds: p.timeMs < 0 || p.timeMs > clip.duration,
+    point: poses[i]![kind], kind, sample: poses[i]!.sample
+  })));
+  const nearClipSegments: { startMs: number; endMs: number; points: Vec3[] }[] = [];
+  type Pose = ReturnType<typeof sampleAt>;
+  const warn = (a: Pose, b: Pose) => {
+    if (b.timeMs > a.timeMs) nearClipSegments.push({ startMs: a.timeMs, endMs: b.timeMs, points: [a.origin, b.origin] });
+  };
+  const first = points[0]!.timeMs;
+  const dotInterval = Math.max(25, (points[points.length - 1]!.timeMs - first) / 32);
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1]!, b = points[i]!;
+    const span = b.timeMs - a.timeMs;
+    const at = (t: number, progress = evaluateEasing(b.easing, (t - a.timeMs) / span)) =>
+      sampleAt(interpolateCameraPose(a, b, progress), t);
+    const steps = parseStepsEasing(b.easing);
+    let prev = poses[i - 1]!;
+    if (span <= 0 || b.interpolation === "step" || steps) {
+      // 极大 steps 只画首尾断线，避免在交互层按外部输入无界分配。
+      const events = steps && steps.count <= 1024 && b.interpolation !== "step" && span > 0
+        ? getStepsJumpEvents(steps, a.timeMs, b.timeMs) : [{ timeMs: b.timeMs, progress: 1 }];
+      for (const event of events) {
+        const next = at(event.timeMs, event.progress);
+        if (prev.risk) warn(prev, { ...prev, timeMs: next.timeMs });
+        for (const line of traces) {
+          const key = line.kind;
+          if (!differs(prev[key], next[key])) continue;
+          line.stepJumps.push([prev[key], next[key]]);
+          if (event.progress < 1) line.stepMarkers.push(next[key]);
+        }
+        prev = next;
+      }
+      if (prev.risk) warn(prev, poses[i]!);
+      continue;
+    }
+    const count = Math.min(64, Math.max(b.easing ? 24 : targets.length ? 4 : 1, Math.ceil(span / 25)));
+    const samples = [prev];
+    for (let j = 1; j <= count; j++) {
+      const next = j === count ? poses[i]! : at(a.timeMs + span * j / count);
+      if (prev.risk !== next.risk) {
+        // 细化穿过渐隐边界的时刻，避免把安全的半段也涂红。
+        let lo = prev, hi = next;
+        for (let k = 0; k < 16; k++) {
+          const mid = at((lo.timeMs + hi.timeMs) / 2);
+          if (mid.risk === prev.risk) lo = mid;
+          else hi = mid;
+        }
+        if (prev.risk) warn(prev, lo);
+        else warn(hi, next);
+      } else if (prev.risk) warn(prev, next);
+      samples.push(next);
+      prev = next;
+    }
+    const dots: Pose[] = [];
+    const startIndex = Math.floor((a.timeMs - first) / dotInterval) + 1;
+    for (let k = startIndex; k <= 32 && first + k * dotInterval <= b.timeMs; k++) {
+      dots.push(at(first + k * dotInterval));
+    }
+    for (const line of traces) {
+      const key = line.kind;
+      if (!differs(poses[i - 1]![key], poses[i]![key])) continue;
+      line.polylines.push(samples.map(s => s[key]));
+      for (const dot of dots) line.speedDots.push(dot[key]);
+    }
+  }
+  return { traces, waypoints, nearClipSegments };
+};
 
 /** 子弹幕随父层一起投影，保留自身的局部坐标。 */
 export const sceneLayerItem = (layer: SceneLayer, base: AnyDanmu) =>

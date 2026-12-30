@@ -265,6 +265,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'gesture-change', active: boolean): void
   (e: 'select', payload: { clipIds: string[]; primaryClipId: string | null; primaryDanmuId: string | null }): void
   (e: 'commit', updates: Array<{ clipId: string; changes: Partial<AnyDanmu> }>): void
   (e: 'select-motion-path-waypoint', payload: { clipId: string; waypointId: string; absoluteTimeMs: number }): void
@@ -277,6 +278,7 @@ const emit = defineEmits<{
 const overlayRootRef = ref<HTMLElement | null>(null)
 const textEditorRef = ref<HTMLTextAreaElement | null>(null)
 const activeGesture = ref<ActiveGesture>(null)
+watch(() => !!activeGesture.value, active => emit('gesture-change', active))
 const selectedClipIds = ref<string[]>([])
 const drafts = ref<Record<string, DraftTransform>>({})
 const unsupportedTransforms = ref<Set<string>>(new Set())
@@ -2612,6 +2614,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (activeGesture.value) emit('gesture-change', false)
   mounted = false
   cancelPendingWaypointMove()
   timelineStore.registerCanvasAlignHandler(null)

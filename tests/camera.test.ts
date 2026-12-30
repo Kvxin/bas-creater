@@ -10,6 +10,7 @@ import type {
   TimelineTrack
 } from "../src/types/timeline";
 import {
+  buildCameraMovePresetKeyframes,
   buildCameraSceneContext,
   cameraFrustum,
   DEFAULT_CAMERA_FOV,
@@ -25,7 +26,7 @@ import {
   unprojectScreenDanmuChanges
 } from "../src/core/camera";
 import { AppError } from "../src/core/errors";
-import { frameLayer, sampleSceneLayers, sceneCameraChanges, sceneView } from "../src/core/cameraScene";
+import { buildCameraMotionPath, frameLayer, sampleSceneLayers, sceneCameraChanges, sceneView } from "../src/core/cameraScene";
 import { compileClipToBas, compileTimelineToBas, type BasExportScopeOptions } from "../src/core/compiler";
 import { convertParsedBas } from "../src/core/basImport";
 import { evaluateEasing } from "../src/core/easing";
@@ -190,6 +191,267 @@ const makeTrack = (id: string, clips: TimelineClip[], visible = true): TimelineT
   assert.equal(cameras.length, clips.length, "camera clips need a camera-only test track");
   return { id: `${id}_host`, ...base, clips: [], subTracks: [{ id, kind: "camera", ...base, clips: cameras }] };
 };
+
+test("#136: a 180 degree orbit keeps its radius between keys and bakes into real BAS", () => {
+  const radius = getFocalLengthFromFov();
+  const source = makeCameraClip("orbit", "cam");
+  const plan = buildCameraMovePresetKeyframes({ clip: source, aspect: 9 / 16, move: "orbit", angle: 180, easing: "ease-in-out" })!;
+  const clip = { ...source, ...plan.patch };
+  assert.equal(clip.cameraModel, "two-node");
+  assert.equal(clip.keyframes.length + 1, plan.generatedCount);
+  assert.ok(plan.chordError < 0.01);
+  assert.ok(Math.abs(getEffectiveCameraTransformAtTime(clip, 2000).camX - radius) < 0.01);
+  assert.ok(Math.abs(getEffectiveCameraTransformAtTime(clip, 4000).camZ - 2 * radius) < 0.01);
+  for (let time = 0; time <= 4000; time += 10) {
+    const transform = getEffectiveCameraTransformAtTime(clip, time);
+    const { origin } = cameraFrustum({ transform, model: "two-node", cameraClipId: clip.id }, 9 / 16);
+    assert.ok(Math.abs(Math.hypot(...origin) - radius) < 0.01, `lost orbit radius at ${time} ms`);
+  }
+  const tracks = [makeTrack("cam", [clip]), makeTrack("text", [makeResourceClip("title", "text", "t", { threeD: true })])];
+  const parsed = parseBas(compileTimelineToBas(tracks, [makeText("t")], { reference: REF }));
+  assert.equal(parsed.defs.length, 1);
+  assert.ok(parsed.sets.length > 0);
+  assert.equal(convertParsedBas(parsed).objects.length, 1);
+});
+
+test("#136: motion paths preserve overshoot, discrete cuts, POI, clipped waypoints and immutable previews", () => {
+  for (const cameraModel of ["one-node", "two-node"] as const) {
+    const clip = makeCameraClip("camera", "track", { startTime: 500, duration: 2000, cameraModel,
+      baseKeyframeTimeMs: -100,
+      keyframes: [
+        { id: "a", timeMs: 900, properties: { camX: 25, poiY: 60 }, easing: "cubic-bezier(0.34,1.56,0.64,1)" },
+        { id: "b", timeMs: 1800, properties: { camZ: 12, poiX: 20 }, easing: "steps(3, end)" },
+        { id: "c", timeMs: 2500, properties: { camX: 0, poiX: 30 }, interpolation: "step" }
+      ] });
+    const original = structuredClone(clip);
+    const sample = { clip, aspect: 0.5 };
+    const result = buildCameraMotionPath(sample);
+    assert.equal(result.traces.length, cameraModel === "two-node" ? 2 : 1);
+    assert.equal(result.waypoints.length, result.traces.length * 4);
+    const [base, a, b, c] = result.waypoints;
+    assert.ok(base!.isBase && base!.isOutOfBounds && c!.isOutOfBounds);
+    assert.equal(base!.absoluteTimeMs, 400);
+    assert.equal(a!.absoluteTimeMs, 1400);
+    assert.equal(b!.point[2], 12 - getFocalLengthFromFov());
+    for (const trace of result.traces) {
+      assert.equal(trace.polylines.length, 1);
+      assert.equal(trace.stepJumps.length, 4);
+      assert.equal(trace.stepMarkers.length, 2);
+      assert.ok(trace.speedDots.length > 8);
+      const axis = trace.kind === "origin" ? 0 : 1;
+      const limit = trace.kind === "origin" ? 25 : 5;
+      assert.ok(trace.polylines[0]!.some(p => p[axis] > limit));
+      trace.speedDots.forEach((p, index) => {
+        const expected = evaluateEasing(clip.keyframes![0]!.easing, (index + 1) * 2600 / 32 / 1000);
+        assert.ok(Math.abs(p[axis] - expected * limit) < 1e-6);
+      });
+    }
+    const draft = buildCameraMotionPath({ ...sample, waypointOverride: { id: "a", changes: { camX: -20, poiY: 20 } } });
+    assert.equal(draft.waypoints[1]!.point[0], -20);
+    assert.equal(draft.waypoints[2]!.point[0], -20);
+    assert.equal(draft.traces[0]!.stepJumps[0]![0]![0], -20);
+    assert.notDeepEqual(draft.traces[0]!.polylines, result.traces[0]!.polylines);
+    if (cameraModel === "two-node") assert.equal(draft.waypoints[5]!.point[1], -15);
+    const shifted = buildCameraMotionPath({ ...sample, waypointOverride: { id: base!.id, changes: { camY: 20 } } });
+    assert.equal(shifted.waypoints[0]!.point[1], 10);
+    assert.deepEqual(clip, original);
+  }
+});
+
+test("#136: near clipping uses camera-space depth of affected 3D layers and never connects a hard cut", () => {
+  const clip = makeCameraClip("camera", "cam", { keyframes: [
+    { id: "through", timeMs: 1000, properties: { camZ: 120 } },
+    { id: "back", timeMs: 2000, properties: { camZ: 0 }, interpolation: "step" }
+  ] });
+  const layers = sampleSceneLayers([makeTrack("cam", [clip]),
+    makeTrack("words", [makeResourceClip("title", "words", "text", { threeD: true })])], [makeText("text")], 0, REF);
+  const path = buildCameraMotionPath({ clip, aspect: 9 / 16, layers });
+  assert.ok(Math.abs(path.nearClipSegments[0]!.startMs - (getFocalLengthFromFov() - 5) / 0.12) < 0.01);
+  assert.ok(Math.abs(path.nearClipSegments[0]!.points[0]![2] + 5) < 0.001);
+  assert.equal(path.nearClipSegments.at(-1)!.endMs, 2000);
+  assert.ok(path.nearClipSegments.every(s => s.points[1]![2] >= s.points[0]![2]));
+  assert.equal(buildCameraMotionPath({ clip: { ...clip, id: "other" }, aspect: 1, layers }).nearClipSegments.length, 0);
+  const sideways = { ...clip, camera: { rotateY: 90 } };
+  assert.equal(buildCameraMotionPath({ clip: sideways, aspect: 1, layers }).nearClipSegments[0]!.startMs, 0);
+});
+
+test("#136: signed orbits, elevation and world-space layer focus are aspect-correct", () => {
+  for (const aspect of [9 / 16, 16 / 9]) for (const angle of [-360, -180, -90, 90, 180, 360]) {
+    const clip = makeCameraClip("clip", "cam");
+    const plan = buildCameraMovePresetKeyframes({ clip, aspect, angle, pitch: 30, stepDegrees: 15,
+      move: "orbit", target: [10, -8, 24] })!;
+    assert.equal(plan.generatedCount, Math.abs(angle) / 15 + 1);
+    const path = buildCameraMotionPath({ clip: { ...clip, ...plan.patch }, aspect });
+    const radius = Math.hypot(10, 8, 24 + getFocalLengthFromFov());
+    for (const w of path.waypoints) {
+      const [x, y, z] = w.point;
+      assert.ok(Math.abs(Math.hypot(x - 10, y + 8, z - 24) - radius) < 1e-6);
+      assert.ok(Math.abs(y + 8 + radius / 2) < 1e-6);
+      assert.ok(Math.abs((w.sample.transform.poiY - 50) * aspect + 8) < 1e-6);
+    }
+    assert.equal(Math.sign(path.waypoints[1]!.point[0] - path.waypoints[0]!.point[0]), Math.sign(angle));
+  }
+});
+
+test("#136: dolly follows the view, truck and pedestal can carry the POI, drift returns to its starting pose", () => {
+  const clip = makeCameraClip("clip", "cam", { camera: { rotateY: 90, rotateZ: 7 } });
+  for (const move of ["dollyIn", "dollyOut"] as const) {
+    const plan = buildCameraMovePresetKeyframes({ clip, move, aspect: 1, distance: 11, easing: "ease-in" })!;
+    const frame = plan.patch.keyframes[0]!;
+    assert.equal(frame.easing, "ease-in");
+    assert.ok(Math.abs(frame.properties.camX! - (move === "dollyIn" ? 11 : -11)) < 1e-6);
+    assert.ok(Math.abs(frame.properties.camZ!) < 1e-6);
+  }
+  for (const move of ["truck", "pedestal"] as const) for (const fixedTarget of [false, true]) {
+    const plan = buildCameraMovePresetKeyframes({ clip: { ...clip, cameraModel: "two-node" }, move, aspect: 0.5,
+      distance: -12, fixedTarget })!;
+    const p = plan.patch.keyframes[0]!.properties;
+    assert.equal(p[move === "truck" ? "camX" : "camY"], -12);
+    assert.equal(p[move === "truck" ? "poiX" : "poiY"], fixedTarget ? 50 : 38);
+  }
+  const drift = buildCameraMovePresetKeyframes({ clip, aspect: 1, move: "drift", easing: "ease-in-out" })!.patch;
+  assert.deepEqual(drift.keyframes.at(-1)!.properties, drift.camera);
+  for (const key of ["camX", "camY", "rotateZ"] as const) assert.notEqual(drift.keyframes[0]!.properties[key], drift.camera[key]);
+});
+
+test("#136: applying a fixed interval preserves preceding steps and later sparse poses", () => {
+  const clip = makeCameraClip("clip", "track", { keyframes: [
+    { id: "prior", timeMs: -100, properties: { rotateX: 10 } },
+    { id: "jump", timeMs: 1000, properties: { camX: 30 }, easing: "steps(3, end)" },
+    { id: "after", timeMs: 3000, properties: { fov: 72 } },
+    { id: "roll", timeMs: 4000, properties: { rotateZ: 12 } }
+  ] });
+  const plan = buildCameraMovePresetKeyframes({ clip, move: "truck", startMs: 800, durationMs: 1000, aspect: 1 })!;
+  const next = { ...clip, ...plan.patch };
+  for (const time of [0, 300, 333.3, 333.4, 650, 700, 800, 3000, 4000]) {
+    assert.deepEqual(getEffectiveCameraTransformAtTime(next, time), getEffectiveCameraTransformAtTime(clip, time), `${time} ms`);
+  }
+  assert.equal(getEffectiveCameraTransformAtTime(next, 1800).camX, 40);
+  // 区间外只补回受新端点影响的轴，不能凭空生成其它通道的帧。
+  assert.deepEqual(next.keyframes[0]!.properties, { rotateX: 10 });
+  assert.deepEqual(next.keyframes.find(k => k.id === "after")!.properties, { fov: 72, camX: 30 });
+  assert.deepEqual(next.keyframes.at(-1)!.properties, { rotateZ: 12 });
+});
+
+test("#136: moving the base to the preset start keeps earlier steps, cuts and easing intact", () => {
+  for (const incoming of [
+    { easing: "steps(3, end)" }, { easing: "steps(3, start)" }, { easing: "steps(3, jump-both)" },
+    { easing: "steps(3, jump-none)" }, { interpolation: "step" as const }, { easing: "ease-in-out" }
+  ]) {
+    const clip = makeCameraClip("clip", "camera", { baseKeyframeTimeMs: 1500, camera: { camX: 50 }, keyframes: [
+      { id: "prior", timeMs: 0, properties: { camX: 0 } },
+      { id: "middle", timeMs: 1000, properties: { camX: 30 }, ...incoming }
+    ] });
+    for (const startMs of [666.7, 800, 1000]) {
+      const plan = buildCameraMovePresetKeyframes({ clip, move: "truck", startMs, durationMs: 1000, aspect: 1 })!;
+      const next = { ...clip, ...plan.patch };
+      assert.equal(next.baseKeyframeTimeMs, startMs);
+      assert.equal(new Set(next.keyframes.map(k => k.timeMs)).size, next.keyframes.length);
+      for (const time of [0, 0.1, 200, 333.3, 333.4, 500, 666.6, startMs - 0.1, startMs]) {
+        const actual = getEffectiveCameraTransformAtTime(next, time).camX;
+        const expected = getEffectiveCameraTransformAtTime(clip, time).camX;
+        assert.ok(Math.abs(actual - expected) < 0.001, `${JSON.stringify(incoming)} at ${time}: ${actual} vs ${expected}`);
+      }
+      assert.equal(getEffectiveCameraTransformAtTime(next, startMs + 1000).camX,
+        getEffectiveCameraTransformAtTime(clip, startMs).camX + 20);
+    }
+  }
+});
+
+test("#136: preset rejects invalid ranges, tiny steps, invalid parameters and inherited locks without writing", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const clip = timeline.addCameraClip({ duration: 2000 })!;
+  const options = { move: "orbit", aspect: 1 } as const;
+  const original = JSON.stringify(clip);
+  for (const invalid of [{ startMs: -1 }, { durationMs: 0 }, { durationMs: 0.5 }, { aspect: 0 }, { angle: NaN },
+    { stepDegrees: 0.0001 }, { pitch: 95 }, { durationMs: 2001 }, { startMs: Infinity }]) {
+    assert.equal(timeline.applyCameraMove(clip.id, { ...options, ...invalid }), false);
+  }
+  const parent = timeline.tracks[0]!;
+  for (const track of [parent, parent.subTracks![0]!]) {
+    track.locked = true;
+    assert.equal(timeline.applyCameraMove(clip.id, options), false);
+    track.locked = false;
+  }
+  assert.equal(JSON.stringify(clip), original);
+  assert.ok(timeline.applyCameraMove(clip.id, options));
+  assert.equal(clip.cameraModel, "two-node");
+  assert.ok(clip.keyframes!.length > 1 && clip.keyframes!.every(k => !k.id.startsWith("preview_")));
+});
+
+test("#134/#136: inherited camera waypoints use the nested group's clock and keep the source camera unchanged", () => {
+  const pan = makeCameraClip("pan", "camera", { startTime: 500,
+    keyframes: [{ id: "middle", timeMs: 2000, properties: { camX: 20 } }] });
+  const inner: TimelineGroupClip = {
+    kind: "group", id: "inner", trackId: "nested", startTime: 1500, duration: 2000,
+    tracks: [makeTrack("local", [makeResourceClip("title", "local", "r", { threeD: true, duration: 2000 })])]
+  };
+  const outer: TimelineGroupClip = {
+    kind: "group", id: "outer", trackId: "host", startTime: 10000, duration: 4500,
+    tracks: [makeTrack("camera", [pan]), makeTrack("nested", [inner])]
+  };
+  for (const mode of ["context", "isolated"] as const) {
+    const [layer] = sampleSceneLayers([makeTrack("host", [outer])], [makeText("r")], 12500, REF,
+      { path: ["outer", "inner"], mode });
+    assert.ok(layer?.cameraClip);
+    const path = buildCameraMotionPath({ clip: layer.cameraClip, aspect: 9 / 16 });
+    assert.deepEqual(path.waypoints.map(w => w.absoluteTimeMs), [-1000, 1000]);
+    assert.deepEqual(path.waypoints[1]!.sample, layer.camera);
+    assert.equal(pan.startTime, 500);
+  }
+});
+
+test("#134/#136: ancestor lock blocks camera and depth handles at the playhead", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const group: TimelineGroupClip = {
+    kind: "group", id: "g", trackId: "host", startTime: 1000, duration: 4000,
+    tracks: [makeTrack("camera", [makeCameraClip("pan", "camera")]),
+      makeTrack("local", [makeResourceClip("title", "local", "r", { threeD: true })])]
+  };
+  timeline.loadTimeline([makeTrack("host", [group])]);
+  timeline.enterGroup(group.id);
+  timeline.rootTracks[0]!.locked = true;
+  const before = JSON.stringify(timeline.rootTracks);
+  for (const time of [0, 500]) {
+    timeline.setCurrentTime(time);
+    timeline.editCameraAtPlayhead("pan", { camX: 30 });
+    timeline.editDepthAtPlayhead("title", 20);
+    assert.equal(JSON.stringify(timeline.rootTracks), before);
+  }
+});
+
+test("#136: nested presets respect ancestor locks, preserve trim and round-trip via v7", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const clip = makeCameraClip("clip", "cam", { baseKeyframeTimeMs: -200,
+    keyframes: [{ id: "after", timeMs: 5000, properties: { fov: 35 } }] });
+  const group: TimelineGroupClip = { id: "g", kind: "group", name: "G", trackId: "root", startTime: 500,
+    duration: 4000, tracks: [makeTrack("cam", [clip])] };
+  timeline.loadTimeline([makeTrack("root", [group])]);
+  timeline.enterGroup(group.id);
+  const options = { move: "orbit", aspect: 9 / 16, angle: -90 } as const;
+  timeline.rootTracks[0]!.locked = true;
+  assert.equal(timeline.effectScopeLocked, true);
+  assert.equal(timeline.applyCameraMove(clip.id, options), false);
+  timeline.rootTracks[0]!.locked = false;
+  assert.ok(timeline.applyCameraMove(clip.id, options));
+  const project = normalizeProjectData(serializeProjectData({
+    version: PROJECT_VERSION, id: "nested", name: "Camera", createdAt: 1, updatedAt: 1, canvas: REF,
+    timeline: { duration: timeline.rootDuration, ...timeline.getTimelineSettings() },
+    tracks: timeline.rootTracks, assets: [], bins: [], danmus: [], audioMeta: []
+  }));
+  assert.equal(project.version, 7);
+  const outer = project.tracks[0]!.clips[0]!;
+  assert.ok(outer.kind === "group");
+  const restored = outer.tracks[0]!.subTracks![0]!.clips[0]!;
+  assert.ok(restored.kind === "camera");
+  assert.equal(restored.baseKeyframeTimeMs, -200);
+  assert.equal(restored.keyframes!.at(-1)!.id, "after");
+  assert.ok(getEffectiveCameraTransformAtTime(restored, 4000).camX < -95);
+  assert.equal(getEffectiveCameraTransformAtTime(restored, 5000).camX, 0);
+});
 
 test("orbit drag inverts orthographic projection and constrained axes never leak", () => {
   for (const yaw of [0, 1.02, Math.PI / 2, Math.PI]) {

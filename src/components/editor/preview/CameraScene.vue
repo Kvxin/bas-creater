@@ -14,7 +14,10 @@ import {
   type CameraTransformKey,
   type Vec3
 } from "@/core/camera";
-import { frameLayer, sampleSceneLayers, sceneCameraChanges, sceneLayerItem, sceneView, type SceneLayer } from "@/core/cameraScene";
+import {
+  buildCameraMotionPath, frameLayer, previewCameraWaypoint, sampleSceneLayers, sceneCameraChanges, sceneLayerItem,
+  sceneView, type CameraWaypoint, type CameraWaypointDraft, type SceneLayer
+} from "@/core/cameraScene";
 import { drawDanmuItem } from "@/utils/danmuFilmstripRenderer";
 import type { GroupPreviewOptions } from "@/core/groupPreview";
 import type { CameraTransformProperties, TimelineCameraClip } from "@/types/timeline";
@@ -36,7 +39,7 @@ const layers = computed(() => timeline.activeScopeDisabled
     reference.value, props.groupPreview));
 const localIds = computed(() => new Set(timeline.tracks.flatMap(track => track.clips.map(clip => clip.id))));
 const editableIds = computed(() =>
-  timeline.activeScopeDisabled
+  timeline.activeScopeDisabled || timeline.effectScopeLocked
     ? new Set<string>()
     : new Set(timeline.tracks.flatMap(track => track.locked ? [] : track.clips.map(clip => clip.id)))
 );
@@ -59,7 +62,14 @@ const current = computed(() => {
     (props.groupPreview ? layers.value.find(item => localIds.value.has(item.clip.id) && item.cameraClip)?.cameraClip : undefined);
 });
 const external = computed(() => !!current.value && !cameras.value.includes(current.value));
-const locked = computed(() => external.value || timeline.isTrackLocked(current.value?.trackId));
+const locked = computed(() => external.value || timeline.effectScopeLocked || timeline.isTrackLocked(current.value?.trackId));
+const waypointDraft = shallowRef<CameraWaypointDraft>();
+const motion = computed(() => {
+  const clip = current.value;
+  if (!clip?.keyframes?.length) return null;
+  return buildCameraMotionPath({ clip, aspect: aspect.value, waypointOverride: waypointDraft.value,
+    layers: layers.value.filter(layer => layer.clip.id === layer.root.id && layer.root.threeD) });
+});
 const camera = computed<ActiveCameraSample | null>(() => {
   const clip = current.value;
   if (!clip) return null;
@@ -67,7 +77,7 @@ const camera = computed<ActiveCameraSample | null>(() => {
   return {
     cameraClipId: clip.id,
     model: clip.cameraModel ?? "one-node",
-    transform: getEffectiveCameraTransformAtTime(clip, timeline.currentTime - clip.startTime)
+    transform: getEffectiveCameraTransformAtTime(previewCameraWaypoint(clip, waypointDraft.value), timeline.currentTime - clip.startTime)
   };
 });
 const patch = shallowRef<CameraTransformProperties>({});
@@ -96,6 +106,12 @@ const pointsToFit = () => {
   const h = 50 * aspect.value;
   const points: Vec3[] = [[-50, -h, 0], [50, h, 0], [-50, h, 0], [50, -h, 0]];
   if (f) points.push(f.origin, f.target, ...f.corners);
+  if (motion.value) {
+    for (const w of motion.value.waypoints) points.push(w.point);
+    for (const trace of motion.value.traces) {
+      for (const line of trace.polylines) for (const point of line) points.push(point);
+    }
+  }
   for (const layer of layers.value) points.push(layer.point);
   return points;
 };
@@ -103,10 +119,11 @@ const pointsToFit = () => {
 const fitPoints = shallowRef(pointsToFit());
 const fit = computed(() => {
   const projected = fitPoints.value.map(view.value.project);
-  const xs = projected.map(p => p.x);
-  const ys = projected.map(p => p.y);
-  const minX = Math.min(...xs), maxX = Math.max(...xs);
-  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of projected) {
+    minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+  }
   const scale = Math.max(0.01, Math.min((width.value - 160) / Math.max(70, maxX - minX),
     (height.value - 144) / Math.max(70, maxY - minY)));
   return { x: (maxX + minX) / 2, y: (maxY + minY) / 2, scale };
@@ -120,18 +137,56 @@ const screen = (v: Vec3) => {
   };
 };
 const position = ({ x, y }: { x: number; y: number }) => ({ left: x + "px", top: y + "px" });
+const projectedWaypoints = computed(() => {
+  const points = motion.value?.waypoints.map(w => ({
+    waypoint: w, ...screen(w.point),
+    selected: timeline.selectedClipId === current.value?.id && timeline.selectedKeyframeId === w.id,
+    atPlayhead: Math.abs(timeline.currentTime - w.absoluteTimeMs) < 0.05,
+    label: t(`camera.moves.${w.kind}`, { time: Number(w.absoluteTimeMs.toFixed(1)) })
+  })) ?? [];
+  return points.map((p, i) => {
+    const close = [points[i - 1], points[i + 1]].some(q => q && Math.hypot(q.x - p.x, q.y - p.y) < 11);
+    return { ...p, compact: close && !p.selected && !p.atPlayhead };
+  });
+});
+const monitorWidth = computed(() => Math.min(width.value * .24, 220, height.value * .28 / aspect.value));
+const monitorLeft = ref(false);
+watchPostEffect(() => {
+  if (drag.value) return;
+  const top = width.value > 495 ? 56 : height.value - 80 - monitorWidth.value * aspect.value;
+  let score = 0;
+  for (const p of projectedWaypoints.value) {
+    if (p.y < top - 8 || p.y > top + 36 + monitorWidth.value * aspect.value) continue;
+    if (p.x > width.value - monitorWidth.value - 20) score++;
+    if (p.x < monitorWidth.value + 20) score--;
+  }
+  monitorLeft.value = score > 0;
+});
+const cameraHandle = computed(() => {
+  if (!frustum.value) return null;
+  const p = screen(frustum.value.origin);
+  const overlap = projectedWaypoints.value.some(w => Math.hypot(w.x - p.x, w.y - p.y) < 26);
+  return { p, handle: overlap ? { x: p.x, y: p.y - 34 } : p };
+});
 const aim = computed(() => {
   const f = frustum.value;
   if (!f) return null;
   const origin = screen(f.origin);
   const target = screen(f.target);
-  const close = Math.hypot(origin.x - target.x, origin.y - target.y) < 36;
+  const close = Math.hypot(origin.x - target.x, origin.y - target.y) < 36 ||
+    projectedWaypoints.value.some(w => Math.hypot(w.x - target.x, w.y - target.y) < 24);
   return { target, handle: close ? { x: target.x - 42, y: target.y - 32 } : target };
 });
 const path = (points: Vec3[]) => points.map((point, index) => {
   const p = screen(point);
   return (index ? "L" : "M") + p.x + " " + p.y;
 }).join(" ");
+const tracePaths = computed(() => motion.value?.traces.map(trace => ({
+  kind: trace.kind,
+  line: trace.polylines.map(path).join(" "), jumps: trace.stepJumps.map(path).join(" "),
+  markers: trace.stepMarkers.map(screen), dots: trace.speedDots.map(screen)
+})));
+const warningPath = computed(() => motion.value?.nearClipSegments.map(s => path(s.points)).join(" "));
 const plane = (z: number) => {
   const h = 50 * aspect.value;
   return path([[-50, -h, z], [50, -h, z], [50, h, z], [-50, h, z]]) + "Z";
@@ -267,7 +322,7 @@ watchPostEffect(() => {
   }
 });
 
-type Action = "orbit" | "pan" | "position" | "target" | "depth";
+type Action = "orbit" | "pan" | "position" | "target" | "depth" | "waypoint";
 interface Gesture {
   action: Action;
   pointer: number;
@@ -278,9 +333,39 @@ interface Gesture {
   pan: { x: number; y: number };
   axis?: 0 | 1 | 2;
   depth?: { id: string; z: number };
+  waypoint?: CameraWaypoint;
+  nextWaypoint?: CameraWaypoint;
+  moved?: boolean;
 }
 const drag = shallowRef<Gesture>();
-const begin = (event: PointerEvent, action: Action, axis?: 0 | 1 | 2, depth?: Gesture["depth"]) => {
+const seekWaypoint = (w: CameraWaypoint) => {
+  if (!current.value || external.value || timeline.isPlaying) return;
+  timeline.selectChannelKeyframe(current.value.id, w.id, "position");
+  timeline.setCurrentTime(Math.max(0, w.absoluteTimeMs));
+};
+// 密集圆弧在适配视图下的间距可能小于菱形宽度，优先命中距离指针最近的中心。
+const beginWaypoint = (event: PointerEvent, waypoint: CameraWaypoint) => {
+  if (external.value) return;
+  const box = host.value?.getBoundingClientRect();
+  if (!box) return;
+  const x = event.clientX - box.left, y = event.clientY - box.top;
+  let best = Infinity;
+  for (const w of projectedWaypoints.value) {
+    const distance = (w.x - x) ** 2 + (w.y - y) ** 2;
+    if (distance < best) {
+      best = distance;
+      waypoint = w.waypoint;
+    }
+  }
+  // 同一投影点可对应停留、整圈首尾或不同深度。点击循环定位，拖动优先改选中帧。
+  const same = projectedWaypoints.value.filter(w => Math.abs((w.x - x) ** 2 + (w.y - y) ** 2 - best) < 1e-6);
+  const selected = same.findIndex(w => w.selected);
+  begin(event, "waypoint", undefined, undefined, same[selected]?.waypoint ?? waypoint);
+  if (drag.value?.action === "waypoint" && same.length > 1) {
+    drag.value.nextWaypoint = same[(selected + 1) % same.length]?.waypoint;
+  }
+};
+const begin = (event: PointerEvent, action: Action, axis?: 0 | 1 | 2, depth?: Gesture["depth"], waypoint?: CameraWaypoint) => {
   if (drag.value || !host.value || event.button > 2) return;
   if (event.button === 2) action = "orbit";
   if (event.button === 1) action = "pan";
@@ -295,9 +380,20 @@ const begin = (event: PointerEvent, action: Action, axis?: 0 | 1 | 2, depth?: Ge
   event.preventDefault();
   host.value.setPointerCapture(event.pointerId);
   drag.value = { action, pointer: event.pointerId, x: event.clientX, y: event.clientY,
-    yaw: yaw.value, pitch: pitch.value, pan: pan.value, axis, depth };
+    yaw: yaw.value, pitch: pitch.value, pan: pan.value, axis, depth, waypoint };
 };
+let pendingFrame: number | undefined;
+let pendingMove: PointerEvent | undefined;
 const move = (event: PointerEvent) => {
+  if (drag.value?.pointer !== event.pointerId) return;
+  pendingMove = event;
+  pendingFrame ??= requestAnimationFrame(() => {
+    pendingFrame = undefined;
+    if (pendingMove) applyMove(pendingMove);
+    pendingMove = undefined;
+  });
+};
+const applyMove = (event: PointerEvent) => {
   const g = drag.value;
   if (!g || g.pointer !== event.pointerId) return;
   const dx = event.clientX - g.x, dy = event.clientY - g.y;
@@ -306,6 +402,15 @@ const move = (event: PointerEvent) => {
     pitch.value = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, g.pitch - dy * 0.009));
   } else if (g.action === "pan") {
     pan.value = { x: g.pan.x + dx, y: g.pan.y + dy };
+  } else if (g.action === "waypoint" && g.waypoint) {
+    if (Math.hypot(dx, dy) >= 3) g.moved = true;
+    if (!g.moved || locked.value) return;
+    const horizontal = Math.abs(dx) >= Math.abs(dy);
+    const delta = view.value.drag(event.shiftKey && !horizontal ? 0 : dx / scale.value,
+      event.shiftKey && horizontal ? 0 : dy / scale.value);
+    const w = g.waypoint;
+    const changes = sceneCameraChanges(w.sample, aspect.value, w.kind === "origin" ? "position" : "target", delta);
+    waypointDraft.value = Object.keys(changes).length ? { id: w.id, changes } : undefined;
   } else {
     const delta = view.value.drag(dx / scale.value, dy / scale.value, g.axis);
     if (g.action === "depth" && g.depth) {
@@ -318,8 +423,12 @@ const move = (event: PointerEvent) => {
   }
 };
 function cancel() {
+  if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
+  pendingFrame = undefined;
+  pendingMove = undefined;
   const g = drag.value;
   drag.value = undefined;
+  waypointDraft.value = undefined;
   patch.value = {};
   depthDraft.value = undefined;
   if (g && host.value?.hasPointerCapture(g.pointer)) host.value.releasePointerCapture(g.pointer);
@@ -327,11 +436,22 @@ function cancel() {
 const finish = (event: PointerEvent) => {
   const g = drag.value;
   if (!g || g.pointer !== event.pointerId) return;
-  move(event);
+  applyMove(event);
+  const edit = waypointDraft.value;
   const changes = patch.value, depth = depthDraft.value;
   cancel();
   if (timeline.isPlaying) return;
-  if (g.action === "depth" && depth && g.depth && depth.z !== g.depth.z && editableIds.value.has(depth.id)) {
+  if (g.action === "waypoint" && g.waypoint) {
+    if (!g.moved) return seekWaypoint(g.nextWaypoint ?? g.waypoint);
+    const clip = current.value;
+    if (!edit || !clip || locked.value || clip.id !== g.waypoint.sample.cameraClipId) return;
+    if (g.waypoint.isBase) {
+      timeline.updateClip(clip.id, { camera: { ...clip.camera, ...edit.changes } });
+    } else {
+      const frame = clip.keyframes?.find(k => k.id === edit.id);
+      if (frame) timeline.updateClipKeyframe(clip.id, edit.id, { properties: { ...frame.properties, ...edit.changes } });
+    }
+  } else if (g.action === "depth" && depth && g.depth && depth.z !== g.depth.z && editableIds.value.has(depth.id)) {
     timeline.editDepthAtPlayhead(depth.id, depth.z);
   } else if (current.value && !locked.value && Object.keys(changes).length) {
     timeline.editCameraAtPlayhead(current.value.id, changes);
@@ -348,7 +468,7 @@ useEventListener(window, "keydown", event => {
 });
 watch([() => timeline.currentTime, () => timeline.selectedClipId, () => timeline.navigationRevision,
   () => timeline.isPlaying, () => timeline.autoKeyframe, current, locked, editableIds, width, height, aspect], cancel, { flush: "sync" });
-watch([() => current.value?.id, aspect], () => {
+watch([() => current.value?.id, () => current.value?.keyframes?.length, aspect], () => {
   if (!drag.value) fitScene();
 });
 </script>
@@ -375,11 +495,12 @@ watch([() => current.value?.id, aspect], () => {
       </g>
     </svg>
     <canvas ref="world" class="pointer-events-none absolute inset-0 size-full" />
-    <div class="monitor pointer-events-none absolute right-3 top-14 overflow-hidden rounded-md border border-border bg-panel">
+    <div class="monitor pointer-events-none absolute top-14 overflow-hidden rounded-md border border-border bg-panel"
+      :class="monitorLeft ? 'left-3' : 'right-3'">
       <div class="flex items-center gap-1 px-2 py-1 text-[10px] text-muted-foreground">
         <Video class="size-3" />{{ t("camera.scene.frame") }}
       </div>
-      <canvas ref="monitor" class="block bg-black" :style="{ width: Math.min(width * .24, 220, height * .28 / aspect) + 'px' }" />
+      <canvas ref="monitor" class="block bg-black" :style="{ width: monitorWidth + 'px' }" />
     </div>
     <Button v-for="h in handles" :key="h.id" type="button" variant="ghost" size="icon-xs"
       :data-scene-depth="h.z" :title="[h.name, t('camera.scene.depth')].filter(Boolean).join(' · ')"
@@ -392,8 +513,10 @@ watch([() => current.value?.id, aspect], () => {
       <span v-if="depthDraft?.id === h.id || timeline.selectedClipId === h.id"
         class="absolute top-5 left-3 font-mono text-xs text-constructive tabular-nums">Z {{ h.z }}</span>
     </Button>
-    <template v-if="frustum && current && aim">
+    <template v-if="frustum && current && aim && cameraHandle">
       <svg class="pointer-events-none absolute inset-0 size-full">
+        <line :x1="cameraHandle.p.x" :y1="cameraHandle.p.y" :x2="cameraHandle.handle.x" :y2="cameraHandle.handle.y"
+          stroke="var(--caution)" stroke-dasharray="4 3" />
         <line :x1="aim.target.x" :y1="aim.target.y" :x2="aim.handle.x" :y2="aim.handle.y"
           stroke="var(--caution)" stroke-dasharray="3 3" />
         <line v-for="axis in gizmo" :key="axis.index" :x1="axis.origin.x" :y1="axis.origin.y"
@@ -411,7 +534,7 @@ watch([() => current.value?.id, aspect], () => {
         <Crosshair class="size-4" />
       </Button>
       <Button type="button" size="icon" variant="ghost" class="handle size-9 border border-caution bg-panel text-caution transition-none"
-        :style="position(screen(frustum.origin))" :disabled="locked" data-ui="scene-camera"
+        :style="position(cameraHandle.handle)" :disabled="locked" data-ui="scene-camera"
         :title="locked ? t('camera.scene.locked') : t('camera.scene.move')" :aria-label="t('camera.scene.move')"
         @pointerdown.stop="begin($event, 'position')">
         <LockKeyhole v-if="locked" /><Video v-else class="size-5 -scale-x-100" />
@@ -423,6 +546,32 @@ watch([() => current.value?.id, aspect], () => {
         <Plus />{{ t("camera.scene.add") }}
       </Button>
     </div>
+    <svg v-if="motion" class="pointer-events-none absolute inset-0 size-full" fill="none">
+      <g v-for="trace in tracePaths" :key="trace.kind" :color="trace.kind === 'origin' ? 'var(--caution)' : 'var(--primary)'"
+        :opacity="trace.kind === 'origin' ? 1 : .78">
+        <path :data-camera-path="trace.kind" :d="trace.line" stroke-width="1.5"
+          :stroke="trace.kind === 'origin' ? 'var(--caution)' : 'var(--primary)'" :stroke-dasharray="trace.kind === 'poi' ? '6 3' : undefined" />
+        <path :d="trace.jumps" stroke="currentColor" stroke-dasharray="2 4" />
+        <circle v-for="(v, i) in trace.markers" :key="`step-${i}`" :cx="v.x" :cy="v.y" r="3"
+          stroke="currentColor" fill="var(--panel)" />
+        <circle v-for="(v, i) in trace.dots" :key="i" :data-speed-dot="trace.kind" :cx="v.x" :cy="v.y"
+          r="2" fill="currentColor" />
+      </g>
+      <path :d="warningPath" stroke="var(--destructive)" stroke-width="3"
+        stroke-dasharray="5 3" stroke-linecap="round" />
+      <g v-for="w in projectedWaypoints" :key="w.waypoint.kind + w.waypoint.id" :transform="`translate(${w.x} ${w.y})`"
+        :data-waypoint="w.waypoint.kind" :data-at-playhead="w.atPlayhead" :aria-pressed="w.selected" :aria-label="w.label"
+        :opacity="w.waypoint.isOutOfBounds ? .45 : 1" role="button" :aria-disabled="external" :tabindex="external ? -1 : 0"
+        class="waypoint" :class="{ 'pointer-events-auto': !external, 'cursor-pointer': locked, 'cursor-move': !locked }"
+        @pointerdown.stop="beginWaypoint($event, w.waypoint)"
+        @keydown.enter.stop.prevent="seekWaypoint(w.waypoint)" @keydown.space.stop.prevent="seekWaypoint(w.waypoint)">
+        <title>{{ w.label }}</title>
+        <circle v-if="w.compact" r="5" fill="transparent" />
+        <path :d="w.compact ? 'M0 -2.5 2.5 0 0 2.5 -2.5 0Z' : 'M0 -5 5 0 0 5 -5 0Z'"
+          :stroke="w.selected || w.atPlayhead ? 'var(--foreground)' : 'var(--panel)'"
+          :stroke-width="w.selected || w.atPlayhead ? 2 : 1" :fill="w.waypoint.kind === 'origin' ? 'var(--caution)' : 'var(--primary)'" />
+      </g>
+    </svg>
     <div class="scene-tools absolute left-2.5 top-2.5 inline-flex items-center gap-0.5 rounded-lg border bg-panel p-0.5" @pointerdown.stop>
       <Button type="button" variant="ghost" size="icon" data-ui="scene-reset" :title="t('camera.scene.reset')"
         :aria-label="t('camera.scene.reset')" @click="reset()"><RotateCcw /></Button>
@@ -435,12 +584,17 @@ watch([() => current.value?.id, aspect], () => {
       </div>
       <div v-else-if="noLayers">{{ t("camera.scene.noLayers") }}</div>
       <div v-else-if="current && !hasTargets">{{ t("camera.scene.noTargets") }}</div>
+      <div v-else-if="motion?.nearClipSegments.length" class="text-destructive">{{ t("camera.moves.warning") }}</div>
       <div>{{ t("camera.scene.hint") }}</div>
     </div>
   </div>
 </template>
 
 <style scoped>
+.waypoint:hover path, .waypoint:focus-visible path {
+  stroke: var(--foreground);
+  stroke-width: 2;
+}
 .handle {
   position: absolute;
   transform: translate(-50%, -50%);

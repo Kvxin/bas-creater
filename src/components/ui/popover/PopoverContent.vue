@@ -9,19 +9,22 @@ defineOptions({
   inheritAttrs: false
 });
 
-const props = withDefaults(defineProps<PopoverContentProps & { class?: HTMLAttributes["class"] }>(), {
+const props = withDefaults(defineProps<PopoverContentProps & {
+  class?: HTMLAttributes["class"];
+  portalTo?: HTMLElement;
+}>(), {
   align: "center",
   sideOffset: 4,
   collisionPadding: 8
 });
 const emits = defineEmits<PopoverContentEmits>();
 
-const delegatedProps = reactiveOmit(props, "class");
+const delegatedProps = reactiveOmit(props, "class", "portalTo");
 const forwarded = useForwardPropsEmits(delegatedProps, emits);
 </script>
 
 <template>
-  <PopoverPortal>
+  <PopoverPortal :to="portalTo">
     <PopoverContent
       data-slot="popover-content"
       v-bind="{ ...$attrs, ...forwarded }"

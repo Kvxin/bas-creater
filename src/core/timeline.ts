@@ -343,6 +343,16 @@ export function formatTimelineTime(
   return formatFrameTimecode(timeMs, options.fps, { alwaysShowHours: options.alwaysShowHours });
 }
 
+/** 非零步进的帧序号，保留负号以区分片头和越过片头的采样。 */
+export function getSteppedFrameIndex(currentTimeMs: number, deltaFrames: number, fps: number): number {
+  const exactFrame = (Math.max(0, currentTimeMs) * clampTimelineFps(fps)) / 1000;
+  const nearestFrame = Math.round(exactFrame);
+  if (Math.abs(exactFrame - nearestFrame) <= 0.02) return nearestFrame + deltaFrames;
+  return deltaFrames > 0
+    ? Math.ceil(exactFrame) + (deltaFrames - 1)
+    : Math.floor(exactFrame) + (deltaFrames + 1);
+}
+
 /**
  * 按参考帧率逐帧步进：若当前游标位于两帧之间，首次步进先对齐到紧邻帧边界，避免累积漂移。
  */
@@ -357,14 +367,7 @@ export function stepFrameTimeMs(
     return Math.min(Math.max(0, roundTimelineMs(currentTimeMs)), safeMax);
   }
   const safeFps = clampTimelineFps(fps);
-  const exactFrame = (Math.max(0, currentTimeMs) * safeFps) / 1000;
-  const nearestFrame = Math.round(exactFrame);
-  const isAligned = Math.abs(exactFrame - nearestFrame) <= 0.02;
-  const targetFrame = isAligned
-    ? nearestFrame + deltaFrames
-    : deltaFrames > 0
-      ? Math.ceil(exactFrame) + (deltaFrames - 1)
-      : Math.floor(exactFrame) + (deltaFrames + 1);
+  const targetFrame = getSteppedFrameIndex(currentTimeMs, deltaFrames, safeFps);
   const nextMs = roundTimelineMs((Math.max(0, targetFrame) * 1000) / safeFps);
   return Math.min(Math.max(0, nextMs), safeMax);
 }

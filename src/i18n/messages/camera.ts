@@ -43,6 +43,15 @@ const zhCN = {
     fovApproxHint: "BAS 只有固定的 55° 透视。当前视角下位置和大小仍准确，但带倾斜的弹幕导出后的透视形变是近似值；开启自动朝向的弹幕不受影响"
   },
   reset: "重置机位",
+  moves: {
+    title: "运镜预设", orbit: "圆弧环绕", dollyIn: "推镜", dollyOut: "拉镜", truck: "横移", pedestal: "升降", drift: "手持微晃",
+    range: "时间区间", whole: "整个片段", fromPlayhead: "从播放头开始", duration: "时长 (ms)",
+    angle: "环绕角度 (°)", pitch: "俯仰角 (°)", current: "保持当前", step: "角度步长", auto: "自动细分",
+    focus: "环绕中心", currentTarget: "当前目标点", focusLayer: "聚焦：{name}", model: "整个片段将切换到双节点模式。",
+    distance: "幅度 (%)", fixedTarget: "保持目标点不动", easing: "缓动", error: "帧间半径误差上限：{n}% 画布宽",
+    replace: "将替换区间内的 {n} 个关键帧。", invalid: "请检查区间、幅度与细分步长。", apply: "生成 {n} 个路点",
+    origin: "机身路点 · {time} ms", poi: "目标路点 · {time} ms", warning: "红色虚线：图层进入近裁剪区"
+  },
   danmu3d: {
     parentedHint: "已设置父级：此弹幕随父级一起受摄像机影响。如需摄像机效果，请在父级上开启 3D 图层",
     title: "3D 空间与摄像机",
@@ -81,6 +90,15 @@ const zhCN = {
 };
 
 const en: typeof zhCN = {
+  moves: {
+    title: "Camera moves", orbit: "Orbit arc", dollyIn: "Dolly in", dollyOut: "Dolly out", truck: "Truck", pedestal: "Pedestal", drift: "Handheld drift",
+    range: "Time range", whole: "Entire clip", fromPlayhead: "From playhead", duration: "Duration (ms)",
+    angle: "Arc (°)", pitch: "Elevation (°)", current: "Keep current", step: "Angular step", auto: "Automatic",
+    focus: "Orbit center", currentTarget: "Current point of interest", focusLayer: "Focus: {name}", model: "The entire clip will use a two-node camera.",
+    distance: "Amount (%)", fixedTarget: "Keep target fixed", easing: "Easing", error: "Max radius error: {n}% of canvas width",
+    replace: "Replaces {n} keyframes in this range.", invalid: "Check the time range, amount and step size.", apply: "Generate {n} waypoints",
+    origin: "Camera waypoint · {time} ms", poi: "Target waypoint · {time} ms", warning: "Red dashes: layers enter the near clipping zone"
+  },
   add: "New Camera",
   addHint: "Create a camera track at the top of the current timeline",
   addForClip: "Add Dedicated Camera",
@@ -163,6 +181,15 @@ const en: typeof zhCN = {
 };
 
 const ja: typeof zhCN = {
+  moves: {
+    title: "カメラワーク", orbit: "円弧を描く", dollyIn: "ドリーイン", dollyOut: "ドリーアウト", truck: "横移動", pedestal: "上下移動", drift: "手持ちの揺れ",
+    range: "時間範囲", whole: "クリップ全体", fromPlayhead: "再生ヘッドから", duration: "長さ (ms)",
+    angle: "回転角 (°)", pitch: "仰角 (°)", current: "現在の角度", step: "角度の刻み", auto: "自動分割",
+    focus: "回転の中心", currentTarget: "現在の注視点", focusLayer: "注視：{name}", model: "クリップ全体を 2 ノードに切り替えます。",
+    distance: "移動量 (%)", fixedTarget: "注視点を固定", easing: "イージング", error: "半径の最大誤差：キャンバス幅の {n}%",
+    replace: "範囲内の {n} 個のキーフレームを置き換えます。", invalid: "時間範囲、移動量と角度の刻みを確認してください。", apply: "経由点を {n} 個生成",
+    origin: "カメラの経由点 · {time} ms", poi: "注視点の経由点 · {time} ms", warning: "赤い破線：レイヤーが近接クリップ領域に入ります"
+  },
   add: "新規カメラ",
   addHint: "現在のタイムライン上部にカメラトラックを作成",
   addForClip: "専用カメラを追加",

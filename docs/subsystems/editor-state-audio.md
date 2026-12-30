@@ -38,7 +38,11 @@
 
 ### 2. 3D 场景手势和关键帧
 
-`src/components/editor/preview/CameraScene.vue` 在组件内保存观察视角、缩放、指针捕获与拖动草稿，切换观察视角不会触发自动保存或撤销。镜头面板和场景松手通过 `useTimelineStore.editCameraAtPlayhead` 或 `editDepthAtPlayhead` 提交。两者均检查当前层级的片段及父子轨锁定。开启自动关键帧且播放头在片段内并偏离基帧时，由 `upsertClipKeyframeAtTime` 合并变化轴，其余情况调用 `updateClip`。镜头关键帧页显式编辑选中帧的行为保持不变。详见 [3D 场景编辑](camera-3d.md#3d-场景编辑)。
+`src/components/editor/preview/CameraScene.vue` 在组件内保存观察视角、缩放、指针捕获与拖动草稿，切换观察视角不会触发自动保存或撤销。镜头面板和场景松手通过 `useTimelineStore.editCameraAtPlayhead` 或 `editDepthAtPlayhead` 提交。两者均检查当前层级的片段、父子轨锁定和祖先分组的 `effectScopeLocked`。开启自动关键帧且播放头在片段内并偏离基帧时，由 `upsertClipKeyframeAtTime` 合并变化轴，其余情况调用 `updateClip`。镜头关键帧页显式编辑选中帧的行为保持不变。详见 [3D 场景编辑](camera-3d.md#3d-场景编辑)。
+
+`CameraScene.vue` 的轨迹路点直接编辑指定帧，不依赖自动关键帧开关。单击经 `selectChannelKeyframe` 选中 `position`，再经 `setCurrentTime` 定位。仅含旋转或视场角的路点也可能继承位置，面板在位置通道中保留当前选中的这行，数值编辑写回该路点。指针移动由 `requestAnimationFrame` 合帧，`waypointDraft` 仅供轨迹、视锥和小窗预演，松手同步处理最终位置。提交时基态经 `updateClip`，普通帧经 `updateClipKeyframe` 合并变化轴，保留插值和未修改属性。Escape、失焦、捕获丢失、切换镜头或时间、锁定和卸载会取消草稿与待执行帧。
+
+`useTimelineStore.applyCameraMove` 确认时重新查找当前层级摄像机，校验 `isTrackLocked`（含父轨）和 `effectScopeLocked`（含外层分组），再按[运镜预设](camera-3d.md#运镜预设)计算。失败返回 `false`，不写数据。成功分配实际帧 ID，以一次 `updateClip` 更新基态、节点模式与关键帧并清理失效帧选区，进入同一历史快照和自动保存。草稿、轨迹和预设参数不落盘。
 
 ### 3. 画布 Smart Guides、安全区/三分线、zIndex 命中/右键层序与会话级参考底图
 - **元素间智能对齐（`src/core/canvasSnap.ts` + `src/components/editor/controls/TransformControls.vue`）**：`startDragGesture` 在 `pointerdown` 阶段通过 `filterCanvasSnapReferenceItems` 预先收集当前播放头活动、非子级（`!parentClipId`）、排除整个拖拽选区的同画面元素包围盒（保留锁定轨道 `trackLocked` 元素作为静止对齐参照；同时 `TransformControls.vue` 对 `trackLocked` 元素仅保留只读选中，统一拦截拖拽、缩放、旋转、锚点手势与双击文案编辑，防止污染 BAS 节点内联样式），在 `pointermove` 阶段零 DOM 读取、零 Store 写入地调用 `computeCanvasSnap`（按 X/Y 独立吸附至画布边缘/中心或兄弟元素 `left`/`centerX`/`right`、`top`/`centerY`/`bottom` 并提供确定性同距 tie-break；按住 `Shift` 临时关闭）。
@@ -54,6 +58,16 @@
 - 时间轴、时间码与工作区始终使用组内毫秒。隔离模式下 BAS 时钟也从分组起点计时；上下文模式下 `stageSeconds` 加上 `activeGroupOffsetMs` 后换算为秒，`localClockMs` 和 BAS 按钮跳转扣回偏移。循环、进度回写和到尾停播均按组内时间判定，参考视频仍单独按根时刻同步。播放期祖先起点改变时，`refreshGroupPreview` 使用组内播放头重编译并重排根音源，避免用新偏移反算旧时钟。
 - 每帧和切速时均将 `localClockMs()` 传给 `publishPlaybackTime`；重排根轨音频只在 `scheduleAudioPlayback` 加一次分组偏移。
 - 选框、框选、拖拽和轨迹候选来自当前 `trackLanes`。上下文只增加原生 BAS 舞台中的参照对象。`refreshParentReferenceSizes` 用编译区间对应的片段 ID 测量文本定义，包含组外父级；`TransformControls.childDragGeometry` 在 `.bas-danmaku` 内部累乘父级局部矩阵。外部容器随隔离模式隐藏时，依赖它的子链也退出画布命中范围。
+
+#### 洋葱皮：暂停时对照前后帧
+
+组内的 `OnionSkinCanvas.vue` 传入 `rootTracks` 和 `groupPreview`，切换隔离和工程上下文时丢弃旧索引。`buildOnionSkinScene` 与 BAS 编译共用可见范围。全部图层模式包含上下文里可见的外层弹幕，仅选区模式保留跨组父链的变换。按帧步进仍走组内帧网格；关键帧规划先按根时刻核对生命周期和镜头，再减去分组根起点。绘制各槽位时加回偏移，使内外镜头与当前舞台对齐。
+
+- `PreviewPanel.vue` 在构图辅助线旁提供 `OnionSkinSettings.vue` 浮层。`Alt+O` 快速开关；不接管输入、组合输入、滑块或对话框。全屏时通过 `PopoverContent.portalTo` 将浮层放到全屏视口内。窄面板下依次收起相机和场景按钮的文字，保留图标、提示和无障碍名称。设置只在当前编辑器实例中生效，切换辅助层不改工程、历史、BAS 编译或导出。
+- `src/core/onionSkin.ts` 的 `DEFAULT_ONION_SKIN` 默认关闭，按帧、仅选区、前后各两帧、步长一帧、强度 38%、当前帧下方。空选区时浮层提示切换全部图层。`computeOnionSkinSamples` 使用 `stepFrameTimeMs`，步长可取 1、2、3、5；按关键帧时在排序去重的时刻表中二分查找左右邻点。两种模式都跳过当前时刻和越界点，各方向 0–5 帧，最近一帧强度可调 10%–70%，第 n 帧乘以 `1 - (n - 1) / (该方向设置帧数 + 0.6)`。
+- `buildOnionSkinScene` 在文档、编辑层级或作用范围改变时重建索引。展开选中分组，按当前时间轴累加组内起点，过滤音轨、隐藏、非独奏、禁用、缺失素材和无效父链。保留未选中祖先参与 `sortCanvasOverlayItems` 层叠排序；`collectOnionSkinKeyframes` 包括可见期间的基态、多通道、父链和生效镜头。`sampleOnionSkinFrames` 对目标和整条父链校验半开生命周期后经 `sampleClipDanmusAtTime` 复用胶片条的关键帧、特效及父链求值。详见 [摄像机](camera-3d.md) 与 [胶片条](timeline-model.md)。
+- `OnionSkinCanvas.vue` 仅在启用、暂停且处于二维视图时挂载。`#danmaku` 内单张穿透画布与工程画布同尺寸，随视口缩放平移，像素缓冲跟随设备像素比；舞台轮廓不占用布局像素。层级为参考媒体 0、下方残影 5、BAS 10、上方残影 15、变换控件 100。`renderOnionSkinCanvas` 复用一张离屏画布，由远到近逐帧绘制，以 `source-atop` 覆盖 `--onion-skin-prev` / `--onion-skin-next` 后按整帧透明度合成。沿用 Canvas 2D 字体测量及倾斜近似；实际播放以 BAS 为准。
+- 播放头移动经 `requestAnimationFrame` 合帧，相同时刻、尺寸和权重跳过重绘，主题变化更新颜色。`TransformControls.vue` 的 `gesture-change` 通知变换、路径节点和路点手势起止，期间保留静止参照，提交后合并刷新。播放、进入场景、关闭或卸载时取消待绘帧、移除观察并将两张画布宽高归零，不修改 `.bas-danmaku` 子树。
 
 ### 4. 音频播放与波形渲染边界
 - `startAudioPlayback` 始终传入 `rootTracks`。`scheduleAudioPlayback` 收到 `group` 时，将起播位置与解码完成时的组内时钟分别加上累计偏移，调度上界为偏移加上组尾和循环出点中的较早者。根时间轴仍只在循环时限制出点。播放中监听根轨、分组偏移、音频素材与循环边界，跳转、暂停、重排时取消旧请求，避免迟到的解码结果重新发声。组内循环播放跳到窗外时先回到入点，再调度音源。
@@ -103,6 +117,8 @@
 ## Verification
 
 ```sh
+node --import tsx --test tests/onion-skin.test.ts
+pnpm test:e2e:web onion-skin.spec.ts
 node --import tsx --test tests/danmu-store.test.ts tests/asset-bins.test.ts tests/audio-clip.test.ts tests/audio-scrub.test.ts tests/timeline-store.test.ts
 node --import tsx --test tests/metronome-schedule.test.ts tests/audio-clip.test.ts tests/preview-loop.test.ts tests/preview-reference.test.ts
 pnpm test:e2e:web audio-monitor.spec.ts audio-scrub.spec.ts preview-reference-media.spec.ts

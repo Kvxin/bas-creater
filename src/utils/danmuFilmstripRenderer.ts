@@ -1,6 +1,7 @@
 import type { AnyDanmu, ButtonDanmu, PathDanmu, TextDanmu } from "@/types/danmu";
 import { BAS_DEFAULT_TEXT } from "@/core/danmuDefaults";
 import { normalizeBasFontFamily } from "@/core/fontFamily";
+import { parseViewBox, resolveViewportMapping } from "@/core/svgPath";
 import type { FilmstripDanmuItem, FilmstripLayout } from "@/core/filmstrip";
 
 const FILMSTRIP_FRAME_BG = "#0b0b0f";
@@ -229,18 +230,6 @@ const drawButtonDanmu = (
   }
 };
 
-const parseViewBox = (viewBox: string | undefined): [number, number, number, number] | null => {
-  if (!viewBox) return null;
-  const parts = viewBox
-    .trim()
-    .split(/[\s,]+/)
-    .map(Number);
-  if (parts.length !== 4 || parts.some(part => !Number.isFinite(part))) return null;
-  const [minX, minY, width, height] = parts as [number, number, number, number];
-  if (width <= 0 || height <= 0) return null;
-  return [minX, minY, width, height];
-};
-
 const drawPathDanmu = (
   ctx: CanvasRenderingContext2D,
   danmu: PathDanmu,
@@ -258,28 +247,25 @@ const drawPathDanmu = (
   const scale = typeof danmu.scale === "number" && Number.isFinite(danmu.scale) ? danmu.scale : 1;
 
   ctx.translate(xPx, yPx);
+  if (scale !== 1) ctx.scale(scale, scale);
 
   const viewBox = parseViewBox(danmu.viewBox);
   if (viewBox) {
-    const [minX, minY, vbW, vbH] = viewBox;
+    const [, , vbW, vbH] = viewBox;
     const width = danmu.width !== undefined ? resolveLength(danmu.width, canvasWidth, 0) : 0;
     const height = danmu.height !== undefined ? resolveLength(danmu.height, canvasHeight, 0) : 0;
-    let targetW = vbW * scale;
-    let targetH = vbH * scale;
-    if (width > 0 && height > 0) {
-      targetW = width * scale;
-      targetH = height * scale;
-    } else if (width > 0) {
-      targetW = width * scale;
-      targetH = targetW * (vbH / vbW);
-    } else if (height > 0) {
-      targetH = height * scale;
-      targetW = targetH * (vbW / vbH);
-    }
-    ctx.scale(targetW / vbW, targetH / vbH);
-    ctx.translate(-minX, -minY);
-  } else if (scale !== 1) {
-    ctx.scale(scale, scale);
+    const targetW = width > 0 ? width : height > 0 ? height * vbW / vbH : vbW;
+    const targetH = height > 0 ? height : width > 0 ? width * vbH / vbW : vbH;
+    // 内嵌 SVG 按目标视口裁切，包括越过边缘的描边。
+    ctx.beginPath();
+    ctx.rect(0, 0, targetW, targetH);
+    ctx.clip();
+    const { offsetX, offsetY, uniformScale, vbMinX, vbMinY } = resolveViewportMapping({
+      viewBox, left: 0, top: 0, width: targetW, height: targetH
+    });
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(uniformScale, uniformScale);
+    ctx.translate(-vbMinX, -vbMinY);
   }
 
   const fillAlpha = typeof danmu.fillAlpha === "number" && Number.isFinite(danmu.fillAlpha) ? danmu.fillAlpha : 1;

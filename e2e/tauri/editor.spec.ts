@@ -222,6 +222,39 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await waitForVisible('[data-timeline-channel="opacity"]', 10_000);
     await pauseForVideo();
 
+    // #175：成组前在真实 WebView 片头只叠加暖色后帧，关闭后释放画布，工程文件不变。
+    const beforeOnion = readDiskProjectSnapshot(state.projectFilePath);
+    const toggleOnion = () => browser.execute(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyO", altKey: true, cancelable: true }));
+    });
+    const rewind = '[data-ui="preview-playback"] button:has(+ [data-ui="preview-prev-frame"])';
+    await waitForVisible(rewind);
+    await $(rewind).click();
+    await browser.waitUntil(() => browser.execute(() =>
+      document.querySelector('[data-ui="preview-timecode-mode"]')?.textContent?.trim() === "00:00:00:00"
+    ));
+    await toggleOnion();
+    await browser.waitUntil(() => browser.execute(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>('#danmaku > [data-ui="preview-onion-skin"]');
+      if (!canvas || getComputedStyle(canvas).pointerEvents !== "none" || canvas.width !== Math.round(800 * devicePixelRatio)) {
+        return false;
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return false;
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i + 3]! > 80 && pixels[i]! > pixels[i + 2]!) return true;
+      }
+      return false;
+    }), { timeout: 10_000, timeoutMsg: "No warm onion skin in the Tauri preview" });
+    await pauseForVideo();
+    await toggleOnion();
+    await browser.waitUntil(() => browser.execute(() => !document.querySelector('[data-ui="preview-onion-skin"]')));
+    const afterOnion = readDiskProjectSnapshot(state.projectFilePath);
+    assert.deepEqual(afterOnion.assets, beforeOnion.assets);
+    assert.deepEqual(afterOnion.tracks, beforeOnion.tracks);
+    assert.equal(afterOnion.version, 7);
+
     // 成组后在另一条根轨复用素材。上下文应出现两个 BAS 实例，编辑层只留组内一个。
     console.log("[e2e-tauri] Step 4c: toggling group context with an overlapping root layer");
     const toggle = '[data-ui="toggle-group-context"]';

@@ -1014,7 +1014,7 @@ const setPercentageMode = (field: PercentageField, enabled: boolean) => {
       :selected-keyframe-keys="timelineStore.selectedKeyframeKeys"
       :current-time-ms="timelineStore.currentTime"
       :auto-keyframe="timelineStore.autoKeyframe"
-      :locked="isSelectedTrackLocked"
+      :locked="isSelectedTrackLocked || timelineStore.effectScopeLocked"
       :target-candidates="cameraTargetCandidates"
     />
 

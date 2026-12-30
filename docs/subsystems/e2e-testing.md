@@ -24,16 +24,18 @@
 - `pnpm test:e2e:web preview-playback-rate.spec.ts preview-reference-media.spec.ts` 验证 0.5× 与 2× 的真实播放耗时、延迟入场、运动终点、瞬时文本、无重建切速、音视频速率、循环与焦点保护。`e2e/tauri/editor.spec.ts` 另在桌面 WebView 中检查快捷键调速和舞台动画速率。
 - `e2e/web/audio-monitor.spec.ts` 导入本地合成 WAV，观察原生振荡器的实际调度和输出增益，校验 120 BPM 工作区回跳、嵌套分组拍位、窄屏布局、静音、撤销与重开偏好；`e2e/web/preview-reference-media.spec.ts` 验证参考视频在播放对时中保持主静音。可用 `pnpm test:e2e:web audio-monitor.spec.ts preview-reference-media.spec.ts` 运行。
 - 音频对轨（#182）：`e2e/web/audio-scrub.spec.ts` 上传合成 WAV，通过真实 Web Audio 调度参数与波形画布检查擦洗、停止、分组偏移、周边试播回位/中断、锁定、滑移、撤销与重开。分组用例还检查原速擦洗、2× 试播及节拍器局部窗口。`e2e/web/preview-reference-media.spec.ts` 在可编译分组中核对视频播放与回位。`e2e/tauri/editor.spec.ts` 另在桌面窗口检查擦洗快捷键、按钮和试播时间码。
-- `e2e/web/camera-scene.spec.ts` 使用三条不同 Z 深度的文本轨道与全局摄像机，覆盖环绕、拖动取消、单步撤销、侧视深度拖动、逐帧自动关键帧、瞄准、返回 BAS 播放、导出解析及重开工程。可用 `pnpm test:e2e:web camera-scene.spec.ts` 单独运行。
+- `pnpm test:e2e:web onion-skin.spec.ts` 验证窄面板与全屏、洋葱皮开关与输入保护、工程重开、前后帧像素、强度、主题和设备像素比，比较原生 SVG 与残影边界，检查相同采样去重、变换、节点和路点拖动期间零重绘、提交一次刷新、播放头跟随以及播放和场景切换清理。
+- `e2e/web/camera-scene.spec.ts` 使用三条不同 Z 深度的文本轨道与全局摄像机，覆盖环绕、拖动取消、单步撤销、侧视深度拖动、逐帧自动关键帧、瞄准、返回 BAS 播放、导出解析及重开工程。另验证 90° 环绕预设、三视图轨迹、速度点、路点定位、取景小窗像素变化与撤销；从播放头横移时验证双节点目标、Shift 限轴、失焦与锁轨取消、只读跳转及基态改写；用仅含滚转的稀疏帧验证继承位置、近裁剪预警和编辑目标。可用 `pnpm test:e2e:web camera-scene.spec.ts` 单独运行。
 - 自动拉起 Vite 开发服务器（`127.0.0.1:5173/bas-creater/`），在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
 - CI 使用两个 Playwright worker 按文件并行，同一文件内的用例仍按顺序执行。本地默认单 worker，可设置 `CI=true` 复现并行模式。每个用例使用隔离的浏览器上下文，所有录像汇入同一份报告，给 15 分钟作业内的索引生成与上传留出时间。
 - 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。
 
-- `e2e/web/group-preview.spec.ts` 使用静音 PCM 文件和浏览器真实 Web Audio，记录音源偏移、时长、停止及循环重排；同时验证分组内外镜头、路点、2D/3D 拖拽、上下文只读、跨组父框、导出隔离、两层嵌套和播放态按钮跳转。用例清理音频 URL 并恢复原型方法。
+- `e2e/web/group-preview.spec.ts` 使用静音 PCM 文件和浏览器真实 Web Audio，记录音源偏移、时长、停止及循环重排；同时验证分组内外镜头、外层镜头路点的鼠标和键盘只读保护、2D/3D 拖拽、上下文只读、跨组父框、导出隔离、两层嵌套和播放态按钮跳转。用例清理音频 URL 并恢复原型方法。
 
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
 - `e2e/tauri/editor.spec.ts` 在隔离的磁盘工程中成组并复用同一素材，验证进组、上下文开关及返回根层时的 BAS 实例数量与可编辑选框数量。
 - `e2e/tauri/editor.spec.ts` 在无标记的预置工程核对监听浮层空态、节拍器快捷按钮与开关联动、全部静音及恢复，无需宿主音频设备。
+- `e2e/tauri/editor.spec.ts` 在预置文本工程片头用 `Alt+O` 打开洋葱皮，读取真实 WebView 画布像素、检查指针穿透，关闭后核对工程版本、资产及轨道。
 - **Linux 无 GUI 环境**：`pnpm test:e2e:tauri` 执行 `e2e/shared/tauriRunner.ts`，检测到 `platform === "linux"` 且未设置 `DISPLAY` 时，自动通过 `xvfb-run`（或在缺少 `xauth` 时直接拉起 `Xvfb`）提供 `1440x900x24` 虚拟 X11 显示并启动 WDIO；`wdio.conf.ts` 在无头 Xvfb 下若检测到 `openbox` 会一并拉起轻量窗口管理器以确保 GTK 窗口正确居中与获焦，在 `beforeTest` 启动 `ffmpeg -f x11grab -i $DISPLAY` 全程录屏，在 `afterTest` 向 `ffmpeg.stdin` 发送 `q` 优雅落盘 MP4（含 `+faststart` 索引）。
 - **Windows 本地与 CI**：直接启动 WDIO 与 `tauri-driver`（依赖与本机 WebView2 Runtime 主版本匹配的 `msedgedriver`，微软官方下载地址为 `https://msedgedriver.microsoft.com/`），`recorder.ts` 自动切换为 `ffmpeg -f gdigrab -i desktop` 全程录制 MP4。由于 WebView2 Runtime 150+ 会对提权进程忽略 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`（`--remote-debugging-port`），Windows CI 通过 `e2e/tauri/helpers/runMediumIntegrity.ps1` 将测试步骤降权至标准用户（Medium Integrity）运行；本地非管理员开发机无需降权，直接运行 `pnpm test:e2e:tauri` 即可。
 - **WebDriver Classic 与串行查询约束**：`wdio.conf.ts` 显式设置 `"wdio:enforceWebDriverClassic": true`，且桌面用例通过串行 `waitForVisible` 替代 WDIO v10 内置的 `waitForDisplayed()`（其内部 `Promise.all` 并发 `executeScript` 会在单线程 `WebKitWebDriver` 下死锁）；Linux 失败时直接依靠全程 MP4 录像而不调用在软件渲染下会阻塞的 `WebKitWebDriver` `GET /screenshot`。

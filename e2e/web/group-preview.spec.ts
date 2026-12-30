@@ -177,6 +177,12 @@ test("#134 isolates a group with the root camera and audio, then previews read-o
     await scene.click();
     await expect(page.locator('[data-ui="scene-camera"]')).toBeDisabled();
     await expect(page.locator('[data-ui="scene-camera"]')).toContainText("Pan");
+    const outerWaypoint = page.locator('[data-waypoint="origin"]').last();
+    await expect(outerWaypoint).toHaveAttribute("aria-disabled", "true");
+    await expect(outerWaypoint).toHaveCSS("pointer-events", "none");
+    await outerWaypoint.dispatchEvent("keydown", { key: "Enter", code: "Enter" });
+    expect(await page.evaluate(() => [window.groupTest.timeline.currentTime, window.groupTest.timeline.selectedClipId]))
+      .toEqual([2000, "fg"]);
     await scene.click();
     await page.evaluate(() => window.groupTest.timeline.setSelectedClip(null));
     const before = await center(target);

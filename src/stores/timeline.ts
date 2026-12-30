@@ -20,6 +20,9 @@ import type {
 import type { AnyDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
 import {
+  buildCameraMovePresetKeyframes,
+  type CameraMoveOptions,
+  createCameraKeyframeId,
   DEFAULT_CAMERA_TRANSFORM,
   getCameraBaseKeyframeTimeMs,
   pickCameraTransformProperties
@@ -1757,10 +1760,20 @@ export const useTimelineStore = defineStore("timeline", () => {
     return updatedCount;
   };
 
+  const applyCameraMove = (clipId: string, options: CameraMoveOptions) => {
+    const clip = findClipLocation(clipId)?.clip;
+    if (clip?.kind !== "camera" || effectScopeLocked.value || isTrackLocked(clip.trackId)) return false;
+    const plan = buildCameraMovePresetKeyframes({ ...options, clip, makeId: createCameraKeyframeId });
+    if (!plan) return false;
+    updateClip(clip.id, plan.patch);
+    if (selectedClipId.value === clipId) setSelectedKeyframe(BASE_KEYFRAME_ID);
+    return true;
+  };
+
   /** 镜头面板和场景手柄共用播放头写入规则。一次拖动只提交变化的轴。 */
   const editCameraAtPlayhead = (clipId: string, changes: CameraTransformProperties) => {
     const clip = findClipLocation(clipId)?.clip;
-    if (clip?.kind !== "camera" || isTrackLocked(clip.trackId)) return;
+    if (clip?.kind !== "camera" || effectScopeLocked.value || isTrackLocked(clip.trackId)) return;
     const patch = pickCameraTransformProperties(changes);
     if (!Object.keys(patch).length) return;
     const time = currentTime.value - clip.startTime;
@@ -1774,7 +1787,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const editDepthAtPlayhead = (clipId: string, z: number) => {
     const clip = findClipLocation(clipId)?.clip;
-    if (clip?.kind !== "resource" || isTrackLocked(clip.trackId) || !Number.isFinite(z)) return;
+    if (clip?.kind !== "resource" || effectScopeLocked.value || isTrackLocked(clip.trackId) || !Number.isFinite(z)) return;
     const time = currentTime.value - clip.startTime;
     const local = roundKeyframeTime(time);
     if (autoKeyframe.value && time >= 0 && time <= clip.duration && local !== getBaseKeyframeTimeMs(clip)) {
@@ -3225,6 +3238,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     addClip,
     addCameraClip,
     editCameraAtPlayhead,
+    applyCameraMove,
     editDepthAtPlayhead,
     removeSubTrack,
     toggleSubTracksCollapsed,

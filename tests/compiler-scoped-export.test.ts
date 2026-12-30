@@ -211,6 +211,21 @@ test("#134 context keeps overlapping root timestamps, visible parent chains and 
   assert.throws(() => preview("context"), /Missing or hidden parent clip missing/);
 });
 
+test("#134: decimal group context cuts exclude layers touching either end of the preview window", () => {
+  const group: TimelineGroupClip = {
+    id: "g", kind: "group", trackId: "host", startTime: 161.6, duration: 100,
+    tracks: [makeTrack("local", [makeResourceClip("inside", "local", "r", { duration: 100 })])]
+  };
+  const tracks = [makeTrack("host", [group]), makeTrack("outside", [
+    makeResourceClip("early", "outside", "r", { startTime: 128.3, duration: 33.3 }),
+    makeResourceClip("late", "outside", "r", { startTime: 261.6 })
+  ])];
+  const code = compileTimelineToBas(tracks, [{ id: "r", type: "text", content: "Cut" }], {
+    groupPreview: { path: ["g"], mode: "context" }
+  });
+  assert.deepEqual(Array.from(parseBas(code).defs, def => def.name), ["obj_inside"]);
+});
+
 test("Issue #84: selection export handles individual clips, group selection, audio filtering, and parent diagnostics", () => {
   const resources: AnyDanmu[] = [
     { id: "r_p", type: "text", content: "Parent", x: "50%", y: "40%" },

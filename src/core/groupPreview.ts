@@ -1,3 +1,4 @@
+import { roundTimelineMs } from "@/core/timeline";
 import { flattenTimelineClips, visitTimelineClips } from "@/core/timelineGroups";
 import { isDanmuTrackEffectivelyVisible } from "@/core/timelineVisibility";
 import type { TimelineGroupClip, TimelineResourceClip, TimelineTrack } from "@/types/timeline";
@@ -69,22 +70,23 @@ const isolateGroup = (tracks: TimelineTrack[], clips: TimelineResourceClip[]) =>
 /** 仅筛选要编译的片段，不裁切动画。所有求值先用根时刻，仅在输出时平移隔离视图。 */
 export const resolveGroupPreviewCompilation = (tracks: TimelineTrack[], options: GroupPreviewOptions) => {
   const target = resolveGroupTarget(tracks, options.path);
-  if (!target || target.disabled) return { clips: [], cameraTracks: [], rebaseOffsetMs: 0 };
+  if (!target || target.disabled) return { target: null, clips: [], cameraTracks: [], rebaseOffsetMs: 0 };
   const { group, offsetMs, ancestorsVisible } = target;
   const context = options.mode === "context";
   const cameraTracks = scopedCameraTracks(tracks, target, context);
   if (!context) {
     const clips = isolateGroup(tracks, flattenTimelineClips(group.tracks, offsetMs));
-    return { clips, cameraTracks, rebaseOffsetMs: offsetMs };
+    return { target, clips, cameraTracks, rebaseOffsetMs: offsetMs };
   }
 
   const visible = flattenTimelineClips(tracks);
   if (!ancestorsVisible) visible.push(...flattenTimelineClips(group.tracks, offsetMs));
   const byId = new Map(visible.map(clip => [clip.id, clip]));
   const included = new Set<string>();
-  const endMs = offsetMs + group.duration;
+  const startMs = roundTimelineMs(offsetMs);
+  const endMs = roundTimelineMs(offsetMs + group.duration);
   for (const clip of visible) {
-    if (clip.startTime >= endMs || clip.startTime + clip.duration <= offsetMs) continue;
+    if (roundTimelineMs(clip.startTime) >= endMs || roundTimelineMs(clip.startTime + clip.duration) <= startMs) continue;
     let current: TimelineResourceClip | undefined = clip;
     while (current && !included.has(current.id)) {
       included.add(current.id);
@@ -100,5 +102,5 @@ export const resolveGroupPreviewCompilation = (tracks: TimelineTrack[], options:
       if (included.has(clip.id)) clips.push(byId.get(clip.id)!);
     });
   }
-  return { clips, cameraTracks, rebaseOffsetMs: 0 };
+  return { target, clips, cameraTracks, rebaseOffsetMs: 0 };
 };
