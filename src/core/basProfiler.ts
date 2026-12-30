@@ -34,22 +34,10 @@ export const analyzeClipSizeBreakdown = (code: string, ranges: readonly BasExpor
   };
   sets.forEach(count);
 
-  const lines = code.split("\n");
   const clips = ranges.map((range): BasClipSize => {
-    const { clipId, startLine, endLine, clip, resource, outputStartMs, outputEndMs } = range;
-    let charCount = 0;
-    let defCount = 0;
-    let setCount = 0;
-    // onRange is inclusive and 1-based. Charge each newline (including readable separators) to its left.
-    for (let i = startLine - 1; i < endLine; i++) {
-      const line = lines[i]!;
-      charCount += line.length + Number(i < lines.length - 1);
-      const name = /^def (?:text|button|path) (\w+)/.exec(line)?.[1];
-      if (name) {
-        defCount++;
-        setCount += units.get(name) ?? 0;
-      }
-    }
+    const { clipId, clip, resource, outputStartMs, outputEndMs, objectNames, charCount } = range;
+    const defCount = objectNames.length;
+    const setCount = objectNames.reduce((sum, name) => sum + (units.get(name) ?? 0), 0);
     return {
       clipId, clipLabel: formatClipDisplayLabel(clip, resource), type: resource.type,
       charCount, sharePercent: code.length ? charCount * 100 / code.length : 0, defCount, setCount,

@@ -23,6 +23,7 @@
 ## 核心运行路径与协同契约
 
 ### 1. 水合、撤销重做与自动保存协同（`isHydrating` 护栏）
+- `src/stores/timeline/basImport.ts` 的 `importBasObjects` 将多对象 BAS（包括模板展开结果）作为分组插入。向已有轨道导入时，分组和返回值使用该轨道的 ID；仅在新建轨道时分配新的外层轨道 ID。组内每个对象仍有独立轨道，确保历史快照和自动保存能通过 `validateTracks` 校验。
 - `useProjectAutoSave` 内部持有 `isHydrating: Ref<boolean>` 并实例化 `useProjectHistory(isHydrating, projectId)`。
 - **水合期隔离**：加载/切换工程或执行撤销/重做时将 `isHydrating = true`，屏蔽自动保存监听并重置/冻结历史基线；水合结束置为 `false` 后采样初始 `baseline`。
 - **历史快照边界（`useProjectHistory`）**：

@@ -38,13 +38,21 @@
 
 ### 导出体量、并发与预检（#138）
 
-`src/components/dialogs/BasExportDialog.vue` 默认显示代码预览。打开、切换范围、调整工作区、归零或切换精简时，只有最新一轮非空输出通过 `parseBasDSL` 校验后，才把代码、行区间和已解析的 `sets` 交给 `src/core/basProfiler.ts` 的 `profileBasExport`。体检不增加编译或解析次数；精简模式仍沿用原有的可读版对照统计。关闭弹窗会使未完成的校验失效并释放分析结果。
+`src/components/dialogs/BasExportDialog.vue` 默认显示代码预览。打开、切换范围、调整工作区、归零、切换精简或模板去重时，只有最新一轮非空输出通过 `parseBasDSL` 校验后，才把代码、行区间和已解析的 `sets` 交给 `src/core/basProfiler.ts` 的 `profileBasExport`。体检不增加编译或解析次数；精简或模板去重模式沿用普通可读版对照统计。关闭弹窗会使未完成的校验失效并释放分析结果。
 
-- `analyzeClipSizeBreakdown` 按从 1 开始的闭区间统计各片段的 `def`，包括 `_cam` / `_scale` 支架。字符数使用与 `code.length` 相同的 UTF-16 计数，换行和可读版分隔空行计入前一个片段。按定义名关联 `RawBasSet` 的 `Unit` 节点，包含等待、瞬时和 `then set`，不匹配文案里的关键词。按字符数稳定降序返回全表及前 8 项。
+- `analyzeClipSizeBreakdown` 使用 `onRange` 传递的 `BasExportClip.objectNames` 统计片段的实际对象（独立 `def` 和 `let`，包括 `_cam` / `_scale` 支架），按对象名关联 `RawBasSet` 的 `Unit` 节点，包含等待、瞬时和 `then set`。`charCount` 使用与 `code.length` 相同的 UTF-16 计数，换行和可读版分隔空行计入前一个片段。每个模板的声明字符在本模板的实例间均摊，余数按输出顺序逐个补 1；共享声明不改变报错定位行区间。排行和重片段预检采用分摊后的字符数，按字符数稳定降序返回全表及前 8 项。
 - `analyzeConcurrencyTimeline` 扫描 `[outputStartMs, outputEndMs)`，按 `defCount` 加权，同刻事件合并。零时长片段参与体量统计，不增加并发。自输出零点到最后一个结束时刻（含前导空白）计算时间加权平均值、首次峰值和对应片段 ID。60 个等宽桶各保留桶内最高值及首次达到它的时刻；空桶跳到桶起点。扫描复杂度为 `O(N log N)`。
 - `collectBasPreflightWarnings` 用裁剪后的全局时间索引复用 `diagnoseParentClipLink`，区分子片段早开始、晚结束或两端超出。另检查按钮缺少有效目标、路径有宽高但缺 `viewBox`、单片段达到 10,000 字符、峰值达到 80 个节点。非常用字体经 `normalizeBasFontFamily` 清洗并逐个拆分，按名称忽略大小写，每个片段只计一次，定位导出顺序中的首个使用者。阈值和字体集合是编辑提示，不能预测具体设备的帧率或字体安装情况。
 - `src/components/dialogs/BasExportProfilePanel.vue` 合并编译警告与预检项，徽标显示总数。排行、峰值活跃列表和片段提示共用 `locateAndSelectClip`。峰值按钮与 SVG 桶按输出时间加回归零偏移，暂停后跳转；完整工程或目标早于当前组起点时先回根时间轴，组内跳转扣除当前组偏移。方向键可移动桶焦点，回车或空格跳转。
 - 编译或解析失败、范围为空时不显示体检，仍禁用复制与保存；只有分析失败时显示体检不可用，已校验的代码仍可导出。分析不修改工程、撤销历史或 `public/bas.js`。回归见 `tests/bas-profiler.test.ts`、`e2e/web/bas-profiler.spec.ts` 和 `e2e/tauri/editor.spec.ts`。
+
+#### 可选的模板去重导出
+
+- `compileTimelineToBas` 的 `dedupeTemplates` 默认关闭。实时预览、单片段编译和普通导出沿用现有格式。`collectCompiledDefinitionFields` 在上面的处理完成后收集已转义的 BAS 字面量，普通对象、`_scale` 与 `_cam` 支架共用 `src/core/basTemplates.ts` 的 `serializeBasDefinition`。动画链仍按原对象名和原时序输出。
+- 开启时，`planBasTemplates` 只考虑本次范围内编译成功的对象，按类型、字段集合和路径的 `d`/`viewBox` 或文字、按钮样式分组。剩余的文本和按钮还会按兼容字段集合尝试共享模板。仅允许补齐运行时等效的 `x/y/zIndex = 0`、`scale = 1` 和 `alpha = 1`；无 `parent`、`target` 或尺寸的对象不能继承其他实例的这些字段。混合即时和延时的按钮、路径可能在回导时把隐式不透明度写成显式 `opacity: 1`，视觉值相同。
+- 共同字段写为常量，差异字段使用 `p0`、`p1` 等参数，以组内最高频值为默认值（并列取首次出现的值）。每个实例比较省略尾部默认值的位置参数和稀疏具名参数，采用较短写法。`tpl_0` 起顺序分配的模板名避开所有实际对象及支架。每组至少两个实例，按当前排版计算，声明加全部 `let` 必须比原定义至少少 32 个字符，否则保留原定义。
+- 声明集中在脚本顶部。每段的 `onRange` 从首个支架或对象的 `def` / `let` 开始，到最后一个实际代码行结束；共享模板头不归属某个片段。`resolveBasParseError` 对实例行保留片段及原文，不将变量名当作属性。`computeBasCodeStats` 逐行统计独立 `def` 和 `let`，有模板时另返回 `templateCount`，声明本身不计为对象。
+- `BasExportDialog.vue` 每次打开重置开关。切换后调用真实 `parseBasDSL`；错误阻止导出，兼容性警告仍可定位。统计节省比例始终以相同范围、相同归零设置下的未去重可读代码为基准，叠加精简模式时显示合计节省，四舍五入为零时省略百分比。剪贴板和 `saveTextFile` 使用同一份校验过的预览代码。选项不写入工程，导入沿用解析器展开后的 `defs` 与 `sets`。
 
 ### 2. 导入链路（BAS DSL → 编辑器模型）
 1. `parseBasDSL`（浏览器）或 `parseBas`（测试 `node:vm`）执行 `public/bas.js` 输出 `BasParseResult = { defs, sets }`。
@@ -80,6 +88,7 @@
 
 ```sh
 pnpm test:compiler      # 属性注册表、编译器/导入 golden（含真实 public/bas.js）、旧动画迁移、3D 摄像机
+node --import tsx --test tests/bas-templates.test.ts  # 模板、净收益、真实运行时预处理与回导
 pnpm test:architecture  # src/core 与 src/types 纯度边界
 pnpm test:guards        # BAS 默认值与 public/bas.js 一致性、属性与特效互斥等跨层守卫
 pnpm type-check

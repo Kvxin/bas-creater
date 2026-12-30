@@ -202,6 +202,21 @@ const basObject = (name: string, extra: Partial<BasImportObject> = {}): BasImpor
   name, resource: { type: "text", content: name }, durationMs: 1000, keyframes: [], ...extra
 });
 
+test("#203 BAS imports into an existing track keep the group and every child on their actual host", () => {
+  const { timeline } = setup();
+  timeline.loadTimeline([track("target")]);
+  const result = timeline.importBasObjects([
+    basObject("parent"),
+    basObject("child", { resource: { type: "path", d: "M0 0 L5 5" }, parentName: "parent" })
+  ], { trackId: "target" });
+  const host = timeline.tracks[0]!;
+  const imported = host.clips[0]!;
+  assert.equal(imported.kind, "group");
+  assert.equal(imported.trackId, host.id);
+  assert.equal(result.trackId, host.id);
+  for (const child of imported.tracks) assert.equal(child.clips[0]!.trackId, child.id);
+});
+
 test("importBasObjects groups multiple objects, links parents, and rolls back on failure", () => {
   const { timeline, danmu } = setup();
   timeline.loadTimeline([track("t")]);

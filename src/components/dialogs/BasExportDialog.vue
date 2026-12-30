@@ -55,6 +55,7 @@ const exportExt = ref<ExportExtension>("txt");
 const exportScope = ref<BasExportScope>("project");
 const rebaseToZero = ref(true);
 const compact = ref(false);
+const dedupeTemplates = ref(false);
 const compiledCode = ref("");
 const readableStats = ref<BasCodeStats | null>(null);
 const diagnostics = ref<BasDiagnostic[]>([]);
@@ -106,8 +107,8 @@ const selectedExportableCount = computed(() =>
   })
 );
 const stats = computed(() => computeBasCodeStats(compiledCode.value));
-const compactSavingsPercent = computed(() => {
-  if (!compact.value || !readableStats.value || readableStats.value.charCount <= stats.value.charCount) return null;
+const savingsPercent = computed(() => {
+  if (!readableStats.value || readableStats.value.charCount <= stats.value.charCount) return 0;
   return Math.round((1 - stats.value.charCount / readableStats.value.charCount) * 100);
 });
 const errorDiagnostics = computed(() => diagnostics.value.filter(diag => diag.severity !== "warning"));
@@ -156,17 +157,19 @@ const runCompileAndValidate = async () => {
     selectedClipIds: timelineStore.selectedClipIds,
     workArea: timelineStore.workArea,
     rebaseToZero: effectiveScope !== "project" && rebaseToZero.value,
+    dedupeTemplates: dedupeTemplates.value,
     onDiagnostic: (diag: BasDiagnostic) => nextDiagnostics.push(diag),
     onRange: (clipId: string, startLine: number, endLine: number, item: BasExportClip) =>
       ranges.push({ clipId, startLine, endLine, ...item }),
     format: compact.value ? ("compact" as const) : ("readable" as const)
   };
   const code = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus, compileOptions);
-  if (compact.value && !nextDiagnostics.some(diag => diag.severity !== "warning")) {
+  if ((compact.value || dedupeTemplates.value) && !nextDiagnostics.some(diag => diag.severity !== "warning")) {
     try {
       const readableCode = compileTimelineToBas(timelineStore.rootTracks, danmuStore.danmus, {
         ...compileOptions,
         format: "readable",
+        dedupeTemplates: false,
         onDiagnostic: undefined,
         onRange: undefined
       });
@@ -208,6 +211,7 @@ watch(
       exportScope.value = "project";
       rebaseToZero.value = true;
       compact.value = false;
+      dedupeTemplates.value = false;
       readableStats.value = null;
       void runCompileAndValidate();
     } else {
@@ -252,6 +256,12 @@ const onCompactChange = (val: boolean) => {
   const next = Boolean(val);
   if (compact.value === next) return;
   compact.value = next;
+  void runCompileAndValidate();
+};
+
+const onTemplateChange = (value: boolean) => {
+  if (dedupeTemplates.value === value) return;
+  dedupeTemplates.value = value;
   void runCompileAndValidate();
 };
 
@@ -365,7 +375,7 @@ const compilerNotices = computed(() =>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+        <div class="grid min-w-0 gap-2">
           <div class="space-y-1 min-w-0">
             <Label for="export-scope">{{ t("dialogs.basExport.scope") }}</Label>
             <Select :model-value="exportScope" @update:model-value="onScopeChange">
@@ -386,7 +396,7 @@ const compilerNotices = computed(() =>
               </SelectContent>
             </Select>
           </div>
-          <div class="flex flex-wrap items-center justify-end gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <label
               for="export-compact"
               class="flex h-8 cursor-pointer items-center gap-2 rounded-sm border border-border bg-surface px-2.5 text-xs text-foreground select-none"
@@ -398,6 +408,18 @@ const compilerNotices = computed(() =>
                 @update:model-value="onCompactChange"
               />
               <span class="truncate">{{ t("dialogs.basExport.compact") }}</span>
+            </label>
+            <label
+              for="export-dedupe-templates"
+              class="flex h-8 cursor-pointer items-center gap-2 rounded-sm border border-border bg-surface px-2.5 text-xs text-foreground select-none"
+            >
+              <Switch
+                id="export-dedupe-templates"
+                data-ui="bas-export-dedupe-templates"
+                :model-value="dedupeTemplates"
+                @update:model-value="onTemplateChange"
+              />
+              <span class="truncate">{{ t("dialogs.basExport.dedupeTemplates") }}</span>
             </label>
             <label
               v-if="exportScope !== 'project'"
@@ -516,8 +538,11 @@ const compilerNotices = computed(() =>
                     chars: stats.charCount
                   })
                 }}
-                <template v-if="compactSavingsPercent !== null">
-                  · {{ t("dialogs.basExport.compactSavings", { percent: compactSavingsPercent }) }}
+                <template v-if="stats.templateCount">
+                  · {{ t("dialogs.basExport.templateCount", { n: stats.templateCount }) }}
+                </template>
+                <template v-if="savingsPercent > 0">
+                  · {{ t("dialogs.basExport.compactSavings", { percent: savingsPercent }) }}
                 </template>
               </p>
               <Textarea

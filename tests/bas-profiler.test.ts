@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { AnyDanmu } from "../src/types/danmu";
 import type { TimelineClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
-import { compileTimelineToBas, type BasDiagnostic, type BasExportClip } from "../src/core/compiler";
+import { compileTimelineToBas, computeBasCodeStats, type BasDiagnostic, type BasExportClip } from "../src/core/compiler";
 import { analyzeConcurrencyTimeline, profileBasExport, type BasExportRange } from "../src/core/basProfiler";
 import { parseBas } from "./helpers/basParser";
 
@@ -55,6 +55,45 @@ const inspect = (tracks: TimelineTrack[], resources: AnyDanmu[], options: Parame
 };
 
 for (const format of ["readable", "compact"] as const) {
+  test(`#138/#203: ${format} attributes each template to its own instances and preserves projected load`, () => {
+    const resources: AnyDanmu[] = [
+      { id: "p", type: "path", d: `M0 0${" L0 1 L2 2".repeat(1100)}Z`, viewBox: "0 0 2 2" },
+      { id: "b", type: "button", text: "Open", scale: 2 },
+      { id: "t", type: "text", content: "let a=tpl_0()", strokeWidth: 1 }
+    ];
+    const items = Array.from({ length: 16 }, (_, i) => clip(`c${i}`, 500, 1500, {
+      resourceId: i < 8 ? "p" : "b", threeD: i < 8, z: 1,
+      keyframes: [{ id: `k${i}`, timeMs: 500, properties: { x: "70%" } }]
+    }));
+    items.unshift(clip("t", 500, 1000));
+    const tracks = [track(items)];
+    const options = { format, scope: "selection" as const, selectedClipIds: items.map(c => c.id), rebaseToZero: true };
+    const plain = inspect(tracks, resources, options);
+    const result = inspect(tracks, resources, { ...options, dedupeTemplates: true });
+    const stats = computeBasCodeStats(result.code);
+    assert.ok((stats.templateCount ?? 0) >= 3);
+    assert.equal(stats.objectCount, 33);
+    assert.equal(result.concurrency.peakRootTimeMs, 500);
+    assert.deepEqual({ ...result.concurrency, peakClipIds: result.concurrency.peakClipIds.sort() },
+      { ...plain.concurrency, peakClipIds: plain.concurrency.peakClipIds.sort() });
+    for (const row of result.clips) {
+      const original = plain.clips.find(c => c.clipId === row.clipId)!;
+      assert.equal(row.defCount, original.defCount);
+      assert.equal(row.setCount, original.setCount);
+      if (row.type === "text") assert.equal(row.charCount, original.charCount);
+      assert.equal(row.sharePercent, row.charCount * 100 / result.code.length);
+    }
+    assert.ok(result.top.every(c => c.type === "path" && c.charCount >= 11000 / 8 && c.charCount < 10000));
+    assert.equal(plain.warnings.filter(w => w.code === "heavySingleClip").length, 8);
+    assert.deepEqual(result.warnings.map(w => w.code), Array(8).fill("buttonMissingTarget"));
+  });
+
+  test(`#138/#203: ${format} counts separators even when no template meets the savings threshold`, () => {
+    const resources: AnyDanmu[] = [{ id: "a", type: "button" }, { id: "b", type: "text" }];
+    const tracks = [track([clip("a", 0, 1000), clip("b", 200, 1000)])];
+    assert.deepEqual(inspect(tracks, resources, { format, dedupeTemplates: true }), inspect(tracks, resources, { format }));
+  });
+
   test(`#138: ${format} quantizes lifetime independently of the rounded start delay`, () => {
     const tracks = [track([clip("a", 1000.04, 1000.04), clip("b", 2000, 100)])];
     const result = inspect(tracks, [{ type: "text", id: "a" }, { type: "text", id: "b" }], { format });
@@ -185,6 +224,7 @@ test("#138: thresholds are inclusive, empty timelines are finite and touching fr
   assert.deepEqual(inspect([track(items.slice(1))], resources).warnings, []);
   const dense = inspect([track(items)], resources);
   assert.deepEqual(dense.warnings, [{ code: "highPeakConcurrency", severity: "warning", timeMs: 500, params: { count: 80 } }]);
+  assert.deepEqual(inspect([track(items)], resources, { dedupeTemplates: true }).warnings, dense.warnings);
   const single = [track([clip("r", 0, 100)])];
   const baseLength = inspect(single, resources).code.length;
   for (const chars of [9999, 10000]) {
