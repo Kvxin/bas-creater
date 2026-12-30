@@ -5,10 +5,12 @@ import { History, Redo2, Undo2 } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { ProjectHistory } from "@/composables/useProjectHistory";
+import { useCommandLabels } from "@/composables/useEditorCommands";
 
 const props = defineProps<{ history: ProjectHistory }>();
 const { t } = useI18n();
-const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+const { combo, keys } = useCommandLabels();
+const redoKeys = keys("redo").map(chord => chord.join("+")).join(" / ");
 const list = ref<HTMLElement | null>(null);
 const { canUndo, canRedo, currentIndex, redoCount, entries, isRestoring } = props.history;
 
@@ -34,12 +36,12 @@ watch([currentIndex, isRestoring], () => focusRow(currentIndex.value), { flush: 
   <div class="flex shrink-0 items-center gap-0.5" role="group" :aria-label="t('history.title')"
     @mousedown.stop @dblclick.stop>
     <Button type="button" variant="ghost" size="icon" data-ui="history-undo" :disabled="!canUndo"
-      :title="`${t('history.undo')} (${mac ? 'Cmd+Z' : 'Ctrl+Z'})`" :aria-label="t('history.undo')"
+      :title="`${t('history.undo')} (${combo('undo')})`" :aria-label="t('history.undo')"
       @click="history.undo()">
       <Undo2 class="size-4" />
     </Button>
     <Button type="button" variant="ghost" size="icon" data-ui="history-redo" :disabled="!canRedo"
-      :title="`${t('history.redo')} (${mac ? 'Cmd+Shift+Z' : 'Ctrl+Y / Ctrl+Shift+Z'})`" :aria-label="t('history.redo')"
+      :title="`${t('history.redo')} (${redoKeys})`" :aria-label="t('history.redo')"
       @click="history.redo()">
       <Redo2 class="size-4" />
     </Button>

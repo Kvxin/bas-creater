@@ -1,5 +1,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, readonly, ref, shallowRef, watch, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
+import { isMacUserAgent, projectShortcut } from "@/core/shortcuts";
 import { useAssetsStore } from "@/stores/assets";
 import { useDanmuStore } from "@/stores/danmu";
 import { describeLoadedAudio, resolveAudioLocation, useAudioStore } from "@/stores/audio";
@@ -285,13 +286,12 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (isHydrating.value || event.isComposing || event.keyCode === 229 || isEditableEventTarget(event.target) || event.altKey) return;
-    const mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
+    const mac = isMacUserAgent(navigator.platform, navigator.userAgent);
     if (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return;
-    const key = event.key.toLowerCase();
-    const forward = key === "z" && event.shiftKey || !mac && key === "y" && !event.shiftKey;
-    if (key !== "z" && !forward) return;
+    const action = projectShortcut(event);
+    if (action !== "undo" && action !== "redo") return;
     event.preventDefault();
-    void (forward ? redo() : undo());
+    void navigate(action);
   };
 
   const onPointerDown = () => {

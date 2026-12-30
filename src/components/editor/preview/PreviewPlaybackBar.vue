@@ -2,6 +2,7 @@
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { onClickOutside } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
+import { useCommandLabels } from "@/composables/useEditorCommands";
 import {
   Check,
   ChevronDown,
@@ -58,6 +59,8 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const { combo } = useCommandLabels();
+const loopTitle = computed(() => t("preview.playback.loop", { shortcut: combo("loop") }));
 
 const isZoomMenuOpen = ref(false);
 const isResolutionMenuOpen = ref(false);
@@ -227,7 +230,7 @@ const applyCustomResolution = () => {
       <button
         @click="emit('step-prev-frame')"
         class="transport-button"
-        :title="t('preview.playback.prevFrame')"
+        :title="t('preview.playback.prevFrame', { shortcut: combo('previousFrame') })"
         data-ui="preview-prev-frame"
       >
         <StepBack class="size-3.5" />
@@ -243,7 +246,7 @@ const applyCustomResolution = () => {
       <button
         @click="emit('step-next-frame')"
         class="transport-button"
-        :title="t('preview.playback.nextFrame')"
+        :title="t('preview.playback.nextFrame', { shortcut: combo('nextFrame') })"
         data-ui="preview-next-frame"
       >
         <StepForward class="size-3.5" />
@@ -261,8 +264,8 @@ const applyCustomResolution = () => {
             : 'border-transparent'
         "
         :aria-pressed="props.loopEnabled"
-        :aria-label="t('preview.playback.loop')"
-        :title="t('preview.playback.loop')"
+        :aria-label="loopTitle"
+        :title="loopTitle"
         data-ui="preview-loop-toggle"
       >
         <Repeat class="size-3.5" />

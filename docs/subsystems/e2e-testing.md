@@ -20,6 +20,7 @@
 ## 主运行路径与跨平台录像机制
 
 ### 1. Web 端（Playwright）
+- `e2e/web/editor-commands.spec.ts` 用真实键盘验证命令面板、焦点与模态守卫、最近记录、导入选择器与剪辑、速查分类、三语和主题；模拟 Mac 平台核对修饰键。可单跑 `pnpm test:e2e:web editor-commands.spec.ts`。
 - `e2e/web/camera-scene.spec.ts` 使用三条不同 Z 深度的文本轨道与全局摄像机，覆盖环绕、拖动取消、单步撤销、侧视深度拖动、逐帧自动关键帧、瞄准、返回 BAS 播放、导出解析及重开工程。可用 `pnpm test:e2e:web camera-scene.spec.ts` 单独运行。
 - `e2e/web/project-history.spec.ts` 验证五步编辑历史、跨步撤销与重做、方向键与 Enter 导航、三语切换、重开工程清空历史、窄屏标题栏、长列表定位、回退素材箱后另起分支与 OPFS 音频访问中断后的安全重试。可用 `pnpm test:e2e:web project-history.spec.ts` 单独运行。
 - 自动拉起 Vite 开发服务器（`127.0.0.1:5173/bas-creater/`），在 `1440×900` 视口下全程录制 WebM 视频（Windows 本地与无 GUI Linux 均无需 Xvfb 或系统 `ffmpeg`）。
@@ -28,6 +29,7 @@
 
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
 - `e2e/tauri/editor.spec.ts` 在保存弹幕后点击顶栏撤销、重做与历史记录，核对内容、当前项和窗口位置及大小。
+- `e2e/tauri/editor.spec.ts` 在桌面 WebView 派发可取消的 `Ctrl+K`，Windows 还通过 WebDriver 发送组合键。校验默认行为被拦截、搜索框获得焦点、英文搜索词与回车执行、两次主题切换的面板背景，以及设置页三语速查。
 - **Linux 无 GUI 环境**：`pnpm test:e2e:tauri` 执行 `e2e/shared/tauriRunner.ts`，检测到 `platform === "linux"` 且未设置 `DISPLAY` 时，自动通过 `xvfb-run`（或在缺少 `xauth` 时直接拉起 `Xvfb`）提供 `1440x900x24` 虚拟 X11 显示并启动 WDIO；`wdio.conf.ts` 在无头 Xvfb 下若检测到 `openbox` 会一并拉起轻量窗口管理器以确保 GTK 窗口正确居中与获焦，在 `beforeTest` 启动 `ffmpeg -f x11grab -i $DISPLAY` 全程录屏，在 `afterTest` 向 `ffmpeg.stdin` 发送 `q` 优雅落盘 MP4（含 `+faststart` 索引）。
 - **Windows 本地与 CI**：直接启动 WDIO 与 `tauri-driver`（依赖与本机 WebView2 Runtime 主版本匹配的 `msedgedriver`，微软官方下载地址为 `https://msedgedriver.microsoft.com/`），`recorder.ts` 自动切换为 `ffmpeg -f gdigrab -i desktop` 全程录制 MP4。由于 WebView2 Runtime 150+ 会对提权进程忽略 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`（`--remote-debugging-port`），Windows CI 通过 `e2e/tauri/helpers/runMediumIntegrity.ps1` 将测试步骤降权至标准用户（Medium Integrity）运行；本地非管理员开发机无需降权，直接运行 `pnpm test:e2e:tauri` 即可。
 - **WebDriver Classic 与串行查询约束**：`wdio.conf.ts` 显式设置 `"wdio:enforceWebDriverClassic": true`，且桌面用例通过串行 `waitForVisible` 替代 WDIO v10 内置的 `waitForDisplayed()`（其内部 `Promise.all` 并发 `executeScript` 会在单线程 `WebKitWebDriver` 下死锁）；Linux 失败时直接依靠全程 MP4 录像而不调用在软件渲染下会阻塞的 `WebKitWebDriver` `GET /screenshot`。

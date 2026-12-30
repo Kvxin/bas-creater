@@ -2,8 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEventListener, useDark } from "@vueuse/core";
-import { Archive, ArrowLeft, Check, Cloud, Download, FileDown, Loader2, MessageSquareText, Settings } from "lucide-vue-next";
+import { Archive, ArrowLeft, Check, Cloud, Download, FileDown, Loader2, MessageSquareText, Search, Settings } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
+import CommandPaletteDialog from "@/components/dialogs/CommandPaletteDialog.vue";
+import ShortcutsDialog from "@/components/dialogs/ShortcutsDialog.vue";
+import { provideEditorCommands, useCommandLabels } from "@/composables/useEditorCommands";
 import ResourcesPanel from "./ResourcesPanel.vue";
 import PreviewPanel from "./PreviewPanel.vue";
 import PropertiesPanel from "./PropertiesPanel.vue";
@@ -148,6 +151,18 @@ const closeProject = async () => {
 
 // Theme
 const isDark = useDark({ initialValue: "dark" });
+const { paletteTitle } = useCommandLabels();
+const commandsAvailable = computed(() => isReady.value && !isLeaving.value && !isSettingsOpen.value);
+const { paletteOpen, shortcutsOpen, openPalette } = provideEditorCommands(() => commandsAvailable.value, {
+  save: { run: async () => {
+    if (!(await autoSave.saveNow()) && !unmounted) await appDialog.alert(saveErrorMessage.value);
+  } },
+  exportBas: { run: openExportDialog },
+  bundle: { run: () => { isBundleDialogOpen.value = true; } },
+  settings: { run: () => { isSettingsOpen.value = true; } },
+  projects: { run: closeProject },
+  theme: { run: () => { isDark.value = !isDark.value; } }
+});
 
 // Layout State
 const leftWidth = ref(300);
@@ -290,7 +305,7 @@ useEventListener("mouseleave", stopResize);
         <HistoryPopover v-if="isReady && !isLeaving" :history="autoSave.history" />
       </div>
 
-      <div class="flex h-full shrink-0 items-center gap-1 md:gap-2">
+      <div class="flex h-full shrink-0 items-center gap-0.5 sm:gap-1 md:gap-2">
         <Button type="button" variant="outline" class="max-md:size-7 max-md:px-0" :disabled="!isReady"
           :title="t('projects.collectProject')" :aria-label="t('projects.collectProject')" @click="isBundleDialogOpen = true">
           <Archive class="md:hidden" />
@@ -305,6 +320,11 @@ useEventListener("mouseleave", stopResize);
           :aria-label="t('projects.exportProject')" @click="exportProjectBackup">
           <FileDown class="md:hidden" />
           <span class="max-md:hidden">{{ t("projects.exportProject") }}</span>
+        </Button>
+        <Button v-if="!isSettingsOpen" type="button" variant="ghost" size="icon" class="md:size-8"
+          data-ui="open-command-palette" :title="paletteTitle" :aria-label="t('commands.palette')"
+          :disabled="!commandsAvailable" @click="openPalette">
+          <Search class="size-4" />
         </Button>
         <button
           type="button"
@@ -323,6 +343,8 @@ useEventListener("mouseleave", stopResize);
 
     <BasExportDialog v-model:open="isExportDialogOpen" :audio-resource-ids="exportAudioResourceIds" />
     <AssetBundleDialog v-model:open="isBundleDialogOpen" :bundle="collectProject" />
+    <CommandPaletteDialog v-model:open="paletteOpen" />
+    <ShortcutsDialog v-model:open="shortcutsOpen" />
 
     <!-- Main Content -->
     <div v-if="loadFailed" class="flex-1 flex items-center justify-center px-6 text-center text-destructive">

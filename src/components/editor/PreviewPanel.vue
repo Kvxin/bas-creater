@@ -43,6 +43,8 @@ import { getAudioEngine } from "@/utils/audio/audio-engine";
 import { scheduleAudioPlayback } from "@/utils/audio/audio-playback";
 import { measurePreviewPaint, startPreviewMeasurement } from "@/utils/previewPerformance";
 import { isEditableEventTarget } from "@/utils/keyboard";
+import { editorShortcut } from "@/core/shortcuts";
+import { usePanelCommands } from "@/composables/useEditorCommands";
 import TransformControls from "./controls/TransformControls.vue";
 import PreviewPlaybackBar from "./preview/PreviewPlaybackBar.vue";
 import {
@@ -152,6 +154,7 @@ const refreshParentReferenceSizes = () => {
 const isPlaying = computed(() => timelineStore.isPlaying);
 const sceneMode = ref(false);
 const compositionGuidesEnabled = ref(false);
+const smartGuidesEnabled = ref(true);
 
 const danmuById = computed(() => new Map(danmuStore.danmus.map(item => [item.id, item])));
 
@@ -921,22 +924,23 @@ const handleGlobalPlaybackKeyDown = (event: KeyboardEvent) => {
   ) {
     return;
   }
-  if (event.code === "ArrowLeft") {
+  const shortcut = editorShortcut(event);
+  if (shortcut === "previousFrame" || shortcut === "backTen") {
     event.preventDefault();
     stepByFrames(event.shiftKey ? -10 : -1);
     return;
   }
-  if (event.code === "ArrowRight") {
+  if (shortcut === "nextFrame" || shortcut === "forwardTen") {
     event.preventDefault();
     stepByFrames(event.shiftKey ? 10 : 1);
     return;
   }
-  if (event.code === "KeyL" && !event.shiftKey && !event.repeat) {
+  if (shortcut === "loop" && !event.repeat) {
     event.preventDefault();
     timelineStore.toggleLoop();
     return;
   }
-  if (event.code === "Space" && !event.repeat && !target?.closest("button, [role='button']")) {
+  if (shortcut === "play" && !event.repeat && !target?.closest("button, [role='button']")) {
     event.preventDefault();
     void togglePlay();
   }
@@ -1047,6 +1051,30 @@ const togglePlay = async () => {
     startSyncLoop();
   }
 };
+
+const canvasReason = () => sceneMode.value ? t("commands.exitScene") : "";
+usePanelCommands({
+  play: {
+    run: togglePlay, checked: () => timelineStore.isPlaying,
+    reason: () => !basInitialized.value ? t("commands.wait") : timelineStore.duration <= 0 ? t("commands.needClips") : ""
+  },
+  fitCanvas: { run: fitView },
+  resetZoom: { run: () => changeZoom(100) },
+  scene: { run: toggleScene, checked: () => sceneMode.value },
+  cameraPreview: { run: timelineStore.toggleCameraPreview, checked: () => timelineStore.cameraPreviewEnabled, reason: canvasReason },
+  guides: {
+    run: () => { compositionGuidesEnabled.value = !compositionGuidesEnabled.value; },
+    checked: () => compositionGuidesEnabled.value, reason: canvasReason
+  },
+  smartGuides: {
+    run: () => { smartGuidesEnabled.value = !smartGuidesEnabled.value; },
+    checked: () => smartGuidesEnabled.value, reason: canvasReason
+  },
+  checkerboard: {
+    run: () => setBackdropMode(backdropMode.value === "black" ? "checkerboard" : "black"),
+    checked: () => backdropMode.value === "checkerboard", reason: canvasReason
+  }
+});
 
 const playFromStart = async () => {
   if (!basInitialized.value) return;
@@ -1483,6 +1511,7 @@ const handleTimecodeJump = (timeMs: number) => {
           <TransformControls
             v-if="!isPlaying && !sceneMode && previewTransformItems.length"
             :items="previewTransformItems"
+            :smart-guides-enabled="smartGuidesEnabled"
             :selected-clip-id="timelineStore.selectedClipId"
             :selected-clip-ids="timelineStore.selectedClipIds"
             :container-width="canvasWidth"

@@ -24,8 +24,8 @@ test("#142 编辑历史：五步回溯、跨步重做、键盘导航、三语与
   await expect(header.locator("h1")).toHaveText(project);
   await expect(undo).toBeDisabled();
   await expect(redo).toBeDisabled();
-  await expect(undo).toHaveAttribute("title", /(?:Ctrl|Cmd)\+Z/);
-  await expect(redo).toHaveAttribute("title", /(?:Ctrl|Cmd)\+/);
+  await expect(undo).toHaveAttribute("title", /(?:Ctrl|⌘)\+Z/);
+  await expect(redo).toHaveAttribute("title", /(?:Ctrl\+Shift\+Z \/ Ctrl\+Y|⌘\+⇧\+Z)/);
 
   await page.locator('[data-ui="resources-header"] button[title="添加文本弹幕"]').click();
   const item = page.locator('[data-ui="resources-list"] .resource-item').first();

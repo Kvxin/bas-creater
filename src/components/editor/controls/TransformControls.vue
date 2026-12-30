@@ -253,6 +253,7 @@ interface MarqueeState {
 
 const props = defineProps<{
   items: TransformOverlayItem[]
+  smartGuidesEnabled: boolean
   selectedClipId: string | null
   selectedClipIds: string[]
   containerWidth: number
@@ -1454,7 +1455,7 @@ function startDragGesture(event: PointerEvent, clipId: string) {
     startPoint,
     snapshots,
     startBounds,
-    snapTargets: collectSnapTargets(dragClipIds),
+    snapTargets: props.smartGuidesEnabled ? collectSnapTargets(dragClipIds) : [],
     moved: false,
   }
   capturePointer(event.pointerId)
@@ -1922,7 +1923,7 @@ function updateDragGesture(gesture: DragGesture, point: Point, event: PointerEve
     containerWidth: props.containerWidth,
     containerHeight: props.containerHeight,
     threshold: getLogicalSnapThreshold(),
-    enabled: !event.shiftKey,
+    enabled: props.smartGuidesEnabled && !event.shiftKey,
   })
 
   snapLines.value = snap.lines
