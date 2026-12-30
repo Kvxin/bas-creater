@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
+import { Button } from "@/components/ui/button";
 import {
   Search,
   MessageSquareText,
@@ -9,10 +10,10 @@ import {
   Shapes,
   AudioLines,
   FileCode2,
+  ImagePlus,
   Captions
 } from "lucide-vue-next";
 import type { DanmuType } from "@/types/danmu";
-import { Button } from "@/components/ui/button";
 import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 
 const props = defineProps<{
@@ -27,6 +28,7 @@ const emit = defineEmits<{
   (e: "new-shape"): void;
   (e: "upload-audio", file: File, path?: string): void;
   (e: "import-svg", file: File): void;
+  (e: "import-raster"): void;
   (e: "import-subtitle", file: File): void;
 }>();
 
@@ -87,14 +89,15 @@ const handleSubtitleUpload = (event: Event) => {
 
 <template>
   <div class="@container flex flex-col bg-background shrink-0" data-ui="resources-header">
-    <div class="panel-heading flex items-center justify-between gap-2 pl-3 pr-2 @max-[240px]:h-auto @max-[240px]:py-1 @max-[164px]:justify-center">
-      <span class="truncate @max-[164px]:hidden">{{ t("resources.title") }}</span>
+    <div class="panel-heading flex h-auto! min-h-[var(--panel-header-height)] items-center justify-between gap-1 px-2 py-1 @max-[240px]:justify-center">
+      <span class="min-w-0 truncate @max-[240px]:hidden" :title="t('resources.title')">{{ t("resources.title") }}</span>
       <!-- 快捷添加按钮 -->
-      <div class="flex shrink-0 gap-0.5 [&>button]:size-6 @max-[240px]:grid @max-[240px]:grid-cols-4">
+      <div class="flex max-w-full shrink-0 flex-wrap justify-end gap-0.5 [&>button]:size-6 @max-[222px]:grid @max-[222px]:grid-cols-4">
         <button
           @click="emit('add-danmu', 'text')"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
           :title="t('resources.addText')"
+          :aria-label="t('resources.addText')"
         >
           <MessageSquareText class="size-3.5" />
         </button>
@@ -102,6 +105,7 @@ const handleSubtitleUpload = (event: Event) => {
           @click="emit('add-danmu', 'button')"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
           :title="t('resources.addButton')"
+          :aria-label="t('resources.addButton')"
         >
           <SquareMousePointer class="size-3.5" />
         </button>
@@ -109,6 +113,7 @@ const handleSubtitleUpload = (event: Event) => {
           @click="emit('add-danmu', 'path')"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
           :title="t('resources.addPath')"
+          :aria-label="t('resources.addPath')"
         >
           <Waypoints class="size-3.5" />
         </button>
@@ -126,6 +131,17 @@ const handleSubtitleUpload = (event: Event) => {
         >
           <FileCode2 class="size-3.5" />
         </button>
+        <Button
+          data-ui="import-raster-btn"
+          variant="ghost"
+          size="icon"
+          class="text-muted-foreground hover:text-foreground"
+          :title="t('resources.raster.title')"
+          :aria-label="t('resources.raster.title')"
+          @click="emit('import-raster')"
+        >
+          <ImagePlus />
+        </Button>
         <button
           @click="triggerSubtitleImport"
           data-ui="import-subtitle-btn"
@@ -139,6 +155,7 @@ const handleSubtitleUpload = (event: Event) => {
           @click="triggerAudioUpload"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
           :title="t('resources.uploadAudio')"
+          :aria-label="t('resources.uploadAudio')"
         >
           <AudioLines class="size-3.5" />
         </button>

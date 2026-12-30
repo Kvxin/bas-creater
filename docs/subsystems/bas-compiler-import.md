@@ -58,6 +58,17 @@
 - `parseSvgMarkup` 用显式栈按文档顺序遍历，源节点的声明和几何可复用，实例的颜色、透明度和变换分别计算。外部、缺失、循环、超过 16 层的引用及超过 4096 个实例节点的展开触发 `unsupportedElement`。该节点预算也限制空子树的扇出。`pathLimitExceeded` 按已遍历到的有效路径计数，默认只变换并保留前 64 条。
 - `src/core/svgPath.ts` 的 `serializePathDanmuToSvg` 生成带命名空间、宽高和 `viewBox` 的单路径文件。保留本地路径坐标与可见填充、描边和独立透明度，关闭的画刷写 `none`，属性值做 XML 转义。缺失或无效的 `viewBox` 由 `computeAutoPathViewBox` 推导；极窄路径同步放大坐标和描边。重导入沿用原有的画布居中、百分比宽度及微小视框保护规则。文件不含时间轴位置、关键帧、特效或工程元数据。选区规则见[编辑器状态](editor-state-audio.md)，双端保存见[桌面壳与国际化](desktop-shell-i18n.md)。
 
+### 离线图片转路径
+
+`ResourcesHeader.vue` 打开 `RasterToPathDialog.vue`，`ResourcesPanel.vue` 也在桌面音频路径检查前接收图片拖放。弹窗支持选图、拖放和粘贴。`src/utils/rasterImage.ts` 校验位图文件头并解码 PNG、JPEG、WebP、GIF 静帧。`useRasterPreview` 仅在当前弹窗保留原图；调参防抖后通过 Canvas 2D 读取有上限的工作网格，转移像素缓冲到 `src/utils/raster.worker.ts`。重选或关闭会使旧解码失效、终止旧 Worker 并释放位图。原图预览最长边为 2048，转换从解码结果独立采样。
+
+- `src/core/rasterToPath.ts` 的 `rasterToPath` 接收 RGBA 数据和画布尺寸。最长边限制不会放大小图。像素画用最近邻，网格上限可设 8–64，按 Alpha 阈值舍弃背景，保留 1–16 色，超出才做按采样频次加权的 Median-Cut。`src/core/rasterContours.ts` 的 `pixelContours` 跳过同色内边，对角接触优先右转，每色一条 `M/H/V/Z` 复合路径，内外环绕向相反。
+- 描摹模式最长边上限 64–256。透明度或亮度差用于单色剪影，亮度反选仍排除透明背景；多色分层量化到 2–8 色，按面积降序叠印，下层覆盖后续色块以防露底。`removeSpeckles` 过滤小于阈值的四连通色块，`traceContours` 使用 Marching Squares 和中心均值裁决鞍点，`serializeContours` 在闭环上做 RDP 简化并可用二次贝塞尔拟合。整数输出同步扩大坐标和 `viewBox`，避免小轮廓取整退化。
+- 各层使用同一个单空格 `viewBox`（宽高至少为 1）和百分比位置、宽度，按工程画布宽 40%、高 60% 的边界等比居中，受 `MAX_SVG_IMPORT_PATHS` 限制。宽度使用六位有效数字，避免极宽画布中的单列图片被舍入为零。预览给出调色板、节点数和 `compileClipToBas` + `computeBasCodeStats` 估算的新增可读 BAS 字符数；超过 12 / 20 Ki 字符分级提示，不截断路径。解码或计算失败、没有可见轮廓、分组锁定时不入轨。
+- 确认时向当前素材箱和当前时间轴播放头一次提交 `importSvgPaths`，复用其单片段或分组创建、回编译与回滚。一次撤销还原素材和轨道；工程只保存普通路径，不保存图片或转换设置，Schema 不变。
+
+验证：`node --import tsx --test tests/raster-to-path.test.ts`；双端交互见[端到端测试系统](e2e-testing.md)。
+
 ## 重要不变量、失败语义与边界条件
 
 - **严禁修改 `public/bas.js`**：所有兼容工作（如 `VirtualClock` 解决暂停恢复弹幕消失、`noRefresh: true` 解决拖拽播放双绘制、通道合流规避 `setsIntervals` 冲突）必须在应用层或编译器完成。

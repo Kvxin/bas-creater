@@ -242,6 +242,63 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
         snapshot.tracks.some(track => track.clips.some(clip => clip.kind === "resource" && clip.resourceId === asset.id)));
     }, { timeout: 15_000, timeoutMsg: "Spotlight did not persist as one width-only path" });
 
+    // #162: 桌面工程的图片拖入应先于原生音频路径拦截，选图、粘贴复用同一离线转换流程。
+    const priorAssetIds = new Set(readDiskProjectSnapshot(state.projectFilePath).assets.map(asset => asset.id));
+    const priorResourceCount = await browser.execute(() => document.querySelectorAll('[data-ui="resources-list"] .resource-item').length);
+    const priorGroupCount = await browser.execute(() => document.querySelectorAll('[data-ui="timeline-tracks"] [data-clip-kind="group"]').length);
+    const rasterDialog = '[data-ui="raster-dialog"]';
+    for (const method of ["drop", "input", "paste"] as const) {
+      await browser.execute((method: string) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 4;
+        canvas.height = 2;
+        const ctx = canvas.getContext("2d")!;
+        ctx.fillStyle = "#ff0000";
+        ctx.fillRect(0, 0, 4, 2);
+        ctx.fillStyle = "#0000ff";
+        ctx.fillRect(3, 0, 1, 2);
+        const bytes = Uint8Array.from(atob(canvas.toDataURL().split(",")[1]!), c => c.charCodeAt(0));
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([bytes], `${method}.png`, { type: "image/png" }));
+        if (method === "input") {
+          const input = document.querySelector<HTMLInputElement>('[data-ui="raster-dialog"] input[type=file]')!;
+          input.files = transfer.files;
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+        } else {
+          const target = document.querySelector(method === "drop" ? '[data-ui="resources-panel"]' : '[data-ui="raster-dialog"]')!;
+          const event = new Event(method, { bubbles: true, cancelable: true });
+          Object.defineProperty(event, method === "drop" ? "dataTransfer" : "clipboardData", { value: transfer });
+          target.dispatchEvent(event);
+        }
+      }, method);
+      await waitForVisible(rasterDialog);
+      await browser.waitUntil(() => browser.execute((method: string) => {
+        const dialog = document.querySelector('[data-ui="raster-dialog"]');
+        return dialog?.textContent?.includes(`${method}.png`) &&
+          !!dialog.querySelector('[data-ui="raster-submit"]:enabled') &&
+          dialog.querySelectorAll('[data-ui="raster-preview"] path').length === 2;
+      }, method), { timeoutMsg: `Raster preview failed after ${method}` });
+    }
+    await pauseForVideo();
+    await (await $('[data-ui="raster-submit"]')).click();
+    await browser.waitUntil(() => browser.execute((count: number) =>
+      document.querySelectorAll('[data-ui="timeline-tracks"] [data-clip-kind="group"]').length === count + 1,
+      priorGroupCount
+    ));
+    await browser.waitUntil(() => {
+      const project = readDiskProjectSnapshot(state.projectFilePath);
+      return project.assets.filter(asset => asset.type === "path" && !priorAssetIds.has(asset.id)).length === 2;
+    }, { timeoutMsg: "Expected two raster layers saved on disk" });
+    await browser.execute(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true }));
+    });
+    await browser.waitUntil(() => browser.execute((groups: number, resources: number) =>
+      document.querySelectorAll('[data-ui="timeline-tracks"] [data-clip-kind="group"]').length === groups &&
+      document.querySelectorAll('[data-ui="resources-list"] .resource-item').length === resources,
+      priorGroupCount, priorResourceCount
+    ), { timeoutMsg: "Expected one undo to remove both paths and group" });
+
     // 5. 打开设置页切换三语（ja -> en -> zh-CN），确保默认 en（Windows）与默认 zh-CN（Linux）环境都触发真实切换
     console.log("[e2e-tauri] Step 5: toggling language in Settings");
     const settingsBtnSelector = '[data-ui="editor-shell"] [data-ui="title-bar"] button[aria-pressed]';
