@@ -6,7 +6,7 @@ import { compileTimelineToBas } from "@/core/compiler";
 import { DEFAULT_COORDINATE_REFERENCE } from "@/core/coordinates";
 import { BAS_COMMON_DEFAULTS, BAS_TEXT_DEFAULTS } from "@/core/danmuDefaults";
 import { createPathDanmu, createTextDanmu } from "@/core/danmuFactory";
-import { BASE_KEYFRAME_ID, createKeyframeId, normalizeKeyframes } from "@/core/keyframes";
+import { BASE_KEYFRAME_ID, createKeyframeId, normalizeKeyframes, roundKeyframeTime } from "@/core/keyframes";
 import { createTimelineId } from "@/core/timelineGroups";
 import { i18n } from "@/i18n";
 import { useAssetsStore } from "@/stores/assets";
@@ -99,7 +99,7 @@ export const createTimelineSubtitleImport = (ctx: TimelineStoreContext) => {
 
     const danmuStore = useDanmuStore();
     const assetsStore = useAssetsStore();
-    const startOffsetMs = Math.max(0, Math.round(options.startTimeMs ?? 0));
+    const startOffsetMs = Math.max(0, roundKeyframeTime(options.startTimeMs ?? 0));
     const binId = options.binId ?? null;
     const name = options.name?.trim() || i18n.global.t("dialogs.subtitleImport.title");
     const textCues = cues.filter(cue => !cue.path);
@@ -150,7 +150,7 @@ export const createTimelineSubtitleImport = (ctx: TimelineStoreContext) => {
       }
       const clip: TimelineResourceClip = {
         kind: "resource", id: createTimelineId("clip"), resourceId: resource.id, name: title,
-        startTime: startOffsetMs + cue.startTimeMs, duration: cue.durationMs, trackId: track.id, overrides,
+        startTime: roundKeyframeTime(startOffsetMs + cue.startTimeMs), duration: cue.durationMs, trackId: track.id, overrides,
         keyframes: normalizeKeyframes(animation?.keyframes.map(frame => ({ ...frame, id: createKeyframeId() })))
       };
       track.clips.push(clip);

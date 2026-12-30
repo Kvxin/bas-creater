@@ -42,7 +42,7 @@
 #### 字幕批量入轨
 
 - `src/stores/timeline/subtitleImport.ts` 的 `importSubtitleCues` 在当前分组内按需追加图形轨、文字轨，先绘制背景。拒绝锁定分组。文字按静态样式众数共享母版；相同路径、视盒、宽度与填充描边配置在本批内共用一个素材。纯绘图不创建空文字轨或母版。返回按时间排序的 `clipIds`、主片段的 `trackId` 与 `templateResourceId`，存在图形时附 `pathTrackId`。
-- 起始值写入片段 `overrides`，后续帧经 `normalizeKeyframes` 排序，时间相对片段起点，保持 0.1 ms 精度。旧调用方只传 `fade` 时仍可生成两参淡化。导入临时数据 `path` 和 `animation` 不写入工程。
+- 起始值写入片段 `overrides`，后续帧经 `normalizeKeyframes` 排序，时间相对片段起点。入轨偏移、`\fad`、`\fade`、`\move` 和 `\t` 都按 0.1 ms 量化，同刻变化共用一帧。旧调用方只传 `fade` 时仍可生成两参淡化。导入临时数据 `path` 和 `animation` 不写入工程。
 - 先独立编译本批片段，防止隐藏分组掩盖错误；同步追加素材和轨道、重算组时长后再编译根轨道，按回调的片段 ID 识别本批错误。写入或校验失败撤回本批追加内容并重算时长，校验成功才切换选区。
 
 ### 2. 参考帧率、标尺、缩放适配与播放跟随

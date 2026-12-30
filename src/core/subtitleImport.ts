@@ -17,6 +17,7 @@ import {
 import { parseAssDrawing, type AssPath } from "@/core/assDrawing";
 import { DEFAULT_COORDINATE_REFERENCE, toPercentCoordinate } from "@/core/coordinates";
 import { BAS_TEXT_DEFAULTS } from "@/core/danmuDefaults";
+import { roundKeyframeTime } from "@/core/keyframes";
 
 export const MAX_SUBTITLE_IMPORT_CUES = 300;
 export const LARGE_SUBTITLE_WARNING_THRESHOLD = 100;
@@ -1126,8 +1127,8 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
           const args = assNumbers(match[2]!);
           if (args?.length === 7 && match[1] === "fade") fade ??= args;
           else if (args?.length === 2) {
-            const inMs = Math.max(0, Math.round(args[0]!));
-            const outMs = Math.max(0, Math.round(args[1]!));
+            const inMs = Math.max(0, roundKeyframeTime(args[0]!));
+            const outMs = Math.max(0, roundKeyframeTime(args[1]!));
             if (inMs || outMs) fade ??= { inMs, outMs };
           } else warn();
           continue;

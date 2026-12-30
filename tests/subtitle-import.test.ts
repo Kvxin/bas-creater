@@ -568,6 +568,21 @@ test("#130: move uses PlayRes, first position wins, holds and time bounds are ex
   assert.equal(fixed.animation, undefined);
 });
 
+test("#130: fractional fades and motion use the same 0.1 ms boundaries on text and paths", () => {
+  const parsed = parseDialogue(String.raw`{\move(0,0,800,400,100.27,1799.43)\fad(100.27,200.57)\p1}m 0 0 l 80 0 80 40 c{\p0}caption`);
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  timeline.importSubtitleCues(parsed.cues, { startTimeMs: 70.28 });
+  const clips = flattenTimelineClips(timeline.rootTracks);
+  assert.equal(clips.length, 2);
+  for (const clip of clips) {
+    assert.deepEqual(clip.keyframes?.map(k => k.timeMs), [100.3, 1799.4, 2000]);
+    assert.deepEqual(clip.keyframes?.map(k => k.properties.opacity), [1, 1, 0]);
+    assert.equal(clip.startTime, 70.3);
+  }
+  assert.equal(parseBas(compileTimelineToBas(timeline.rootTracks, useDanmuStore().danmus)).defs.length, 2);
+});
+
 test("#130: seven-argument fade keeps partial alpha, exact jumps and simultaneous motion", () => {
   setActivePinia(createPinia());
   const timeline = useTimelineStore();
