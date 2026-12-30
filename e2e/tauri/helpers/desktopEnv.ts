@@ -4,6 +4,7 @@ import {
   APP_IDENTIFIER,
   cleanupTempDir,
   createSeededDiskProject,
+  createTestWavBuffer,
   type SeededProjectOptions
 } from "../../shared/fixtures";
 
@@ -66,6 +67,18 @@ export function resolveDesktopIsolation(
  */
 export function prepareDesktopE2EEnv(options: SeededProjectOptions = {}): DesktopE2EState {
   const seeded = createSeededDiskProject(options);
+  const sourcePath = path.join(seeded.rootDir, "tones.wav");
+  const wav = createTestWavBuffer(2, 44100);
+  fs.writeFileSync(sourcePath, wav);
+  seeded.project.assets.push({
+    id: "audio196", type: "audio-file", binId: null, location: { kind: "external", path: sourcePath },
+    audio: { id: "audio196", name: "tones.wav", duration: 2000, size: wav.length, type: "audio/wav", sourcePath }
+  });
+  seeded.project.tracks.push({
+    id: "track196", name: "Audio", type: "audio", visible: true, locked: false,
+    clips: [{ id: "clip196", kind: "resource", trackId: "track196", resourceId: "audio196", startTime: 0, duration: 2000 }]
+  });
+  fs.writeFileSync(seeded.projectFilePath, JSON.stringify(seeded.project));
   const { recentProjectsPath, isolatedEnv } = resolveDesktopIsolation(seeded.rootDir);
 
   fs.mkdirSync(path.dirname(recentProjectsPath), { recursive: true });

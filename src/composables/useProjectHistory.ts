@@ -153,7 +153,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string) 
       timeline.setFps(state.fps);
       const nextCanvas = state.canvas ?? DEFAULT_COORDINATE_REFERENCE;
       timeline.setProjectCanvas(nextCanvas.width, nextCanvas.height);
-      timeline.activeGroupPath = state.activeGroupPath;
+      timeline.switchGroupView(state.activeGroupPath);
       if (state.selectedTrackId && !state.selectedClipIds.length) {
         timeline.selectTrack(state.selectedTrackId);
       } else {

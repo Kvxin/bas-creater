@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
-import { useElementSize } from "@vueuse/core";
+import { useElementSize, useStorage } from "@vueuse/core";
 import { Camera, EyeOff, FolderOpen, Link2, Lock, Sparkles } from "lucide-vue-next";
 import { ArrowDown, ArrowUp, Search, X } from "lucide-vue-next";
 import TimeRuler from "./TimeRuler.vue";
 import TimelineToolbar from "./timeline/TimelineToolbar.vue";
 import ScreenTransitionDialog from "@/components/dialogs/ScreenTransitionDialog.vue";
+import TimelineMinimap from "./timeline/TimelineMinimap.vue";
 import TimelineTrackHeaders from "./timeline/TimelineTrackHeaders.vue";
-import TimelineTrackResizeHandle, { DEFAULT_TRACK_HEIGHT } from "./timeline/TimelineTrackResizeHandle.vue";
+import TimelineTrackResizeHandle, { type TrackResize } from "./timeline/TimelineTrackResizeHandle.vue";
+import { DEFAULT_TRACK_HEIGHT, readTrackHeights, saveTrackHeights } from "@/services/storage/trackHeights";
 import TimelineClipFilmstrip from "./timeline/TimelineClipFilmstrip.vue";
 import { DEFAULT_COORDINATE_REFERENCE } from "@/core/coordinates";
-import { CLIP_FILMSTRIP_HEADER_HEIGHT, isClipFilmstripExpanded } from "@/core/filmstrip";
+import { CLIP_FILMSTRIP_HEADER_HEIGHT, CLIP_FILMSTRIP_HEIGHT_THRESHOLD, isClipFilmstripExpanded } from "@/core/filmstrip";
 import {
   collectTimelineSnapCandidates,
   collectRazorSplitClipIds,
@@ -91,10 +93,11 @@ import {
   DialogHeader,
   DialogTitle
 } from "@/components/ui/dialog";
-import { WAVEFORM_GAIN_SAMPLE_COUNT } from "@/utils/audio/constants";
+import { isWaveformView, type WaveformView } from "@/utils/audio/constants";
 
 const { t, locale } = useI18n();
 
+const props = defineProps<{ projectId: string }>();
 const timelineStore = useTimelineStore();
 const danmuStore = useDanmuStore();
 const audioStore = useAudioStore();
@@ -332,9 +335,17 @@ let programmaticScrollTimer: number | null = null;
 let pendingProgrammaticScrollCount = 0;
 let verticalWheelJitterUntil = 0;
 let isUnmounted = false;
-const trackHeights = reactive(new Map<string, number>());
-
-const getTrackHeight = (trackId: string) => trackHeights.get(trackId) ?? DEFAULT_TRACK_HEIGHT;
+const trackHeights = ref(readTrackHeights(props.projectId));
+const heightPreview = ref<{ id: string; height: number; all: boolean } | null>(null);
+watch(() => props.projectId, id => {
+  heightPreview.value = null;
+  trackHeights.value = readTrackHeights(id);
+});
+const getTrackHeight = (trackId: string) => {
+  const draft = heightPreview.value;
+  if (draft && (draft.all || draft.id === trackId)) return draft.height;
+  return trackHeights.value.get(trackId) ?? DEFAULT_TRACK_HEIGHT;
+};
 
 /** 子轨道 ID → 所属普通轨道。 */
 const laneParents = computed(
@@ -372,9 +383,22 @@ const isTrackLocked = (trackId: string | null | undefined): boolean => {
   return trackLockMap.value.get(trackId) ?? timelineStore.isTrackLocked(trackId);
 };
 
-const resizeTrack = (trackId: string, height: number) => {
-  if (height === DEFAULT_TRACK_HEIGHT) trackHeights.delete(trackId);
-  else trackHeights.set(trackId, height);
+const applyHeight = (height: number, id?: string) => {
+  for (const track of timelineStore.trackLanes) {
+    if (id !== undefined && track.id !== id) continue;
+    trackHeights.value.delete(track.id);
+    if (height !== DEFAULT_TRACK_HEIGHT) trackHeights.value.set(track.id, height);
+  }
+  saveTrackHeights(props.projectId, trackHeights.value, timelineStore.rootTracks);
+};
+const resizeTrack = (id: string, { height, shiftKey, phase }: TrackResize) => {
+  heightPreview.value = phase === "preview" ? { id, height, all: shiftKey } : null;
+  if (phase === "commit") applyHeight(height, shiftKey ? undefined : id);
+};
+const collapseChannels = () => {
+  for (const track of timelineStore.trackLanes) {
+    if (track.expanded) timelineStore.setTrackExpandedChannels(track.id, []);
+  }
 };
 
 const filmstripCanvasSize = computed(() => timelineStore.canvasReferenceSize ?? DEFAULT_COORDINATE_REFERENCE);
@@ -392,17 +416,20 @@ const getDisplayClipTimeOffsetMs = (clip: TimelineClip) =>
 
 const TIMELINE_END_PADDING_MS = 10000;
 
-const pixelsPerSecond = computed(() => timelineStore.zoomScale * 2);
+const minimapDraftZoom = ref<number | null>(null);
+const viewZoom = computed(() => minimapDraftZoom.value ?? timelineStore.zoomScale);
+const pixelsPerSecond = computed(() => viewZoom.value * 2);
 const { width: timelineViewportWidth } = useElementSize(timelineContentRef);
+const minimapResourceType = (id: string) => audioById.value.has(id) ? "audio" : danmuById.value.get(id)?.type;
 
 // 完整参考视频可能长于弹幕。让最后一个切点可以滚入视口，不改变工程时长或播放终点。
 const rulerEndMs = computed(() => timelineStore.markers.reduce(
   (end, marker) => isCutMarker(marker) ? Math.max(end, marker.timeMs) : end,
   timelineStore.duration
 ));
+const viewDuration = computed(() => rulerEndMs.value > 0 ? rulerEndMs.value + TIMELINE_END_PADDING_MS : 0);
 const totalWidth = computed(() => {
-  const viewPaddingMs = rulerEndMs.value > 0 ? TIMELINE_END_PADDING_MS : 0;
-  const contentWidth = ((rulerEndMs.value + viewPaddingMs) / 1000) * pixelsPerSecond.value;
+  const contentWidth = (viewDuration.value / 1000) * pixelsPerSecond.value;
   return Math.max(timelineViewportWidth.value, contentWidth, 1);
 });
 
@@ -557,7 +584,13 @@ const TIMELINE_CLIP_THEME: Record<string, { backgroundColor: string; borderColor
   default: { backgroundColor: "var(--clip-path)", borderColor: "var(--clip-path-border)" }
 };
 
-const getClipThemeStyle = (clip: TimelineClip) => {
+const getClipThemeStyle = (clip: TimelineClip, track: TimelineTrack) => {
+  const label = clip.labelColor ?? track.labelColor;
+  if (label) return {
+    backgroundColor: `var(--clip-label-${label})`,
+    borderColor: `var(--clip-label-${label}-border)`,
+    borderLeftWidth: clip.labelColor ? "2px" : undefined
+  };
   if (clip.kind === "group") return { backgroundColor: "var(--clip-group)", borderColor: "var(--clip-group-border)" };
   if (clip.kind === "camera") return TIMELINE_CLIP_THEME.camera!;
   const isAudio = audioById.value.has(clip.resourceId);
@@ -613,7 +646,7 @@ const setProgrammaticScrollLeft = (container: HTMLElement, nextLeft: number) => 
   }
   programmaticScrollTargetLeft = container.scrollLeft;
   scrollLeft.value = container.scrollLeft;
-  timelineStore.timelineScroll = { left: container.scrollLeft, top: container.scrollTop };
+  if (minimapDraftZoom.value === null) timelineStore.timelineScroll = { left: container.scrollLeft, top: container.scrollTop };
   if (typeof window !== "undefined") {
     programmaticScrollTimer = window.setTimeout(() => {
       programmaticScrollTargetLeft = null;
@@ -640,6 +673,11 @@ const followPlayheadIfNeeded = () => {
 const handleScroll = (e: Event) => {
   const target = e.target as HTMLElement;
   const nextLeft = target.scrollLeft;
+  if (minimapDraftZoom.value !== null) {
+    scrollLeft.value = nextLeft;
+    trackHeadersRef.value?.setScrollTop(target.scrollTop);
+    return;
+  }
   if (pendingProgrammaticScrollCount > 0) {
     scrollLeft.value = nextLeft;
     timelineStore.timelineScroll = { left: nextLeft, top: target.scrollTop };
@@ -677,8 +715,9 @@ const handleTrackHeaderScroll = (scrollTop: number) => {
 };
 
 // 缩放控制：常规缩放保持 Playhead 在视口中的横向位置不变；适配全长时将 scrollLeft 归零。
-const setTimelineZoom = async (nextZoom: number, options: { anchor?: "playhead" | "start" } = {}) => {
+const setTimelineZoom = async (nextZoom: number, options: { anchor?: "playhead" | "start"; temporary?: boolean } = {}) => {
   if (isUnmounted) return;
+  const revision = timelineStore.navigationRevision;
   const anchor = options.anchor ?? "playhead";
   const previousPixelsPerSecond = pixelsPerSecond.value;
   const currentScrollLeft = timelineContentRef.value?.scrollLeft ?? scrollLeft.value;
@@ -688,12 +727,12 @@ const setTimelineZoom = async (nextZoom: number, options: { anchor?: "playhead" 
 
   pendingProgrammaticScrollCount += 1;
   try {
-    if (zoomChanged) {
-      timelineStore.zoomScale = clampedZoom;
-      await nextTick();
-    }
+    // 普通缩放即使恰好等于导览条的临时倍率，也要恢复原有的工程倍率语义。
+    if (options.temporary) timelineStore.setMinimapZoom(clampedZoom);
+    else timelineStore.zoomScale = clampedZoom;
+    if (zoomChanged) await nextTick();
 
-    if (isUnmounted) return;
+    if (isUnmounted || revision !== timelineStore.navigationRevision) return;
     const container = timelineContentRef.value;
     if (!container) return;
 
@@ -733,13 +772,24 @@ const zoomOut = () => {
   void setTimelineZoom(timelineStore.zoomScale - getZoomStep(timelineStore.zoomScale, -1));
 };
 
-const zoomToFit = () => {
+const applyMinimapView = async (zoom: number, left: number, final: boolean) => {
+  const revision = timelineStore.navigationRevision;
+  if (timelineStore.isPlaying) isPlayheadFollowSuppressed.value = true;
+  minimapDraftZoom.value = final ? null : zoom;
+  if (final && zoom !== timelineStore.zoomScale) timelineStore.setMinimapZoom(zoom);
+  await nextTick();
+  if (revision === timelineStore.navigationRevision && timelineContentRef.value) {
+    setProgrammaticScrollLeft(timelineContentRef.value, left);
+  }
+};
+
+const zoomToFit = (fromMinimap = false) => {
   const viewportWidth = timelineContentRef.value?.clientWidth || timelineViewportWidth.value;
   const fitZoom = computeFitTimelineZoom(timelineStore.duration, viewportWidth, {
     tracks: timelineStore.tracks
   });
   isPlayheadFollowSuppressed.value = false;
-  void setTimelineZoom(fitZoom, { anchor: "start" });
+  void setTimelineZoom(fitZoom, { anchor: "start", temporary: fromMinimap });
 };
 
 const handleTimelineWheel = (event: WheelEvent) => {
@@ -1989,6 +2039,8 @@ watch(
 watch(
   () => timelineStore.navigationRevision,
   async () => {
+    minimapDraftZoom.value = null;
+    heightPreview.value = null;
     contextMenu.hide();
     editingGroupId.value = null;
     editingMarkerId.value = null;
@@ -2030,19 +2082,18 @@ function isClipMuted(clip: TimelineClip): boolean {
   return timelineStore.isClipMuted(clip);
 }
 
-function buildGainSamples(clip: TimelineClip): number[] {
-  const volumeDb = getClipVolume(clip);
-  const muted = clip.disabled || isClipMuted(clip);
+const waveformView = useStorage<WaveformView>("danmakucut:waveform-view", "frequency", undefined, {
+  writeDefaults: false,
+  serializer: { read: value => isWaveformView(value) ? value : "frequency", write: value => value }
+});
 
-  const track = clipLaneById.value.get(clip.id)?.track;
-  const trackAudible = track ? isAudioTrackAudible(timelineStore.tracks, track) : false;
+const audioTracks = computed(() => timelineStore.tracks.filter(track => getTrackType(track) === "audio"));
+const audibleTracks = computed(() => new Set(
+  audioTracks.value.filter(track => isAudioTrackAudible(timelineStore.tracks, track)).map(track => track.id)
+));
 
-  if (muted || !trackAudible) {
-    return new Array(WAVEFORM_GAIN_SAMPLE_COUNT).fill(0);
-  }
-
-  const linearGain = dBToLinear(volumeDb);
-  return new Array(WAVEFORM_GAIN_SAMPLE_COUNT).fill(linearGain);
+function waveformGain(trackId: string, clip: TimelineClip): number {
+  return !clip.disabled && !isClipMuted(clip) && audibleTracks.value.has(trackId) ? dBToLinear(getClipVolume(clip)) : 0;
 }
 
 function handleVolumeChange(clipId: string, db: number) {
@@ -2068,10 +2119,13 @@ function handleVolumeSelect(clipId: string) {
 </script>
 
 <template>
-  <div class="panel workbench-panel h-full w-full overflow-hidden flex flex-col select-none relative" data-ui="timeline-panel">
+  <div class="panel workbench-panel h-full w-full overflow-x-hidden overflow-y-auto flex flex-col select-none relative" data-ui="timeline-panel">
     <p v-if="effectDropError" role="alert" class="px-3 py-1 text-xs text-destructive">{{ effectDropError }}</p>
     <TimelineToolbar
+      v-model:waveform-view="waveformView"
+      :has-audio-track="audioTracks.length > 0"
       :current-time-display="currentTimeDisplay"
+      :zoom-scale="viewZoom"
       @zoom-in="zoomIn"
       @zoom-out="zoomOut"
       @zoom-fit="zoomToFit"
@@ -2231,7 +2285,7 @@ function handleVolumeSelect(clipId: string) {
       <!-- 右侧：时间刻度尺 (固定视口，内部 canvas 重绘) -->
       <div class="flex-1 relative overflow-hidden cursor-pointer bg-timeline">
         <TimeRuler
-          :scale="timelineStore.zoomScale"
+          :scale="viewZoom"
           :scroll-left="scrollLeft"
           :padding-left="0"
           :mode="timelineStore.timeDisplayMode"
@@ -2263,7 +2317,7 @@ function handleVolumeSelect(clipId: string) {
     </div>
 
     <!-- 主体区域 (Body Row) -->
-    <div class="flex-1 min-h-0 flex overflow-hidden">
+    <div class="flex-1 min-h-12 flex overflow-hidden">
       <!-- 左侧：轨道列表 (无滚动条，由右侧控制 scrollTop) -->
       <TimelineTrackHeaders
         ref="trackHeadersRef"
@@ -2377,7 +2431,8 @@ function handleVolumeSelect(clipId: string) {
                     'ring-2 ring-active': activeTimelineSearchMatch?.clipId === clip.id
                   }
                 ]"
-                :style="{ ...getClipStyle(clip), ...getClipThemeStyle(clip) }"
+                :style="{ ...getClipStyle(clip), ...getClipThemeStyle(clip, track) }"
+                :data-clip-label="clip.labelColor ?? track.labelColor"
                 :data-clip-id="clip.id"
                 :data-clip-kind="clip.kind"
                 :data-clip-mode="isClipFilmstripMode(track, clip) ? 'filmstrip' : 'compact'"
@@ -2405,7 +2460,9 @@ function handleVolumeSelect(clipId: string) {
                       : 0
                   "
                   :clip-start-ms="getDisplayClipStartMs(clip)"
-                  :gain-samples="buildGainSamples(clip)"
+                  :gain-linear="waveformGain(track.id, clip)"
+                  :view="waveformView"
+                  :split-stereo="getTrackHeight(track.id) > CLIP_FILMSTRIP_HEIGHT_THRESHOLD"
                   :pixels-per-second="pixelsPerSecond"
                   :scroll-left="scrollLeft"
                   :track-width="timelineViewportWidth"
@@ -2652,7 +2709,7 @@ function handleVolumeSelect(clipId: string) {
                   'ring-1 ring-constructive/80 border-constructive': canDropDraggedClipOnTrack(track) && isAltDragCopy,
                   'ring-1 ring-destructive/80 saturate-50': isInvalidDragTargetTrack(track)
                 }"
-                :style="{ ...getDragGhostClipStyle(draggedClip), ...getClipThemeStyle(draggedClip) }"
+                :style="{ ...getDragGhostClipStyle(draggedClip), ...getClipThemeStyle(draggedClip, track) }"
               >
                 <span class="truncate text-white/90 font-medium">{{ getClipName(draggedClip) }}</span>
                 <span
@@ -2840,6 +2897,20 @@ function handleVolumeSelect(clipId: string) {
         </div>
       </div>
     </div>
+
+    <TimelineMinimap
+      :key="timelineStore.navigationRevision"
+      :duration-ms="viewDuration"
+      :viewport-width="timelineViewportWidth"
+      :scroll-left="scrollLeft"
+      :zoom-scale="viewZoom"
+      :track-height="getTrackHeight"
+      :resource-type="minimapResourceType"
+      @height="applyHeight"
+      @collapse="collapseChannels"
+      @view="applyMinimapView"
+      @fit="zoomToFit(true)"
+    />
 
     <div
       v-if="isDraggingPlayhead"

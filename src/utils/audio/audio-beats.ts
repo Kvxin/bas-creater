@@ -16,7 +16,10 @@ export async function detectAudioBeatsFromUrl(
   options: AudioBufferBeatDetectionOptions
 ): Promise<number[]> {
   if (!audioUrl) return [];
-  const buffer = await getAudioEngine().loadAudioBuffer(audioUrl);
+  const engine = getAudioEngine();
+  const signal = engine.bufferSignal(audioUrl);
+  const buffer = await engine.loadAudioBuffer(audioUrl);
+  if (signal.aborted) return [];
   const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index));
   const frameIntervalMs = options.frameIntervalMs ?? DEFAULT_AUDIO_BEAT_FRAME_INTERVAL_MS;
   const envelope = computeRmsEnvelope(channels, buffer.sampleRate, frameIntervalMs);

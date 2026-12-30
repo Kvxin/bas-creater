@@ -17,7 +17,7 @@
 | **检查器数值编辑** | `src/core/numericExpression.ts`、`src/components/ui/scrub-number-input/ScrubNumberInput.vue`、`src/composables/useNumericScrub.ts`、`src/composables/useInspectorPreview.ts`、`src/core/inspectorPreview.ts` | 安全算式、标签拖动、按键步进与编辑器实例内的临时画布预览 |
 | **自动保存与生命周期门禁** | `src/composables/useProjectAutoSave.ts`（`useProjectAutoSave`） | 防抖串行落盘、外部变更探测、退出前刷盘与更新前保存注册 |
 | **交互 Composables** | `src/composables/useTimelineInteractions.ts`、`useTimelinePlayhead.ts`、`usePreviewViewport.ts`、`useTitleBarDrag.ts` | 拖拽/缩放/吸附/舞台视口/标题栏交互（游标拖动经 `onDragStart` 自动暂停活动播放，游标与片段/裁剪/关键帧的高频 `mousemove` 均按 `requestAnimationFrame` 每帧合并并在 `mouseup` 同步刷盘；多选片段拖动走本地 `batchDragDeltaMs` 同轨水平平移，跳过 `isTrackLocked` 片段，松手调用 `useTimelineStore.shiftClipsStartTime` 单次同步提交并按单步撤销，实际移动后通过 `consumeSuppressedClipClick` 忽略紧随 `click` 以便连续拖动；多选关键帧平移与 `Alt` 等比时间拉伸在拖拽期仅更新本地 `tempKeyframeTimes` 瞬态映射，松手经 `applyBatchKeyframeTargets` 单事务提交并生成单条历史快照），均在 `onScopeDispose` 释放全局监听、定时器与挂起帧 |
-| **音频播放与波形** | `src/core/audioSchedule.ts`（`computeAudioClipSchedule`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/utils/audio/audio-engine.ts`（`AudioEngine`、`getAudioEngine`）、`waveform-cache.ts`（`WaveformCache`、`waveformCache`）、`audio-math.ts`、`audio-cover.ts` | 浏览器 Web Audio 按左闭右开 `[startTimeMs, windowEndMs)` 窗口调度与多声道峰值桶缓存（见下述独立缓存约束） |
+| **音频播放与波形** | `src/core/audioSchedule.ts`（`computeAudioClipSchedule`）、`src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）、`src/utils/audio/audio-engine.ts`（`AudioEngine`、`getAudioEngine`）、`src/core/audioSpectrum.ts`、`src/utils/audio/waveform-cache.ts`、`src/utils/audio/waveform-renderer.ts` | Web Audio 按左闭右开 `[startTimeMs, windowEndMs)` 窗口调度；播放、节拍检测、波形与可视区频谱图共享解码 |
 
 ---
 
@@ -26,9 +26,20 @@
 ### 本地 XML 弹幕批量导入
 
 `BilibiliXmlImportDialog.vue` 在组件内完成异步文件读取和 [XML 预处理](bas-compiler-import.md)，取消或切换项目即丢弃。确认后，`src/stores/timeline/bilibiliXmlImport.ts` 的 `importBilibiliXml` 校验当前作用域锁、目标素材箱、批次非空且未超限；`buildXmlTimeline` 在独立树上完成 V7 校验和回编译。失败时工程、选区和历史保持原状。成功时同一同步调用追加 `useAssetsStore().assets` 和当前层轨道，重算祖先时长并选中首个片段或分组。`useProjectHistory` 将素材与轨道合并为一步撤销，自动保存沿用现有 V7 数据，XML 字节和筛选选项不落盘。
+### 工作区布局与创作偏好
+
+- `src/stores/editorPreferences.ts`（`useEditorPreferencesStore`）在首次访问时分别读取 `localStorage` 的 `danmakucut-workspace-layout-v1` 和 `danmakucut-creation-preferences-v1`。`src/core/editorPreferences.ts` 逐字段清洗，丢弃旧字段；缺失、不可读或 JSON 损坏时采用默认值。写入失败仍可在当前会话使用设置，设置页提示未保存，失败的键写入成功后清除相应错误。偏好不进入工程历史与自动保存。
+- `computeVisibleWorkspaceLayout` 根据窗口尺寸计算可见值。默认左、右、底为 300、280、280 像素，缩窗时优先保留预览面板的 360×180 空间。宽度不足时仅显示用户选择的一侧；连单栏也容不下时该栏浮在预览上，可再次切换隐藏。常规时间轴上限为窗口高度的 50%，扩展上限为 72%，并受预览最小高度约束。扩展时默认取可用上限，手调后单独记住 `expandedHeight`，还原时读取 `bottomHeight`。若换屏后记忆的扩展高度不再高于常规高度，扩展时重新取可用上限。缩窗不会改写首选尺寸。
+- `src/composables/useWorkspaceLayout.ts` 在拖拽期间设置 `body.resizing` 和方向光标，每帧只更新本地草稿；松手、失焦、离窗或卸载时取消挂起帧、同步提交最后位置并清理样式。分隔条方向键每次调整 16 像素，双击复位对应轴（底部分隔条同时退出扩展）；设置页的 `resetLayout` 清除全部布局调整，保留创作偏好。预览继续由 `usePreviewViewport` 的 `ResizeObserver` 适配或保持手动缩放。
+- 预览面板较矮时，工具条独占视口上方一行，参考和播放菜单按容器高度滚动；较窄时播放控制分两行。两侧面板在高度不足时可纵向滚动，确保素材行和属性控件仍可操作。`PreviewPanel.vue` 通过 `sceneChange` 通知布局切换 3D 场景，临时将预览保留高度提高到 322 像素，退出时恢复时间轴可用高度。
+- 顶栏图标与 `Ctrl/Cmd+B`、`Ctrl/Cmd+Alt+B`、`Ctrl/Cmd+J` 分别切换素材栏、属性栏、时间轴；`Ctrl/Cmd+Shift+B` 收起或恢复双侧栏。编辑输入、组合输入、滑块与选择控件、对话框、设置页和工程切换期间忽略这些快捷键。
+- 新建工程预填逻辑见[工程存储](project-storage.md)。用户主动调用 `useDanmuStore.add` 新建文本、按钮或路径时，默认时长为 5000 毫秒（可设 500–60000），上轨时 `addClip` 读取资源时长。固定像素模式沿用 BAS 的隐式字号；百分比模式仅将文本与按钮的 BAS 初始字号按当前 `projectCanvas.width` 换算，显式字段优先。BAS、SVG 和字幕导入传入 `imported: true`，与选中策略 `select` 独立；复制、恢复和已存在的素材不重新套用偏好。
 
 ### 1. 水合、撤销重做与自动保存协同（`isHydrating` 护栏）
 - `src/stores/timeline/basImport.ts` 的 `importBasObjects` 将多对象 BAS（包括模板展开结果）作为分组插入。向已有轨道导入时，分组和返回值使用该轨道的 ID；仅在新建轨道时分配新的外层轨道 ID。组内每个对象仍有独立轨道，确保历史快照和自动保存能通过 `validateTracks` 校验。
+
+- 时间轴 `setTrackLabelColor`、`setClipsLabelColor` 经过分组作用域和父子轨道锁检查，修改 `rootTracks`，沿用自动保存与历史快照。多选同一次操作的变更在同一步撤销，清除用删除字段表示。选择同色片段只改变选区。
+- 缩略导览拖动期间 `TimelinePanel.vue` 只更新视图草稿和滚动位置，松手由 `setMinimapZoom` 写入当前层级临时倍率。`zoomScale` 反映生效倍率；`getTimelineSettings` 仍返回上一次普通缩放的 `projectZoom`。进入、退出、跨组定位、失效路径回退及历史恢复均经 `switchGroupView` 按分组路径保留两种倍率与滚动位置，切换层级时递增 `navigationRevision` 使导览条与滚动容器同步。历史仅记录路径，同层撤销保留当前视口。工具栏、滚轮和 `Shift+Z` 使用普通缩放，清除临时倍率。导览与调高不改工程树、不排队保存或重编译，也不进入历史。
 - `useProjectAutoSave` 内部持有 `isHydrating: Ref<boolean>` 并实例化 `useProjectHistory(isHydrating, projectId)`。
 - **水合期隔离**：加载/切换工程或执行撤销/重做时将 `isHydrating = true`，屏蔽自动保存监听并重置/冻结历史基线；水合结束置为 `false` 后采样初始 `baseline`。
 - **历史快照边界（`useProjectHistory`）**：
@@ -108,8 +119,11 @@
 
 - **预览变速同步**：`PreviewPanel.vue` 监听 [会话倍速](timeline-model.md)，通过 `BasService.setPlaybackRate` 连续切速。`publishPlaybackTime` 在每帧和切速瞬间共用出点回跳与片尾停播逻辑。播放中从新时钟位置重排音频，使用 `audioPlaybackRequestId` 拦截过期解码结果。`computeAudioClipSchedule` 仅将入场等待时间除以倍速，`sourceInMs`、已播放偏移、源文件时长与工作区裁剪均按内容时间计算；`scheduleAudioPlayback` 将相同的倍速传给 `AudioEngine.scheduleClip`，Web Audio 变速会改变音高。`usePreviewReference` 在元数据就绪、起播、切速和回跳时同步视频速率及含分组与偏移的根时间，正常帧不重复定位或改速。
 
-- `AudioEngine`（`src/components/editor/PreviewPanel.vue` 经 `scheduleAudioPlayback` 与 `computeAudioClipSchedule` 消费）以 `basService.getCurrentTime()` 为同步时钟，经 `isAudioTrackAudible` 统一跳过静音轨道、被其他音轨 Solo 屏蔽的轨道、隐藏非音频轨道与静音片段，按 `clip.sourceInMs` 与 `timelineStore.getEffectiveVolume`（含实时 `previewOverlay`）调度播放；开启循环播放时将调度窗口裁剪到左闭右开 `[当前位置, loopEndMs)`，防止回跳晚一帧时听到出点外声音，且播放中开关循环、切换轨道 Solo/静音或变更工作区时即时从当前播放位置重排音频；`TimelinePanel.vue` 的 `buildGainSamples` 与 `AudioClipProperties.vue` 同步复用 `isAudioTrackAudible`，确保被 Solo 屏蔽的音轨既不发声且波形高度归零；`loadAudioBuffer` 对同 URL 并发去重并记录失效代次。
-- `WaveformCache`（`src/components/editor/audio/AudioWaveform.vue` 消费）按 `audioUrl` 缓存桶宽 `128` 的 `SourceWaveformSummary` 并合并同 URL 并发解码，解码时新建临时 `AudioContext` 并在 `finally` 关闭，**与 `AudioEngine.bufferCache` 独立不共享**；仅在挂起 Promise 未被 `invalidate`/`clear` 取代时写回缓存，避免并发失效复活幽灵条目。
+- `AudioEngine`（`src/components/editor/PreviewPanel.vue` 经 `scheduleAudioPlayback` 与 `computeAudioClipSchedule` 消费）以 `basService.getCurrentTime()` 为同步时钟，经 `isAudioTrackAudible` 统一跳过静音轨道、被其他音轨 Solo 屏蔽的轨道、隐藏非音频轨道与静音片段，按 `clip.sourceInMs` 与 `timelineStore.getEffectiveVolume`（含实时 `previewOverlay`）调度播放；开启循环播放时将调度窗口裁剪到左闭右开 `[当前位置, loopEndMs)`，防止回跳晚一帧时听到出点外声音，且播放中开关循环、切换轨道 Solo/静音或变更工作区时即时从当前播放位置重排音频。
+- `TimelinePanel.vue` 的 `waveformGain` 与 `AudioClipProperties.vue` 复用 `isAudioTrackAudible`。静音轨、被 Solo 屏蔽的音轨、静音或禁用片段的 `gainLinear` 为零，三种视图都清空；其余使用当前线性增益，兼容 `gainSamples` 插值。`AudioWaveform.vue` 只因视口、裁剪、增益、视图、摘要或主题变化按帧调度；单纯的播放头推进不会触发波形布局测量。轨高超过 56px 时，双声道波形上左下右，峰值、RMS 和频段着色均按声道独立取样，过载在顶部标色。双声道每桶额外保留左右三频段共 6 字节；调低轨道时复用混合摘要，切换预设、重开恢复轨高都按同一阈值选择声道布局。频谱图始终合并声道功率。
+- `WaveformCache.getSourceSummary` 复用 `AudioEngine.loadAudioBuffer` 同一 URL 的挂起 Promise 和已解码缓冲。先分片计算峰值并通过 `onPeaks` 提前展示，再分片补齐 `spectrum`。每桶 128 采样，`createSpectrumAnalyzer` 跨块保留各声道独立的二阶滤波状态，低通 250 Hz、高通 250 Hz 串低通 4 kHz、高通 4 kHz 三路按功率归一化；`sampleWaveformBar` 聚合可见桶，`resolveFrequencyBandColor` 混合主题色。解码失败清空画布并移除失败条目，可重新加载。
+- `drawSpectrogram` 按片段裁剪偏移和可见范围取 PCM，`computeSpectrogramColumns` 用 512 点 Hann 窗和基 2 FFT 合并声道功率，输出 40 Hz–16 kHz 的 128 行对数频率矩阵（−70 至 0 dB，超出奈奎斯特频率的行留空）。以 URL、首尾样本和列数为键，按片段像素对齐复用最多 256 个 64 列切片；换色、调音量复用分析结果，冷绘制在切片间让出主线程。`src/assets/main.css` 两套主题的波形及热力色阶使用六位十六进制 sRGB。
+- `AudioEngine.bufferSignal` 随 URL 代次失效：`invalidateBuffer`、`clearBufferCache` 或销毁时同步通知波形、频谱切片和画布，取消后续分片，旧解码不能回填或清掉新结果。反向调用 `WaveformCache.invalidate` / `clear` 也会失效相应共享缓冲并停止对应片段。`scheduleAudioPlayback` 和 `detectAudioBeatsFromUrl` 在解码完成后核对原代次，失效的结果不会启动播放或生成节拍。组件换源和卸载只取消自己的显示订阅，不释放其他片段共用的缓冲。
 - **音频节拍检测桥**：`src/utils/audio/audio-beats.ts` 复用 `AudioEngine.loadAudioBuffer` 的并发缓存并在检测期间只读 `AudioBuffer` 通道；`src/core/audioBeats.ts` 在纯函数层完成 RMS 包络、能量通量和自适应峰值拾取，检测范围严格按音频片段 `sourceInMs` 与时长映射到时间轴，不能加载音频时不写入标记。检测结果仍由时间轴 Store 单次合并，撤销/重做和持久化沿用 `rootMarkers` 现有链路。
 - **音频缓存与 `blob:` URL 生命周期闭环**：删除音频（`useAudioStore.remove`）、撤销/重做替换（`useProjectHistory.apply` → `useAudioStore.replaceAll`）、工程恢复/重置/导入（`useProjectAutoSave` `restoreProject`/`resetProject`/`importBackup`）以及退出编辑器（`EditorLayout` `onBeforeUnmount`）统一通过 `releaseAudioResourceUrl` 或 `useAudioStore.clear` 停播、释放 `URL.revokeObjectURL` 并失效/清空 `AudioEngine.bufferCache` 与 `waveformCache`；`useProjectAutoSave` 与 `useProjectHistory` 在组件 `disposed` 后阻断残余定时器与脏标记。
 - 音量线交互采用非线性 dB 映射（`[-60, 20] dB`，`src/utils/audio/audio-math.ts`），拖拽过程写 `previewOverlay`，松手经 `commitPreview` 写回真实片段参数；当所属音轨锁定时，`AudioVolumeLine.vue` 与 `preview.ts` 统一屏蔽音量/静音改写。
@@ -129,7 +143,7 @@
 ### 6. 禁用片段与音频调度
 
 - `src/utils/audio/audio-playback.ts`（`scheduleAudioPlayback`）在递归调度音频片段时跳过 `disabled === true`，因此禁用片段不会创建或恢复 `AudioBufferSourceNode`。
-- `src/stores/timeline/preview.ts`（`isClipMuted`）将禁用片段视为静音，`src/components/editor/TimelinePanel.vue`（`buildGainSamples`）同步把禁用片段的波形增益降为零。启用片段时原有音量、静音和 `sourceInMs` 数据保持不变。
+- `src/stores/timeline/preview.ts`（`isClipMuted`）将禁用片段视为静音，`src/components/editor/TimelinePanel.vue`（`waveformGain`）同步把禁用片段的波形增益降为零。启用片段时原有音量、静音和 `sourceInMs` 数据保持不变。
 - 禁用态属于时间轴片段持久化字段，工程自动保存与历史快照继续沿用时间轴树监听，不新增音频资源或会话级 URL。
 
 ### 7. 擦洗与周边试播

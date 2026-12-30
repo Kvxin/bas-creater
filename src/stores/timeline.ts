@@ -1,4 +1,5 @@
 import { defineStore } from "pinia";
+import { effectiveLabel, isTimelineLabelColor, visibleLabelLanes } from "@/core/timelineLabels";
 import { computed, ref, shallowRef } from "vue";
 import { mergeFollowPath, planFollowPath, type FollowPathOptions, type FollowPreview } from "@/core/followPath";
 import type {
@@ -9,6 +10,7 @@ import type {
   KeyframeSelectionKey,
   TimelineCameraClip,
   TimelineTrack,
+  TimelineLabelColor,
   TimelineClip,
   TimelineResourceClip,
   TimelineTrackType,
@@ -287,7 +289,18 @@ export const useTimelineStore = defineStore("timeline", () => {
         })
       : null
   );
-  const zoomScale = ref(50);
+  const projectZoom = ref(50);
+  const minimapZoom = ref<number | null>(null);
+  const zoomScale = computed({
+    get: () => minimapZoom.value ?? projectZoom.value,
+    set: (value: number) => {
+      minimapZoom.value = null;
+      projectZoom.value = value;
+    }
+  });
+  const setMinimapZoom = (value: number) => {
+    if (Number.isFinite(value)) minimapZoom.value = Math.min(MAX_TIMELINE_ZOOM, Math.max(MIN_TIMELINE_ZOOM, value));
+  };
   const fps = ref(DEFAULT_TIMELINE_FPS);
   const timeDisplayMode = ref<TimelineDisplayMode>("frames");
   const snapEnabled = ref(true);
@@ -367,7 +380,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
   const navigationRevision = ref(0);
   const timelineScroll = ref({ left: 0, top: 0 });
-  const viewStates = new Map<string, { zoom: number; left: number; top: number }>();
+  const viewStates = new Map<string, { zoom: number; minimap: number | null; left: number; top: number }>();
 
   const findClipLocation = (clipId: string) => findClipLocationIn(tracks.value, clipId);
 
@@ -424,9 +437,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const recalculateDuration = () => {
     updateGroupDurations(rootTracks.value);
     if (activeGroups.value.length !== activeGroupPath.value.length) {
-      activeGroupPath.value = activeGroups.value.map((group) => group.id);
-      clearEditingState();
-      navigationRevision.value += 1;
+      switchGroupView(activeGroups.value.map((group) => group.id));
     }
     if (selectedClipIds.value.length) {
       setSelectedClips(selectedClipIds.value, selectedClipId.value);
@@ -1313,6 +1324,40 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const canToggleClipsDisabled = (clipIds: readonly string[] = selectedClipIds.value): boolean =>
     getToggleDisabledTargets(clipIds).length > 0;
+
+  const setTrackLabelColor = (id: string, color: TimelineLabelColor | undefined) => {
+    if (effectScopeLocked.value || isTrackLocked(id) || (color !== undefined && !isTimelineLabelColor(color))) return false;
+    const track = findTrackLocation(tracks.value, id)?.track;
+    if (!track || track.labelColor === color) return false;
+    if (color === undefined) delete track.labelColor;
+    else track.labelColor = color;
+    return true;
+  };
+
+  const setClipsLabelColor = (ids: readonly string[], color: TimelineLabelColor | undefined) => {
+    if (effectScopeLocked.value || (color !== undefined && !isTimelineLabelColor(color))) return 0;
+    const targets = new Set(ids);
+    let count = 0;
+    for (const track of trackLanes.value) {
+      if (isTrackLocked(track.id)) continue;
+      for (const clip of track.clips) {
+        if (!targets.has(clip.id) || clip.labelColor === color) continue;
+        if (color === undefined) delete clip.labelColor;
+        else clip.labelColor = color;
+        count++;
+      }
+    }
+    return count;
+  };
+
+  const selectClipsByLabelColor = (color: TimelineLabelColor | undefined) => {
+    if (!isTimelineLabelColor(color)) return;
+    const ids: string[] = [];
+    for (const track of visibleLabelLanes(tracks.value)) {
+      for (const clip of track.clips) if (effectiveLabel(track, clip) === color) ids.push(clip.id);
+    }
+    setSelectedClips(ids);
+  };
 
   /** 批量切换片段的非破坏性启用态，锁定轨道与祖先锁定片段保持不变。 */
   const setClipsDisabled = (clipIds: readonly string[], disabled: boolean): number => {
@@ -2635,34 +2680,39 @@ export const useTimelineStore = defineStore("timeline", () => {
     discardPreview();
   };
 
+  // 撤销、重做也会切换分组。历史只保存路径，各层的倍率与滚动位置始终取当前会话的视图。
+  const switchGroupView = (path: string[]) => {
+    const current = activeGroupPath.value;
+    if (path.length === current.length && path.every((id, index) => current[index] === id)) return false;
+    viewStates.set(JSON.stringify(current), {
+      zoom: projectZoom.value, minimap: minimapZoom.value, ...timelineScroll.value
+    });
+    clearEditingState();
+    activeGroupPath.value = path;
+    const view = viewStates.get(JSON.stringify(path));
+    projectZoom.value = view?.zoom ?? 50;
+    minimapZoom.value = view?.minimap ?? null;
+    timelineScroll.value = { left: view?.left ?? 0, top: view?.top ?? 0 };
+    navigationRevision.value += 1;
+    return true;
+  };
+
   const navigateToGroup = (depth: number) => {
     if (depth < 0 || depth >= activeGroupPath.value.length) return;
-    viewStates.set(activeGroupPath.value.join("/"), { zoom: zoomScale.value, ...timelineScroll.value });
     let parentTime = currentTime.value;
     const leavingGroup = activeGroups.value[depth];
     for (const group of activeGroups.value.slice(depth)) parentTime += group.startTime;
-    clearEditingState();
-    activeGroupPath.value = activeGroupPath.value.slice(0, depth);
+    switchGroupView(activeGroupPath.value.slice(0, depth));
     currentTime.value = Math.min(parentTime, duration.value);
-    const view = viewStates.get(activeGroupPath.value.join("/"));
-    zoomScale.value = view?.zoom ?? 50;
-    timelineScroll.value = { left: view?.left ?? 0, top: view?.top ?? 0 };
     if (leavingGroup) setSelectedClip(leavingGroup.id);
-    navigationRevision.value += 1;
   };
 
   const enterGroup = (id: string) => {
     const location = findClipLocation(id);
     if (!location || location.clip.kind !== "group") return;
-    viewStates.set(activeGroupPath.value.join("/"), { zoom: zoomScale.value, ...timelineScroll.value });
     const localTime = Math.max(0, currentTime.value - location.clip.startTime);
-    clearEditingState();
-    activeGroupPath.value = [...activeGroupPath.value, id];
+    switchGroupView([...activeGroupPath.value, id]);
     currentTime.value = Math.min(localTime, duration.value);
-    const view = viewStates.get(activeGroupPath.value.join("/"));
-    zoomScale.value = view?.zoom ?? 50;
-    timelineScroll.value = { left: view?.left ?? 0, top: view?.top ?? 0 };
-    navigationRevision.value += 1;
   };
 
   const leaveGroup = () => navigateToGroup(activeGroupPath.value.length - 1);
@@ -2671,18 +2721,8 @@ export const useTimelineStore = defineStore("timeline", () => {
   const locateAndSelectClip = (clipId: string): boolean => {
     const targetPath = findClipGroupPath(rootTracks.value, clipId);
     if (targetPath === null) return false;
-    const sameGroup =
-      targetPath.length === activeGroupPath.value.length &&
-      targetPath.every((groupId, index) => groupId === activeGroupPath.value[index]);
-    if (!sameGroup) {
-      viewStates.set(activeGroupPath.value.join("/"), { zoom: zoomScale.value, ...timelineScroll.value });
-      clearEditingState();
-      activeGroupPath.value = [...targetPath];
-      const view = viewStates.get(activeGroupPath.value.join("/"));
-      zoomScale.value = view?.zoom ?? 50;
-      timelineScroll.value = { left: view?.left ?? 0, top: view?.top ?? 0 };
+    if (switchGroupView(targetPath)) {
       currentTime.value = Math.min(currentTime.value, duration.value);
-      navigationRevision.value += 1;
     }
     setSelectedClip(clipId);
     return selectedClipId.value === clipId;
@@ -2711,7 +2751,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const getTimelineSettings = (): TimelineSettings & { zoomScale: number } => ({
-    zoomScale: zoomScale.value,
+    zoomScale: projectZoom.value,
     fps: fps.value,
     timeDisplayMode: timeDisplayMode.value,
     snapEnabled: snapEnabled.value,
@@ -3337,6 +3377,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     enterGroup,
     leaveGroup,
     navigateToGroup,
+    switchGroupView,
     loadTimeline,
     applyTimelineSettings,
     getTimelineSettings,
@@ -3374,6 +3415,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     clearWorkArea,
     duration,
     zoomScale,
+    setMinimapZoom,
     fps,
     timeDisplayMode,
     snapEnabled,
@@ -3435,6 +3477,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     splitTextClipToGroup,
     canToggleClipsDisabled,
     setClipsDisabled,
+    setTrackLabelColor,
+    setClipsLabelColor,
+    selectClipsByLabelColor,
     toggleClipsDisabled,
     updateClip,
     searchTimelineMatches,

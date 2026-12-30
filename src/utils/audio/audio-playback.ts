@@ -69,11 +69,12 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
         if (isClipMuted(clip)) continue;
 
         const volumeDb = getEffectiveVolume(clip);
+        const signal = audioEngine.bufferSignal(resource.url);
         void audioEngine
           .loadAudioBuffer(resource.url)
           .then((buffer) => {
             // 资源失效后旧解码仍可返回；同一 URL 的新缓冲不能授权旧请求发声。
-            if (!isStillActive() || !audioEngine.hasCachedBuffer(resource.url, buffer)) return;
+            if (signal.aborted || !isStillActive() || !audioEngine.hasCachedBuffer(resource.url, buffer)) return;
             const schedule = computeAudioClipSchedule({
               clipStartMs: clipStart,
               clipDurationMs: clip.duration,
@@ -96,7 +97,7 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
             );
           })
           .catch((error) => {
-            onLoadError?.(clip.id, error);
+            if (!signal.aborted) onLoadError?.(clip.id, error);
           });
       }
     }

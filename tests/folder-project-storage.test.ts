@@ -75,7 +75,11 @@ test("project edits persist to the selected folder and reopen without IndexedDB"
   } });
   try {
     const directory = directoryHandle(path);
-    const project = await createFolderProject("Folder project", "Track", directory);
+    const options = { canvas: { width: 1080, height: 1920 }, fps: 59.94 };
+    const project = await createFolderProject("Folder project", "Track", directory, options);
+    const initial = normalizeProjectData(JSON.parse(await readFile(join(path, "Folder project.basproj"), "utf8")));
+    assert.deepEqual(initial.canvas, options.canvas);
+    assert.equal(initial.timeline.fps, options.fps);
     const track = { ...project.tracks[0]!, clips: [{ kind: "resource" as const, id: "clip-1", resourceId: "danmu-1", trackId: "track_1", startTime: 1200, duration: 3000 }] };
     const danmu = { id: "danmu-1", type: "text", name: "Example", content: "Saved text" };
     const support = projectSessionDirectory(project.id) as FileSystemDirectoryHandle;

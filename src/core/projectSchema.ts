@@ -4,6 +4,7 @@ import { CAMERA_TRANSFORM_KEYS } from "@/core/camera";
 import { isValidEasing } from "@/core/easing";
 import { MAX_CLIP_EFFECTS, validateInstance } from "@/core/effects";
 import { AppError } from "@/core/errors";
+import { isTimelineLabelColor } from "./timelineLabels";
 import type { TimelineCameraClip, TimelineClip, TimelineDisplayMode, TimelineMarker, TimelineTrack } from "@/types/timeline";
 import { updateGroupDurations } from "@/core/timelineGroups";
 import { convertLegacyAnimations } from "@/core/legacyAnimations";
@@ -142,7 +143,10 @@ const moveCameraClipsToSubTracks = (tracks: TimelineTrack[]) => {
     }
     host.subTracks = [
       ...(host.subTracks ?? []),
-      { id: subTrackId, kind: "camera", name: track.name, clips: cameras, visible: track.visible, locked: track.locked }
+      {
+        id: subTrackId, kind: "camera", name: track.name, clips: cameras, visible: track.visible, locked: track.locked,
+        ...(track.labelColor !== undefined ? { labelColor: track.labelColor } : {})
+      }
     ];
     if (!host.clips.length) host.type ??= "danmu";
     if (host !== track) tracks.splice(tracks.indexOf(track), 1);
@@ -344,6 +348,7 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
         typeof track.name !== "string" ||
         typeof track.visible !== "boolean" ||
         typeof track.locked !== "boolean" ||
+        (track.labelColor !== undefined && !isTimelineLabelColor(track.labelColor)) ||
         (track.muted !== undefined && typeof track.muted !== "boolean") ||
         (track.solo !== undefined && (subTrackOf || typeof track.solo !== "boolean")) ||
         (track.type !== undefined && track.type !== "audio" && track.type !== "danmu") ||
@@ -367,6 +372,7 @@ const normalizeProjectDataInner = (input: unknown, fallbackName: string): BasPro
           !isTime(clip.startTime) ||
           !isTime(clip.duration) ||
           (clip.name !== undefined && typeof clip.name !== "string") ||
+          (clip.labelColor !== undefined && !isTimelineLabelColor(clip.labelColor)) ||
           (clip.disabled !== undefined && typeof clip.disabled !== "boolean")
         ) {
           throw new Error("Invalid timeline clip");

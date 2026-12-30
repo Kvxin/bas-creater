@@ -6,11 +6,13 @@ export const VOLUME_DB_MAX = 20;
 export const BAR_WIDTH = 1;
 export const BAR_GAP = 1;
 export const BAR_STEP = BAR_WIDTH + BAR_GAP; // 2px
-export const WAVEFORM_GAIN_SAMPLE_COUNT = 200;
+export const WAVEFORM_VIEWS = ["frequency", "classic", "spectrogram"] as const;
+export type WaveformView = typeof WAVEFORM_VIEWS[number];
+export function isWaveformView(value: unknown): value is WaveformView {
+  return WAVEFORM_VIEWS.some(view => view === value);
+}
 export const WAVEFORM_BAR_EXPONENT = 1.5;
 export const MIN_DISPLAY_DB = -40;
-export const WAVEFORM_BURN_COLOR = "rgba(255, 110, 20, 0.9)";
-export const WAVEFORM_COLOR = "rgba(255, 255, 255, 0.7)";
 
 /** 音量线参数 */
 export const VOLUME_STEP = 0.1; // dB 步进

@@ -1,4 +1,11 @@
 import { DEFAULT_WAVEFORM_BUCKET_SIZE } from "./constants";
+import { getAudioEngine } from "./audio-engine";
+import {
+  analyzeAudioSpectrumSummary,
+  computeSpectrogramColumns,
+  createSpectrumAnalyzer,
+  type AudioSpectrumSummary
+} from "@/core/audioSpectrum";
 
 // ============================================================
 // 类型定义
@@ -15,35 +22,15 @@ export interface SourceWaveformSummary {
   totalSamples: number;
   bucketSize: number;
   amplitudes: Float32Array;
+  spectrum?: AudioSpectrumSummary;
 }
 
 // ============================================================
 // 波形摘要构建
 // ============================================================
 
-/** 从 AudioBuffer 的所有通道计算峰值振幅桶 */
-function computePeakBuckets(buffer: AudioBuffer, buckets: SampleBucket[]): Float32Array {
-  const channels = buffer.numberOfChannels;
-  const channelData: Float32Array[] = Array.from({ length: channels }, (_, c) =>
-    buffer.getChannelData(c),
-  );
-
-  const result = new Float32Array(buckets.length);
-  for (let i = 0; i < buckets.length; i++) {
-    const bucket = buckets[i];
-    if (!bucket) continue;
-    const { bucketStart, bucketEnd } = bucket;
-    let peak = 0;
-    for (let c = 0; c < channels; c++) {
-      const data = channelData[c];
-      for (let j = bucketStart; j < bucketEnd; j++) {
-        const abs = Math.abs(data?.[j] ?? 0);
-        if (abs > peak) peak = abs;
-      }
-    }
-    result[i] = peak;
-  }
-  return result;
+function channelsOf(buffer: AudioBuffer) {
+  return Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
 }
 
 /**
@@ -55,23 +42,16 @@ export function buildSourceWaveformSummary(
   buffer: AudioBuffer,
   bucketSize = DEFAULT_WAVEFORM_BUCKET_SIZE,
 ): SourceWaveformSummary {
-  const safeBucketSize = Math.max(1, Math.floor(bucketSize));
-  const bucketCount = Math.max(1, Math.ceil(buffer.length / safeBucketSize));
-  const amplitudes = computePeakBuckets(
-    buffer,
-    Array.from({ length: bucketCount }, (_, bucketIndex) => {
-      const bucketStart = bucketIndex * safeBucketSize;
-      const bucketEnd = Math.min(buffer.length, bucketStart + safeBucketSize);
-      return { bucketStart, bucketEnd };
-    }),
-  );
+  const safeBucketSize = Math.max(1, Math.floor(bucketSize) || 1);
+  const spectrum = analyzeAudioSpectrumSummary(channelsOf(buffer), buffer.sampleRate, safeBucketSize);
 
   return {
     sourceKey,
     sampleRate: buffer.sampleRate,
     totalSamples: buffer.length,
     bucketSize: safeBucketSize,
-    amplitudes,
+    amplitudes: spectrum.peaks,
+    spectrum
   };
 }
 
@@ -121,27 +101,30 @@ export function buildWaveformSampleBuckets(params: {
   });
 }
 
-/** 从波形摘要中采样指定桶的峰值振幅 */
-export function sampleSourceWaveformSummary(
-  summary: SourceWaveformSummary,
-  buckets: SampleBucket[],
-): number[] {
-  return buckets.map(({ bucketStart, bucketEnd }) => {
-    if (bucketEnd <= bucketStart) return 0;
+/** Weight partial buckets and band ratios by duration and energy when zoomed out. */
+export function sampleWaveformBar(summary: SourceWaveformSummary, bucket: SampleBucket, channel?: number) {
+  const { spectrum, bucketSize, totalSamples } = summary;
+  const envelope = channel === undefined ? spectrum : spectrum?.stereo?.[channel];
+  const peaks = envelope?.peaks ?? summary.amplitudes;
+  const start = Math.max(0, bucket.bucketStart);
+  const end = Math.min(totalSamples, bucket.bucketEnd);
+  let peak = 0, power = 0, low = 0, mid = 0, high = 0;
+  const limit = end > start ? Math.ceil(end / bucketSize) : 0;
+  for (let i = Math.floor(start / bucketSize); i < limit; i++) {
+    peak = Math.max(peak, peaks[i]!);
+    if (!envelope) continue;
+    const samples = Math.min(end, (i + 1) * bucketSize) - Math.max(start, i * bucketSize);
+    const weight = samples * envelope.rms[i]! ** 2;
+    power += weight;
+    low += weight * envelope.lowBand[i]!;
+    mid += weight * envelope.midBand[i]!;
+    high += weight * envelope.highBand[i]!;
+  }
+  return { peak, rms: end > start ? Math.sqrt(power / (end - start)) : 0, low, mid, high };
+}
 
-    const startIndex = Math.max(0, Math.floor(bucketStart / summary.bucketSize));
-    const endIndex = Math.min(
-      summary.amplitudes.length,
-      Math.max(startIndex + 1, Math.ceil(bucketEnd / summary.bucketSize)),
-    );
-
-    let maxAmplitude = 0;
-    for (let i = startIndex; i < endIndex; i++) {
-      const amplitude = summary.amplitudes[i] ?? 0;
-      if (amplitude > maxAmplitude) maxAmplitude = amplitude;
-    }
-    return maxAmplitude;
-  });
+export function sampleSourceWaveformSummary(summary: SourceWaveformSummary, buckets: SampleBucket[]): number[] {
+  return buckets.map(bucket => sampleWaveformBar(summary, bucket).peak);
 }
 
 // ============================================================
@@ -149,68 +132,132 @@ export function sampleSourceWaveformSummary(
 // ============================================================
 
 interface CacheEntry {
-  summary: SourceWaveformSummary;
-  /** 防止同一 URL 的并发加载 */
-  promise: Promise<SourceWaveformSummary> | null;
+  peaks: Promise<SourceWaveformSummary>;
+  promise: Promise<SourceWaveformSummary>;
+  ready: boolean;
+}
+
+function yieldToUI(signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 0);
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
+const BUCKET = DEFAULT_WAVEFORM_BUCKET_SIZE;
+const SLICE_BUCKETS = 65536 / BUCKET;
+
+async function buildPeaks(sourceKey: string, buffer: AudioBuffer, signal: AbortSignal): Promise<SourceWaveformSummary> {
+  const amplitudes = new Float32Array(Math.ceil(buffer.length / BUCKET));
+  let deadline = performance.now() + 4;
+  for (let i = 0; i < amplitudes.length && !signal.aborted; i += SLICE_BUCKETS) {
+    const end = Math.min(i + SLICE_BUCKETS, amplitudes.length);
+    for (const data of channelsOf(buffer)) {
+      for (let b = i; b < end; b++) {
+        const stop = Math.min(buffer.length, (b + 1) * BUCKET);
+        let peak = amplitudes[b]!;
+        for (let j = b * BUCKET; j < stop; j++) {
+          const sample = Math.abs(data[j]!);
+          if (sample > peak && Number.isFinite(sample)) peak = sample;
+        }
+        amplitudes[b] = peak;
+      }
+    }
+    if (performance.now() >= deadline && end < amplitudes.length) {
+      await yieldToUI(signal);
+      deadline = performance.now() + 4;
+    }
+  }
+  return { sourceKey, sampleRate: buffer.sampleRate, totalSamples: buffer.length, bucketSize: BUCKET, amplitudes };
 }
 
 export class WaveformCache {
   private cache = new Map<string, CacheEntry>();
+  private tiles = new Map<string, { url: string; data: Float32Array }>();
 
   has(audioUrl: string): boolean {
-    return Boolean(this.cache.get(audioUrl)?.summary);
+    return Boolean(this.cache.get(audioUrl)?.ready);
   }
 
   get size(): number {
     return this.cache.size;
   }
 
-  /** 解码音频文件并构建波形摘要（带缓存） */
-  async getSourceSummary(audioUrl: string): Promise<SourceWaveformSummary> {
-    const existing = this.cache.get(audioUrl);
-    if (existing?.summary) return existing.summary;
-
-    // 如果已有正在进行的加载，等待它完成
-    if (existing?.promise) return existing.promise;
-
-    const promise = this.loadAndBuild(audioUrl);
-    this.cache.set(audioUrl, { summary: null as unknown as SourceWaveformSummary, promise });
-
-    try {
-      const summary = await promise;
-      // 仅在仍对应当前挂起条目时回填，防止 invalidate/clear 后的并发解码复活幽灵缓存
-      if (this.cache.get(audioUrl)?.promise === promise) {
-        this.cache.set(audioUrl, { summary, promise: null });
-      }
-      return summary;
-    } catch (err) {
-      if (this.cache.get(audioUrl)?.promise === promise) {
-        this.cache.delete(audioUrl);
-      }
-      throw err;
+  getSourceSummary(url: string, onPeaks?: (summary: SourceWaveformSummary) => void): Promise<SourceWaveformSummary> {
+    const engine = getAudioEngine();
+    const signal = engine.bufferSignal(url);
+    let entry = this.cache.get(url);
+    if (!entry) {
+      const peaks = engine.loadAudioBuffer(url).then(buffer => buildPeaks(url, buffer, signal));
+      const discard = () => {
+        if (this.cache.get(url) !== entry) return;
+        this.cache.delete(url);
+        for (const [key, tile] of this.tiles) if (tile.url === url) this.tiles.delete(key);
+      };
+      signal.addEventListener("abort", discard, { once: true });
+      const promise = peaks.then(async summary => {
+        if (signal.aborted) return summary;
+        await yieldToUI(signal);
+        const buffer = engine.getCachedBuffer(url);
+        if (signal.aborted || !buffer) return summary;
+        const analyzer = createSpectrumAnalyzer(buffer.length, buffer.sampleRate, buffer.numberOfChannels, BUCKET);
+        let deadline = performance.now() + 4;
+        while (!analyzer.advance(channelsOf(buffer), SLICE_BUCKETS)) {
+          if (performance.now() < deadline) continue;
+          await yieldToUI(signal);
+          if (signal.aborted) return summary;
+          deadline = performance.now() + 4;
+        }
+        summary.amplitudes = analyzer.summary.peaks;
+        summary.spectrum = analyzer.summary;
+        if (entry && this.cache.get(url) === entry) entry.ready = true;
+        return summary;
+      }).catch(error => {
+        signal.removeEventListener("abort", discard);
+        discard();
+        throw error;
+      });
+      entry = { peaks, promise, ready: false };
+      this.cache.set(url, entry);
     }
+    if (onPeaks && !entry.ready) {
+      return Promise.all([entry.promise, entry.peaks.then(summary => {
+        if (!signal.aborted) onPeaks(summary);
+      })]).then(([result]) => result);
+    }
+    return entry.promise;
   }
 
-  private async loadAndBuild(audioUrl: string): Promise<SourceWaveformSummary> {
-    const audioContext = new AudioContext();
-    try {
-      const response = await fetch(audioUrl);
-      const arrayBuffer = await response.arrayBuffer();
-      const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-      return buildSourceWaveformSummary(audioUrl, audioBuffer);
-    } finally {
-      void audioContext.close();
+  /** Visible, clip-aligned tiles only. Reuse overlapping tiles on scroll and all tiles on gain/theme changes. */
+  getSpectrogram(url: string, start: number, end: number, columns: number): Float32Array | undefined {
+    const buffer = getAudioEngine().getCachedBuffer(url);
+    if (!buffer || !this.cache.has(url)) return;
+    const key = `${url}:${start}:${end}:${columns}`;
+    let tile = this.tiles.get(key);
+    if (tile) {
+      this.tiles.delete(key);
+    } else {
+      const data = computeSpectrogramColumns(channelsOf(buffer), buffer.sampleRate, start, end, columns);
+      tile = { url, data };
+      if (this.tiles.size >= 256) this.tiles.delete(this.tiles.keys().next().value!);
     }
+    this.tiles.set(key, tile);
+    return tile.data;
   }
 
   /** 清除指定 URL 的缓存 */
   invalidate(audioUrl: string): void {
-    this.cache.delete(audioUrl);
+    if (this.cache.has(audioUrl)) getAudioEngine().invalidateBuffer(audioUrl);
   }
 
   /** 清除所有缓存 */
   clear(): void {
-    this.cache.clear();
+    for (const url of this.cache.keys()) this.invalidate(url);
   }
 }
 

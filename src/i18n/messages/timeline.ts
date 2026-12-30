@@ -27,6 +27,14 @@ const zhCN = {
     removeKeyframe: '移除游标处的{channel}关键帧',
     noEffects: '暂无附加特效',
   },
+  labels: {
+    title: '颜色标签', select: '选中同色标签片段', clear: '清除标签',
+    red: '红色', orange: '橙色', yellow: '黄色', green: '绿色', teal: '青色', blue: '蓝色', purple: '紫色', pink: '粉色'
+  },
+  minimap: {
+    hint: '点击居中，拖动滑窗平移，拖动两端缩放，双击适配全长',
+    compact: '紧凑轨道（36 px）', standard: '默认轨道（40 px）', film: '胶片轨道（76 px）', collapse: '收起全部属性通道'
+  },
   track: {
     expand: '展开轨道动画',
     subTracks: '展开/收起子轨道（{n}）',
@@ -38,7 +46,7 @@ const zhCN = {
     renameRequired: '轨道名称不能为空。',
     renameConfirm: '确定',
     resize: '调整「{name}」的高度',
-    resizeHint: '拖动调整轨道高度，双击恢复默认',
+    resizeHint: '拖动调整轨道高度，按住 Shift 同步调整全部轨道，双击恢复默认',
     remove: '删除轨道',
     mute: '静音轨道',
     unmute: '取消静音轨道',
@@ -226,6 +234,14 @@ const en: typeof zhCN = {
     removeKeyframe: 'Remove {channel} keyframe at playhead',
     noEffects: 'No attached effects',
   },
+  labels: {
+    title: 'Color labels', select: 'Select label group', clear: 'Clear label',
+    red: 'Red', orange: 'Orange', yellow: 'Yellow', green: 'Green', teal: 'Teal', blue: 'Blue', purple: 'Purple', pink: 'Pink'
+  },
+  minimap: {
+    hint: 'Click to center, drag to pan, drag either edge to zoom, double-click to fit',
+    compact: 'Compact tracks (36 px)', standard: 'Default tracks (40 px)', film: 'Filmstrip tracks (76 px)', collapse: 'Collapse all property channels'
+  },
   track: {
     expand: 'Expand track animation',
     subTracks: 'Toggle sub-tracks ({n})',
@@ -237,7 +253,7 @@ const en: typeof zhCN = {
     renameRequired: 'Track name cannot be empty.',
     renameConfirm: 'Confirm',
     resize: 'Resize {name}',
-    resizeHint: 'Drag to resize the track. Double-click to reset.',
+    resizeHint: 'Drag to resize. Hold Shift to resize all tracks. Double-click to reset.',
     remove: 'Delete track',
     mute: 'Mute track',
     unmute: 'Unmute track',
@@ -421,6 +437,14 @@ const ja: typeof zhCN = {
     removeKeyframe: '再生ヘッド位置の{channel}キーフレームを削除',
     noEffects: '適用中のエフェクトはありません',
   },
+  labels: {
+    title: 'カラーラベル', select: '同じラベル色のクリップを選択', clear: 'ラベルを解除',
+    red: '赤', orange: 'オレンジ', yellow: '黄', green: '緑', teal: '青緑', blue: '青', purple: '紫', pink: 'ピンク'
+  },
+  minimap: {
+    hint: 'クリックで中央に移動、ドラッグでスクロール、両端でズーム、ダブルクリックで全体表示',
+    compact: 'コンパクト（36 px）', standard: '標準（40 px）', film: 'フィルムストリップ（76 px）', collapse: 'すべてのプロパティチャンネルを閉じる'
+  },
   track: {
     expand: 'トラックのアニメーションを展開',
     subTracks: 'サブトラックの表示切替（{n}）',
@@ -432,7 +456,7 @@ const ja: typeof zhCN = {
     renameRequired: 'トラック名を入力してください。',
     renameConfirm: '確定',
     resize: '「{name}」の高さを調整',
-    resizeHint: 'ドラッグでトラックの高さを調整、ダブルクリックでリセット',
+    resizeHint: 'ドラッグで高さを調整、Shift で全トラックを同時調整、ダブルクリックでリセット',
     remove: 'トラックを削除',
     mute: 'トラックをミュート',
     unmute: 'トラックのミュートを解除',

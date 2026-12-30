@@ -5,6 +5,8 @@ import { useI18n } from "vue-i18n";
 import { ArrowDown, Download, FolderSync, Grid2X2, List, MessageSquareText, Plus, Search, Settings, Upload } from "lucide-vue-next";
 import WindowControls from "@/components/editor/WindowControls.vue";
 import SettingsView from "@/views/SettingsView.vue";
+import ProjectCreationFields from "@/components/ProjectCreationFields.vue";
+import { useEditorPreferencesStore } from "@/stores/editorPreferences";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -67,6 +69,8 @@ const error = computed(() =>
 );
 const isCreating = ref(false);
 const isCreateOpen = ref(false);
+const preferences = useEditorPreferencesStore();
+const projectOptions = ref({ ...preferences.projectDefaults });
 const isSettingsOpen = ref(false);
 const isRemoveOpen = ref(false);
 const backupProjectId = ref("");
@@ -98,7 +102,8 @@ const openSandbox = () => {
   if (!isDevSandbox) return;
   const project = createMemorySandboxProject(
     t("projects.sandboxProjectName"),
-    t("timeline.defaultTrackName", { n: 1 })
+    t("timeline.defaultTrackName", { n: 1 }),
+    preferences.projectDefaults
   );
   emit("open", project.id);
 };
@@ -126,6 +131,7 @@ const refresh = async () => {
 };
 onMounted(refresh);
 const showCreate = () => {
+  projectOptions.value = { ...preferences.projectDefaults };
   name.value = "";
   directory.value = null;
   desktopDirectory.value = null;
@@ -213,10 +219,10 @@ const create = async () => {
   try {
     const trackName = t("timeline.defaultTrackName", { n: 1 });
     const project = storageMode.value === "browser"
-      ? await createBrowserWorkspaceProject(projectName, trackName)
+      ? await createBrowserWorkspaceProject(projectName, trackName, projectOptions.value)
       : isDesktop
-        ? await createDesktopFolderProject(projectName, trackName, desktopDirectory.value!)
-        : await createFolderProject(projectName, trackName, directory.value!);
+        ? await createDesktopFolderProject(projectName, trackName, desktopDirectory.value!, projectOptions.value)
+        : await createFolderProject(projectName, trackName, directory.value!, projectOptions.value);
     isCreateOpen.value = false;
     emit("open", project.id);
   } catch (cause) {
@@ -559,12 +565,12 @@ const confirmRemove = async () => {
       </DialogContent>
     </Dialog>
     <Dialog :open="isCreateOpen" @update:open="isCreateOpen = $event"
-      ><DialogContent class="sm:max-w-[440px]"
+      ><DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[464px]"
         ><DialogHeader
           ><DialogTitle>{{ t("projects.createTitle") }}</DialogTitle
           ><DialogDescription>{{ t("projects.createDescription") }}</DialogDescription></DialogHeader
         >
-        <form @submit.prevent="create">
+        <form class="min-w-0" @submit.prevent="create">
           <Label for="project-name">{{ t("projects.name") }}</Label><Input
             id="project-name"
             v-model="name"
@@ -573,6 +579,7 @@ const confirmRemove = async () => {
             maxlength="60"
             required
           />
+          <ProjectCreationFields v-model:canvas="projectOptions.canvas" v-model:fps="projectOptions.fps" class="mt-4" />
           <RadioGroup v-if="!isDesktop" v-model="storageMode" class="mt-4">
             <label class="flex items-start gap-2 text-sm"><RadioGroupItem value="browser" /><span><strong>{{ t("projects.browserWorkspace") }}</strong><small class="block text-muted-foreground">{{ t("projects.browserWorkspaceDescription") }}</small></span></label>
             <label v-if="supportsFolder" class="mt-3 flex items-start gap-2 text-sm"><RadioGroupItem value="folder" /><span><strong>{{ t("projects.local") }}</strong><small class="block text-muted-foreground">{{ t("projects.localFolderDescription") }}</small></span></label>
@@ -581,24 +588,22 @@ const confirmRemove = async () => {
             {{ t("projects.browserCreateWarning") }}
           </p>
           <div v-if="isDesktop || storageMode === 'folder'" class="mt-4">
-            <button type="button" class="ui-button" @click="selectDirectory">
-              {{ t("projects.selectFolder") }}</button><span
-              class="mt-2 block break-all text-xs text-muted-foreground"
-              >{{ desktopDirectory || directory?.name || t("projects.emptyFolder") }}</span
-            >
+            <Button type="button" variant="outline" @click="selectDirectory">{{ t("projects.selectFolder") }}</Button>
+            <span class="mt-2 block break-all text-xs text-muted-foreground">
+              {{ desktopDirectory || directory?.name || t("projects.emptyFolder") }}
+            </span>
           </div>
-          <DialogFooter class="mt-6"
-            ><button type="button" class="ui-button" @click="isCreateOpen = false">{{ t("app.cancel") }}</button
-            ><button
+          <DialogFooter class="mt-6">
+            <Button type="button" variant="outline" @click="isCreateOpen = false">{{ t("app.cancel") }}</Button>
+            <Button
               type="submit"
               :disabled="isCreating || !name.trim() || (storageMode === 'folder' && !(isDesktop ? desktopDirectory : directory))"
-              class="ui-button ui-button-primary"
             >
               {{ t("projects.create") }}
-            </button></DialogFooter
-          >
-        </form></DialogContent
-      ></Dialog
-    >
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

@@ -24,6 +24,10 @@ const zhCN = {
   offset: '源偏移 (ms)',
   reset: '重置裁剪',
   align: '对齐播放头',
+  view: '波形视图：{mode}',
+  frequency: '频谱着色',
+  classic: '经典',
+  spectrogram: '频谱图',
 }
 
 const en: typeof zhCN = {
@@ -36,6 +40,10 @@ const en: typeof zhCN = {
   offset: 'Source in (ms)',
   reset: 'Reset trim',
   align: 'To playhead',
+  view: 'Waveform view: {mode}',
+  frequency: 'Frequency bands',
+  classic: 'Classic',
+  spectrogram: 'Spectrogram',
 }
 
 const ja: typeof zhCN = {
@@ -48,6 +56,10 @@ const ja: typeof zhCN = {
   offset: 'ソース開始 (ms)',
   reset: 'トリムをリセット',
   align: 'ヘッドに揃える',
+  view: '波形表示：{mode}',
+  frequency: '周波数帯別',
+  classic: 'クラシック',
+  spectrogram: 'スペクトログラム',
 }
 
 export default { 'zh-CN': zhCN, en, ja }

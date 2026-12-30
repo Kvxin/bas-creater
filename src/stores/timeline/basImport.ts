@@ -64,7 +64,7 @@ export const createTimelineBasImport = (ctx: TimelineStoreContext) => {
 
     try {
       const created = objects.map((object) => {
-        const resource = danmuStore.add(object.resource.type, { ...object.resource }, { select: false });
+        const resource = danmuStore.add(object.resource.type, { ...object.resource }, { select: false, imported: true });
         createdResourceIds.push(resource.id);
         return { object, resource };
       });

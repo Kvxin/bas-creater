@@ -57,7 +57,7 @@
 - 默认 `DEFAULT_TIMELINE_FPS = 30`，预设 `TIMELINE_FPS_PRESETS = [24, 25, 30, 60]`，钳制区间 `[1, 240]`。
 - 缩放倍率区间 `[MIN_TIMELINE_ZOOM, MAX_TIMELINE_ZOOM] = [0.1, 1200]`（默认 `DEFAULT_TIMELINE_ZOOM = 50`），保留 `0.01%` 小数精度（`roundTimelineZoom`）并随 `.basproj` `timeline.zoomScale` 持久化恢复；`getRulerTicks` 在低 `pps` 下自动切换 `1s`–`60s` 粗粒度刻度，保证主刻度标签间距不重叠。
 - **适配全长缩放（`computeFitTimelineZoom` / `TimelineToolbar.vue` / `Shift+Z`）**：按视口宽度与全长及片段最小渲染宽度（普通 `2px`、分组 `28px`）向下保留两位小数计算倍率并将 `scrollLeft` 归零，空工程回退 `DEFAULT_TIMELINE_ZOOM`（`50%`）。
-- **播放态自动跟随（`resolvePlayheadFollowScrollLeft` / `TimelinePanel.vue`）**：仅在 `isPlaying` 为 `true` 且播放头越出可视安全区时执行翻页式横向滚动（不扰动 `scrollTop`）；用户播放中主动横向滚动后本轮播放让位，直到重新起播或触发适配全长后恢复。
+- **播放态自动跟随（`resolvePlayheadFollowScrollLeft` / `TimelinePanel.vue`）**：仅在 `isPlaying` 为 `true` 且播放头越出可视安全区时执行翻页式横向滚动（不扰动 `scrollTop`）；播放中主动横向滚动或拖动导览条后，本轮播放让位。重新起播、工具栏适配、`Shift+Z` 或双击导览条适配全长均恢复跟随。双击只更新当前层级的临时倍率。
 - 关键帧合并容差 `getKeyframeToleranceMs` 动态随帧率收缩（`min(15, max(1, floor(450 / fps)))`），防止 60fps 相邻单帧（`16.7ms`）被误合并。
 - `formatFrameTimecode` 含 `+1e-2` 帧补偿消除 `0.1ms` 量化截断漂移；`parseTimelineJumpInput` 统一解析 `HH:MM:SS:FF`、`MM:SS:FF`（`frames` 模式）、`f<N>`/`frames` 纯整数帧号以及 `parseStartTimeInput` 复合时长文本，并量化钳制到 `[0, durationMs]`；`stepFrameTimeMs` 在偏离帧边界 `> 0.02` 帧时先落到紧邻帧边界。
 - **工作区入/出点与循环区间**：`normalizeWorkArea` / `resolvePlaybackLoopBounds` 将工作区定为左闭右开 `[inMs, outMs)`（未设工作区时循环回退至 `[0, durationMs)`），自动交换反序 `in > out` 并钳制最小跨度 `>= max(100ms, getMinClipDurationMs(fps))`；工作区与循环开关均为纯运行时状态，切换嵌套分组或加载工程时自动清空工作区，不写入 `.basproj` 亦不污染撤销栈。
@@ -68,6 +68,8 @@
 - **节拍与标记驱动编排**：`src/core/markerChoreography.ts` 以当前作用域 `TimelineMarker` 为输入，提供 `filterChoreographyMarkers`、`computeArrangeClipsToMarkers`、`computeQuantizeClipsToMarkers`、`computeQuantizeKeyframesToMarkers` 与 `buildMarkerBeatKeyframes`。编排按 `(startTime, trackIndex, clipIndex, clipId)` 确定性排序，支持 `all`/`beat`/`manual` 标记过滤、步幅、播放头/首片段锚点、下一标记定长、音频源时长上限与容差量化；音频片段的定长结果严格不超过 `sourceDuration - sourceInMs`，即使剩余源时长小于时间轴最小时长也保持该上限。关键帧量化只移动非基态帧并接入标记类型筛选，节拍脉冲/交替摇摆/步进生成器限制在片段窗口内并受 `MAX_BEAT_IMPULSE_MARKERS = 256` 保护；脉冲在相邻标记过近时按间距确定性压缩 attack/release，避免脉冲区间重叠。`opacity`、`scale`、`fov` 生成值始终经过边界钳制。`MarkerBeatPopover.vue` 提供属性、phase、pattern、attack/release、easing 与命中数预览；`TimelineToolbar.vue` 捕获音频解码失败并显示非阻塞状态。Store 层经 `arrangeClipsToMarkers`、`quantizeClipsToMarkers`、`quantizeKeyframesToMarkers` 与 `generateMarkerBeatKeyframes` 复用锁轨门控、单次同步变更和现有历史/自动保存链路。
 
 ### 3. 音频瞬态节拍检测
+
+当前层级有音频轨道时，`TimelineToolbar.vue` 显示波形视图选择器。`TimelinePanel.vue` 用 `useStorage` 在 `localStorage` 的 `danmakucut:waveform-view` 记忆 `frequency`（默认）、`classic` 或 `spectrogram`，非法值回退到 `frequency`。偏好不进入工程、选区、撤销或自动保存；三种视图的采样和失效见[编辑器状态与音频](editor-state-audio.md)。
 
 `src/core/audioBeats.ts` 的 `computeRmsEnvelope` 与 `detectAudioBeatsFromEnvelope` 使用对数能量通量、局部均值/标准差阈值和最小间隔峰值拾取，在 `[sourceInMs, sourceInMs + clipDurationMs)` 音源窗口内检测并映射到根时间轴，结果量化到 `0.1ms` 且受 `MAX_AUDIO_BEAT_MARKERS = 512` 限制；`src/utils/audio/audio-beats.ts` 仅负责从 `AudioBuffer` 提取多声道 PCM，`useTimelineStore.detectBeatMarkersFromClip` 通过 `mergeBeatMarkers` 追加检测结果并保留手动标记，工具栏与音频片段右键菜单共用该入口。
 
@@ -140,11 +142,19 @@
 若片段左侧扩展后首个显式帧位于基态之前，新增的更早路点继承该首帧保持的非路径属性。向基态过渡时，深度以 `clip.z`（缺省为 0）为终值，与 `evaluateClipZAtTime` 一致。
 
 BAS 同一微段共用插值进度，插入位置帧会切断其他通道的动画，因此在相交处同步补采原有连续通道，非线性段分段线性逼近，阶梯按跳变前后补点；文字、字号等瞬时字段仍只在原时刻出现。固定段数指生成的路径段数，保留既有通道时最终时间点数可增加。超过 20 圈、1024 段自适应采样、窗口内相交阶梯缓动累计超过 1024 阶或精度不足时阻止应用。覆盖测试：`tests/follow-path.test.ts`。
+### 7. 缩略导览、颜色标签与轨道密度
+
+- `src/core/timelineMinimap.ts` 负责视口几何。`TimelinePanel.vue` 与 `TimelineMinimap.vue` 共用当前层级时长加右侧 10 秒操作余量，空工程为零。滑窗宽度最低 20 个 CSS 像素（槽宽不足时占满），平移以剩余行程比例换算；点击用真实时间居中。缩放始终从按下时的实际可视时间跨度、对侧时间和累计位移求解，受内容边界与倍率上下限约束。拖动不累加取整误差，最终滚动精度由浏览器决定。
+- `collectMinimapOverviewItems` 按当前层级遍历可见主轨和摄像机子轨，折叠的子轨仍参与，分组仅画自身。按资源类型或标签着色，禁用片段降低不透明度。手动标记、节拍、工作区 `[startMs, endMs)` 和播放头均使用当前层级时间。单个 Canvas 按设备像素比绘制，布局、主题或数据改变才更新矩形缓存。播放头刷新和拖动各用 `requestAnimationFrame` 合帧，松手同步取末次指针，取消恢复原视口。双击与 `Shift+Z` 复用 `zoomToFit` 的适配计算。
+- `src/core/timelineLabels.ts` 提供 `TIMELINE_LABEL_COLORS` 和可见轨道判定。片段显式 `labelColor` 优先，未设置时继承所在轨道，两者都未设置时沿用类型色。轨道头 3px 色条标识轨色，片段 2px 左边框标识覆盖。清除片段色恢复继承。主轨、摄像机子轨、弹幕、分组、摄像机、音频的右键色带共用 `resolveLabelMenu`；多选只写可编辑片段。`selectClipsByLabelColor` 匹配当前层级同一生效标签，跳过隐藏及被视觉独奏排除的轨道和其子轨，允许只读选中锁定片段。无标签时禁止按类型色批选。拆分和克隆保留显式色，换轨后无显式色的片段继承新轨道。
+- 头部列下方提供 36、40、76px 轨高和收起全部属性通道；后者复用 `setTrackExpandedChannels`。`TimelineTrackResizeHandle.vue` 在左右两列共用指针捕获，拖动时按住 Shift 统一当前层级主轨和子轨的高度，预览只写本地草稿。松手提交，取消或丢失捕获丢弃草稿。36–160px 的高度由两列共用，胶片条阈值仍为 56px。偏好与标签的存储边界见 [工程存储](project-storage.md)。
 
 ## Verification
 
 ```sh
 node --import tsx --test tests/timeline-store.test.ts tests/timeline-trim-ripple.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts tests/timeline-zoom-follow.test.ts tests/batch-clip-properties.test.ts
+node --import tsx --test tests/timeline-minimap.test.ts tests/project-schema.test.ts
+pnpm test:e2e:web timeline-minimap.spec.ts timeline-zoom-fit-follow.spec.ts
 pnpm test:storage
 pnpm test:architecture
 pnpm type-check

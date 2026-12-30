@@ -1,19 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
+import { createRenderer, nextTick, ref } from "vue";
+import { useProjectHistory } from "../src/composables/useProjectHistory";
 import type { TimelineClip, TimelineGroupClip, TimelineResourceClip, TimelineTrack } from "../src/types/timeline";
 import type { BasImportObject } from "../src/core/basImport";
 import { compileTimelineToBas } from "../src/core/compiler";
 import { normalizeProjectData, serializeProjectData } from "../src/core/projectSchema";
 import { BASE_KEYFRAME_ID } from "../src/core/keyframes";
 import { formatFrameTimecode, parseTimelineJumpInput } from "../src/core/timeline";
+import { collectMinimapOverviewItems } from "../src/core/timelineMinimap";
 import { GLOBAL_COMMANDS, MENU_REGISTRY } from "../src/config/menus";
 import { i18n } from "../src/i18n";
 import { useAssetsStore } from "../src/stores/assets";
 import { useAudioStore } from "../src/stores/audio";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
-import { nextTick, ref } from "vue";
+import { useEditorPreferencesStore } from "../src/stores/editorPreferences";
 import { mountHistory } from "./helpers/mountHistory";
 import { parseBas } from "./helpers/basParser";
 
@@ -136,7 +139,7 @@ test("pen tool prefers the selected free lane and skips hidden, locked, audio, c
   timeline.setCurrentTime(1000);
   timeline.selectTrack("parent");
   const clip = timeline.addPenPath(penPoints, false)!;
-  assert.deepEqual([clip.trackId, clip.startTime, clip.duration], ["parent", 1000, 2000]);
+  assert.deepEqual([clip.trackId, clip.startTime, clip.duration], ["parent", 1000, 5000]);
   assert.deepEqual(timeline.selectedClipIds, [clip.id]);
   assert.equal(danmu.selected?.type, "path");
   assert.equal(danmu.selectedId, clip.resourceId);
@@ -151,6 +154,7 @@ test("pen tool prefers the selected free lane and skips hidden, locked, audio, c
 
 test("pen tool keeps nested edits local and rejects blocked or degenerate drafts without writing (#115)", () => {
   const { timeline, danmu } = setup();
+  useEditorPreferencesStore().updateCreation({ defaultClipDurationMs: 2000 });
   assert.equal(typeof timeline.addPenPath, "function");
   const inner = track("inner", [textClip("base", "inner", 0)], { solo: true });
   timeline.loadTimeline([track("root", [group("g", "root", 2000, [inner])], { locked: true })]);
@@ -265,6 +269,139 @@ test("#147 inactive multiline text uses its effective size, percent font and pro
   assert.deepEqual(timeline.tracks[0]!.clips[0]!.overrides, {
     content: "ABCD\nZ", fontSize: "5%", anchorX: 0.5, anchorY: 0.5, x: "5%", y: "8.8889%"
   });
+});
+
+test("track and all clip menus support label editing and selecting a label group", () => {
+  for (const id of ["track-header", "subtrack-header", "timeline-clip", "timeline-camera-clip", "timeline-audio-clip", "timeline-group-clip"]) {
+    const items = MENU_REGISTRY[id]!.items;
+    assert.ok(items.some(item => item.id === "labelColors"), id);
+    assert.ok(items.some(item => item.action === "label.select"), id);
+  }
+});
+
+test("label inheritance, overrides, clearing, visibility, scope and locks are independent of resource identity", () => {
+  const { timeline } = setup();
+  timeline.loadTimeline([
+    track("a", [textClip("a1", "a", 0), textClip("a2", "a", 1000)]),
+    track("b", [textClip("b1", "b", 0)]),
+    track("hidden", [textClip("h", "hidden", 0)], { visible: false, labelColor: "red" }),
+    track("lock", [group("g", "lock", 0, [track("inner", [textClip("i", "inner", 0)], { labelColor: "red" })])], {
+      locked: true, labelColor: "red"
+    })
+  ]);
+  assert.ok(timeline.setTrackLabelColor("a", "red"));
+  assert.equal(timeline.setClipsLabelColor(["b1", "a1", "b1", "g", "i"], "red"), 2);
+  assert.equal(timeline.setClipsLabelColor(["a2"], "blue"), 1);
+  assert.equal(timeline.setTrackLabelColor("lock", "blue"), false);
+  timeline.selectClipsByLabelColor("red");
+  assert.deepEqual(timeline.selectedClipIds, ["a1", "b1", "g"]);
+  timeline.setClipsLabelColor(["a2"], undefined);
+  timeline.selectClipsByLabelColor("red");
+  assert.deepEqual(timeline.selectedClipIds, ["a1", "a2", "b1", "g"]);
+  timeline.setTrackLabelColor("a", undefined);
+  timeline.selectClipsByLabelColor("red");
+  timeline.selectClipsByLabelColor(undefined);
+  assert.deepEqual(timeline.selectedClipIds, ["a1", "b1", "g"]);
+  timeline.enterGroup("g");
+  assert.equal(timeline.setTrackLabelColor("inner", "teal"), false);
+  assert.equal(timeline.setClipsLabelColor(["i"], "blue"), 0);
+  timeline.selectClipsByLabelColor("red");
+  assert.deepEqual(timeline.selectedClipIds, ["i"]);
+});
+
+test("explicit labels survive split and copy, without changing BAS", () => {
+  const { timeline, danmu } = setup();
+  timeline.loadTimeline([track("a", [textClip("c", "a", 0)]), track("b")]);
+  const before = compileTimelineToBas(timeline.tracks, danmu.danmus);
+  timeline.setTrackLabelColor("a", "orange");
+  timeline.setClipsLabelColor(["c"], "purple");
+  assert.equal(compileTimelineToBas(timeline.tracks, danmu.danmus), before);
+  assert.equal(timeline.splitClip("c", 500)?.labelColor, "purple");
+  assert.equal(timeline.copyClipToTrack("c", "b", { startTime: 2000 })?.labelColor, "purple");
+  timeline.selectClipsByLabelColor("purple");
+  assert.equal(timeline.selectedClipIds.length, 3);
+});
+
+test("track and batch clip labels are separate history steps; minimap navigation adds no step", async () => {
+  const { timeline } = setup();
+  timeline.loadTimeline([
+    track("a", [textClip("a1", "a", 0)]),
+    track("b", [textClip("b1", "b", 0), group("g", "b", 1000, [track("inner", [textClip("i", "inner", 0)])])])
+  ], { zoomScale: 80 });
+  const hydrating = ref(true);
+  const noop = () => {};
+  const renderer = createRenderer<object, object>({
+    insert: noop, remove: noop, patchProp: noop, setText: noop, setElementText: noop,
+    createElement: () => ({}), createComment: () => ({}), createText: () => ({}),
+    parentNode: () => null, nextSibling: () => null
+  });
+  const app = renderer.createApp({ setup() {
+    useProjectHistory(hydrating, "label-history");
+    return () => null;
+  } });
+  const keys = new Set<(e: KeyboardEvent) => Promise<void>>();
+  const globals = {
+    window: {
+      addEventListener(type: string, fn: (e: KeyboardEvent) => Promise<void>) { if (type === "keydown") keys.add(fn); },
+      removeEventListener(type: string, fn: (e: KeyboardEvent) => Promise<void>) { if (type === "keydown") keys.delete(fn); }
+    },
+    navigator: { platform: "Win32" }, HTMLElement: class {}
+  };
+  const descriptors = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  const keypress = async (key: string) => {
+    for (const listener of keys) await listener({ key, ctrlKey: true, preventDefault: noop } as KeyboardEvent);
+    await nextTick();
+  };
+  try {
+    for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+    app.use(i18n);
+    app.mount({});
+    hydrating.value = false;
+    await nextTick();
+    timeline.setTrackLabelColor("a", "pink");
+    await nextTick();
+    timeline.setClipsLabelColor(["a1", "b1"], "green");
+    await nextTick();
+    timeline.setMinimapZoom(375);
+    await nextTick();
+    const labels = () => timeline.tracks.map(item => item.clips[0]!.labelColor);
+    await keypress("z");
+    assert.deepEqual(labels(), [undefined, undefined]);
+    assert.equal(timeline.tracks[0]!.labelColor, "pink");
+    await keypress("z");
+    assert.equal(timeline.tracks[0]!.labelColor, undefined);
+    await keypress("y");
+    await keypress("y");
+    assert.deepEqual(labels(), ["green", "green"]);
+    assert.equal(timeline.tracks[0]!.labelColor, "pink");
+    assert.equal(timeline.zoomScale, 375);
+
+    timeline.timelineScroll = { left: 401, top: 29 };
+    timeline.enterGroup("g");
+    timeline.setMinimapZoom(700);
+    timeline.timelineScroll = { left: 222, top: 10 };
+    timeline.setTrackLabelColor("inner", "blue");
+    await nextTick();
+    const revision = timeline.navigationRevision;
+    await keypress("z");
+    assert.deepEqual(timeline.activeGroupPath, []);
+    assert.equal(timeline.zoomScale, 375, "undo returning to the root must restore the root minimap zoom");
+    assert.equal(timeline.getTimelineSettings().zoomScale, 80);
+    assert.deepEqual(timeline.timelineScroll, { left: 401, top: 29 });
+    assert.equal(timeline.navigationRevision, revision + 1);
+    await keypress("y");
+    assert.deepEqual(timeline.activeGroupPath, ["g"]);
+    assert.equal(timeline.zoomScale, 700);
+    assert.deepEqual(timeline.timelineScroll, { left: 222, top: 10 });
+    assert.equal(timeline.tracks[0]!.labelColor, "blue");
+  } finally {
+    app.unmount();
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+  assert.equal(keys.size, 0);
 });
 
 test("addClip types empty tracks, rejects mismatched resources, and removing the last clip clears the type", () => {
@@ -536,7 +673,7 @@ test("disposing timeline drag and playhead scopes cancels active drags without c
   try {
     const { timeline, danmu, audio } = setup();
     const initialClip: TimelineResourceClip = {
-      ...textClip("c1", "t", 0, { duration: 1000 }),
+      ...textClip("c1", "t", 0, { duration: 1000, labelColor: "orange" }),
       keyframes: [{ id: "kf1", timeMs: 200, interpolation: "linear", properties: { x: "10%" } }]
     };
     timeline.loadTimeline([track("t", [initialClip])]);
@@ -608,6 +745,10 @@ test("disposing timeline drag and playhead scopes cancels active drags without c
     assert.equal(afterClip.startTime, 0);
     assert.equal(afterClip.duration, 1000);
     assert.equal(afterClip.keyframes?.[0]?.timeMs, 200);
+    const overview = collectMinimapOverviewItems(timeline.tracks, timeline.markers, timeline.workArea);
+    assert.equal(overview.clips[0]!.labelColor, "orange");
+    assert.equal(overview.clips[0]!.startMs, 0);
+    assert.equal(overview.clips[0]!.durationMs, 1000);
   } finally {
     (globalThis as any).window = prevWindow;
     (globalThis as any).document = prevDocument;
@@ -754,9 +895,13 @@ test("60fps consecutive single-frame keyframes, sub-frame splits, and timeline m
     timeline.rootMarkers.map((marker) => marker.timeMs),
     [250, 750, 1250, 1750, 2250, 2750, 3250, 3750, 4250]
   );
+  timeline.setMinimapZoom(375);
   const roundTripped = roundTripTimeline(timeline, "proj_group_beats");
   timeline.loadTimeline(roundTripped.tracks, roundTripped.timeline);
+  assert.equal(timeline.zoomScale, 50);
   timeline.enterGroup("g");
+  const overview = collectMinimapOverviewItems(timeline.tracks, timeline.markers, timeline.workArea);
+  assert.deepEqual(overview.markers, [{ timeMs: 250, beat: true }, { timeMs: 750, beat: true }]);
   assert.deepEqual(
     timeline.markers.map((marker) => marker.timeMs),
     [250, 750]

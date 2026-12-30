@@ -50,7 +50,9 @@ export const CANVAS_PRESETS = [
     previewClass: "h-3 w-5",
     width: 1920,
     height: 1080
-  }
+  },
+  { label: "1440×1080", aspect: "4:3", previewClass: "h-3 w-4", width: 1440, height: 1080 },
+  { label: "1080×1080", aspect: "1:1", previewClass: "size-4", width: 1080, height: 1080 }
 ] as const;
 
 export type CanvasPreset = (typeof CANVAS_PRESETS)[number];

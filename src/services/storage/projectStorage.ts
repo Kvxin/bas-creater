@@ -4,6 +4,8 @@ import { listBrowserBackups, readBrowserBackup } from "./browserBackups";
 import type { AudioResource } from "@/types/resource";
 import type { BasProjectData, ProjectAsset } from "@/types/storage";
 import { AppError, toAppError, toStructuredError } from "@/core/errors";
+import { sanitizeCreationPreferences } from "@/core/editorPreferences";
+import type { CoordinateReferenceSize } from "@/core/coordinates";
 import { createDesktopProject, openDesktopProject, saveDesktopProject, readDesktopAudio, deleteDesktopProjectFile, projectFileName, type DesktopProjectSession } from "./desktopProjectFile";
 import { normalizeProjectData, serializeProjectData, PROJECT_VERSION } from "@/core/projectSchema";
 import { isDesktopApp, saveTextFile } from "@/utils/desktop";
@@ -231,17 +233,24 @@ export async function listProjects(): Promise<RecentProject[]> {
   return projects;
 }
 
-function newProject(name: string, trackName: string): BasProjectData {
+export type ProjectCreationOptions = { canvas?: CoordinateReferenceSize; fps?: number };
+
+function newProject(name: string, trackName: string, options: ProjectCreationOptions = {}): BasProjectData {
   const now = Date.now();
+  const { defaultCanvas: canvas, defaultFps: fps } = sanitizeCreationPreferences({
+    defaultCanvas: options.canvas, defaultFps: options.fps
+  });
   return {
     version: PROJECT_VERSION, id: crypto.randomUUID(), name, createdAt: now, updatedAt: now,
-    canvas: { width: 800, height: 450 }, timeline: { duration: 0 }, danmus: [], audioMeta: [], assets: [], bins: [],
+    canvas, timeline: { duration: 0, fps }, danmus: [], audioMeta: [], assets: [], bins: [],
     tracks: [{ id: "track_1", name: trackName, clips: [], visible: true, muted: false, locked: false }]
   };
 }
 
-export async function createFolderProject(name: string, trackName: string, directory: FileSystemDirectoryHandle): Promise<BasProjectData> {
-  const project = newProject(name, trackName);
+export async function createFolderProject(
+  name: string, trackName: string, directory: FileSystemDirectoryHandle, options?: ProjectCreationOptions
+): Promise<BasProjectData> {
+  const project = newProject(name, trackName, options);
   const opened = await createBrowserProject(directory, projectFileName(name), project);
   await clearProjectSessions(project.id);
   browserSessions.set(project.id, opened);
@@ -251,8 +260,10 @@ export async function createFolderProject(name: string, trackName: string, direc
 }
 
 /** 创建不依赖文件夹权限的 IndexedDB 浏览器工作区工程。 */
-export async function createBrowserWorkspaceProject(name: string, trackName: string): Promise<BasProjectData> {
-  const project = newProject(name, trackName);
+export async function createBrowserWorkspaceProject(
+  name: string, trackName: string, options?: ProjectCreationOptions
+): Promise<BasProjectData> {
+  const project = newProject(name, trackName, options);
   const session = await createWorkspaceProject(project);
   await clearProjectSessions(project.id);
   workspaceSessions.set(project.id, session);
@@ -289,8 +300,10 @@ export async function migrateBrowserWorkspaceProject(id: string, directory: File
   return opened.project;
 }
 
-export async function createDesktopFolderProject(name: string, trackName: string, directory: string): Promise<BasProjectData> {
-  const project = newProject(name, trackName);
+export async function createDesktopFolderProject(
+  name: string, trackName: string, directory: string, options?: ProjectCreationOptions
+): Promise<BasProjectData> {
+  const project = newProject(name, trackName, options);
   const session = await createDesktopProject(directory, project);
   await clearProjectSessions(project.id);
   desktopSessions.set(project.id, session);
@@ -309,8 +322,10 @@ export async function importBasprojToDesktopFolder(file: File, directory: string
 }
 
 /** 仅用于开发与自动化测试的纯内存沙盒工程，不写入磁盘、IndexedDB 或最近项目列表。 */
-export function createMemorySandboxProject(name: string, trackName: string): BasProjectData {
-  const project = newProject(name, trackName);
+export function createMemorySandboxProject(
+  name: string, trackName: string, options?: ProjectCreationOptions
+): BasProjectData {
+  const project = newProject(name, trackName, options);
   memorySessions.set(project.id, structuredClone(project));
   return project;
 }

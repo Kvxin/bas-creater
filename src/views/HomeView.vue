@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import VideoEditorLayout from "@/components/editor/EditorLayout.vue";
 import ProjectsView from "@/views/ProjectsView.vue";
+import { useEditorPreferencesStore } from "@/stores/editorPreferences";
 import {
   createMemorySandboxProject,
   discardMemorySandboxProject,
@@ -21,7 +22,8 @@ const shouldAutoOpenSandbox = () => {
 if (shouldAutoOpenSandbox()) {
   const project = createMemorySandboxProject(
     t("projects.sandboxProjectName"),
-    t("timeline.defaultTrackName", { n: 1 })
+    t("timeline.defaultTrackName", { n: 1 }),
+    useEditorPreferencesStore().projectDefaults
   );
   activeProjectId.value = project.id;
 }

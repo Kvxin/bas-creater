@@ -152,6 +152,11 @@
 - **防护方式**：拖拽过程中只写本地瞬态状态或 `timelineStore.previewOverlay`，高频 `mousemove` 经 `requestAnimationFrame` 每帧合并一次并在 `mouseup` 同步 `flush`（`onScopeDispose` 取消挂起帧）；`useTimelinePlayhead` 在 `onDragStart` 自动暂停活动播放；`TimelinePanel.vue` 与 `PreviewPanel.vue` 预计算 `Map` 索引与静态片段基态缓存并在隐藏容器（`0×0`）就绪后同步 `syncCanvasReferenceSize`；`TransformControls.vue` 浅监听 `props.items` 并单次批量索引 `.bas-danmaku-item`；`TimelineClipFilmstrip.vue` 仅对含 3D 内容片段监听 `relevantCameraSignature` 并按 `layoutKey` 去重重绘。
 - **Seen**: 2×（历史排障沉淀；2026-12-19 多 PR 合流后游标/片段拖拽卡顿与闪烁集中治理）
 
+**面板高度可调时，预览内部菜单需按所在容器的可用高度限制并允许滚动。**
+- **原因与证据**：扩展时间轴后，在 1100×680 窗口中，预览面板只剩 180 像素高。画布虽已适配，向上展开的分辨率菜单仍被面板的 `overflow-hidden` 裁去首项，参考素材菜单也只能显示一部分。`e2e/web/editor-preferences.spec.ts` 通过可见面积复现了两处裁剪。
+- **防护方式**：`PreviewPanel.vue` 对有明确尺寸的面板和视口启用双轴容器查询。`PreviewPlaybackBar.vue` 和参考素材菜单分别依据各自的 `100cqh` 扣除触发器占位，并允许纵向滚动；窄窗同时检查时间码与传输控件是否重叠。
+- **Seen**: 1×（2026-12-29）
+
 **全局 `window` 键盘监听器检查 `event.target` 是否为可编辑控件时，绝不可裸断言 `as HTMLElement` 后直接调 `.matches()` / `.closest()`。**
 - **原因与证据**：在 Tauri 桌面 E2E（`e2e/tauri/editor.spec.ts`）或脚本中通过 `window.dispatchEvent(new KeyboardEvent(...))` 直接向 `window` 派发事件时，`event.target` 是 `Window` 对象而非 `HTMLElement`，没有 `.matches()` / `.closest()` 方法；`TimelinePanel.vue` 在 `3c92ed6` 对 `e.target` 裸调 `.matches()` 直接抛出 `TypeError`，导致 Linux/Windows 双平台 Tauri E2E 在 `KeyP` 通道快捷键处超时失败（同类隐患亦存在于 `PreviewPanel.vue` 的 `handleGlobalPlaybackKeyDown`）。
 - **防护方式**：统一经 `src/utils/keyboard.ts` 的 `isEditableEventTarget` 做特征/类型守卫，并在 `tests/timeline-clipboard.test.ts` 与 `e2e/web/canvas-transform-align-shortcuts.spec.ts` 中覆盖 `window.dispatchEvent` 派发回归。
@@ -184,6 +189,10 @@
 - **原因与证据**：验证 XML 导入时，`playwright.config.ts` 启动的 Vite 正在监听文件，Cargo 同时写入 `src-tauri/target/debug/deps/` 中的可执行文件。文件锁触发 `EBUSY`，开发服务器退出，后续用例均在 `page.goto` 收到 `ERR_CONNECTION_REFUSED`。
 - **防护方式**：两步串行执行。遇到批量连接失败，先查 Web 服务器首个异常，再重跑完整测试。
 - **Seen**: 1×（2026-12-30）
+**桌面端验证下拉框预填时，分别检查渲染出的文字和菜单实际选中的值。**
+- **原因与证据**：`e2e/tauri/editor.spec.ts` 在 Ubuntu 上对帧率按钮调用 `getText()` 返回空串，失败录像中已显示 `60 FPS`。在 Windows 上将实际选择改为 25、仅把显示文字改成 `60 FPS`，原断言仍通过。
+- **防护方式**：串行等待按钮及其 `SelectValue` 可见，通过 `browser.execute` 读取值节点的 `innerText`，再展开菜单核对唯一选中项的 `data-value`。
+- **Seen**: 1×（2026-12-29，PR #239）
 
 **修改 Tauri 窗口状态或平台窗口控制时，不要恢复旧版本的 `DECORATIONS | VISIBLE` 状态，且 Linux 须按工作区动态修正最小窗口尺寸。**
 - **原因与证据**：`tauri-plugin-window-state` 默认会恢复旧版本缓存的装饰与可见性导致按钮错乱或首帧闪烁；Linux GTK 在小屏幕或高缩放比下使用固定 `1100x680` 最小尺寸会超出工作区。（见 `src-tauri/src/lib.rs`、`src-tauri/src/window_geometry.rs`、`src-tauri/src/window_preferences.rs`、`#7`、`#8`）

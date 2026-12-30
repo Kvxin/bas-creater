@@ -1062,8 +1062,7 @@ test("Vue SFCs use <script setup lang=\"ts\">, avoid Options API / defineCompone
 test("i18n usage imports useI18n from vue-i18n and ratchets inline locale branches in Vue components", () => {
   // Known legacy inline locale branches recorded in LESSONS.md; shrink only, never expand.
   const KNOWN_LEGACY_LOCALE_BRANCH_FILES = new Set<string>([
-    "src/components/editor/AssetBundleDialog.vue",
-    "src/components/editor/EditorLayout.vue"
+    "src/components/editor/AssetBundleDialog.vue"
   ]);
 
   const badUseI18nImports: string[] = [];

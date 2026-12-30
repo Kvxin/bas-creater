@@ -5,8 +5,9 @@ import { useBasImportStore } from "@/stores/basImport";
 import { useSplitTextStore } from "@/stores/splitText";
 import { useParametricShapesStore } from "@/stores/parametricShapes";
 import type { KeyframeEasingPatch } from "@/core/keyframeChannels";
-import { findTrackLocation, isTrackEmpty } from "@/core/timelineTracks";
-import type { KeyframeSelectionKey } from "@/types/timeline";
+import { findClipLocation, findTrackLocation, isTrackEmpty } from "@/core/timelineTracks";
+import { effectiveLabel } from "@/core/timelineLabels";
+import type { KeyframeSelectionKey, TimelineLabelColor } from "@/types/timeline";
 import { runSplitAction } from "@/utils/splitAction";
 import { confirmPathEdit } from "@/utils/pathActions";
 
@@ -97,6 +98,7 @@ export interface MenuItem {
   hidden?: boolean | ((data: any) => boolean);
   disabled?: boolean | ((data: any) => boolean);
   separator?: boolean;
+  labelPalette?: boolean;
   class?: string;
   children?: MenuItem[]; // 支持嵌套菜单结构
 }
@@ -171,11 +173,45 @@ const pathItems: MenuItem[] = [
   }
 ];
 
+export function resolveLabelMenu(data: unknown) {
+  const id = getMenuClipId(data);
+  if (!id) return;
+  const store = useTimelineStore();
+  if (data && typeof data === "object" && "trackId" in data) {
+    const location = findClipLocation(store.tracks, id);
+    if (!location) return;
+    const ids = resolveTargetClipIds(data);
+    const targets = new Set(ids);
+    const editable = !store.effectScopeLocked && store.trackLanes.some(track =>
+      !store.isTrackLocked(track.id) && track.clips.some(clip => targets.has(clip.id))
+    );
+    return {
+      color: effectiveLabel(location.track, location.clip),
+      editable,
+      set: (color?: TimelineLabelColor) => store.setClipsLabelColor(ids, color)
+    };
+  }
+  const track = findTrackLocation(store.tracks, id)?.track;
+  if (!track) return;
+  return {
+    color: track.labelColor,
+    editable: !store.effectScopeLocked && !store.isTrackLocked(id),
+    set: (color?: TimelineLabelColor) => store.setTrackLabelColor(id, color)
+  };
+}
+
+const labelItems: MenuItem[] = [
+  { id: "labelColors", labelPalette: true, labelKey: "timeline.labels.title" },
+  { id: "selectLabel", labelKey: "timeline.labels.select", action: "label.select", disabled: data => !resolveLabelMenu(data)?.color },
+  { id: "labelSeparator", labelKey: "", separator: true }
+];
+
 export const MENU_REGISTRY: Record<string, MenuConfig> = {
   // 轨道列表相关右键菜单区域
   "track-header": {
     // 该区域当前不显示分组标签 (如需启用请添加 labelKey 并在 src/i18n/messages/menus.ts 中补键)
     items: [
+      ...labelItems,
       { id: "importBas", labelKey: "menus.trackImportBas", action: "track.importBas" },
       {
         id: "addCameraSubTrack",
@@ -232,6 +268,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   // 普通轨道下的子轨道（如摄像机子轨道）
   "subtrack-header": {
     items: [
+      ...labelItems,
       {
         id: "toggleLock",
         labelKey: (data) => (isTrackOwnLocked(data) ? "menus.trackUnlock" : "menus.trackLock"),
@@ -251,6 +288,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "timeline-clip": {
     labelKey: "menus.clipActions",
     items: [
+      ...labelItems,
       { id: "detail", labelKey: "common.details", action: "clip.viewDetails" },
       ...pathItems,
       {
@@ -329,6 +367,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "timeline-camera-clip": {
     labelKey: "menus.cameraClipActions",
     items: [
+      ...labelItems,
       {
         id: "toggleDisabled",
         labelKey: (clip) => (isClipDisabled(clip) ? "menus.clipEnable" : "menus.clipDisable"),
@@ -383,6 +422,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "timeline-group-clip": {
     labelKey: "groups.actions",
     items: [
+      ...labelItems,
       {
         id: "toggleDisabled",
         labelKey: (clip) => (isClipDisabled(clip) ? "menus.clipEnable" : "menus.clipDisable"),
@@ -413,6 +453,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "timeline-audio-clip": {
     labelKey: "menus.audioClipActions",
     items: [
+      ...labelItems,
       {
         id: "toggleDisabled",
         labelKey: (clip) => (isClipDisabled(clip) ? "menus.clipEnable" : "menus.clipDisable"),
@@ -683,6 +724,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
 // --- 2. 全局命令处理程序 (逻辑) ---
 // 这些直接使用 Stores。本地组件状态 (如 React refs) 可以通过 show() 中的 'callbacks' 参数进行覆盖。
 export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
+  "label.select": data => useTimelineStore().selectClipsByLabelColor(resolveLabelMenu(data)?.color),
   "group.create": () => useTimelineStore().createGroup(),
   "group.enter": (clip) => useTimelineStore().enterGroup(clip.id),
   "group.ungroup": (clip) => useTimelineStore().ungroupClip(clip.id),

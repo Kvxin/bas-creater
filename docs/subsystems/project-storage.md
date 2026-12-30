@@ -16,6 +16,12 @@
 
 ## 双端存储协议与主运行路径
 
+### 新建工程的画布和参考帧率
+
+`src/views/ProjectsView.vue` 每次打开新建弹窗时从 `useEditorPreferencesStore.projectDefaults` 预填独立的画布与 FPS 选项；`ProjectCreationFields.vue` 复用预览的 `CANVAS_PRESETS` 和时间轴的 `TIMELINE_FPS_PRESETS`，允许自定义尺寸与小数帧率。本次修改与取消不写回偏好。项目列表与 `src/views/HomeView.vue` 的开发沙盒均取当前默认值。
+
+`src/services/storage/projectStorage.ts` 中 `createFolderProject`、`createBrowserWorkspaceProject`、`createDesktopFolderProject`、`createMemorySandboxProject` 的末尾参数均可传 `ProjectCreationOptions`（`canvas`、`fps` 均可省略）。`newProject` 校验尺寸和帧率、复制尺寸对象，将结果写入初始 V7 的 `canvas` 和 `timeline.fps`；缺省为 800×450 与 30 FPS。存储层不读取用户偏好，既有工程、导入、迁移和恢复继续采用工程自身的数据与原有回退规则。[用户偏好与布局](editor-state-audio.md) 只在本机保存。
+
 ### 1. 文件布局与附属目录约定
 - 主工程文件：`<name>.basproj`（兼容旧文件夹格式 `<dir>/project.basproj`）。
 - 附属支持目录：同级 `.<fileName>.danmakucut/`，内含自动备份 `.danmakucut-backups/` 与工程内置音频 `assets/audio/`。
@@ -51,6 +57,9 @@
 ---
 
 ## 重要不变量与失败语义
+
+- **时间轴标签与布局**：V7 的 `TimelineTrack`、子轨道和 `TimelineClipBase` 可省略 `labelColor`。`validateTracks` 递归检查显式值为 `red`、`orange`、`yellow`、`green`、`teal`、`blue`、`purple`、`pink` 之一，否则 `normalizeProjectData` 抛出 `INVALID_PROJECT_SCHEMA`。旧摄像机轨迁至子轨时保留标签。只存显式值，继承和类型色在显示时解析，BAS 输出不携带标签。
+- `src/services/storage/trackHeights.ts` 将视图偏好保存在当前来源的 `localStorage` 键 `danmakucut:track-heights:v1`。按工程 ID 隔离，最多保留最近写入的 32 个工程，每个工程最多 1024 个非默认轨高。读取只接受 36–160 的整数，未知轨道不参与渲染，下一次提交轨高时按完整轨道树清理已删除 ID。数据损坏时使用默认值，存储不可用时可继续调整当前会话布局。偏好不进 `.basproj`、历史或备份。
 
 - 所有持久化和迁移读写必须经 `src/services/storage/` 与 `src/core/projectSchema.ts`，严禁在组件中直读写工程 JSON 或 `localStorage` 工程数据。
 - 磁盘读取/解析失败、外部并发修改或版本不支持时严禁静默覆盖原文件。
