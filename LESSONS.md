@@ -78,7 +78,7 @@
 
 **画布绘制的坐标原点和百分比参照要与实际 BAS 容器一致，原生双击测试还需覆盖指针捕获。**
 - **原因与证据**：`#danmaku` 的 `offsetWidth` 含边框，`.bas-danmaku` 填满内框。800×450 工程中实测运行时为 798×448，按外框反算会使 200% 视图中央的笔迹偏移约 2 个屏幕像素。路径拖拽在覆盖层根节点捕获指针还会让浏览器把 `dblclick` 派发给根节点，直接向路径派发合成双击无法复现。
-- **防护方式**：`FreehandPencil.vue` 使用填满内框的 SVG 读取 `clientWidth` / `clientHeight` 和 `getBoundingClientRect`。`TransformControls.vue` 在路径命中节点捕获拖拽。`e2e/web/freehand-pencil.spec.ts` 以 `getScreenCTM` 核验实际落点，通过浏览器原生双击后拖动控制柄。
+- **防护方式**：`PreviewPanel.vue` 用不参与布局的 `outline` 绘制边线，防止按工程尺寸合并、拆分时缩小笔迹。`FreehandPencil.vue` 和 `PenOverlay.vue` 使用填满内框的 SVG 读取 `clientWidth` / `clientHeight` 和 `getBoundingClientRect`。`TransformControls.vue` 在路径命中节点捕获拖拽。`e2e/web/freehand-pencil.spec.ts` 以 `getScreenCTM` 核验实际落点，通过浏览器原生双击后拖动控制柄。
 - **Seen**: 1×（2026-12-30，Issue #208）
 
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**

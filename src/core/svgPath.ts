@@ -828,10 +828,18 @@ const addArcBounds = (
   const params = resolveArcCenterParams(x0, y0, rxIn, ryIn, xAxisRotDeg, largeArc, sweep, x1, y1);
   if (!params) return;
 
-  const steps = Math.max(16, Math.ceil((Math.abs(params.deltaTheta) / (Math.PI * 2)) * 64));
-  for (let i = 1; i < steps; i += 1) {
-    const pt = evaluateArcCenterPoint(params, i / steps);
-    includePoint(pt.x, pt.y);
+  // 旋转椭圆的 x/y 极值分别位于导数为零的两个对径点。只取实际扫过的弧段，避免等距采样漏掉边缘。
+  const { rx, ry, sinPhi, cosPhi, theta1, deltaTheta } = params;
+  const turn = 2 * Math.PI;
+  const xAngle = Math.atan2(-ry * sinPhi, rx * cosPhi);
+  const yAngle = Math.atan2(ry * cosPhi, rx * sinPhi);
+  for (const angle of [xAngle, xAngle + Math.PI, yAngle, yAngle + Math.PI]) {
+    const offset = (angle - theta1) * Math.sign(deltaTheta);
+    const sweepAngle = ((offset % turn) + turn) % turn;
+    if (sweepAngle > 0 && sweepAngle < Math.abs(deltaTheta)) {
+      const pt = evaluateArcCenterPoint(params, sweepAngle / Math.abs(deltaTheta));
+      includePoint(pt.x, pt.y);
+    }
   }
 };
 
@@ -2028,6 +2036,8 @@ export const penPathData = (anchors: readonly PenAnchor[], closed: boolean): str
   return serializeEditableSvgPathSegments(segments);
 };
 
+const SVG_DEFAULT_MITER_LIMIT = 4;
+
 export const buildPenPath = (anchors: readonly PenAnchor[], closed: boolean, reference: CoordinateReferenceSize) => {
   const finite = (point: SvgPathPoint) => Number.isFinite(point.x) && Number.isFinite(point.y);
   if (![reference.width, reference.height].every(size => Number.isFinite(size) && size > 0)) return null;
@@ -2037,7 +2047,7 @@ export const buildPenPath = (anchors: readonly PenAnchor[], closed: boolean, ref
 
   const borderWidth = 2;
   // 为 SVG 默认 miterlimit=4 的尖角留边。整数宽高同时避开 bas.js 对隐式宽度的 parseInt 截断。
-  const auto = computeAutoPathViewBox(penPathData(anchors, closed), borderWidth * 4);
+  const auto = computeAutoPathViewBox(penPathData(anchors, closed), borderWidth * SVG_DEFAULT_MITER_LIMIT);
   const box = auto && parseViewBox(auto.viewBox);
   if (!auto || !box) return null;
   const [left, top, width, height] = box;
@@ -2919,8 +2929,8 @@ const rebasePath = (
   reference: CoordinateReferenceSize,
   positionReference = reference
 ): PathDanmu | null => {
-  // 三位小数的 viewBox 不能把极薄的非零高度舍入为零；仅设宽度，映射比例不受补高影响。
-  const auto = computeAutoPathViewBox(d, stroke, 0.001);
+  // 重新裁边后也要容纳钢笔折角和铅笔拟合曲线的斜接尖端。只扩大视口，实际描边宽度不变。
+  const auto = computeAutoPathViewBox(d, stroke * SVG_DEFAULT_MITER_LIMIT, 0.001);
   const box = parseViewBox(auto?.viewBox);
   if (!auto || !box || !Number.isFinite(stroke)) return null;
   const [left, top, width, height] = box;

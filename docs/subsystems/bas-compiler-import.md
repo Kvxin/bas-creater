@@ -54,7 +54,7 @@
 - `mergePathDanmusToCompound` 和 `splitCompoundPathDanmu` 使用工程画布换算百分比尺寸，按只读 `public/bas.js` 的 `DefPath` 规则处理仅宽、仅高、无尺寸时截断视口宽度、`scale || 1` 和 `xMidYMid meet` 居中。无视口时只应用缩放和位移。文本子级的位置使用父文本测量尺寸，宽高仍按画布换算。`applyTransformToPathD` 在复合路径模式始终展开初始相对 `m`，并保留两次投影之间的精度。`computeAutoPathViewBox` 计算含描边的范围，输出零原点视口、百分比位置与宽度、单位缩放，窄视口同步放大路径与描边。
 - 合并取首选样式；复合路径遵循 SVG 非零环绕，重叠轮廓可能改变填充。拆分仅计算有效绘制子路径，各部件独立填充，孔洞可能变为实心。超过 `MAX_SVG_IMPORT_PATHS` 返回 `limit` 和实际数量，不截断。`tests/svg-path.test.ts` 使用 `docs/document/guide.md` 的九段图标、混合尺寸和真实 BAS 解析器验证，运行 `pnpm test:compiler`。
 
-`computeAutoPathViewBox` 为合并与拆分设置 `minHeight` 为 0.001，避免三位小数舍入让极薄图形失效。`compactProjectedContour` 在两次投影后按轮廓去掉换算产生的尾数；圆弧或会产生坐标重合的轮廓保留投影精度。简化后再清理一次因舍入而重合的零长段；若弧半径会变为零，提示提高精度。
+`addArcBounds` 计算旋转椭圆在实际扫过角度内的横纵极值，避免重新裁边时漏掉弧顶。合并与拆分和钢笔一样按 SVG 默认斜接限制为尖角留边，描边粗细仍按原投影换算。`computeAutoPathViewBox` 为合并与拆分设置 `minHeight` 为 0.001，避免三位小数舍入让极薄图形失效。`compactProjectedContour` 在两次投影后按轮廓去掉换算产生的尾数；圆弧或会产生坐标重合的轮廓保留投影精度。简化后再清理一次因舍入而重合的零长段；若弧半径会变为零，提示提高精度。
 
 ---
 

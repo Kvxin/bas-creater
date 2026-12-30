@@ -58,6 +58,8 @@
 
 #### 路径编辑
 
+`PreviewPanel.vue` 的 `#danmaku` 用 `outline` 画装饰线。BAS 容器、绘图层和 `projectCanvas` 因此共用完整的逻辑尺寸；按百分比合并、拆分手绘路径时不会因边框缩小内部绘图区。
+
 - **路径简化及复合路径**：`PropertiesIdentityTab.vue` 的 `PathEditingTools.vue` 将有视口时的容差百分比换算为视口对角线的局部距离。滑块与精度调节通过动画帧合并，只改浮层统计与舞台 `path` 的 `d`；浮层打开期间用 `MutationObserver` 处理舞台节点替换，关闭、切换选择、锁定或卸载时恢复原值并释放观察器和待处理帧。应用时 `simplifyPath` 复核锁定和目标，绑定片段只改 `overrides.d`，素材模式改母版，保留其他实例的覆盖。两处右键菜单与属性拆分按钮共用 `src/utils/pathActions.ts` 的 `confirmPathEdit`，确认后重新校验，超限及无效输入通过应用内弹窗提示。见[路径片段替换](timeline-model.md)和[几何算法](bas-compiler-import.md)。
 
 ### 4. 音频播放与波形渲染边界

@@ -362,6 +362,16 @@ function assertScreenBounds(path: PathDanmu, bounds: number[]) {
   return s;
 }
 
+test("#131 rebasing a long circular arc includes its exact extrema between sample points", () => {
+  // Circle centered at (0, 0). The first quadrant contains y=500, away from uniform samples.
+  const path = createPathDanmu({ d: "M500 0A500 500 0 0 1 -300 400M0 0H10" });
+  const split = svg.splitCompoundPathDanmu(path, reference);
+  assert.ok(split.ok);
+  const part = split.paths[0]!;
+  const [, , , height] = svg.parseViewBox(part.viewBox)!;
+  assert.ok(height >= 500, `arc clipped at ${height}`);
+});
+
 test("#131 meets mixed BAS viewports, preserves stroke, rebases and compiles a single compound", () => {
   const merged = svg.mergePathDanmusToCompound(parts, reference)!;
   assert.equal(merged.fillColor, parts[0]!.fillColor);

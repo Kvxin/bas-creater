@@ -6,11 +6,14 @@ import { compileTimelineToBas } from "../src/core/compiler";
 import { fitFreehandStrokesToPath, type FreehandStroke } from "../src/core/freehandPath";
 import { normalizeProjectData, serializeProjectData } from "../src/core/projectSchema";
 import {
+  buildPenPath,
   computePathBoundingBox,
   insertSvgPathNodeAtSegment,
+  mergePathDanmusToCompound,
   parseEditableSvgPath,
   removeSvgPathNode,
   serializeEditableSvgPathSegments,
+  splitCompoundPathDanmu,
   transformSvgPathGeometry,
   type SvgPathPoint
 } from "../src/core/svgPath";
@@ -114,6 +117,25 @@ test("#208 preserves sharp corners and miter tips, minimum viewport, negative or
     ]
   ]) {
     assert.equal(fitFreehandStrokesToPath([{ points, scale: 1 }], reference, options), null);
+  }
+});
+
+test("#115 #131 #208 merging and splitting drawn strokes keeps miter tips inside the BAS viewport", () => {
+  const points = [{ x: 0, y: 0 }, { x: 20, y: 60 }, { x: 40, y: 0 }];
+  const freehand = fitFreehandStrokesToPath([{ points, scale: 1 }], reference, { ...options, borderWidth: 16 })!;
+  const pen = buildPenPath(points.map(p => ({ x: p.x + 80, y: p.y })), false, reference)!;
+  const merged = mergePathDanmusToCompound([
+    { id: "pencil", ...freehand.resource }, { id: "pen", type: "path", ...pen }
+  ], reference)!;
+  const split = splitCompoundPathDanmu(merged, reference);
+  assert.ok(split.ok);
+  assert.equal(split.paths.length, 2);
+  for (const path of [merged, ...split.paths]) {
+    const height = Number(path.viewBox!.split(" ")[3]);
+    const tip = computePathBoundingBox(path.d!)!.maxY + 8 * Math.sqrt(10);
+    assert.ok(height >= tip - 0.01, `miter tip ${tip} exceeds viewport height ${height}`);
+    const origin = parseFloat(String(path.y)) * reference.height / 100;
+    assert.ok(Math.abs(origin + computePathBoundingBox(path.d!)!.maxY - 60) < 0.01);
   }
 });
 

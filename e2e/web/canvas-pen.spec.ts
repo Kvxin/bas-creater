@@ -54,6 +54,7 @@ test("#115 traces a reference at 50%, 100% and 200%, closes, exports and undoes 
     await page.getByTitle("视图缩放").click();
     await page.getByRole("button", { name: `${zoom}%`, exact: true }).click();
     const { x, y } = await startDrawing(page);
+    expect(await page.locator(overlay).evaluate(el => [el.clientWidth, el.clientHeight])).toEqual([800, 450]);
     const unit = zoom / 100;
     if (zoom === 100) {
       const initial = (await page.locator(overlay).boundingBox())!;
