@@ -3,6 +3,8 @@ import { parseBas } from "../../tests/helpers/basParser";
 import { parseEditableSvgPath } from "../../src/core/svgPath";
 import { holdEndFrame, pauseForVideo } from "../shared/pacing";
 import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
+import type { useTimelineStore } from "../../src/stores/timeline";
+import type { useDanmuStore } from "../../src/stores/danmu";
 
 const pen = '[data-ui="toggle-pen-tool"]';
 const overlay = '[data-ui="pen-overlay"]';
@@ -176,6 +178,40 @@ test("#115 constrains and breaks handles, backs up, finishes with Enter and hand
   const flipped = await d.inputValue();
   expect((await exportPath(page)).d).toBe(flipped);
   await holdEndFrame();
+});
+
+test("#115 #208 #134 drawing tools respect the camera interval on a nested, fractional playhead", async ({ page }) => {
+  const states = await page.evaluate(async () => {
+    const app = document.querySelector("#app") as unknown as {
+      __vue_app__: { config: { globalProperties: { $pinia: { _s: Map<string, unknown> } } } };
+    };
+    const stores = app.__vue_app__.config.globalProperties.$pinia._s;
+    const timeline = stores.get("timeline") as ReturnType<typeof useTimelineStore>;
+    const danmu = stores.get("danmu") as ReturnType<typeof useDanmuStore>;
+    const resourceId = danmu.add("text", { content: "Layer" }).id;
+    const track = { name: "Layer", type: "danmu" as const, visible: true, locked: false, muted: false };
+    timeline.loadTimeline([{ ...track, id: "root", clips: [{
+      id: "nested", kind: "group", trackId: "root", name: "Group", startTime: 2000, duration: 1000,
+      tracks: [{ ...track, id: "inside", clips: [{
+        kind: "resource", id: "title", trackId: "inside", startTime: 0, duration: 1000, resourceId
+      }] }]
+    }] }]);
+    timeline.addCameraClip({ trackId: "root", startTime: 2150, duration: 200 });
+    timeline.enterGroup("nested");
+    const sample = async (time: number) => {
+      timeline.setCurrentTime(time);
+      await new Promise(requestAnimationFrame);
+      if (timeline.currentTime !== time) throw new Error(`Unexpected playhead: ${timeline.currentTime} instead of ${time}`);
+      return ["toggle-pen-tool", "toggle-freehand"].map(id =>
+        document.querySelector<HTMLButtonElement>(`[data-ui="${id}"]`)!.disabled);
+    };
+    const intervals = [await sample(149.9), await sample(150), await sample(350)];
+    // Playback can pause between tenths of a millisecond. Camera clips store tenths.
+    timeline.setCurrentTime(450.08);
+    timeline.addCameraClip({ duration: 200 });
+    return [...intervals, await sample(450.08), await sample(650.1)];
+  });
+  expect(states).toEqual([[false, false], [true, true], [false, false], [true, true], [false, false]]);
 });
 
 test("#115 double-click creates one open line; cancellation and mode changes leave the previous edit intact", async ({ page }) => {

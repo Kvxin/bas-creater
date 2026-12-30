@@ -38,6 +38,7 @@
 - 拖动机身沿观察平面移动，拖 X/Y/Z 端点仅改对应轴。拖动准星时，单节点调整俯仰和偏航，双节点移动目标点。金色取景框由 `cameraFrustum` 复用 `buildCameraPoseCss` 和水平视场角计算，截面距离恒为默认焦距。
 - `sampleSceneLayers` 从根轨和根播放头采样动画、特效及父链。传入 `groupPreview` 时，范围与 BAS 舞台一致，返回图层的生效镜头及其片段 `cameraClip`。`CameraScene.vue` 使用已采样的外层镜头绘制视锥与取景框，锁定该镜头的位置、轴和目标手柄。可拖动的深度手柄只属于当前层级未锁定的 3D 根父层，子弹幕跟随根父层；2D 弹幕在画布平面淡显，保留静态 `zIndex` 顺序。
 - `PreviewPanel.vue` 将组内片段起点、播放头和轨迹路点一起换算到根时间，统一给 `getEffectiveDanmuAtTime`、`unprojectScreenDanmuChanges` 和运动轨迹使用。路点跳转扣回 `activeGroupOffsetMs`，写关键帧时只使用片段局部时间。编译器、选框和场景通过 `scopedCameraTracks` 共用 `cameraPassthrough` 与 `inheritedTargets` 规则。祖先轨不可见时，以组的绝对起点构建禁止穿透的独立镜头作用域；上下文中其他可见图层继续使用其原工程镜头。
+- 钢笔与铅笔共用 `cameraInView`。暂停时将根播放头和镜头绝对起止点按 `roundTimelineMs` 统一到 0.1ms，按左闭右开区间禁用绘制，避免新建镜头后因播放时钟尾差或分组偏移而误启用。
 - 取景小窗按每个 3D 根图层各自命中的相机调用 `projectDanmuForCameraSample`，仅命中所编辑镜头的层使用临时机位。小窗和场景使用 `src/utils/danmuFilmstripRenderer.ts` 的 `drawDanmuItem` 快速绘制，文字排版、倾斜透视及路径样式为近似效果，播放和导出仍走原 BAS 链路。
 - 拖动中的数据仅存在于组件。松手一次提交，自动关键帧开启时写入播放头对应的局部时刻，基帧或关闭自动关键帧时写入基态。已设动画可能覆盖基态。轨道锁定、Esc、失焦、失去指针捕获、播放头或选区变化都会取消编辑中的手势。
 

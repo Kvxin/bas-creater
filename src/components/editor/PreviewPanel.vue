@@ -69,7 +69,7 @@ import {
   PREVIEW_SAFE_AREA_INSETS,
   toPreviewTimecode
 } from "./preview/previewConstants";
-import { getFrameDurationMs, getKeyframeToleranceMs, getPlaybackLoopEpsilonMs, stepPlaybackRate } from "@/core/timeline";
+import { getFrameDurationMs, getKeyframeToleranceMs, getPlaybackLoopEpsilonMs, roundTimelineMs, stepPlaybackRate } from "@/core/timeline";
 import { isClipActiveAtPlayhead } from "@/core/canvasZOrder";
 import { isDanmuTrackEffectivelyVisible } from "@/core/timelineTracks";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
@@ -206,9 +206,11 @@ const previewCameraScene = computed(() => {
 const drawingTool = ref<"pen" | "pencil" | null>(null);
 const cameraInView = computed(() => {
   if (isPlaying.value || !timelineStore.cameraPreviewEnabled) return false;
+  // The playback clock retains sub-tenth precision, while camera clips are stored in tenths.
+  const time = roundTimelineMs(rootTimeMs.value);
   for (const cameras of previewCameraScene.value.camerasByScope.values()) {
     if (cameras.some(({ absStartMs, absEndMs }) =>
-      timelineStore.currentTime >= absStartMs && timelineStore.currentTime < absEndMs)) return true;
+      time >= roundTimelineMs(absStartMs) && time < roundTimelineMs(absEndMs))) return true;
   }
   return false;
 });
