@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { drawDanmuItem } from "../src/utils/danmuFilmstripRenderer";
 import { buildCameraSceneContext } from "../src/core/camera";
+import { resolveGroupPreviewCompilation } from "../src/core/groupPreview";
 import {
   buildOnionSkinScene,
   collectOnionSkinKeyframes,
@@ -118,6 +119,45 @@ test("decimal clip boundaries exclude the ending pose even when start + duration
   assert.deepEqual(itemsAt(cut, 161.5).map(i => i.clipId), ["out"]);
   assert.deepEqual(itemsAt(cut, 161.6).map(i => i.clipId), ["in"]);
   assert.deepEqual(collectOnionSkinKeyframes(cut), [128.3, 181.6]);
+});
+
+test("#134/#175: nested onion samples use the local frame grid and the root camera clock", () => {
+  const pan: TimelineCameraClip = {
+    kind: "camera", id: "pan", trackId: "cam", startTime: 10000, duration: 6000, scope: "composition", camera: {},
+    keyframes: [{ id: "middle", timeMs: 2500, properties: { camX: 20 } }]
+  };
+  const tracks = [track([{
+    kind: "group", id: "outer", trackId: "host", startTime: 10000, duration: 3500,
+    tracks: [track([{
+      kind: "group", id: "inner", trackId: "main", startTime: 1500, duration: 2000,
+      tracks: [track([clip("title", { threeD: true })]),
+        track([clip("child", { parentClipId: "parent", resourceId: "path" })], { id: "childTrack" })]
+    }])]
+  }], { id: "host" }), track([clip("parent", { startTime: 9000, duration: 5000, threeD: true,
+    keyframes: [{ id: "scale", timeMs: 3000, properties: { scale: 2 } }] })], {
+    id: "background", subTracks: [{ kind: "camera", id: "cam", name: "cam", clips: [pan], visible: true, locked: false }]
+  })];
+  const preview = (mode: "isolated" | "context", selected: string[] | null = null) => {
+    const group = { path: ["outer", "inner"], mode };
+    const scene = buildCameraSceneContext(resolveGroupPreviewCompilation(tracks, group).cameraTracks);
+    return buildOnionSkinScene(tracks, resources, scene, selected && new Set(selected), group);
+  };
+  const isolated = preview("isolated");
+  assert.deepEqual(collectOnionSkinKeyframes(isolated), [0, 1000]);
+  const samples = computeOnionSkinSamples({ ...enabled, mode: "keyframes" }, 500, 2000, 30,
+    collectOnionSkinKeyframes(isolated));
+  assert.deepEqual(sampleOnionSkinFrames(isolated, samples, reference).map(frame =>
+    [frame.timeMs, frame.items.map(item => [item.clipId, item.danmu.x])]),
+    [[0, [["title", "38%"]]], [1000, [["title", "30%"]]]]);
+  assert.deepEqual(itemsAt(isolated, 2000), []);
+  const child = preview("context", ["child"]);
+  assert.deepEqual(collectOnionSkinKeyframes(child), [0, 500, 1000]);
+  assert.deepEqual(itemsAt(child, 1000).map(i => [i.clipId, i.parentChain[0]?.x]), [["child", "30%"]]);
+  assert.deepEqual(itemsAt(preview("context"), 1000).map(i => i.clipId), ["title", "parent", "child"]);
+  tracks[0]!.visible = false;
+  assert.equal(itemsAt(preview("context", ["title"]), 1000)[0]?.danmu.x, "50%");
+  tracks[0]!.clips[0]!.disabled = true;
+  assert.deepEqual(itemsAt(preview("context"), 1000), []);
 });
 
 test("only the effective camera contributes keyframes; sparse channels, moved base, trims and repeated times", () => {

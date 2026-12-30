@@ -9,9 +9,10 @@ import {
 import { isClipActiveAtPlayhead, sortCanvasOverlayItems } from "@/core/canvasZOrder";
 import type { CoordinateReferenceSize } from "@/core/coordinates";
 import { sampleClipDanmusAtTime, type FilmstripDanmuItem } from "@/core/filmstrip";
+import { resolveGroupPreviewCompilation, type GroupPreviewOptions } from "@/core/groupPreview";
 import { getBaseKeyframeTimeMs } from "@/core/keyframes";
 import { getSteppedFrameIndex, roundTimelineMs, stepFrameTimeMs } from "@/core/timeline";
-import { isDanmuTrackEffectivelyVisible } from "@/core/timelineVisibility";
+import { flattenTimelineClips, visitTimelineClips } from "@/core/timelineGroups";
 
 export const ONION_FRAME_STEPS = [1, 2, 3, 5] as const;
 
@@ -86,31 +87,34 @@ export function computeOnionSkinSamples(
   return samples.sort((a, b) => b.rank - a.rank);
 }
 
-/** 按当前编辑层级展开。未选中的祖先仍提供变换与层叠上下文，但不会绘制自身。 */
+/** 与 BAS 舞台共用根时间和可见范围。未选中的祖先只提供变换与层叠上下文。 */
 export function buildOnionSkinScene(
   tracks: TimelineTrack[],
   resourcesById: ReadonlyMap<string, AnyDanmu>,
   cameraScene: CameraSceneContext,
-  selectedIds: ReadonlySet<string> | null
+  selectedIds: ReadonlySet<string> | null,
+  groupPreview?: GroupPreviewOptions
 ) {
   const clips = new Map<string, TimelineResourceClip>();
   const targets = new Set<string>();
-  function visit(scope: TimelineTrack[], offset: number, includeAll: boolean) {
-    for (const track of scope) {
-      if (track.type === "audio" || !isDanmuTrackEffectivelyVisible(scope, track)) continue;
-      for (const clip of track.clips) {
-        if (clip.disabled || clip.duration <= 0) continue;
-        const startTime = roundTimelineMs(offset + clip.startTime);
-        const selected = includeAll || !!selectedIds?.has(clip.id);
-        if (clip.kind === "group") visit(clip.tracks, startTime, selected);
-        if (clip.kind === "resource" && resourcesById.has(clip.resourceId)) {
-          clips.set(clip.id, { ...clip, startTime });
-          if (selected) targets.add(clip.id);
-        }
-      }
+  const visual = selectedIds?.size === 0 ? [] : tracks.filter(track => track.type !== "audio");
+  const preview = groupPreview && resolveGroupPreviewCompilation(visual, groupPreview);
+  const offsetMs = roundTimelineMs(preview?.target?.offsetMs ?? 0);
+  const endMs = preview?.target ? roundTimelineMs(offsetMs + preview.target.group.duration) : Infinity;
+  const selected = selectedIds && new Set(selectedIds);
+  if (selected?.size) {
+    visitTimelineClips(preview?.target?.group.tracks ?? visual, clip => {
+      if (clip.kind !== "group" || !selectedIds?.has(clip.id)) return;
+      visitTimelineClips(clip.tracks, child => selected.add(child.id));
+    });
+  }
+  if (!selected || selected.size) {
+    for (const clip of preview?.clips ?? flattenTimelineClips(visual)) {
+      if (clip.duration <= 0 || !resourcesById.has(clip.resourceId)) continue;
+      clips.set(clip.id, { ...clip, startTime: roundTimelineMs(clip.startTime) });
+      if (!selected || selected.has(clip.id)) targets.add(clip.id);
     }
   }
-  if (!selectedIds || selectedIds.size) visit(tracks, 0, !selectedIds);
 
   const chains = new Map<string, TimelineResourceClip[]>();
   const required = new Set<string>();
@@ -138,15 +142,16 @@ export function buildOnionSkinScene(
     const chain = chains.get(clipId);
     return chain ? [chain] : [];
   });
-  return { layers, clips, resourcesById, cameraScene };
+  return { layers, clips, resourcesById, cameraScene, offsetMs, endMs };
 }
 
 type OnionSkinScene = ReturnType<typeof buildOnionSkinScene>;
 
-export function collectOnionSkinKeyframes({ layers, cameraScene }: OnionSkinScene): number[] {
+export function collectOnionSkinKeyframes({ layers, cameraScene, offsetMs, endMs }: OnionSkinScene): number[] {
   const times = new Set<number>();
   for (const chain of layers) {
-    const active = (time: number) => chain.every(clip => isClipActiveAtPlayhead(clip, time));
+    const active = (time: number) =>
+      time >= offsetMs && time <= endMs && chain.every(clip => isClipActiveAtPlayhead(clip, time));
     for (const clip of chain) {
       const add = (localTime: number) => {
         const time = roundTimelineMs(clip.startTime + localTime);
@@ -168,7 +173,7 @@ export function collectOnionSkinKeyframes({ layers, cameraScene }: OnionSkinScen
       for (const key of camera.clip.keyframes ?? []) add(key.timeMs);
     }
   }
-  return [...times].sort((a, b) => a - b);
+  return [...times].map(time => roundTimelineMs(time - offsetMs)).sort((a, b) => a - b);
 }
 
 export function sampleOnionSkinFrames(
@@ -178,12 +183,13 @@ export function sampleOnionSkinFrames(
 ): OnionSkinFrame[] {
   const { layers, clips, resourcesById, cameraScene } = scene;
   return samples.map(sample => {
+    const time = roundTimelineMs(scene.offsetMs + sample.timeMs);
     const items: OnionSkinFrame["items"] = [];
     for (const chain of layers) {
-      if (!chain.every(clip => isClipActiveAtPlayhead(clip, sample.timeMs))) continue;
+      if (!chain.every(clip => isClipActiveAtPlayhead(clip, time))) continue;
       const clip = chain[0]!;
       const [item] = sampleClipDanmusAtTime({
-        clip, localTimeMs: sample.timeMs - clip.startTime, resourcesById, allClipsById: clips, reference, cameraScene
+        clip, localTimeMs: time - clip.startTime, resourcesById, allClipsById: clips, reference, cameraScene
       });
       if (item) items.push({ clipId: clip.id, ...item });
     }

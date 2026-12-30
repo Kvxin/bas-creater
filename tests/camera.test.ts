@@ -355,6 +355,48 @@ test("#136: preset rejects invalid ranges, tiny steps, invalid parameters and in
   assert.ok(clip.keyframes!.length > 1 && clip.keyframes!.every(k => !k.id.startsWith("preview_")));
 });
 
+test("#134/#136: inherited camera waypoints use the nested group's clock and keep the source camera unchanged", () => {
+  const pan = makeCameraClip("pan", "camera", { startTime: 500,
+    keyframes: [{ id: "middle", timeMs: 2000, properties: { camX: 20 } }] });
+  const inner: TimelineGroupClip = {
+    kind: "group", id: "inner", trackId: "nested", startTime: 1500, duration: 2000,
+    tracks: [makeTrack("local", [makeResourceClip("title", "local", "r", { threeD: true, duration: 2000 })])]
+  };
+  const outer: TimelineGroupClip = {
+    kind: "group", id: "outer", trackId: "host", startTime: 10000, duration: 4500,
+    tracks: [makeTrack("camera", [pan]), makeTrack("nested", [inner])]
+  };
+  for (const mode of ["context", "isolated"] as const) {
+    const [layer] = sampleSceneLayers([makeTrack("host", [outer])], [makeText("r")], 12500, REF,
+      { path: ["outer", "inner"], mode });
+    assert.ok(layer?.cameraClip);
+    const path = buildCameraMotionPath({ clip: layer.cameraClip, aspect: 9 / 16 });
+    assert.deepEqual(path.waypoints.map(w => w.absoluteTimeMs), [-1000, 1000]);
+    assert.deepEqual(path.waypoints[1]!.sample, layer.camera);
+    assert.equal(pan.startTime, 500);
+  }
+});
+
+test("#134/#136: ancestor lock blocks camera and depth handles at the playhead", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const group: TimelineGroupClip = {
+    kind: "group", id: "g", trackId: "host", startTime: 1000, duration: 4000,
+    tracks: [makeTrack("camera", [makeCameraClip("pan", "camera")]),
+      makeTrack("local", [makeResourceClip("title", "local", "r", { threeD: true })])]
+  };
+  timeline.loadTimeline([makeTrack("host", [group])]);
+  timeline.enterGroup(group.id);
+  timeline.rootTracks[0]!.locked = true;
+  const before = JSON.stringify(timeline.rootTracks);
+  for (const time of [0, 500]) {
+    timeline.setCurrentTime(time);
+    timeline.editCameraAtPlayhead("pan", { camX: 30 });
+    timeline.editDepthAtPlayhead("title", 20);
+    assert.equal(JSON.stringify(timeline.rootTracks), before);
+  }
+});
+
 test("#136: nested presets respect ancestor locks, preserve trim and round-trip via v7", () => {
   setActivePinia(createPinia());
   const timeline = useTimelineStore();

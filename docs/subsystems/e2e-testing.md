@@ -26,7 +26,7 @@
 - CI 使用两个 Playwright worker 按文件并行，同一文件内的用例仍按顺序执行。本地默认单 worker，可设置 `CI=true` 复现并行模式。每个用例使用隔离的浏览器上下文，所有录像汇入同一份报告，给 15 分钟作业内的索引生成与上传留出时间。
 - 可通过环境变量 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指向本机预装 Chromium，或先运行 `pnpm exec playwright install chromium`。
 
-- `e2e/web/group-preview.spec.ts` 使用静音 PCM 文件和浏览器真实 Web Audio，记录音源偏移、时长、停止及循环重排；同时验证分组内外镜头、路点、2D/3D 拖拽、上下文只读、跨组父框、导出隔离、两层嵌套和播放态按钮跳转。用例清理音频 URL 并恢复原型方法。
+- `e2e/web/group-preview.spec.ts` 使用静音 PCM 文件和浏览器真实 Web Audio，记录音源偏移、时长、停止及循环重排；同时验证分组内外镜头、外层镜头路点的鼠标和键盘只读保护、2D/3D 拖拽、上下文只读、跨组父框、导出隔离、两层嵌套和播放态按钮跳转。用例清理音频 URL 并恢复原型方法。
 
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
 - `e2e/tauri/editor.spec.ts` 在隔离的磁盘工程中成组并复用同一素材，验证进组、上下文开关及返回根层时的 BAS 实例数量与可编辑选框数量。

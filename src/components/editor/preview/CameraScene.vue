@@ -39,7 +39,7 @@ const layers = computed(() => timeline.activeScopeDisabled
     reference.value, props.groupPreview));
 const localIds = computed(() => new Set(timeline.tracks.flatMap(track => track.clips.map(clip => clip.id))));
 const editableIds = computed(() =>
-  timeline.activeScopeDisabled
+  timeline.activeScopeDisabled || timeline.effectScopeLocked
     ? new Set<string>()
     : new Set(timeline.tracks.flatMap(track => track.locked ? [] : track.clips.map(clip => clip.id)))
 );
@@ -339,12 +339,13 @@ interface Gesture {
 }
 const drag = shallowRef<Gesture>();
 const seekWaypoint = (w: CameraWaypoint) => {
-  if (!current.value || timeline.isPlaying) return;
+  if (!current.value || external.value || timeline.isPlaying) return;
   timeline.selectChannelKeyframe(current.value.id, w.id, "position");
   timeline.setCurrentTime(Math.max(0, w.absoluteTimeMs));
 };
 // 密集圆弧在适配视图下的间距可能小于菱形宽度，优先命中距离指针最近的中心。
 const beginWaypoint = (event: PointerEvent, waypoint: CameraWaypoint) => {
+  if (external.value) return;
   const box = host.value?.getBoundingClientRect();
   if (!box) return;
   const x = event.clientX - box.left, y = event.clientY - box.top;
@@ -560,8 +561,8 @@ watch([() => current.value?.id, () => current.value?.keyframes?.length, aspect],
         stroke-dasharray="5 3" stroke-linecap="round" />
       <g v-for="w in projectedWaypoints" :key="w.waypoint.kind + w.waypoint.id" :transform="`translate(${w.x} ${w.y})`"
         :data-waypoint="w.waypoint.kind" :data-at-playhead="w.atPlayhead" :aria-pressed="w.selected" :aria-label="w.label"
-        :opacity="w.waypoint.isOutOfBounds ? .45 : 1" role="button" tabindex="0"
-        class="waypoint pointer-events-auto" :class="locked ? 'cursor-pointer' : 'cursor-move'"
+        :opacity="w.waypoint.isOutOfBounds ? .45 : 1" role="button" :aria-disabled="external" :tabindex="external ? -1 : 0"
+        class="waypoint" :class="{ 'pointer-events-auto': !external, 'cursor-pointer': locked, 'cursor-move': !locked }"
         @pointerdown.stop="beginWaypoint($event, w.waypoint)"
         @keydown.enter.stop.prevent="seekWaypoint(w.waypoint)" @keydown.space.stop.prevent="seekWaypoint(w.waypoint)">
         <title>{{ w.label }}</title>

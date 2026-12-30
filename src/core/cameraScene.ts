@@ -16,7 +16,7 @@ import {
   type Vec3
 } from "@/core/camera";
 import { sampleClipDanmusAtTime } from "@/core/filmstrip";
-import { evaluateClipZAtTime } from "@/core/keyframes";
+import { evaluateClipZAtTime, roundKeyframeTime } from "@/core/keyframes";
 import { flattenTimelineClips } from "@/core/timelineGroups";
 import { resolveGroupPreviewCompilation, type GroupPreviewOptions } from "@/core/groupPreview";
 
@@ -90,7 +90,16 @@ export const sampleSceneLayers = (
 ) => {
   const preview = groupPreview && resolveGroupPreviewCompilation(tracks, groupPreview);
   const scene = buildCameraSceneContext(preview?.cameraTracks ?? tracks);
-  const cameras = new Map([...scene.camerasByScope.values()].flat().map(entry => [entry.clip.id, entry.clip]));
+  const cameras = new Map<string, TimelineCameraClip>();
+  for (const entries of scene.camerasByScope.values()) {
+    for (const { clip, scopeKey, absStartMs } of entries) {
+      // 外层镜头仅作参照，路点时间要落在当前分组的时钟上，允许负起点。可编辑镜头保留原对象。
+      const camera = preview?.target && scopeKey !== preview.target.group.id
+        ? { ...clip, startTime: roundKeyframeTime(absStartMs - preview.target.offsetMs) }
+        : clip;
+      cameras.set(clip.id, camera);
+    }
+  }
   const resourcesById = new Map(resources.map(resource => [resource.id, resource]));
   const clips = (preview?.clips ?? flattenTimelineClips(tracks)).filter(clip =>
     resourcesById.has(clip.resourceId) && time >= clip.startTime && time <= clip.startTime + clip.duration

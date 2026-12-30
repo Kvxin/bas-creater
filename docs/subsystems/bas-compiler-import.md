@@ -38,7 +38,7 @@
 
 #### 分组预览的时间原点和范围（#134）
 
-`compileTimelineToBas` 接收独立的预览选项 `groupPreview: { path, mode }`。`src/core/groupPreview.ts` 的 `resolveGroupTarget` 沿根轨道树累计分组起点，和局部导出共享路径与祖先可见性判定。预览路径失效或路径上有禁用分组时返回空舞台。`resolveGroupPreviewCompilation` 只选择片段，保持原对象和根起点不变：
+`compileTimelineToBas` 接收独立的预览选项 `groupPreview: { path, mode }`。`src/core/groupPreview.ts` 的 `resolveGroupTarget` 沿根轨道树累计分组起点，和局部导出共享路径与祖先可见性判定。`resolveGroupPreviewCompilation` 返回 `target` 供 3D 场景与洋葱皮读取同一分组根起点，路径失效或路径上有禁用分组时返回 `target: null` 与空舞台。窗口相交比较前统一将两端量化到 0.1ms，避免小数加法尾差把刚结束的片段带进上下文。原对象及其根起点不变：
 
 - `isolated`：展开本组可见子轨。镜头烘焙完成后，输出时间减去分组根起点，保留首片段前的空白。依赖组外可见父容器的子链随容器一起隐藏；开启上下文后恢复。缺失、隐藏、类型错误或循环的父级引用仍由编译器诊断。
 - `context`：按原顺序保留与组窗 `[offsetMs, offsetMs + duration)` 相交的可见片段，并沿 `parentClipId` 补齐可见祖先，使用集合终止循环引用。保留完整动画及根时间戳，避免截断跨边界的关键帧或特效。祖先轨隐藏或被视觉独奏排除时，按根轨道树中的原位置补回当前组的可见子轨，保持同一 `zIndex` 的图层顺序。

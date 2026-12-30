@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useDevicePixelRatio, useMutationObserver } from "@vueuse/core";
 import type { AnyDanmu } from "@/types/danmu";
 import type { CameraSceneContext } from "@/core/camera";
+import type { GroupPreviewOptions } from "@/core/groupPreview";
 import {
   buildOnionSkinScene,
   collectOnionSkinKeyframes,
@@ -19,6 +20,7 @@ const props = defineProps<{
   frozen: boolean;
   resources: ReadonlyMap<string, AnyDanmu>;
   cameraScene: CameraSceneContext;
+  groupPreview?: GroupPreviewOptions;
 }>();
 const timeline = useTimelineStore();
 const canvas = ref<HTMLCanvasElement>();
@@ -35,10 +37,11 @@ function draw() {
   if (props.frozen || !canvas.value) return;
   const { config } = props;
   scene ??= buildOnionSkinScene(
-    timeline.activeScopeDisabled ? [] : timeline.tracks,
+    timeline.activeScopeDisabled ? [] : timeline.rootTracks,
     props.resources,
     props.cameraScene,
-    config.scope === "all" ? null : new Set(timeline.selectedClipIds)
+    config.scope === "all" ? null : new Set(timeline.selectedClipIds),
+    props.groupPreview
   );
   if (config.mode === "keyframes") keyframes ??= collectOnionSkinKeyframes(scene);
   const samples = computeOnionSkinSamples(config, timeline.currentTime, timeline.duration, timeline.fps, keyframes);
@@ -55,7 +58,9 @@ function schedule() {
 }
 
 // 复用预览面板的文档变更通知。手势只更新当前帧的本地草稿，直到提交才重建采样索引。
-watch([() => props.revision, selection, () => timeline.activeScopeDisabled, () => props.cameraScene], () => {
+watch([
+  () => props.revision, selection, () => timeline.activeScopeDisabled, () => props.cameraScene, () => props.groupPreview
+], () => {
   scene = undefined;
   keyframes = undefined;
   lastSignature = "";

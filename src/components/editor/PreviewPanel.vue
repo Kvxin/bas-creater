@@ -1513,6 +1513,7 @@ const handleTimecodeJump = (timeMs: number) => {
             :frozen="transforming"
             :resources="danmuById"
             :camera-scene="previewCameraScene"
+            :group-preview="groupPreview"
           />
 
           <!-- Safe Area & Rule-of-Thirds Overlay (inside scaled canvas, hidden in playback & 3D scene mode) -->
