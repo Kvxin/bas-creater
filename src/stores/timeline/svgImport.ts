@@ -3,6 +3,7 @@ import type { TimelineClip, TimelineGroupClip, TimelineResourceClip, TimelineTra
 import { compileTimelineToBas } from "@/core/compiler";
 import { BASE_KEYFRAME_ID } from "@/core/keyframes";
 import { createTimelineId, getTimelineDuration, visitTimelineClips } from "@/core/timelineGroups";
+import { i18n } from "@/i18n";
 import { useAssetsStore } from "@/stores/assets";
 import { useDanmuStore } from "@/stores/danmu";
 import type { TimelineStoreContext } from "./context";
@@ -31,7 +32,8 @@ export const createTimelineSvgImport = (ctx: TimelineStoreContext) => {
     items: SvgImportedPathItem[],
     options: { name?: string; binId?: string | null; startTimeMs?: number } = {}
   ) => {
-    if (items.length === 0) throw new Error("No SVG paths to import");
+    if (ctx.isScopeLocked?.()) throw new Error(i18n.global.t("resources.pathImportLocked"));
+    if (items.length === 0) throw new Error(i18n.global.t("resources.svgWarnings.emptySvg"));
 
     const danmuStore = useDanmuStore();
     const assetsStore = useAssetsStore();

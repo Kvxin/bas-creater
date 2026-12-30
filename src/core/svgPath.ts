@@ -1523,7 +1523,9 @@ export const normalizeSvgImportElements = (input: {
   initialWarnings?: SvgImportWarning[];
 }): SvgImportResult => {
   const reference = input.referenceSize ?? DEFAULT_COORDINATE_REFERENCE;
-  const maxPaths = input.maxPaths ?? MAX_SVG_IMPORT_PATHS;
+  const maxPaths = input.maxPaths !== undefined && Number.isFinite(input.maxPaths)
+    ? Math.max(0, Math.min(MAX_SVG_IMPORT_PATHS, Math.trunc(input.maxPaths)))
+    : MAX_SVG_IMPORT_PATHS;
   const baseName = input.baseName?.trim() || "svg";
   const warnings: SvgImportWarning[] = [...(input.initialWarnings ?? [])];
 

@@ -41,7 +41,7 @@ const sliders = computed(() => {
 });
 const hex = (color: number) => `#${color.toString(16).padStart(6, "0")}`;
 const notice = computed(() => {
-  if (timeline.effectScopeLocked) return t("resources.raster.locked");
+  if (timeline.effectScopeLocked) return t("resources.pathImportLocked");
   if (error.value) return t(`resources.raster.${error.value}`);
   if (pending.value) return t("resources.raster.busy");
   return "";

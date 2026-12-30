@@ -55,7 +55,8 @@
 - `src/utils/svgImport.ts` 的 `parseSvgMarkup` 用独立 XML 文档建立 ID 索引并按文档顺序收集所有 `<style>`。只读取数据，不把样式表或源元素插入页面。`src/core/svgStyle.ts` 的 `parseSvgStyleSheets` 跳过注释、分号及配平块形式的 at-rule，支持逗号分组、通配、标签、类、多类、ID、复合、后代和直接子代选择器。`cascadeSvgStyle` 在源节点上匹配，表现属性作为初值，声明按 `!important`、行内优先级、ID/类/标签特指度、出现顺序决定胜者；不加载外部样式或执行脚本。
 - `inheritSvgStyle` 按实例继承填充、描边、各自透明度、描边宽度、`color` 和 `visibility`，逐层相乘 `opacity`。`display:none` 停止遍历，`visibility:hidden` 允许后代重新声明可见。`parseSvgColor` 识别 148 个 CSS 命名色、十六进制、RGB 和 HSL（逗号或空格加斜线，角度可用 deg/rad/grad/turn）。`currentColor` 到绘制节点才按有效 `color` 解析，默认黑色。
 - `defs`、未实例化的 `symbol` 不直接绘制。`use` 只展开本文档的 `href="#id"` 或 `xlink:href`。变换按父矩阵 × use 变换 × x/y 平移 × 符号视口映射合成；`symbol` 使用 `xMidYMid meet`，零尺寸跳过。实例继承自 `use`，引用目标的显式声明优先。未用的渐变定义不告警，实际使用 `url(...)` 画刷时发出 `unsupportedPaint`。
-- `parseSvgMarkup` 用显式栈按文档顺序遍历，源节点的声明和几何可复用，实例的颜色、透明度和变换分别计算。外部、缺失、循环、超过 16 层的引用及超过 4096 个实例节点的展开触发 `unsupportedElement`。该节点预算也限制空子树的扇出。`pathLimitExceeded` 按已遍历到的有效路径计数，默认只变换并保留前 64 条。
+- `parseSvgMarkup` 用显式栈按文档顺序遍历，源节点的声明和几何可复用，实例的颜色、透明度和变换分别计算。外部、缺失、循环、超过 16 层的引用及超过 4096 个实例节点的展开触发 `unsupportedElement`。该节点预算也限制空子树的扇出。`pathLimitExceeded` 按已遍历到的有效路径计数，最多变换并保留前 64 条。`maxPaths` 可降低上限，非有限值回退到 64。
+- SVG 和位图共用的 `importSvgPaths` 在创建素材前复查当前分组及所有祖先分组的轨道锁。任一轨道锁定时抛出本地化错误，不改变素材、时间轴或选区。
 - `src/core/svgPath.ts` 的 `serializePathDanmuToSvg` 生成带命名空间、宽高和 `viewBox` 的单路径文件。保留本地路径坐标与可见填充、描边和独立透明度，关闭的画刷写 `none`，属性值做 XML 转义。缺失或无效的 `viewBox` 由 `computeAutoPathViewBox` 推导；极窄路径同步放大坐标和描边。重导入沿用原有的画布居中、百分比宽度及微小视框保护规则。文件不含时间轴位置、关键帧、特效或工程元数据。选区规则见[编辑器状态](editor-state-audio.md)，双端保存见[桌面壳与国际化](desktop-shell-i18n.md)。
 
 ### 离线图片转路径

@@ -72,11 +72,11 @@ test("subpath reversal preserves smooth handles, arcs, winding and open ends", (
   assert.equal(svg.computeSvgSubpathSignedArea(parseEditableSvgPath("M1 2h6v4h-6z").segments), 24);
 });
 
-const importXml = (xml: string) => {
+const importXml = (xml: string, options?: Parameters<typeof parseSvgMarkup>[1]) => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "DOMParser");
   Object.defineProperty(globalThis, "DOMParser", { configurable: true, value: XmlParser });
   try {
-    return parseSvgMarkup(xml);
+    return parseSvgMarkup(xml, options);
   } finally {
     if (previous) Object.defineProperty(globalThis, "DOMParser", previous);
     else Reflect.deleteProperty(globalThis, "DOMParser");
@@ -217,6 +217,16 @@ test("SVG use: allows 16 nested instances, caps fan-out and still terminates on 
   const icons = importXml(`<svg><defs><path id="p" d="M0 0 H1"/></defs>${'<use href="#p"/>'.repeat(100)}</svg>`);
   assert.deepEqual(icons.warnings, [{ code: "pathLimitExceeded", params: { max: 64, total: 100 } }]);
   assert.equal(importXml(tree(15, 4, "")).warnings[0]?.code, "unsupportedElement");
+});
+
+test("SVG use: caller limits can lower but cannot disable the 64-path expansion cap", () => {
+  const xml = `<svg><defs><path id="mark" d="M0 0H1V1Z"/></defs>${'<use href="#mark"/>'.repeat(75)}</svg>`;
+  for (const maxPaths of [4, 100, Number.POSITIVE_INFINITY, Number.NaN]) {
+    const max = maxPaths === 4 ? 4 : MAX_SVG_IMPORT_PATHS;
+    const result = importXml(xml, { maxPaths });
+    assert.equal(result.paths.length, max);
+    assert.deepEqual(result.warnings, [{ code: "pathLimitExceeded", params: { max, total: 75 } }]);
+  }
 });
 
 test("SVG use: deep ordinary groups between references cannot exhaust the call stack", () => {

@@ -118,6 +118,28 @@ test("a single column on the widest project canvas keeps a positive, proportiona
   }
 });
 
+test("SVG and raster imports reject a locked ancestor before adding any paths or nested groups", () => {
+  setActivePinia(createPinia());
+  const timeline = useTimelineStore();
+  const assets = useAssetsStore();
+  const { paths } = rasterToPath(pixels("rb"));
+  const outer = timeline.importSvgPaths(paths);
+  timeline.enterGroup(outer.groupClipId!);
+  const inner = timeline.importSvgPaths(paths);
+  timeline.enterGroup(inner.groupClipId!);
+  const parent = timeline.rootTracks.find(track => track.id === outer.trackId)!;
+  parent.locked = true;
+  assert.equal(timeline.effectScopeLocked, true);
+  const snapshot = () => JSON.stringify([timeline.rootTracks, assets.assets, timeline.selectedClipIds]);
+  const before = snapshot();
+  for (const items of [paths.slice(0, 1), paths]) {
+    assert.throws(() => timeline.importSvgPaths(items));
+    assert.equal(snapshot(), before);
+  }
+  parent.locked = false;
+  assert.equal(timeline.importSvgPaths(paths).resourceIds.length, 2);
+});
+
 test("both pipelines import into the active bin as ordinary aligned paths, group and parse through bas.js", () => {
   for (const mode of ["pixel", "poster", "alpha", "luma"] as const) {
     setActivePinia(createPinia());

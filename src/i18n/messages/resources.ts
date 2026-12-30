@@ -37,6 +37,7 @@ const zhCN = {
   svgFile: 'SVG 文件',
   svgExportEmpty: '没有可导出的路径，请先填写路径数据。',
   svgExportFailed: '导出 SVG 失败：{message}',
+  pathImportLocked: '请先解锁当前分组或其上级分组所在的轨道。',
   raster: {
     title: "图片转路径", hint: "选择、拖入或粘贴 PNG、WebP、JPEG 或 GIF 图片。动图只取首帧。",
     choose: "选择图片", name: "素材基础名", mode: "转换模式", pixel: "像素画", alpha: "透明剪影",
@@ -49,7 +50,7 @@ const zhCN = {
     busy: "正在处理图片…", warning: "BAS 代码较长。可降低分辨率、减少颜色或增大简化容差。",
     decode: "图片解码失败，请选择有效的 PNG、WebP、JPEG 或 GIF 文件。",
     empty: "没有可见轮廓，请检查透明区域、阈值或最小色块面积。",
-    locked: "当前分组已锁定，请先解锁。", failed: "路径转换或导入失败，请调整参数或更换图片。"
+    failed: "路径转换或导入失败，请调整参数或更换图片。"
   },
   importSubtitle: '导入字幕 / 歌词 (.srt / .lrc / .ass / .ssa)',
   uploadAudio: '上传音频文件',
@@ -116,6 +117,7 @@ const en: typeof zhCN = {
   svgFile: 'SVG file',
   svgExportEmpty: 'Enter path data before exporting the SVG.',
   svgExportFailed: 'Failed to export SVG: {message}',
+  pathImportLocked: 'Unlock the track containing this group or its parent group first.',
   raster: {
     title: "Image to paths", hint: "Choose, drop or paste a PNG, WebP, JPEG or GIF. Only the first frame is used.",
     choose: "Choose image", name: "Asset base name", mode: "Conversion mode", pixel: "Pixel art", alpha: "Alpha silhouette",
@@ -128,7 +130,7 @@ const en: typeof zhCN = {
     busy: "Processing image…", warning: "Large BAS output. Reduce resolution or colors, or increase simplification tolerance.",
     decode: "Cannot decode this image. Choose a valid PNG, WebP, JPEG or GIF file.",
     empty: "No visible contours. Check transparency, thresholds and minimum area.",
-    locked: "Unlock the current group first.", failed: "Could not convert or import paths. Adjust the settings or try another image."
+    failed: "Could not convert or import paths. Adjust the settings or try another image."
   },
   importSubtitle: 'Import subtitles / lyrics (.srt / .lrc / .ass / .ssa)',
   uploadAudio: 'Upload audio file',
@@ -186,6 +188,7 @@ const ja: typeof zhCN = {
   svgFile: 'SVG ファイル',
   svgExportEmpty: 'エクスポートするパスデータを入力してください。',
   svgExportFailed: 'SVG のエクスポートに失敗しました: {message}',
+  pathImportLocked: '現在のグループまたは親グループがあるトラックのロックを解除してください。',
   raster: {
     title: "画像をパスに変換", hint: "PNG、WebP、JPEG、GIF を選択、ドロップまたは貼り付け。アニメーションは最初のフレームのみ使用します。",
     choose: "画像を選択", name: "素材の基本名", mode: "変換モード", pixel: "ドット絵", alpha: "透明度でシルエット化",
@@ -198,7 +201,7 @@ const ja: typeof zhCN = {
     busy: "画像を処理中…", warning: "BAS コードが長くなります。解像度や色数を下げるか、許容誤差を大きくしてください。",
     decode: "画像を読み取れません。有効な PNG、WebP、JPEG、GIF を選択してください。",
     empty: "輪郭が見つかりません。透明部分、しきい値、最小面積を確認してください。",
-    locked: "現在のグループのロックを解除してください。", failed: "パスの変換または追加に失敗しました。設定や画像を変えてください。"
+    failed: "パスの変換または追加に失敗しました。設定や画像を変えてください。"
   },
   importSubtitle: '字幕 / 歌詞をインポート (.srt / .lrc / .ass / .ssa)',
   uploadAudio: '音声ファイルをアップロード',
