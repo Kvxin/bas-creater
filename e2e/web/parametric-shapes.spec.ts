@@ -190,6 +190,16 @@ test("#181 previews style, all shape families and fixed frames; rejects paths wi
   await createProject(page);
   const header = page.locator('[data-ui="resources-header"]');
   await page.setViewportSize({ width: 760, height: 900 });
+  // Compact layouts initially fold both sidebars. Exercise the minimum user-selectable width.
+  await expect(header).toBeHidden();
+  await page.locator('[data-ui="panel-left"]').click();
+  await expect(header).toBeVisible();
+  const handle = page.locator(".panel-resizer").first();
+  const start = (await handle.boundingBox())!;
+  await page.mouse.move(start.x + start.width / 2, start.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(start.x - 160, start.y + 30);
+  await page.mouse.up();
   await expect.poll(() => header.evaluate(el => el.clientWidth)).toBeLessThan(150);
   const clipped = await header.evaluate(el => {
     const bounds = el.getBoundingClientRect();
@@ -246,6 +256,9 @@ test("#181 previews style, all shape families and fixed frames; rejects paths wi
   }
   expect(drawings.size).toBe(13);
   await dialog.locator('[data-ui="create-shape-clip"]').click();
+  await expect(dialog).toHaveCount(0);
+  await page.locator('[data-ui="panel-right"]').click();
+  await expect(page.locator('[data-ui="properties-panel"]')).toBeVisible();
   const frame = page.locator("#danmaku .bas-danmaku-item-path svg");
   await expect(frame).toHaveAttribute("viewBox", "0 0 100 56.25");
   const stage = (await page.locator("#danmaku").boundingBox())!;

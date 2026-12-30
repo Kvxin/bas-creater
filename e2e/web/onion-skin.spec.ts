@@ -251,7 +251,7 @@ test.describe("#175: high DPI", () => {
     const dark = await colors();
     expect(dark[0]!.actual[2]).toBeGreaterThan(dark[0]!.actual[0]!);
     expect(dark[1]!.actual[0]).toBeGreaterThan(dark[1]!.actual[2]!);
-    const settings = page.locator('[data-ui="title-bar"] button[aria-pressed]');
+    const settings = page.locator('[data-ui="editor-settings"]');
     await settings.click();
     await page.locator('[data-ui="settings-page"] [role="group"] button').first().click();
     await settings.click();

@@ -236,7 +236,7 @@ test("#134 isolates a group with the root camera and audio, then previews read-o
     const banner = page.locator('[data-ui="preview-error-banner"]');
     await page.evaluate(() => { window.groupTest.timeline.rootTracks.find(t => t.id === "behind")!.visible = false; });
     await expect(banner).toContainText("Missing or hidden parent clip bg");
-    await toggle.click();
+    await toggle.click({ timeout: 5000 });
     await expect(banner).toContainText("Missing or hidden parent clip bg");
     await expect(background).toHaveCount(0);
     await page.evaluate(() => { window.groupTest.timeline.rootTracks.find(t => t.id === "behind")!.visible = true; });

@@ -1344,8 +1344,9 @@ const handleTimecodeJump = (timeMs: number) => {
         v-if="previewErrors.length"
         role="alert"
         data-ui="preview-error-banner"
-        class="absolute top-2 left-2 z-20 max-w-md space-y-1 rounded-sm bg-destructive p-2 text-xs text-destructive-foreground cursor-default"
+        class="absolute bottom-2 left-2 right-2 z-20 max-h-[65%] max-w-md overflow-y-auto space-y-1 rounded-sm bg-destructive p-2 text-xs text-destructive-foreground cursor-default"
         @mousedown.stop
+        @wheel.stop
       >
         <p class="font-medium">{{ t("preview.errors.outOfDate") }}</p>
         <ul class="space-y-1">
@@ -1862,14 +1863,8 @@ const handleTimecodeJump = (timeMs: number) => {
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
 }
 
-@container preview-panel (max-width: 480px) {
-  [data-ui="toggle-camera-view"] span {
-    display: none;
-  }
-}
-
-@container preview-panel (max-width: 400px) {
-  [data-ui="toggle-camera-scene"][aria-pressed="false"] span {
+@container preview-panel (width < 36rem) {
+  .preview-view-tools .camera-label {
     display: none;
   }
 }
@@ -1898,10 +1893,18 @@ const handleTimecodeJump = (timeMs: number) => {
 }
 
 @container preview-panel (width < 29rem) {
+  .preview-view-tools {
+    gap: 1px;
+  }
+  .preview-view-tools > button:not(.min-w-12),
+  .preview-reference-anchor > button {
+    width: 1.5rem;
+    padding-inline: 0;
+  }
   .preview-reference-anchor {
     position: static;
   }
-  .preview-view-tools .camera-label {
+  .preview-view-tools > .border-l {
     display: none;
   }
 }

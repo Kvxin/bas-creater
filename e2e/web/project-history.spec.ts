@@ -79,7 +79,7 @@ test("#142 编辑历史：五步回溯、跨步重做、键盘导航、三语与
   await redo.click();
   await expect(effect).toHaveCount(1);
 
-  const settings = header.locator("button[aria-pressed]");
+  const settings = header.locator('[data-ui="editor-settings"]');
   for (const [lang, label] of [["en", "Edit effects"], ["ja", "エフェクトを編集"], ["zh-CN", "编辑特效"]] as const) {
     await settings.click();
     await page.locator("#settings-language").click();

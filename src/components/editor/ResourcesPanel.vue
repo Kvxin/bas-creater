@@ -583,12 +583,6 @@ const toggleResourceLayout = () => {
 </script>
 
 <template>
-  <RasterToPathDialog
-    v-if="rasterImport"
-    :initial-file="rasterImport.file"
-    :bin-id="currentBin"
-    @close="rasterImport = null"
-  />
   <div
     class="panel workbench-panel h-full w-full overflow-hidden flex text-sm select-none"
     data-ui="resources-panel"
@@ -599,6 +593,12 @@ const toggleResourceLayout = () => {
   >
     <!-- Vertical Tabs -->
     <ResourcesSidebar v-model="activeTab" />
+    <RasterToPathDialog
+      v-if="rasterImport"
+      :initial-file="rasterImport.file"
+      :bin-id="currentBin"
+      @close="rasterImport = null"
+    />
     <BilibiliXmlImportDialog v-if="xmlFile" :file="xmlFile" :bin-id="currentBin" @close="xmlFile = null" />
 
     <EffectsLibrary v-if="activeTab === 'effects'" />

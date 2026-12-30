@@ -161,7 +161,7 @@ const closeProject = async () => {
 
 // Theme
 const isDark = useDark({ initialValue: "dark" });
-const { paletteTitle } = useCommandLabels();
+const { paletteTitle, combo } = useCommandLabels();
 const commandsAvailable = computed(() => isReady.value && !isLeaving.value && !isSettingsOpen.value);
 const { paletteOpen, shortcutsOpen, openPalette } = provideEditorCommands(() => commandsAvailable.value, {
   save: { run: async () => {
@@ -181,9 +181,9 @@ const { visible, floating, shown, toggle, startResize, resizeBy, resetPanel } = 
   () => sceneMode.value
 );
 const controls = computed(() => [
-  { panel: "left", icon: PanelLeft, label: t("app.toggleResources"), pressed: shown("left"), key: "B" },
-  { panel: "bottom", icon: PanelBottom, label: t("app.toggleTimeline"), pressed: preferences.layout.timelineExpanded, key: "J" },
-  { panel: "right", icon: PanelRight, label: t("app.toggleProperties"), pressed: shown("right"), key: "Alt+B" }
+  { panel: "left", icon: PanelLeft, label: t("app.toggleResources"), pressed: shown("left"), key: "B", shortcut: combo("panelLeft") },
+  { panel: "bottom", icon: PanelBottom, label: t("app.toggleTimeline"), pressed: preferences.layout.timelineExpanded, key: "J", shortcut: combo("panelBottom") },
+  { panel: "right", icon: PanelRight, label: t("app.toggleProperties"), pressed: shown("right"), key: "Alt+B", shortcut: combo("panelRight") }
 ] as const);
 </script>
 
@@ -257,17 +257,17 @@ const controls = computed(() => [
         <HistoryPopover v-if="isReady && !isLeaving" :history="autoSave.history" />
       </div>
 
-      <div class="flex h-full shrink-0 items-center gap-2 max-md:gap-0.5">
+      <div class="title-actions flex h-full shrink-0 items-center gap-2 max-md:gap-0.5">
         <Button type="button" :disabled="!isReady" @click="isBundleDialogOpen = true" variant="outline"
-          class="max-lg:size-7 max-lg:p-0" :title="t('app.collectProject')" :aria-label="t('app.collectProject')">
-          <Package class="lg:hidden" /><span class="max-lg:hidden">{{ t("app.collectProject") }}</span>
+          class="max-lg:size-7 max-lg:p-0" :title="t('projects.collectProject')" :aria-label="t('projects.collectProject')">
+          <Package class="lg:hidden" /><span class="max-lg:hidden">{{ t("projects.collectProject") }}</span>
         </Button>
         <div v-if="isReady && !isSettingsOpen" class="flex items-center rounded-md border border-border bg-panel p-0.5"
           role="group" :aria-label="t('app.workspaceLayout')">
           <Button
             v-for="control in controls" :key="control.panel" type="button" variant="ghost" size="icon"
             :data-ui="`panel-${control.panel}`" :aria-label="control.label" :aria-pressed="control.pressed"
-            :title="`${control.label} (Ctrl/⌘+${control.key})`"
+            :title="`${control.label} (${control.shortcut})`"
             :aria-keyshortcuts="`Control+${control.key} Meta+${control.key}`"
             :class="control.pressed ? 'bg-accent text-foreground' : 'text-muted-foreground'"
             @click="toggle(control.panel)"
@@ -401,6 +401,25 @@ const controls = computed(() => [
 </template>
 
 <style scoped>
+@media (width < 460px) {
+  .title-actions {
+    display: grid;
+    grid-template-columns: repeat(4, 2rem);
+    grid-auto-rows: 1.5rem;
+    gap: 0;
+    justify-items: center;
+  }
+  .title-actions > [role="group"] {
+    grid-column: span 3;
+    padding: 0;
+    border: 0;
+  }
+  .title-actions :deep(button) {
+    width: 2rem;
+    height: 1.5rem;
+  }
+}
+
 :global(body.resizing-column) {
   --resize-cursor: col-resize;
 }

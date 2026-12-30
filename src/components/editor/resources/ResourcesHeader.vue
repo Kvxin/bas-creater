@@ -101,10 +101,10 @@ const handleSubtitleUpload = (event: Event) => {
 
 <template>
   <div class="@container flex flex-col bg-background shrink-0" data-ui="resources-header">
-    <div class="panel-heading flex h-auto! min-h-[var(--panel-header-height)] items-center justify-between gap-1 px-2 py-1 @max-[240px]:justify-center">
-      <span class="min-w-0 truncate @max-[240px]:hidden" :title="t('resources.title')">{{ t("resources.title") }}</span>
+    <div class="panel-heading flex h-auto! min-h-[var(--panel-header-height)] items-center justify-between gap-1 px-2 py-1 @max-[300px]:justify-center">
+      <span class="min-w-0 truncate @max-[300px]:hidden" :title="t('resources.title')">{{ t("resources.title") }}</span>
       <!-- 快捷添加按钮 -->
-      <div class="flex max-w-full shrink-0 flex-wrap justify-end gap-0.5 [&>button]:size-6 @max-[222px]:grid @max-[222px]:grid-cols-4">
+      <div class="flex max-w-full shrink-0 flex-wrap justify-end gap-0.5 [&>button]:size-6 @max-[248px]:grid @max-[248px]:grid-cols-5 @max-[144px]:grid-cols-3">
         <button
           @click="emit('add-danmu', 'text')"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
@@ -163,6 +163,12 @@ const handleSubtitleUpload = (event: Event) => {
         >
           <Captions class="size-3.5" />
         </button>
+        <Button
+          variant="ghost" size="icon" data-ui="import-xml-btn" class="text-muted-foreground"
+          :title="t('xmlImport.title')" :aria-label="t('xmlImport.title')" @click="xmlInputRef?.click()"
+        >
+          <FileInput />
+        </Button>
         <button
           @click="triggerAudioUpload"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
@@ -201,12 +207,6 @@ const handleSubtitleUpload = (event: Event) => {
         :placeholder="t('resources.search')"
         class="h-7 min-w-0 flex-1 bg-input border border-border rounded-sm pl-7 pr-2 text-xs outline-none focus:border-primary"
       />
-      <Button
-        variant="ghost" size="icon" data-ui="import-xml-btn" class="text-muted-foreground"
-        :title="t('xmlImport.title')" :aria-label="t('xmlImport.title')" @click="xmlInputRef?.click()"
-      >
-        <FileInput />
-      </Button>
       <input type="file" ref="xmlInputRef" accept=".xml" data-ui="import-xml-input" class="hidden" @change="handleXmlUpload" />
     </div>
   </div>
