@@ -866,7 +866,7 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
     useTimelineStore().toggleLoop();
   },
   "marker.seek": (data) => {
-    if (typeof data?.timeMs === "number") useTimelineStore().setCurrentTime(data.timeMs);
+    if (typeof data?.timeMs === "number") useTimelineStore().seekToMarker(data.timeMs);
   },
   "marker.edit": () => {
     // 标记编辑需要组件上下文，TimelinePanel 通过 callbacks 覆盖此命令。

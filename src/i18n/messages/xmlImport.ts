@@ -1,0 +1,103 @@
+const zhCN = {
+  title: "导入 B 站 XML 弹幕",
+  modes: { bas: "9 · BAS", advanced: "7 · 高级定位", scroll: "1 / 6 · 滚动", fixed: "4 / 5 · 顶底" },
+  start: "起始时间（秒）",
+  end: "结束时间（秒）",
+  noEnd: "不限",
+  duration: "普通弹幕时长（秒）",
+  units: "模式 7 坐标",
+  auto: "自动识别",
+  ratio: "比例 (0–1)",
+  pixels: "像素",
+  stage: "参考舞台",
+  canvas: "工程 · {size}",
+  responsive: "将字号转为百分比",
+  group: "打包为分组",
+  rebase: "将首条起点对齐游标",
+  summary: "{count} 条 · {clips} 个片段",
+  loading: "正在解析…",
+  empty: "没有符合条件的弹幕",
+  invalid: "请检查时间范围和时长。结束时间不能早于起点，时长至少为 0.001 秒。",
+  locked: "当前分组已锁定，请先解锁。",
+  failed: "文件读取或导入失败，请检查文件和目标素材箱。",
+  warnings: {
+    malformedEntry: "跳过 {count} 条损坏或空白弹幕。",
+    unsupportedMode: "跳过 {count} 条不支持的弹幕。",
+    invalidBas: "跳过 {count} 条无效的 BAS 脚本。",
+    basWarnings: "{count} 条 BAS 脚本有兼容性警告，请核对导入效果。",
+    invalidPath: "{count} 条折线无效，已使用起止坐标。",
+    crowded: "{count} 条弹幕超出可用泳道，可能重叠。",
+    largeBatch: "导入 {count} 条弹幕可能降低预览速度。",
+    truncatedItems: "单次最多导入 300 条，已按时间顺序截去末尾 {count} 条。"
+  }
+};
+
+const en: typeof zhCN = {
+  title: "Import Bilibili danmaku XML",
+  modes: { bas: "9 · BAS", advanced: "7 · Advanced", scroll: "1 / 6 · Scrolling", fixed: "4 / 5 · Top / bottom" },
+  start: "Start (s)",
+  end: "End (s)",
+  noEnd: "No limit",
+  duration: "Regular duration (s)",
+  units: "Mode 7 coordinates",
+  auto: "Auto-detect",
+  ratio: "Ratio (0–1)",
+  pixels: "Pixels",
+  stage: "Reference stage",
+  canvas: "Project · {size}",
+  responsive: "Convert font sizes to percentages",
+  group: "Group clips",
+  rebase: "Align first entry to playhead",
+  summary: "Entries: {count} · Clips: {clips}",
+  loading: "Parsing…",
+  empty: "No matching danmaku",
+  invalid: "Check the time range and duration. End must be at or after start, and duration must be at least 0.001 s.",
+  locked: "Unlock the current group to import.",
+  failed: "Could not read or import the file. Check the file and the destination bin.",
+  warnings: {
+    malformedEntry: "Malformed or empty entries skipped: {count}.",
+    unsupportedMode: "Entries skipped due to unsupported modes: {count}.",
+    invalidBas: "Invalid BAS scripts skipped: {count}.",
+    basWarnings: "BAS scripts with compatibility warnings: {count}. Check the imported result.",
+    invalidPath: "Invalid paths replaced with start and end coordinates: {count}.",
+    crowded: "All lanes are occupied. Entries that may overlap: {count}.",
+    largeBatch: "Importing {count} entries may slow down the preview.",
+    truncatedItems: "The limit is 300 entries. Omitted the last {count} in chronological order."
+  }
+};
+
+const ja: typeof zhCN = {
+  title: "Bilibili 弾幕 XML をインポート",
+  modes: { bas: "9 · BAS", advanced: "7 · 高度な配置", scroll: "1 / 6 · スクロール", fixed: "4 / 5 · 上下固定" },
+  start: "開始（秒）",
+  end: "終了（秒）",
+  noEnd: "制限なし",
+  duration: "通常弾幕の長さ（秒）",
+  units: "モード 7 の座標",
+  auto: "自動判定",
+  ratio: "比率 (0–1)",
+  pixels: "ピクセル",
+  stage: "基準サイズ",
+  canvas: "プロジェクト · {size}",
+  responsive: "文字サイズを割合に変換",
+  group: "グループ化",
+  rebase: "先頭を再生ヘッドに合わせる",
+  summary: "弾幕 {count} 件 · クリップ {clips} 個",
+  loading: "解析中…",
+  empty: "該当する弾幕はありません",
+  invalid: "終了時刻は開始時刻以降、長さは 0.001 秒以上にしてください。",
+  locked: "現在のグループのロックを解除してください。",
+  failed: "読み込みに失敗しました。ファイルと保存先のビンを確認してください。",
+  warnings: {
+    malformedEntry: "壊れた弾幕または空の弾幕 {count} 件を除外しました。",
+    unsupportedMode: "未対応の弾幕 {count} 件を除外しました。",
+    invalidBas: "無効な BAS スクリプト {count} 件を除外しました。",
+    basWarnings: "BAS スクリプト {count} 件に互換性の警告があります。結果を確認してください。",
+    invalidPath: "無効なパス {count} 件に始点と終点の座標を使用しました。",
+    crowded: "空きレーンがないため、{count} 件の弾幕が重なる可能性があります。",
+    largeBatch: "弾幕 {count} 件の読み込みでプレビューが遅くなる可能性があります。",
+    truncatedItems: "一度に読み込めるのは 300 件までです。時刻順で最後の {count} 件を除外しました。"
+  }
+};
+
+export default { "zh-CN": zhCN, en, ja };

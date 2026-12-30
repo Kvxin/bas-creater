@@ -14,6 +14,7 @@ import type {
   TimelineGroupClip,
   TimelineDisplayMode,
   TimelineMarker,
+  TimelineWorkAreaRange,
   TimelineSettings,
   TimelineSubTrack
 } from "@/types/timeline";
@@ -88,13 +89,19 @@ import {
   getKeyframeToleranceMs,
   getMinClipDurationMs,
   isBeatMarker,
+  isCutMarker,
+  isManualMarker,
+  isTimeInMarkerScope,
+  matchesMarkerTime,
   MAX_TIMELINE_ZOOM,
   mergeBeatMarkers,
+  mergeCutMarkers,
   MIN_TIMELINE_ZOOM,
   normalizePlaybackRate,
   normalizeWorkArea,
   parseTimelineJumpInput,
   removeBeatMarkers,
+  removeCutMarkers,
   resolvePlaybackLoopBounds,
   resolveWorkAreaRange,
   roundTimelineMs,
@@ -159,6 +166,7 @@ import { createTimelineBasImport } from "@/stores/timeline/basImport";
 import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
 import { createScreenTransitionActions } from "@/stores/timeline/screenTransitions";
 import { createTimelineSubtitleImport } from "@/stores/timeline/subtitleImport";
+import { createTimelineXmlImport } from "@/stores/timeline/bilibiliXmlImport";
 import { createTimelineKeyframes } from "@/stores/timeline/keyframes";
 import {
   computeTimelineTextReplace,
@@ -277,15 +285,18 @@ export const useTimelineStore = defineStore("timeline", () => {
     timelineToolMode.value = timelineToolMode.value === "razor" ? "select" : "razor";
   };
   const rootMarkers = ref<TimelineMarker[]>([]);
+  const shotCutDialogOpen = ref(false);
+  const activeMarkerScope = computed(() => {
+    if (!activeGroupPath.value.length) return null;
+    const minMs = activeGroupOffsetMs.value;
+    return { minMs, maxMs: roundTimelineMs(minMs + duration.value) };
+  });
+  const isVisibleMarker = (marker: TimelineMarker) => isTimeInMarkerScope(marker.timeMs, activeMarkerScope.value);
   const markers = computed<TimelineMarker[]>(() => {
-    if (!activeGroupPath.value.length) return rootMarkers.value;
-    const offset = activeGroupOffsetMs.value;
-    const maxDuration = duration.value;
+    if (!activeMarkerScope.value) return rootMarkers.value;
+    const offset = activeMarkerScope.value.minMs;
     return rootMarkers.value
-      .filter((marker) => {
-        const localRaw = marker.timeMs - offset;
-        return localRaw >= -1e-6 && (maxDuration <= 0 || localRaw <= maxDuration + 1e-6);
-      })
+      .filter(isVisibleMarker)
       .map((marker) => ({ ...marker, timeMs: roundTimelineMs(marker.timeMs - offset) }));
   });
   const beatMarkerCount = computed(() => markers.value.filter((marker) => isBeatMarker(marker)).length);
@@ -391,6 +402,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const basImport = createTimelineBasImport(context);
   const svgImport = createTimelineSvgImport(context);
   const subtitleImport = createTimelineSubtitleImport(context);
+  const xmlImport = createTimelineXmlImport(context);
   const keyframes = createTimelineKeyframes(context);
   const { clearClipboard } = clipboard;
   const { discardPreview } = preview;
@@ -2596,6 +2608,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     clearEditingState();
     loopEnabled.value = false;
     playbackRate.value = DEFAULT_PREVIEW_PLAYBACK_RATE;
+    shotCutDialogOpen.value = false;
     expandedTrackChannels.value = {};
     activeTrackEffects.value = {};
     activeClipEffects.value = {};
@@ -2651,8 +2664,9 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const addMarker = (localTimeMs = currentTime.value, label?: string): TimelineMarker => {
-    const rootTimeMs = roundTimelineMs(Math.max(0, localTimeMs) + activeGroupOffsetMs.value);
-    const existing = rootMarkers.value.find((item) => Math.abs(item.timeMs - rootTimeMs) <= 0.5);
+    const local = activeMarkerScope.value ? Math.min(localTimeMs, duration.value) : localTimeMs;
+    const rootTimeMs = roundTimelineMs(Math.max(0, local) + activeGroupOffsetMs.value);
+    const existing = rootMarkers.value.find(item => matchesMarkerTime(item.timeMs, rootTimeMs) && isVisibleMarker(item));
     if (existing) {
       if (label !== undefined) {
         const trimmed = label.trim();
@@ -2674,21 +2688,32 @@ export const useTimelineStore = defineStore("timeline", () => {
   type MarkerUpdate = Partial<Pick<TimelineMarker, "timeMs" | "label">>;
   type MarkerClearMode = "all" | "manual" | "beat";
 
+  const isRootCut = (marker: TimelineMarker) => !activeGroupPath.value.length && isCutMarker(marker);
+  const parseMarkerTime = (markerId: string, input: string) => {
+    const marker = markers.value.find(item => item.id === markerId);
+    return parseTimelineJumpInput(input, {
+      mode: timeDisplayMode.value,
+      fps: fps.value,
+      durationMs: marker && isRootCut(marker) ? undefined : duration.value
+    });
+  };
+
   const updateMarker = (markerId: string, patch: MarkerUpdate): TimelineMarker | null => {
     const marker = rootMarkers.value.find((item) => item.id === markerId);
-    if (!marker || !markers.value.some((item) => item.id === markerId)) return null;
+    if (!marker || !isVisibleMarker(marker)) return null;
 
     if (patch.timeMs !== undefined && !Number.isFinite(patch.timeMs)) return null;
 
     if (patch.timeMs !== undefined) {
       const localTimeMs = Math.max(0, patch.timeMs);
-      const boundedLocalTimeMs = duration.value > 0 ? Math.min(localTimeMs, duration.value) : localTimeMs;
+      const bounded = activeMarkerScope.value !== null || (duration.value > 0 && !isRootCut(marker));
+      const boundedLocalTimeMs = bounded ? Math.min(localTimeMs, duration.value) : localTimeMs;
       marker.timeMs = roundTimelineMs(boundedLocalTimeMs + activeGroupOffsetMs.value);
     }
 
     if (isBeatMarker(marker)) {
       marker.label = BEAT_MARKER_LABEL;
-    } else if (patch.label !== undefined) {
+    } else if (isManualMarker(marker) && patch.label !== undefined) {
       const trimmed = patch.label.trim();
       if (trimmed) marker.label = trimmed;
       else delete marker.label;
@@ -2699,7 +2724,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const removeMarker = (markerId: string) => {
-    const index = rootMarkers.value.findIndex((item) => item.id === markerId);
+    const index = rootMarkers.value.findIndex(item => item.id === markerId && isVisibleMarker(item));
     if (index !== -1) {
       rootMarkers.value.splice(index, 1);
     }
@@ -2707,7 +2732,9 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   const toggleMarkerAtCurrentTime = (toleranceMs = getKeyframeToleranceMs(fps.value)) => {
     const rootTimeMs = roundTimelineMs(Math.max(0, currentTime.value) + activeGroupOffsetMs.value);
-    const existing = rootMarkers.value.find((item) => Math.abs(item.timeMs - rootTimeMs) <= toleranceMs);
+    const existing = rootMarkers.value.find(item =>
+      matchesMarkerTime(item.timeMs, rootTimeMs, toleranceMs) && isVisibleMarker(item)
+    );
     if (existing) {
       removeMarker(existing.id);
       return { action: "removed" as const, marker: existing };
@@ -2716,12 +2743,9 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const clearMarkers = (mode: MarkerClearMode = "all"): number => {
-    const scope = getActiveMarkerScopeRangeMs();
-    const isInScope = (marker: TimelineMarker) =>
-      !scope || (marker.timeMs >= scope.minMs - 0.1 && marker.timeMs <= scope.maxMs + 0.1);
     const shouldRemove = (marker: TimelineMarker) => {
-      if (!isInScope(marker)) return false;
-      if (mode === "manual") return !isBeatMarker(marker);
+      if (!isVisibleMarker(marker)) return false;
+      if (mode === "manual") return isManualMarker(marker);
       if (mode === "beat") return isBeatMarker(marker);
       return true;
     };
@@ -2729,16 +2753,6 @@ export const useTimelineStore = defineStore("timeline", () => {
     const removedCount = rootMarkers.value.length - next.length;
     if (removedCount > 0) rootMarkers.value = next;
     return removedCount;
-  };
-
-  const getActiveMarkerScopeRangeMs = (): { minMs: number; maxMs: number } | null => {
-    if (!activeGroupPath.value.length) return null;
-    const minMs = activeGroupOffsetMs.value;
-    const maxDuration = duration.value;
-    return {
-      minMs,
-      maxMs: maxDuration > 0 ? minMs + maxDuration : Number.POSITIVE_INFINITY
-    };
   };
 
   const generateBeatMarkers = (options: {
@@ -2772,7 +2786,7 @@ export const useTimelineStore = defineStore("timeline", () => {
       existingMarkers: rootMarkers.value,
       beatTimesMs: rootBeatTimes,
       replaceExistingBeats: options.replaceExistingBeats ?? true,
-      scopeRangeMs: getActiveMarkerScopeRangeMs()
+      scopeRangeMs: activeMarkerScope.value
     });
     return markers.value.filter((marker) => isBeatMarker(marker));
   };
@@ -2806,12 +2820,11 @@ export const useTimelineStore = defineStore("timeline", () => {
       maxCount: options.maxCount ?? MAX_AUDIO_BEAT_MARKERS
     });
     if (localTimes.length === 0) return [];
-    const scope = getActiveMarkerScopeRangeMs();
     rootMarkers.value = mergeBeatMarkers({
       existingMarkers: rootMarkers.value,
       beatTimesMs: localTimes,
       replaceExistingBeats: options.replaceExistingBeats ?? false,
-      scopeRangeMs: scope
+      scopeRangeMs: activeMarkerScope.value
     });
     return markers.value.filter((marker) => isBeatMarker(marker));
   };
@@ -2824,7 +2837,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const clearBeatMarkers = (): number => {
-    const next = removeBeatMarkers(rootMarkers.value, getActiveMarkerScopeRangeMs());
+    const next = removeBeatMarkers(rootMarkers.value, activeMarkerScope.value);
     const removedCount = rootMarkers.value.length - next.length;
     if (removedCount > 0) {
       rootMarkers.value = next;
@@ -2832,20 +2845,56 @@ export const useTimelineStore = defineStore("timeline", () => {
     return removedCount;
   };
 
+  // 标记作用域含组尾；工作区出点不含在内，转换为时间轴上最后一个可写的 0.1ms 刻度。
+  const cutScope = (area?: TimelineWorkAreaRange) => {
+    const offset = activeGroupOffsetMs.value;
+    const groupEnd = activeMarkerScope.value?.maxMs ?? Infinity;
+    return {
+      minMs: roundTimelineMs(offset + (area?.startMs ?? 0)),
+      maxMs: area ? Math.min(groupEnd, roundTimelineMs(offset + area.endMs) - 0.1) : groupEnd
+    };
+  };
+
+  const writeCutMarkers = (times: readonly number[], replace: boolean, area?: TimelineWorkAreaRange) => {
+    const scopeRangeMs = cutScope(area);
+    const cutTimesMs = times.filter(time => Number.isFinite(time) && time >= 0)
+      .map(time => roundTimelineMs(activeGroupOffsetMs.value + time))
+      .filter(time => isTimeInMarkerScope(time, scopeRangeMs));
+    if (!cutTimesMs.length) return;
+    rootMarkers.value = mergeCutMarkers({
+      existingMarkers: rootMarkers.value, cutTimesMs, replaceExistingCuts: replace, scopeRangeMs
+    });
+  };
+
+  const clearCutMarkers = (area?: TimelineWorkAreaRange): number => {
+    const next = removeCutMarkers(rootMarkers.value, cutScope(area));
+    const removed = rootMarkers.value.length - next.length;
+    if (removed) rootMarkers.value = next;
+    return removed;
+  };
+
+  // 完整参考视频可比弹幕长，允许暂停时核对片尾以外的切点，不延长工程或播放范围。
+  const seekToMarker = (timeMs: number, reviewingCut = false) => {
+    if (!isPlaying.value && !activeGroupPath.value.length && timeMs > duration.value && Number.isFinite(timeMs) &&
+      (reviewingCut || markers.value.some(m => m.timeMs === timeMs && isCutMarker(m)))) {
+      currentTime.value = timeMs;
+    } else setCurrentTime(timeMs);
+  };
+
   const seekToAdjacentMarker = (direction: -1 | 1, options: { manualOnly?: boolean } = {}): boolean => {
-    const visible = options.manualOnly ? markers.value.filter((marker) => !isBeatMarker(marker)) : markers.value;
+    const visible = options.manualOnly ? markers.value.filter(isManualMarker) : markers.value;
     if (!visible.length) return false;
     const epsilon = 0.5;
     if (direction > 0) {
       const next = visible.find((item) => item.timeMs > currentTime.value + epsilon);
       if (!next) return false;
-      setCurrentTime(next.timeMs);
+      seekToMarker(next.timeMs);
       return true;
     }
     for (let index = visible.length - 1; index >= 0; index -= 1) {
       const prev = visible[index]!;
       if (prev.timeMs < currentTime.value - epsilon) {
-        setCurrentTime(prev.timeMs);
+        seekToMarker(prev.timeMs);
         return true;
       }
     }
@@ -3127,6 +3176,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     ...svgImport,
     ...createScreenTransitionActions(context, () => projectCanvas.value),
     ...subtitleImport,
+    ...xmlImport,
     ...keyframes,
     rootTracks,
     rootDuration,
@@ -3217,6 +3267,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     toggleSnap,
     stepFrames,
     addMarker,
+    parseMarkerTime,
     updateMarker,
     removeMarker,
     toggleMarkerAtCurrentTime,
@@ -3225,6 +3276,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     detectBeatMarkersFromClip,
     isAudioClip,
     clearBeatMarkers,
+    shotCutDialogOpen,
+    writeCutMarkers,
+    clearCutMarkers,
+    seekToMarker,
     seekToAdjacentMarker,
     selectedClipId,
     selectedKeyframeId,

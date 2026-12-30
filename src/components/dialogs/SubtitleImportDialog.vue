@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { PenTool } from "lucide-vue-next";
 import {
   Dialog,
   DialogContent,
@@ -64,6 +65,8 @@ const detectedEncodingLabel = computed(() => {
 const startTimeMs = computed(() => parseStartTimeInput(startTimeText.value));
 const startTimeInvalid = computed(() => startTimeMs.value === null);
 const previewCues = computed(() => parsed.value?.cues.slice(0, 5) ?? []);
+const pathCount = computed(() => parsed.value?.cues.filter(cue => cue.path).length ?? 0);
+const animatedCount = computed(() => parsed.value?.cues.filter(cue => cue.animation?.keyframes.length).length ?? 0);
 const canImport = computed(() => !startTimeInvalid.value && (parsed.value?.cues.length ?? 0) > 0);
 
 const onEncodingChange = (val: unknown) => {
@@ -107,7 +110,7 @@ const handleImport = () => {
   if (!canImport.value || !parsed.value) return;
   importError.value = "";
   try {
-    const baseName = store.fileName.replace(/\.(srt|lrc|ass|ssa)$/i, "").trim() || "Subtitles";
+    const baseName = store.fileName.replace(/\.(srt|lrc|ass|ssa)$/i, "").trim();
     timelineStore.importSubtitleCues(parsed.value.cues, {
       name: baseName,
       binId: store.binId,
@@ -122,7 +125,7 @@ const handleImport = () => {
 
 <template>
   <Dialog :open="store.visible" @update:open="handleOpenChange">
-    <DialogContent class="sm:max-w-[600px]" data-ui="subtitle-import-dialog">
+    <DialogContent class="max-h-[90vh] overflow-y-auto sm:max-w-[600px]" data-ui="subtitle-import-dialog">
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2">
           <span>{{ t("dialogs.subtitleImport.title") }}</span>
@@ -177,7 +180,7 @@ const handleImport = () => {
 
         <div class="space-y-2 rounded-sm border border-border bg-input/40 p-3 text-xs">
           <template v-if="parsed && parsed.cues.length > 0">
-            <div class="flex items-center justify-between font-mono tabular-nums text-muted-foreground">
+            <div class="flex flex-wrap items-center gap-2 font-mono tabular-nums text-muted-foreground">
               <span data-ui="subtitle-import-stats">
                 {{
                   t("dialogs.subtitleImport.stats", {
@@ -186,7 +189,13 @@ const handleImport = () => {
                   })
                 }}
               </span>
-              <span class="uppercase">{{ parsed.format }}</span>
+              <span v-if="pathCount" data-ui="subtitle-path-count" class="rounded-sm bg-surface px-1.5 py-0.5">
+                {{ t("dialogs.subtitleImport.paths", { count: pathCount }) }}
+              </span>
+              <span v-if="animatedCount" data-ui="subtitle-animation-count" class="rounded-sm bg-surface px-1.5 py-0.5">
+                {{ t("dialogs.subtitleImport.animated", { count: animatedCount }) }}
+              </span>
+              <span class="ml-auto uppercase">{{ parsed.format }}</span>
             </div>
 
             <ol data-ui="subtitle-preview-list" class="space-y-1 border-t border-divider pt-2">
@@ -198,7 +207,11 @@ const handleImport = () => {
                 <span class="font-mono text-[11px] tabular-nums text-muted-foreground">
                   {{ formatCueWindow(cue.startTimeMs, cue.durationMs) }}
                 </span>
-                <span class="whitespace-pre-line break-words text-foreground">{{ cue.text }}</span>
+                <span v-if="cue.path" class="flex min-w-0 items-center gap-1.5 text-foreground">
+                  <PenTool class="size-3 shrink-0 text-primary" aria-hidden="true" />
+                  <span class="truncate">{{ t("dialogs.subtitleImport.pathLabel", { name: cue.text || store.fileName }) }}</span>
+                </span>
+                <span v-else class="min-w-0 whitespace-pre-line break-words text-foreground">{{ cue.text }}</span>
               </li>
             </ol>
 

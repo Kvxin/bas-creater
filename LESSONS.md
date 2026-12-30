@@ -15,6 +15,13 @@
 
 ---
 
+## 本地参考视频的离屏取帧
+
+**不要只看 `seeked` 或 `currentTime` 判断像素已更新。**
+- **原因与证据**：在 Chromium 反复扫描同一个含摇镜、闪帧和硬切的 600 帧本地 WebM，`seeked` 后立即 `drawImage(video)` 偶尔读到上一个采样位置的画面，导致摇镜多出切点、硬切晚一帧。
+- **防护方式**：`src/utils/videoShotDetector.ts` 的 `detectVideoShots` 用 `VideoFrame` 固定读取的画面，发现时间戳沿用上次结果时等待一次刷新；没有该能力时等刷新再用 Canvas 取帧。必须释放帧、回调与超时，并用 `e2e/web/shot-cut-detection.spec.ts` 覆盖迟到画面和兼容路径。
+- **Seen**: 1×（2026-12-29，参考视频切点检测）
+
 ## `public/bas.js` 运行时边界
 
 **画布选框和 BAS 必须共用内容尺寸与原点，父级矩阵只在舞台内部累乘。**
@@ -79,6 +86,11 @@
 
 ---
 
+**把瞬时跳变与连续运动合并在同一片段时，须为连续通道保留跳变前的值。**
+- **原因与证据**：`src/core/keyframes.ts` 的 `getEffectiveKeyframePropertiesAtTime` 按整帧应用 `step`。ASS 字幕在匀速移动中瞬时改变透明度，若直接把透明度跳变点设为 `step`，位置也会从上一帧起停住。
+- **防护方式**：`src/core/assAnimation.ts` 的 `buildAssAnimation` 在存在并发连续变化时额外采样前一个 0.1 ms 刻度，时间去重后再写跳变。`tests/subtitle-import.test.ts` 同时核对跳变两侧的位置、不透明度与真实 BAS 往返。
+- **Seen**: 1×（2026-12-29，Issue #130）
+
 ## 编辑器交互与渲染性能
 
 **对照 Canvas 与 BAS 画面时，同时核对舞台的实际绘图区和 SVG 视口。**
@@ -89,6 +101,15 @@
 - **原因与证据**：`src/stores/timeline/basImport.ts` 的 `importBasObjects` 曾无条件分配外层轨道 ID。多对象在 BAS 预览可正确解析，插入已有轨道后却在工程快照校验时报 `Invalid timeline clip`。
 - **防护方式**：保持 `clip.trackId === track.id`，分别验证新轨与已有轨道。`tests/timeline-store.test.ts` 检查分组、子片段和返回值，`src/core/projectSchema.ts` 的 `validateTracks` 继续严格校验归属。
 - **Seen**: 1×（2026-12-30，#203）
+**批量清理和快捷键命中标记时，先按分组可见范围过滤，再应用时间容差。**
+- **原因与证据**：`src/stores/timeline.ts` 的 `clearMarkers` 曾把组边界向外放宽 0.1 ms，`toggleMarkerAtCurrentTime` 则直接查找根标记，导致组内操作误删紧邻的组外切点。空组若将零时长视为无限，也会显示和删除后续镜头的标记。
+- **防护方式**：使用 `activeMarkerScope` 和 `isTimeInMarkerScope` 统一可见范围；仅在去重或命中时调用 `matchesMarkerTime`。`tests/marker-editing.test.ts` 覆盖组首尾外一个刻度、空组与过期删除操作。
+- **Seen**: 1×（2026-12-30，Issue #210）
+
+**文件读取完成后才确定的选项文案，应在 `SelectValue` 插槽显式绑定。**
+- **原因与证据**：`BilibiliXmlImportDialog.vue` 打开时先挂载选择器，再异步读取文件。只更新 `SelectItem` 时，Reka UI 在值仍为 `auto` 的情况下会保留挂载时的选项文本。实测 UTF-8、GBK 两种文件均可正确预览，触发器却一直显示“自动探测 (…)”。
+- **防护方式**：把当前编码提示绑定到 `SelectValue`，在 `e2e/web/bilibili-xml-import.spec.ts` 中验证初次打开与重新选择文件后的编码名称和实际预览。
+- **Seen**: 1×（2026-12-30）
 
 **Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.（避免不必要的辅助标签与说明。让布局本身发挥解释作用。）**
 - **原因与证据**：在实现时间轴关键帧通道（`src/components/editor/timeline/TimelineTrackHeaders.vue`、`src/components/editor/properties/KeyframeChannelFilterBar.vue`、`src/components/editor/properties/PropertiesAnimationTab.vue`）时，曾在通道名和筛选胶囊旁额外渲染 `<kbd>` 快捷键徽标（如 `缩放 S`）、次级标题「属性通道」及提示说明段落，反而让高频编辑界面显得嘈杂冗余。
@@ -128,6 +149,10 @@
 - **原因与证据**：PR #237 的 Ubuntu 桌面录像中，导出体量排行已显示完整的素材名和编辑内容，但 WebKitWebDriver 对整行调用 `getText()` 后的子串断言失败。同一提交在 Windows 上通过。
 - **防护方式**：`e2e/tauri/editor.spec.ts` 通过 `waitForVisible` 和串行 `browser.execute` 读取名称，分别校验渲染文本与 `title` 的完整值，失败时展示实际差异。
 - **Seen**: 1×（2026-12-29，PR #237）
+**Windows 同一工作树内，先完成 Tauri 构建，再启动 Web 端到端测试。**
+- **原因与证据**：验证 XML 导入时，`playwright.config.ts` 启动的 Vite 正在监听文件，Cargo 同时写入 `src-tauri/target/debug/deps/` 中的可执行文件。文件锁触发 `EBUSY`，开发服务器退出，后续用例均在 `page.goto` 收到 `ERR_CONNECTION_REFUSED`。
+- **防护方式**：两步串行执行。遇到批量连接失败，先查 Web 服务器首个异常，再重跑完整测试。
+- **Seen**: 1×（2026-12-30）
 
 **修改 Tauri 窗口状态或平台窗口控制时，不要恢复旧版本的 `DECORATIONS | VISIBLE` 状态，且 Linux 须按工作区动态修正最小窗口尺寸。**
 - **原因与证据**：`tauri-plugin-window-state` 默认会恢复旧版本缓存的装饰与可见性导致按钮错乱或首帧闪烁；Linux GTK 在小屏幕或高缩放比下使用固定 `1100x680` 最小尺寸会超出工作区。（见 `src-tauri/src/lib.rs`、`src-tauri/src/window_geometry.rs`、`src-tauri/src/window_preferences.rs`、`#7`、`#8`）

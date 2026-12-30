@@ -4,10 +4,20 @@
  * - 支持 BOM 自动识别、严格 UTF-8 探测及 GBK / Shift_JIS / UTF-16 手动切换；
  * - 剥离常见 HTML / 不受支持的 ASS 行内标签与 BAS 禁用的 C0/C1 控制字符；
  * - 保留原始时间戳（不自动顺延推歪双语卡点），.lrc 同时间戳双语行默认合并为多行文本，空时间戳行作为上一句结束点；
- * - .ass / .ssa 支持映射基础样式（字体、字号、主色/透明度、描边、粗体、阴影、旋转、对齐/定位）与 \fad 淡入淡出。
+ * - .ass / .ssa 映射样式、定位、移动、淡化、变换和矢量绘图。
  */
+import {
+  assFadeTransitions,
+  assTimeRange,
+  buildAssAnimation,
+  type AssAnimation,
+  type AssTransition,
+  type SubtitleCueFade
+} from "@/core/assAnimation";
+import { parseAssDrawing, type AssPath } from "@/core/assDrawing";
 import { DEFAULT_COORDINATE_REFERENCE, toPercentCoordinate } from "@/core/coordinates";
 import { BAS_TEXT_DEFAULTS } from "@/core/danmuDefaults";
+import { roundKeyframeTime } from "@/core/keyframes";
 
 export const MAX_SUBTITLE_IMPORT_CUES = 300;
 export const LARGE_SUBTITLE_WARNING_THRESHOLD = 100;
@@ -31,13 +41,13 @@ export interface SubtitleCueStyle {
   y?: string;
   anchorX?: number;
   anchorY?: number;
+  scale?: number;
+  rotateX?: number;
+  rotateY?: number;
   rotateZ?: number;
 }
 
-export interface SubtitleCueFade {
-  inMs: number;
-  outMs: number;
-}
+export type { SubtitleCueFade } from "@/core/assAnimation";
 
 export interface SubtitleCue {
   startTimeMs: number;
@@ -45,6 +55,8 @@ export interface SubtitleCue {
   text: string;
   style?: SubtitleCueStyle;
   fade?: SubtitleCueFade;
+  path?: AssPath;
+  animation?: AssAnimation;
 }
 
 export type SubtitleImportWarningCode =
@@ -492,6 +504,12 @@ interface AssStyleRecord {
   marginL: number;
   marginR: number;
   marginV: number;
+  scaleX: number;
+  scaleY: number;
+  rotateX: number;
+  rotateY: number;
+  strokeOpacity: number;
+  outline: number;
   rotateZ: number;
 }
 
@@ -612,7 +630,7 @@ const alignmentToAnchorAndDefaultPosition = (
   marginL: number,
   marginR: number,
   marginV: number
-): { anchorX: number; anchorY: number; x: string; y: string } => {
+) => {
   const clamped = alignment >= 1 && alignment <= 9 ? alignment : 2;
   const col = (clamped - 1) % 3;
   const row = Math.floor((clamped - 1) / 3);
@@ -622,12 +640,7 @@ const alignmentToAnchorAndDefaultPosition = (
   const rawX = col === 0 ? marginL : col === 1 ? playRes.width / 2 + (marginL - marginR) / 2 : playRes.width - marginR;
   const rawY = row === 2 ? marginV : row === 1 ? playRes.height / 2 : playRes.height - marginV;
 
-  return {
-    anchorX,
-    anchorY,
-    x: toPercentCoordinate(rawX, "x", playRes) ?? "50%",
-    y: toPercentCoordinate(rawY, "y", playRes) ?? "88%"
-  };
+  return { anchorX, anchorY, x: rawX, y: rawY };
 };
 
 const splitAssCsvFields = (payload: string, columns: readonly string[], textIndex: number): string[] => {
@@ -649,7 +662,13 @@ const splitAssCsvFields = (payload: string, columns: readonly string[], textInde
     }
     return fields;
   }
-  return payload.split(",");
+  // 自定义 SSA Format 允许 Text 位于中间；从末尾划出固定列，保留标签内的逗号。
+  const fields = payload.split(",");
+  if (fields.length > columns.length) {
+    const count = fields.length - columns.length + 1;
+    fields.splice(textIndex, count, fields.slice(textIndex, textIndex + count).join(","));
+  }
+  return fields;
 };
 
 const tokenizeAssOverrideBlock = (blockBody: string): string[] => {
@@ -681,6 +700,115 @@ const tokenizeAssOverrideBlock = (blockBody: string): string[] => {
   }
   if (collecting && current.trim()) tokens.push(current.trim());
   return tokens;
+};
+
+const assNumbers = (raw: string): number[] | null => {
+  const args = raw.split(",").map(s => s.trim());
+  if (!args.every(s => /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s))) return null;
+  const values = args.map(Number);
+  return values.every(Number.isFinite) ? values : null;
+};
+
+const readScale = (raw: string) => {
+  const value = Number(raw);
+  return raw && Number.isFinite(value) && value >= 0 ? value : 100;
+};
+
+const uniformScale = (x: number, y: number, warn: () => void) => {
+  if (Math.abs(x - y) <= 1e-3) return x / 100;
+  warn();
+  return Math.sqrt(x * y) / 100;
+};
+
+// 静态和 \t 内的可动画标签共用颜色、无参数重置和旋转符号规则。
+const ASS_TRANSFORM_AXES = {
+  fr: "rotateZ", frz: "rotateZ", frx: "rotateX", fry: "rotateY", fscx: "scaleX", fscy: "scaleY"
+} as const;
+
+const readAssModifier = (token: string, base: AssStyleRecord) => {
+  const axis = token.match(/^(fr[xyz]?|fsc[xy])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))?$/);
+  if (axis) {
+    const key = ASS_TRANSFORM_AXES[axis[1] as keyof typeof ASS_TRANSFORM_AXES];
+    const value = axis[2] ? Number(axis[2]) : base[key];
+    if (!Number.isFinite(value) || (key.startsWith("scale") && value < 0)) return null;
+    return { key, value: key === "rotateZ" && axis[2] ? normalizeNegZero(-value) : value };
+  }
+  const color = token.match(/^1?c\s*(.*)$/);
+  if (color) {
+    const value = color[1] ? parseAssColor(color[1])?.color : base.color;
+    if (value !== undefined) return { key: "color" as const, value };
+  }
+  const alpha = token.match(/^(alpha|1a)\s*(.*)$/);
+  if (alpha) {
+    const value = alpha[2] ? parseAssAlpha(alpha[2]) : base.opacity;
+    if (value !== null) return { key: "opacity" as const, value };
+  }
+  return null;
+};
+
+const parseAssTransform = (
+  body: string,
+  base: AssStyleRecord,
+  duration: number,
+  warn: () => void
+) => {
+  const slash = body.indexOf("\\");
+  if (slash < 0) return null;
+  const prefix = body.slice(0, slash).trim();
+  if (prefix && !prefix.endsWith(",")) return null;
+  const args = prefix ? assNumbers(prefix.slice(0, -1)) : [];
+  if (!args || args.length > 3) return null;
+  const accel = args.length % 2 ? args[args.length - 1]! : 1;
+  if (accel <= 0) return null;
+  const range = args.length >= 2 ? assTimeRange(args[0]!, args[1]!, duration) : { start: 0, end: duration };
+  const target: AssTransition["target"] = {};
+  const axes: Partial<Pick<AssStyleRecord, "scaleX" | "scaleY">> = {};
+  for (const token of tokenizeAssOverrideBlock(body.slice(slash))) {
+    const change = readAssModifier(token, base);
+    if (!change) {
+      warn();
+    } else if (change.key === "scaleX" || change.key === "scaleY") {
+      axes[change.key] = change.value;
+    } else {
+      target[change.key] = change.value;
+    }
+  }
+  if (!Object.keys(target).length && !Object.keys(axes).length) return null;
+  return { ...range, accel, target, axes };
+};
+
+const textTransitions = (
+  bodies: string[],
+  base: AssStyleRecord,
+  source: AssStyleRecord,
+  duration: number,
+  warn: () => void
+): AssTransition[] => {
+  const transitions: AssTransition[] = [];
+  const scaling = new Map<string, NonNullable<ReturnType<typeof parseAssTransform>>>();
+  for (const body of bodies) {
+    const segment = parseAssTransform(body, base, duration, warn);
+    if (!segment) {
+      warn();
+      continue;
+    }
+    const { start, end, accel, target, axes } = segment;
+    if (Object.keys(target).length) transitions.push({ start, end, accel, target });
+    if (axes.scaleX !== undefined || axes.scaleY !== undefined) {
+      // 横纵轴可能分写在多个同速、同时段的 \t 中。合并后才判断是否需要非等比降级。
+      const key = `${start}:${end}:${accel}`;
+      const previous = scaling.get(key);
+      if (previous) Object.assign(previous.axes, axes);
+      else scaling.set(key, segment);
+    }
+  }
+  const scales = { scaleX: source.scaleX, scaleY: source.scaleY };
+  for (const { start, end, accel, axes } of scaling.values()) {
+    Object.assign(scales, axes);
+    const scale = uniformScale(scales.scaleX, scales.scaleY, warn);
+    transitions.push({ start, end, accel, target: { scale } });
+  }
+  return transitions;
 };
 
 const sanitizeAssText = (raw: string): string => {
@@ -845,6 +973,8 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
         color: primary?.color ?? BAS_TEXT_DEFAULTS.color,
         opacity,
         strokeWidth,
+        outline: borderStyle !== 3 && Number.isFinite(rawOutline) ? Math.max(0, rawOutline) : 0,
+        strokeOpacity: outlineParsed?.opacity ?? ssaAlphaLevel ?? 1,
         strokeColor: outlineParsed?.color ?? BAS_TEXT_DEFAULTS.strokeColor,
         bold,
         textShadow,
@@ -853,6 +983,10 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
         marginL,
         marginR,
         marginV,
+        scaleX: readScale(getField("scalex")),
+        scaleY: readScale(getField("scaley")),
+        rotateX: 0,
+        rotateY: 0,
         rotateZ
       };
 
@@ -867,7 +1001,8 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
   };
 
   let eventFormat: readonly string[] = ASS_DEFAULT_EVENT_FORMAT;
-  const indexedCues: Array<{ cue: SubtitleCue; order: number }> = [];
+  const indexedCues: Array<{ cue: SubtitleCue; order: number; animate: () => AssAnimation | undefined }> = [];
+  const curves = new Map<number, string>();
   let assTagsStrippedCount = 0;
   let skippedCount = 0;
 
@@ -921,6 +1056,12 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
       marginL: 0,
       marginR: 0,
       marginV: Math.round(playRes.height * 0.08),
+      scaleX: 100,
+      scaleY: 100,
+      rotateX: 0,
+      rotateY: 0,
+      outline: 0,
+      strokeOpacity: 1,
       rotateZ: 0
     };
 
@@ -929,20 +1070,33 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
     const dlgMarginV = Number(getEventField("marginv").trim()) || 0;
 
     let currentStyle: AssStyleRecord = { ...baseStyle };
-    let posOverride: { x: string; y: string } | undefined;
+    const durationMs = endMs - startMs;
+    let posOverride: { x: number; y: number } | undefined;
+    let move: { start: number; end: number; x: number; y: number } | undefined;
     let lockedAlignment: number | null = null;
-    let fade: SubtitleCueFade | undefined;
+    let fade: SubtitleCueFade | number[] | undefined;
+    const transforms: string[] = [];
     let hadUnsupportedTag = false;
-    let drawingMode = false;
-    let hasVisibleTextBefore = false;
+    const warn = () => { hadUnsupportedTag = true; };
+    let drawingLevel = 0;
+    let baseline = 0;
+    const drawings: { raw: string; level: number; baseline: number; style: AssStyleRecord }[] = [];
+    let textStyle: AssStyleRecord | undefined;
 
-    const rawTextField = fields[textColIdx] ?? "";
+    // 纯注释可能位于一条绘图命令中间，不能把同一个路径截成两段。
+    const rawTextField = (fields[textColIdx] ?? "").replace(/\{[^{}\\]*\}/g, "");
     const visibleChunks: string[] = [];
     const appendPlainChunk = (chunk: string) => {
-      if (!chunk || drawingMode) return;
+      if (!chunk) return;
+      if (drawingLevel > 0) {
+        if (chunk.trim()) drawings.push({ raw: chunk, level: drawingLevel, baseline, style: { ...currentStyle } });
+        return;
+      }
       visibleChunks.push(chunk);
       if (chunk.replace(/\\[Nn]/g, "").trim().length > 0) {
-        hasVisibleTextBefore = true;
+        // 一个文本片段保留首段样式；后续画笔仍可变更，不影响已读入的文字。
+        if (!textStyle) textStyle = { ...currentStyle };
+        else if ((Object.keys(textStyle) as (keyof AssStyleRecord)[]).some(k => textStyle?.[k] !== currentStyle[k])) warn();
       }
     };
 
@@ -957,22 +1111,31 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
       const tokens = tokenizeAssOverrideBlock(blockMatch[1] ?? "");
       for (const token of tokens) {
         let match: RegExpMatchArray | null;
-        if ((match = token.match(/^pos\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)$/))) {
-          if (!posOverride) {
-            const x = toPercentCoordinate(Number(match[1]), "x", playRes);
-            const y = toPercentCoordinate(Number(match[2]), "y", playRes);
-            if (x !== undefined && y !== undefined) posOverride = { x, y };
+        if ((match = token.match(/^(pos|move)\((.*)\)$/))) {
+          const args = assNumbers(match[2]!);
+          if (!args || (match[1] === "pos" ? args.length !== 2 : ![4, 6].includes(args.length))) warn();
+          else if (!posOverride) {
+            posOverride = { x: args[0]!, y: args[1]! };
+            if (args.length > 2) {
+              const range = args[4] || args[5] ? assTimeRange(args[4]!, args[5]!, durationMs) : { start: 0, end: durationMs };
+              move = { ...range, x: args[2]!, y: args[3]! };
+            }
           }
           continue;
         }
-        if ((match = token.match(/^fade?\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)$/))) {
-          if (!fade) {
-            const inMs = Math.max(0, Math.round(Number(match[1])));
-            const outMs = Math.max(0, Math.round(Number(match[2])));
-            if (Number.isFinite(inMs) && Number.isFinite(outMs) && (inMs > 0 || outMs > 0)) {
-              fade = { inMs, outMs };
-            }
-          }
+        if ((match = token.match(/^(fade?)\((.*)\)$/))) {
+          const args = assNumbers(match[2]!);
+          if (args?.length === 7 && match[1] === "fade") fade ??= args;
+          else if (args?.length === 2) {
+            const inMs = Math.max(0, roundKeyframeTime(args[0]!));
+            const outMs = Math.max(0, roundKeyframeTime(args[1]!));
+            if (inMs || outMs) fade ??= { inMs, outMs };
+          } else warn();
+          continue;
+        }
+        if ((match = token.match(/^t\((.*)\)$/))) {
+          if (textStyle) warn();
+          else transforms.push(match[1]!);
           continue;
         }
         if ((match = token.match(/^an([1-9])$/))) {
@@ -992,18 +1155,31 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
             continue;
           }
         }
-        if ((match = token.match(/^p([+-]?\d+)?$/))) {
-          const scale = match[1] ? Number(match[1]) : 0;
-          if (Number.isFinite(scale) && scale > 0) {
-            drawingMode = true;
-            hadUnsupportedTag = true;
-          } else {
-            drawingMode = false;
+        if ((match = token.match(/^p\s*([+-]?\d+)?$/))) {
+          drawingLevel = Math.max(0, Number(match[1] ?? 0));
+          continue;
+        }
+        if ((match = token.match(/^pbo\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))?$/))) {
+          baseline = Number(match[1] ?? 0);
+          if (!Number.isFinite(baseline)) { baseline = 0; warn(); }
+          continue;
+        }
+        const modifier = readAssModifier(token, baseStyle);
+        if (modifier) {
+          currentStyle[modifier.key] = modifier.value;
+          if (token.startsWith("alpha")) {
+            currentStyle.strokeOpacity = token === "alpha" ? baseStyle.strokeOpacity : modifier.value;
           }
           continue;
         }
+        if ((match = token.match(/^3a\s*(.*)$/))) {
+          const value = match[1] ? parseAssAlpha(match[1]) : baseStyle.strokeOpacity;
+          if (value === null) warn();
+          else currentStyle.strokeOpacity = value;
+          continue;
+        }
         if ((match = token.match(/^fs([+-]?\d+(?:\.\d+)?)?$/))) {
-          if (hasVisibleTextBefore) {
+          if (textStyle) {
             hadUnsupportedTag = true;
           } else if (!match[1]) {
             currentStyle.fontSize = baseStyle.fontSize;
@@ -1022,7 +1198,7 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
           continue;
         }
         if ((match = token.match(/^fn(.*)$/))) {
-          if (hasVisibleTextBefore) {
+          if (textStyle) {
             hadUnsupportedTag = true;
           } else {
             const fontName = match[1]!.trim();
@@ -1031,7 +1207,7 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
           continue;
         }
         if ((match = token.match(/^b([+-]?\d*)$/))) {
-          if (hasVisibleTextBefore) {
+          if (textStyle) {
             hadUnsupportedTag = true;
           } else if (!match[1]) {
             currentStyle.bold = baseStyle.bold;
@@ -1040,21 +1216,21 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
           }
           continue;
         }
-        if ((match = token.match(/^bord([+-]?\d+(?:\.\d+)?)?$/))) {
-          if (hasVisibleTextBefore) {
-            hadUnsupportedTag = true;
-          } else if (!match[1]) {
+        if ((match = token.match(/^bord\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))?$/))) {
+          if (!match[1]) {
             currentStyle.strokeWidth = baseStyle.strokeWidth;
+            currentStyle.outline = baseStyle.outline;
           } else {
             const val = Number(match[1]);
             if (Number.isFinite(val) && val >= 0) {
               currentStyle.strokeWidth = currentStyle.borderStyle === 3 ? 0 : scaleAssMetric(val, playRes.height);
+              currentStyle.outline = currentStyle.borderStyle === 3 ? 0 : val;
             }
           }
           continue;
         }
         if ((match = token.match(/^shad([+-]?\d+(?:\.\d+)?)?$/))) {
-          if (hasVisibleTextBefore) {
+          if (textStyle) {
             hadUnsupportedTag = true;
           } else if (!match[1]) {
             currentStyle.textShadow = baseStyle.textShadow;
@@ -1064,70 +1240,25 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
           }
           continue;
         }
-        if ((match = token.match(/^(?:1?c)\s*(.*)$/))) {
-          const arg = match[1]!.trim();
-          if (!arg) {
-            if (hasVisibleTextBefore) hadUnsupportedTag = true;
-            else currentStyle.color = baseStyle.color;
-            continue;
-          }
-          const parsedColor = parseAssColor(arg);
-          if (parsedColor) {
-            if (hasVisibleTextBefore) hadUnsupportedTag = true;
-            else currentStyle.color = parsedColor.color;
-            continue;
-          }
-        }
         if ((match = token.match(/^3c\s*(.*)$/))) {
           const arg = match[1]!.trim();
           if (!arg) {
-            if (hasVisibleTextBefore) hadUnsupportedTag = true;
-            else currentStyle.strokeColor = baseStyle.strokeColor;
+            currentStyle.strokeColor = baseStyle.strokeColor;
             continue;
           }
           const parsedColor = parseAssColor(arg);
           if (parsedColor) {
-            if (hasVisibleTextBefore) hadUnsupportedTag = true;
-            else currentStyle.strokeColor = parsedColor.color;
+            currentStyle.strokeColor = parsedColor.color;
             continue;
           }
-        }
-        if ((match = token.match(/^(?:alpha|1a)\s*(.*)$/))) {
-          const arg = match[1]!.trim();
-          if (!arg) {
-            if (hasVisibleTextBefore) hadUnsupportedTag = true;
-            else currentStyle.opacity = baseStyle.opacity;
-            continue;
-          }
-          const parsedOpacity = parseAssAlpha(arg);
-          if (parsedOpacity !== null) {
-            if (hasVisibleTextBefore) hadUnsupportedTag = true;
-            else currentStyle.opacity = parsedOpacity;
-            continue;
-          }
-        }
-        if ((match = token.match(/^frz?([+-]?\d+(?:\.\d+)?)?$/))) {
-          if (hasVisibleTextBefore) {
-            hadUnsupportedTag = true;
-          } else if (!match[1]) {
-            currentStyle.rotateZ = baseStyle.rotateZ;
-          } else {
-            const deg = Number(match[1]);
-            if (Number.isFinite(deg)) currentStyle.rotateZ = normalizeNegZero(-deg);
-          }
-          continue;
         }
         if ((match = token.match(/^r(.*)$/))) {
-          drawingMode = false;
-          if (hasVisibleTextBefore) {
-            hadUnsupportedTag = true;
-          } else {
-            const resetTarget = match[1]!.trim();
-            currentStyle = { ...(resetTarget ? lookupStyle(resetTarget) ?? baseStyle : baseStyle) };
-            if (lockedAlignment !== null) {
-              currentStyle.alignment = lockedAlignment;
-            }
-          }
+          drawingLevel = 0;
+          const resetTarget = match[1]!.trim();
+          if (!textStyle) transforms.length = 0;
+          baseline = 0;
+          currentStyle = { ...(resetTarget ? lookupStyle(resetTarget) ?? baseStyle : baseStyle) };
+          if (lockedAlignment !== null) currentStyle.alignment = lockedAlignment;
           continue;
         }
         hadUnsupportedTag = true;
@@ -1137,48 +1268,63 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
       appendPlainChunk(rawTextField.slice(scanCursor));
     }
 
-    if (hadUnsupportedTag) assTagsStrippedCount += 1;
-
     const cleanText = sanitizeAssText(visibleChunks.join(""));
-    if (!cleanText.trim()) {
-      skippedCount += 1;
-      continue;
-    }
-
-    const pos = alignmentToAnchorAndDefaultPosition(
-      currentStyle.alignment,
-      playRes,
-      dlgMarginL > 0 ? dlgMarginL : currentStyle.marginL,
-      dlgMarginR > 0 ? dlgMarginR : currentStyle.marginR,
-      dlgMarginV > 0 ? dlgMarginV : currentStyle.marginV
-    );
-
-    const style: SubtitleCueStyle = {
-      fontFamily: currentStyle.fontFamily,
-      fontSize: currentStyle.fontSize,
-      color: currentStyle.color,
-      opacity: currentStyle.opacity,
-      strokeWidth: currentStyle.strokeWidth,
-      strokeColor: currentStyle.strokeColor,
-      bold: currentStyle.bold,
-      textShadow: currentStyle.textShadow,
-      x: posOverride?.x ?? pos.x,
-      y: posOverride?.y ?? pos.y,
-      anchorX: pos.anchorX,
-      anchorY: pos.anchorY,
-      rotateZ: currentStyle.rotateZ
-    };
-
-    indexedCues.push({
-      cue: {
-        startTimeMs: Math.max(0, startMs),
-        durationMs: endMs - startMs,
-        text: cleanText,
+    const before = indexedCues.length;
+    const envelope = fade ? assFadeTransitions(fade, durationMs) : [];
+    const emit = (source: AssStyleRecord, drawing?: NonNullable<ReturnType<typeof parseAssDrawing>>, pbo = 0) => {
+      const pos = alignmentToAnchorAndDefaultPosition(
+        lockedAlignment ?? source.alignment,
+        playRes,
+        dlgMarginL > 0 ? dlgMarginL : source.marginL,
+        dlgMarginR > 0 ? dlgMarginR : source.marginR,
+        dlgMarginV > 0 ? dlgMarginV : source.marginV
+      );
+      const dx = drawing ? -drawing.width * pos.anchorX : 0;
+      const dy = drawing ? pbo - drawing.height * pos.anchorY : 0;
+      const x = (posOverride ?? pos).x + dx;
+      const y = (posOverride ?? pos).y + dy;
+      const { fontFamily, fontSize, color, strokeWidth, strokeColor, bold, textShadow, rotateX, rotateY, rotateZ } = source;
+      const scale = drawing ? 1 : uniformScale(source.scaleX, source.scaleY, warn);
+      // 矢量填色和描边已有独立透明度，淡化只控制外层，不能再次乘主色透明度。
+      const opacity = drawing ? 1 : source.opacity;
+      const style: SubtitleCueStyle = {
+        x: toPercentCoordinate(x, "x", playRes),
+        y: toPercentCoordinate(y, "y", playRes)
+      };
+      const transitions = [...envelope];
+      if (move) {
+        transitions.push({ start: move.start, end: move.end, accel: 1, target: { x: move.x + dx, y: move.y + dy } });
+      }
+      if (!drawing) {
+        Object.assign(style, {
+          fontFamily, fontSize, color, opacity, strokeWidth, strokeColor, bold, textShadow, rotateX, rotateY, rotateZ,
+          scale, anchorX: pos.anchorX, anchorY: pos.anchorY
+        });
+        transitions.push(...textTransitions(transforms, baseStyle, source, durationMs, warn));
+      } else if (transforms.length || rotateX || rotateY || rotateZ) warn();
+      const base = { x, y, color, opacity, rotateX, rotateY, rotateZ, scale, fade: 1 };
+      const cue: SubtitleCue = {
+        startTimeMs: startMs,
+        durationMs,
+        text: drawing ? getEventField("name").trim() || styleName : cleanText,
         style,
-        ...(fade ? { fade } : {})
-      },
-      order: indexedCues.length
-    });
+        ...(drawing ? { path: drawing.path } : {}),
+        ...(fade && !Array.isArray(fade) ? { fade } : {})
+      };
+      indexedCues.push({
+        cue,
+        order: indexedCues.length,
+        animate: () => buildAssAnimation(base, transitions, playRes, curves)
+      });
+    };
+    if (cleanText.trim()) emit(textStyle ?? currentStyle);
+    for (const { raw, level, style, baseline } of drawings) {
+      const drawing = parseAssDrawing(raw, level, style, playRes);
+      if (!drawing || drawing.stripped) warn();
+      if (drawing) emit(style, drawing, baseline);
+    }
+    if (hadUnsupportedTag) assTagsStrippedCount += 1;
+    if (indexedCues.length === before) skippedCount += 1;
   }
 
   indexedCues.sort((a, b) => a.cue.startTimeMs - b.cue.startTimeMs || a.order - b.order);
@@ -1191,11 +1337,17 @@ export const parseAss = (rawText: string): SubtitleParseResult => {
     warnings.push({ code: "skippedCues", params: { count: skippedCount } });
   }
 
-  return finalizeSubtitleResult(
+  const result = finalizeSubtitleResult(
     "ass",
     indexedCues.map(entry => entry.cue),
     warnings
   );
+  // 按原始时间排序、截断后再展开动画，避免给上限之外的行分配大量关键帧。
+  result.cues.forEach((cue, index) => {
+    const animation = indexedCues[index]!.animate();
+    if (animation) cue.animation = animation;
+  });
+  return result;
 };
 
 export const detectSubtitleFormat = (fileName: string, content: string): SubtitleFormat => {

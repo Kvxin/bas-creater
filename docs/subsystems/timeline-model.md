@@ -25,6 +25,9 @@
 `src/utils/danmuFilmstripRenderer.ts` 的 `drawDanmuItem` 同时供胶片条、摄像机取景小窗和[洋葱皮](editor-state-audio.md)使用。`drawPathDanmu` 对带 `viewBox` 的路径按目标视口裁切，再与节点编辑器共享 `src/core/svgPath.ts` 的 `resolveViewportMapping`，按 SVG 默认 `xMidYMid meet` 等比居中，保留非零原点和单边定尺寸的比例。回归测试见 `tests/onion-skin.test.ts` 和 `e2e/web/onion-skin.spec.ts`。
 
 `src/core/canvasZOrder.ts` 中 `isClipActiveAtPlayhead` 按 0.1ms 单位相加再比较结束时间，防止有小数尾差的切点同时命中相邻两个片段。开始时刻仍包含在活动区间内。
+### XML 批次的时间与引用
+
+`src/core/bilibiliXmlTimeline.ts` 的 `buildXmlTimeline` 按起点顺序将片段放入首条已有片段均结束的新建轨道，保留原轨道。默认分组时用真实外轨 ID，组内起点为相对首条有效 `stime` 的差值加 BAS 对象内部延迟；关闭分组时加回批次起点。批次起点默认是首条有效 `stime`，可改为当前层游标。模式 9 每条独立生成 `parentClipId` 映射，其余模式按字体、字号、颜色和阴影共享文本资产，文案、锚点、位姿和透明度存入实例 `overrides`。入轨 ID 统一使用 `createTimelineId`。
 
 ### 1. 轨道树、子轨道与分组约束
 - **普通轨道与子轨道**：普通轨道 `type` 为 `undefined | "danmu" | "audio"`；只有非音频普通轨道可挂 `subTracks`（目前仅 `kind: "camera"`），子轨道不可再嵌套子轨道。
@@ -38,6 +41,12 @@
 - **轨道编排**：`selectTrackClips` 选择当前普通轨道全部片段；`duplicateTrack` 复制整条普通轨道及摄像机子轨道，重映射轨道、片段、关键帧、特效与摄像机引用并将副本插入源轨道下方；`insertTrackRelative` 在源轨道上方或下方插入空普通轨道，子轨道不允许独立插入或复制。
 - **剪贴板、框选与快捷键**：`TimelinePanel.vue` 在严格避开可编辑控件与弹窗的前提下提供空白区矩形框选（`> 4px` 拖拽激活 `requestAnimationFrame` 合帧命中判定，按住 `Shift`/`Ctrl`/`Cmd` 叠加选区并抑制松手紧随 `click`，普通单击仍定位播放头并清空选区）；属性通道空白行使用同一框选手势命中所有已展开属性通道的非基态关键帧，跨片段保留 `KeyframeSelectionKey` 选区并过滤锁定轨道。`C` 切换剃刀工具，普通单击只拆分命中的单个片段，`Alt+单击` 才贯穿当前作用域拆分全部跨越该时刻的未锁定非分组片段，空白区不产生拆分，`V` 返回选择工具。`Ctrl/Cmd+A`（全选当前作用域 `trackLanes` 全部片段）、`Ctrl/Cmd+C`（优先复制单选/多选非基态通道关键帧，否则多选片段）、`Ctrl/Cmd+X`（剪切非锁定轨道片段或按通道剥离非基态关键帧）、`Ctrl/Cmd+V`（按最近剪贴板类型将单/多选关键帧批量贴入目标片段播放头或按相对时间/轨道偏移批量粘贴片段）与 `Ctrl/Cmd+D`（同轨紧邻选区末尾复刻，拦截浏览器书签弹窗且不覆盖剪贴板）；关键帧菱形与属性通道行支持 `timeline-keyframe` 右键菜单，且 `PropertiesAnimationTab.vue` / `CameraClipProperties.vue` 提供一键时间反转（`Reverse Keyframes`）；`TimelineToolbar.vue` 为既有快捷键动作在 `title` 附带平台自适应快捷键标识。
 - **成组与解组**：`createGroup` 保留摄像机子轨道在原父轨道并将移出片段写入 `inheritedTargets`；`ungroupClip` 将组内 `composition` 摄像机收敛为 `targets` 并继承 `scopePriority`/`scopeDepth`，保持视觉不变。
+
+#### 字幕批量入轨
+
+- `src/stores/timeline/subtitleImport.ts` 的 `importSubtitleCues` 在当前分组内按需追加图形轨、文字轨，先绘制背景。拒绝锁定分组。文字按静态样式众数共享母版；相同路径、视盒、宽度与填充描边配置在本批内共用一个素材。纯绘图不创建空文字轨或母版。返回按时间排序的 `clipIds`、主片段的 `trackId` 与 `templateResourceId`，存在图形时附 `pathTrackId`。
+- 起始值写入片段 `overrides`，后续帧经 `normalizeKeyframes` 排序，时间相对片段起点。入轨偏移、`\fad`、`\fade`、`\move` 和 `\t` 都按 0.1 ms 量化，同刻变化共用一帧。旧调用方只传 `fade` 时仍可生成两参淡化。导入临时数据 `path` 和 `animation` 不写入工程。
+- 先独立编译本批片段，防止隐藏分组掩盖错误；同步追加素材和轨道、重算组时长后再编译根轨道，按回调的片段 ID 识别本批错误。写入或校验失败撤回本批追加内容并重算时长，校验成功才切换选区。
 
 ### 2. 参考帧率、标尺、缩放适配与播放跟随
 
@@ -99,6 +108,14 @@
 - `node --import tsx --test tests/screen-transitions.test.ts` 验证峰值几何覆盖、时序、锁定、母版和真实 BAS 往返，也由 `pnpm test:compiler` 执行。选中百叶窗分组并归零、去重导出时，可读版和精简版均按实际条带数量统计并发，模板声明分摊规则见[导出体检](bas-compiler-import.md)。
 
 ---
+
+## 参考视频切点标记
+
+- `isTimeInMarkerScope` 统一标记显示、编辑、删除、`M` 键切换和批量操作的范围检查。组首尾均可操作，空组仅含局部零点；命中容差不会让手动操作修改组外标记。`matchesMarkerTime` 与 `filterShotCuts` 容许浮点运算尾差，前者在恰好相距 0.5 ms 时去重，后者在恰好达到最小镜头间隔时保留两点。
+- `src/core/timeline.ts` 用精确的小写标签 `cut`（`CUT_MARKER_LABEL`）标识镜头切点，已有同名标签也会按切点处理。`isManualMarker` 排除切点与节拍，包括手动清理、Shift 加方括号导航、标记编排过滤和属性面板计数。`mergeCutMarkers` 和 `mergeBeatMarkers` 仅替换各自作用域内的同类标记，距既有手动标记、另一类标记或已接收时刻不超过 `0.5ms` 的新点不重复写入。`removeCutMarkers` 保留其他类型及范围外的标记。
+- `src/stores/timeline.ts` 的 `writeCutMarkers` 接收组内时刻，默认界面选择追加。替换与 `clearCutMarkers` 按当前组（含尾点）或工作区 `[startMs, endMs)` 操作，加组偏移转为根时刻并按 `0.1ms` 量化。空结果或全越界写入不清除旧切点。每次操作只替换一次 `rootMarkers`，沿用 V7 的 `TimelineMarker`、历史与自动保存。参考视频、帧特征与缩略图不落盘。
+- `TimeRuler.vue`、`TimelinePanel.vue` 和 `TimelineToolbar.vue` 以 `primary` 区分切点，保留磁吸、方括号导航、点击跳转、Alt 点击删除和右键编辑时间。自动标记的类型不可改名或拖动。参考视频比工程长时，`rulerEndMs` 将可滚动宽度扩展至最后一个切点，`seekToMarker` 允许在根时间轴暂停时复核，`parseMarkerTime` 与 `updateMarker` 允许编辑这些切点。工程时长、播放终点、其他跳转的钳制规则不变。
+- 算法和解码生命周期见[编辑器状态与音频](editor-state-audio.md)。专项检查：`node --import tsx --test tests/shot-cut-detection.test.ts tests/marker-editing.test.ts tests/beat-markers.test.ts tests/marker-choreography.test.ts`。
 
 ## Verification
 

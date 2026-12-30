@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { MarkerBeatKeyframeOptions, MarkerBeatPattern, MarkerBeatProperty } from "@/core/markerChoreography";
 import { Sparkles } from "lucide-vue-next";
-import { isBeatMarker } from "@/core/timeline";
+import { isBeatMarker, isManualMarker } from "@/core/timeline";
 import type { TimelineMarker } from "@/types/timeline";
 
 const props = defineProps<{
@@ -44,7 +44,7 @@ const markerCount = computed(() => props.markers.filter(marker => {
     return false;
   }
   if (markerFilter.value === "all") return true;
-  return markerFilter.value === "beat" ? isBeatMarker(marker) : !isBeatMarker(marker);
+  return markerFilter.value === "beat" ? isBeatMarker(marker) : isManualMarker(marker);
 }).length);
 
 const propertyOptions = computed(() => props.supportedProperties.map(value => ({

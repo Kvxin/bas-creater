@@ -41,9 +41,9 @@ const zhCN = {
   tabAudio: '音频资源',
   /** Empty list placeholder. */
   empty: '暂无资源',
-  emptyHint: '拖放音频、SVG 或字幕文件 (.srt / .lrc / .ass / .ssa) 到这里，或点击上方按钮导入',
+  emptyHint: '拖放音频、SVG、XML 弹幕或字幕文件 (.srt / .lrc / .ass / .ssa) 到这里，或点击上方按钮导入',
   /** Overlay shown while a file is dragged over the panel. */
-  dropOverlay: '释放以导入音频、SVG 或字幕文件',
+  dropOverlay: '释放以导入音频、SVG、字幕或 XML 弹幕',
   /** Footer counters. */
   itemCount: '共 {n} 个项目',
   selected: '已选中: {name}',
@@ -100,8 +100,8 @@ const en: typeof zhCN = {
   tabAll: 'All',
   tabAudio: 'Audio',
   empty: 'No resources yet',
-  emptyHint: 'Drop audio, SVG, or subtitle (.srt / .lrc / .ass / .ssa) files here, or use the buttons above',
-  dropOverlay: 'Drop to import audio, SVG, or subtitle file',
+  emptyHint: 'Drop audio, SVG, danmaku XML or subtitle (.srt / .lrc / .ass / .ssa) files here, or use the buttons above',
+  dropOverlay: 'Drop audio, SVG, subtitles or danmaku XML to import',
   itemCount: '{n} items',
   selected: 'Selected: {name}',
   viewGrid: 'Switch to grid layout',
@@ -152,8 +152,8 @@ const ja: typeof zhCN = {
   tabAll: 'すべて',
   tabAudio: '音声',
   empty: 'リソースがありません',
-  emptyHint: 'ここに音声、SVG、字幕 (.srt / .lrc / .ass / .ssa) ファイルをドロップするか、上のボタンから追加してください',
-  dropOverlay: 'ドロップして音声、SVG、字幕ファイルをインポート',
+  emptyHint: 'ここに音声、SVG、弾幕 XML、字幕 (.srt / .lrc / .ass / .ssa) ファイルをドロップするか、上のボタンから追加してください',
+  dropOverlay: '音声、SVG、字幕、弾幕 XML をドロップしてインポート',
   itemCount: '全 {n} 件',
   selected: '選択中: {name}',
   viewGrid: 'グリッド表示に切り替え',

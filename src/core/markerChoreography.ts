@@ -1,4 +1,4 @@
-import { isBeatMarker, roundTimelineMs } from "@/core/timeline";
+import { isBeatMarker, isManualMarker, roundTimelineMs } from "@/core/timeline";
 import type {
   CameraTransformProperties,
   PropertyKeyframeChannelId,
@@ -71,7 +71,7 @@ export function filterChoreographyMarkers(
   filter: ChoreographyMarkerFilter = "all"
 ): TimelineMarker[] {
   const sorted = markers
-    .filter((marker) => filter === "all" || (filter === "beat" ? isBeatMarker(marker) : !isBeatMarker(marker)))
+    .filter((marker) => filter === "all" || (filter === "beat" ? isBeatMarker(marker) : isManualMarker(marker)))
     .filter((marker) => Number.isFinite(marker.timeMs) && marker.timeMs >= 0)
     .map((marker) => ({ ...marker, timeMs: roundTimelineMs(marker.timeMs) }))
     .sort((left, right) => left.timeMs - right.timeMs || left.id.localeCompare(right.id));
@@ -79,7 +79,7 @@ export function filterChoreographyMarkers(
   for (const marker of sorted) {
     const previous = deduped[deduped.length - 1];
     if (previous && Math.abs(previous.timeMs - marker.timeMs) <= MARKER_DEDUPE_TOLERANCE_MS) {
-      if (isBeatMarker(previous) && !isBeatMarker(marker)) {
+      if (!isManualMarker(previous) && isManualMarker(marker)) {
         deduped[deduped.length - 1] = marker;
       }
       continue;

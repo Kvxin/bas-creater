@@ -39,11 +39,12 @@ import {
   formatTimelineTime,
   getKeyframeToleranceMs,
   isBeatMarker,
+  isCutMarker,
+  isManualMarker,
   MAX_BEAT_BPM,
   MAX_TIMELINE_FPS,
   MIN_BEAT_BPM,
   MIN_TIMELINE_FPS,
-  parseTimelineJumpInput,
   roundTimelineMs,
   roundTimelineZoom,
   TIMELINE_FPS_PRESETS,
@@ -162,11 +163,12 @@ const editingMarkerTime = ref("");
 const editingMarkerError = ref("");
 
 const markerItems = computed(() =>
-  timelineStore.markers.filter(marker => markerFilter.value === "manual" ? !isBeatMarker(marker) : true)
+  markerFilter.value === "manual" ? timelineStore.markers.filter(isManualMarker) : timelineStore.markers
 );
 
 const getMarkerListLabel = (marker: TimelineMarker) =>
-  isBeatMarker(marker) ? t("timeline.markers.beatName") : marker.label || t("timeline.markers.unnamed");
+  isCutMarker(marker) ? t("timeline.shots.name") :
+    isBeatMarker(marker) ? t("timeline.markers.beatName") : marker.label || t("timeline.markers.unnamed");
 
 const formatMarkerListTime = (marker: TimelineMarker) =>
   formatTimelineTime(marker.timeMs, {
@@ -253,7 +255,7 @@ const toggleMarkerPopover = () => {
 };
 
 const selectMarkerFromList = (marker: TimelineMarker) => {
-  timelineStore.setCurrentTime(marker.timeMs);
+  timelineStore.seekToMarker(marker.timeMs);
   isMarkerPopoverOpen.value = false;
 };
 
@@ -263,13 +265,11 @@ const navigateMarkers = (direction: -1 | 1) => {
 
 const beginInlineMarkerEdit = (marker: TimelineMarker) => {
   editingMarkerId.value = marker.id;
-  editingMarkerLabel.value = marker.label && !isBeatMarker(marker) ? marker.label : "";
+  editingMarkerLabel.value = marker.label && isManualMarker(marker) ? marker.label : "";
   editingMarkerTime.value = formatMarkerListTime(marker);
   editingMarkerError.value = "";
   void nextTick(() => {
-    const input = markerPopoverRef.value?.querySelector<HTMLInputElement>(
-      `[data-marker-edit-label="${marker.id}"]`
-    );
+    const input = markerPopoverRef.value?.querySelector<HTMLInputElement>("[data-marker-id] input:not(:disabled)");
     input?.focus();
     input?.select();
   });
@@ -283,11 +283,7 @@ const cancelInlineMarkerEdit = () => {
 const commitInlineMarkerEdit = () => {
   const markerId = editingMarkerId.value;
   if (!markerId) return;
-  const parsedTime = parseTimelineJumpInput(editingMarkerTime.value, {
-    mode: timelineStore.timeDisplayMode,
-    fps: timelineStore.fps,
-    durationMs: timelineStore.duration
-  });
+  const parsedTime = timelineStore.parseMarkerTime(markerId, editingMarkerTime.value);
   if (parsedTime === null) {
     editingMarkerError.value = t("timeline.markers.invalidTime");
     return;
@@ -558,13 +554,13 @@ const cancelJumpTimeInput = () => {
       </button>
 
       <div
-        v-if="timelineStore.markers.length > 0"
         class="inline-flex h-7 items-center rounded-sm border border-border bg-surface overflow-hidden shrink-0"
         data-ui="timeline-marker-nav"
       >
         <button
           type="button"
           class="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
+          v-if="timelineStore.markers.length"
           :title="t('timeline.markers.previous')"
           :aria-label="t('timeline.markers.previous')"
           @click="navigateMarkers(-1)"
@@ -596,14 +592,16 @@ const cancelJumpTimeInput = () => {
         <button
           type="button"
           class="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-accent hover:text-foreground"
+          v-if="timelineStore.markers.length"
           :title="t('timeline.markers.next')"
           :aria-label="t('timeline.markers.next')"
           @click="navigateMarkers(1)"
         >
           <ChevronLast class="size-3.5" />
         </button>
-        <div class="h-3.5 w-px bg-border"></div>
+        <div v-if="timelineStore.markers.length" class="h-3.5 w-px bg-border"></div>
         <button
+          v-if="timelineStore.markers.length"
           type="button"
           class="inline-flex size-6 items-center justify-center text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
           :title="t('timeline.markers.clearAll')"
@@ -1099,6 +1097,10 @@ const cancelJumpTimeInput = () => {
       <div class="flex items-center justify-between gap-2">
         <span class="text-[11px] font-medium text-muted-foreground">{{ t("timeline.markers.listTitle") }}</span>
         <span class="font-mono text-[11px] tabular-nums text-tertiary">{{ markerItems.length }}</span>
+        <Button size="sm" variant="outline" class="ml-auto" data-ui="timeline-detect-shots"
+          @click="isMarkerPopoverOpen = false; timelineStore.shotCutDialogOpen = true">
+          <Scan />{{ t("timeline.shots.title") }}
+        </Button>
       </div>
 
       <div class="mt-2 grid grid-cols-2 gap-0.5 rounded-sm border border-border bg-surface p-0.5">
@@ -1135,7 +1137,7 @@ const cancelJumpTimeInput = () => {
             <Input
               v-model="editingMarkerLabel"
               type="text"
-              :disabled="isBeatMarker(marker)"
+              :disabled="!isManualMarker(marker)"
               :placeholder="t('timeline.markers.labelPlaceholder')"
               :data-marker-edit-label="marker.id"
               :aria-label="t('timeline.markers.label')"
@@ -1184,8 +1186,8 @@ const cancelJumpTimeInput = () => {
               <span class="flex min-w-0 items-center gap-1.5">
                 <span
                   class="size-2 shrink-0 rounded-full"
-                  :class="isBeatMarker(marker) ? 'bg-constructive' : 'bg-caution'"
-                  :data-marker-kind="isBeatMarker(marker) ? 'beat' : 'manual'"
+                  :class="isCutMarker(marker) ? 'bg-primary' : isBeatMarker(marker) ? 'bg-constructive' : 'bg-caution'"
+                  :data-marker-kind="isCutMarker(marker) ? 'cut' : isBeatMarker(marker) ? 'beat' : 'manual'"
                 ></span>
                 <span class="min-w-0 flex-1 truncate text-xs">{{ getMarkerListLabel(marker) }}</span>
                 <span class="shrink-0 font-mono text-[10px] tabular-nums text-tertiary">{{ formatMarkerListTime(marker) }}</span>
