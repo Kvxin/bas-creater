@@ -1551,6 +1551,13 @@ const startTimelineMarquee = (e: MouseEvent) => {
   };
 };
 
+// Clip and marquee drags prevent the browser's default mousedown focus change.
+// Release the input before editing the timeline so undo and nudging target the project.
+const focusTimelineOnMouseDown = (event: MouseEvent) => {
+  if (event.button !== 0 || isEditableEventTarget(event.target, "button, [role='slider'], [role='combobox']")) return;
+  if (isEditableEventTarget(document.activeElement)) timelineContentRef.value?.focus({ preventScroll: true });
+};
+
 const handleTimelineClick = (e: MouseEvent) => {
   if (suppressTimelineMarqueeClick) {
     clearTimelineMarqueeClickSuppression();
@@ -2447,6 +2454,7 @@ function handleVolumeSelect(clipId: string) {
         :title="nudgeHint"
         @scroll="handleScroll"
         @wheel="handleTimelineWheel"
+        @mousedown.capture="focusTimelineOnMouseDown"
         @mousedown="startTimelineMarquee"
         @click="handleTimelineClick"
         @contextmenu="handleContextMenu($event, 'background')"

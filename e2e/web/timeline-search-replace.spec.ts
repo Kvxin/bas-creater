@@ -202,7 +202,8 @@ test.describe("Timeline global search and replace (#122)", () => {
     await expect(search.locator('[aria-live="polite"]')).toHaveText("2 / 2");
 
     await timeline.click({ position: { x: 12, y: 12 } });
-    await dispatchHistoryShortcut(page, false);
+    await expect(replaceInput).not.toBeFocused({ timeout: 1500 });
+    await page.keyboard.press("Control+z");
     await expect.poll(async () => (await readTimelineSearchState(page)).contents).toEqual([
       "共享台词一",
       "共享台词二",
