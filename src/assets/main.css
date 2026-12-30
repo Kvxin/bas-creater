@@ -55,6 +55,14 @@
   --clip-path-border: #5a7d9b;
   --clip-audio: #564569;
   --clip-audio-border: #7b6395;
+  --waveform-low: #ffae77;
+  --waveform-mid: #55edc8;
+  --waveform-high: #80c7ff;
+  --waveform-rms: #ecf2ff;
+  --waveform-clip: #ff613d;
+  --spectrogram-cool: #6084dc;
+  --spectrogram-warm: #ff83aa;
+  --spectrogram-hot: #fff2a3;
   --clip-group: #385d60;
   --clip-group-border: #58888a;
   --clip-camera: #6e4f28;
@@ -97,6 +105,14 @@
 
 .dark {
   color-scheme: dark;
+  --waveform-low: #ffc08b;
+  --waveform-mid: #82fadc;
+  --waveform-high: #a9d6ff;
+  --waveform-rms: #ffffff;
+  --waveform-clip: #ff7044;
+  --spectrogram-cool: #779dff;
+  --spectrogram-warm: #ff97ca;
+  --spectrogram-hot: #fff7bf;
   --background: #09090b;
   --workspace: #0e0e11;
   --panel: #141417;

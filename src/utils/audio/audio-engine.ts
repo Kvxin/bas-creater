@@ -32,7 +32,7 @@ export class AudioEngine {
   private bufferCache = new Map<string, AudioBuffer>();
   private pendingLoads = new Map<string, Promise<AudioBuffer>>();
   private clearEpoch = 0;
-  private urlEpochs = new Map<string, number>();
+  private urlEpochs = new Map<string, AbortController>();
   private _isDisposed = false;
 
   get isDisposed(): boolean {
@@ -41,6 +41,20 @@ export class AudioEngine {
 
   hasCachedBuffer(url: string): boolean {
     return this.bufferCache.has(url);
+  }
+
+  getCachedBuffer(url: string): AudioBuffer | undefined {
+    return this.bufferCache.get(url);
+  }
+
+  /** One lifetime per URL generation, shared with the waveform and visible FFT tiles. */
+  bufferSignal(url: string): AbortSignal {
+    let epoch = this.urlEpochs.get(url);
+    if (!epoch) {
+      epoch = new AbortController();
+      this.urlEpochs.set(url, epoch);
+    }
+    return epoch.signal;
   }
 
   get cachedBufferCount(): number {
@@ -86,7 +100,7 @@ export class AudioEngine {
     if (pending) return pending;
 
     const startClearEpoch = this.clearEpoch;
-    const startUrlEpoch = this.urlEpochs.get(url) ?? 0;
+    const signal = this.bufferSignal(url);
 
     const loadPromise = (async () => {
       const ctx = this.getContext();
@@ -95,22 +109,18 @@ export class AudioEngine {
       const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
 
       // 仅在未被 invalidate/clear/dispose 取代时写入缓存，避免旧解码回填已失效 URL
-      const stillValid =
-        !this._isDisposed &&
-        this.clearEpoch === startClearEpoch &&
-        (this.urlEpochs.get(url) ?? 0) === startUrlEpoch;
+      const stillValid = !this._isDisposed && this.clearEpoch === startClearEpoch && !signal.aborted;
       if (stillValid) {
         this.bufferCache.set(url, audioBuffer);
       }
       return audioBuffer;
-    })();
-
-    this.pendingLoads.set(url, loadPromise);
-    return loadPromise.finally(() => {
+    })().finally(() => {
       if (this.pendingLoads.get(url) === loadPromise) {
         this.pendingLoads.delete(url);
       }
     });
+    this.pendingLoads.set(url, loadPromise);
+    return loadPromise;
   }
 
   /** 从已解码的 ArrayBuffer 创建 AudioBuffer */
@@ -263,9 +273,11 @@ export class AudioEngine {
   /** 清除缓冲区缓存 */
   clearBufferCache(): void {
     this.clearEpoch += 1;
-    this.urlEpochs.clear();
+    const epochs = this.urlEpochs;
+    this.urlEpochs = new Map();
     this.pendingLoads.clear();
     this.bufferCache.clear();
+    for (const epoch of epochs.values()) epoch.abort();
   }
 
   /** 移除指定 URL 的缓冲区缓存并停止该缓冲对应的在播片段 */
@@ -278,9 +290,11 @@ export class AudioEngine {
         }
       }
     }
-    this.urlEpochs.set(url, (this.urlEpochs.get(url) ?? 0) + 1);
+    const epoch = this.urlEpochs.get(url);
+    this.urlEpochs.delete(url);
     this.pendingLoads.delete(url);
     this.bufferCache.delete(url);
+    epoch?.abort();
   }
 
   /** 销毁引擎 */

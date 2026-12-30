@@ -4,8 +4,11 @@ import { onClickOutside, useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { isWaveformView, WAVEFORM_VIEWS, type WaveformView } from "@/utils/audio/constants";
 import {
   ArrowLeft,
+  AudioLines,
   Bookmark,
   Camera,
   Check,
@@ -55,6 +58,7 @@ import { runSplitAction } from "@/utils/splitAction";
 const props = defineProps<{
   currentTimeDisplay: string;
   zoomScale: number;
+  hasAudioTrack: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -68,6 +72,8 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const timelineStore = useTimelineStore();
 const audioStore = useAudioStore();
+const waveformView = defineModel<WaveformView>("waveformView", { required: true });
+const waveformTitle = computed(() => t("audio.view", { mode: t(`audio.${waveformView.value}`) }));
 
 const isMacPlatform =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
@@ -528,6 +534,25 @@ const cancelJumpTimeInput = () => {
       >
         <Music class="size-3.5" />
       </button>
+
+      <Select
+        v-if="hasAudioTrack"
+        :model-value="waveformView"
+        @update:model-value="value => { if (isWaveformView(value)) waveformView = value; }"
+      >
+        <SelectTrigger
+          data-ui="waveform-view"
+          :title="waveformTitle"
+          :aria-label="waveformTitle"
+          size="sm"
+          class="w-auto shrink-0 gap-0.5 border-transparent bg-transparent px-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <AudioLines class="size-3.5" aria-hidden="true" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem v-for="view in WAVEFORM_VIEWS" :key="view" :value="view">{{ t(`audio.${view}`) }}</SelectItem>
+        </SelectContent>
+      </Select>
 
       <button
         type="button"
