@@ -26,6 +26,7 @@ import { useDanmuStore } from "@/stores/danmu";
 import { useAudioStore } from "@/stores/audio";
 import { usePreviewViewport } from "@/composables/usePreviewViewport";
 import { usePreviewReference } from "@/composables/usePreviewReference";
+import { useAudioMonitor } from "@/composables/useAudioMonitor";
 import {
   PREVIEW_REFERENCE_MAX_OPACITY,
   PREVIEW_REFERENCE_MIN_OPACITY
@@ -506,12 +507,17 @@ watch(
   { flush: "sync" }
 );
 
+const audioEngine = getAudioEngine();
+const monitor = useAudioMonitor(audioEngine, () => timelineStore.markers, () => basService.getCurrentTime());
+const { preferences: monitorPrefs, hasMarkers: hasMonitorMarkers } = monitor;
+
 const {
   backdropMode,
   referenceMedia,
   referenceOpacity,
   referenceOffsetMs,
   referenceMuted,
+  videoMuted,
   referenceVideoRef,
   setBackdropMode,
   setReferenceFile,
@@ -525,6 +531,7 @@ const {
 } = usePreviewReference({
   timelineStore,
   sceneMode,
+  masterMuted: computed(() => monitorPrefs.value.masterMuted),
   isPublishingClock: () => publishingClock
 });
 
@@ -593,7 +600,6 @@ const schedulePreview = () => {
 
 // ---- Audio Engine 播放 ----
 
-const audioEngine = getAudioEngine();
 let audioPlaybackRequestId = 0;
 
 const activeLoopBounds = computed(() => timelineStore.playbackLoopBounds);
@@ -604,8 +610,10 @@ const isAtTimelineEnd = (timeMs = timelineStore.currentTime) => {
 };
 
 async function startAudioPlayback(startTimeMs: number) {
-  if (timelineStore.activeScopeDisabled) return;
+  if (timelineStore.activeScopeDisabled) return stopAudioPlayback();
+  monitor.stop();
   const requestId = ++audioPlaybackRequestId;
+  const isStillActive = () => requestId === audioPlaybackRequestId && timelineStore.isPlaying;
   const loopBounds = activeLoopBounds.value;
   await scheduleAudioPlayback({
     audioEngine,
@@ -614,18 +622,24 @@ async function startAudioPlayback(startTimeMs: number) {
     startTimeMs,
     playbackRate: timelineStore.playbackRate,
     windowEndMs: loopBounds?.endMs ?? null,
-    isStillActive: () => requestId === audioPlaybackRequestId && timelineStore.isPlaying,
+    isStillActive,
     isClipMuted: clip => timelineStore.isClipMuted(clip),
     getEffectiveVolume: clip => timelineStore.getEffectiveVolume(clip),
     getCurrentTimeMs: () => basService.getCurrentTime(),
     onLoadError: (clipId, err) => {
       console.warn(`[PreviewPanel] Failed to load audio for clip ${clipId}:`, err);
     }
+  }).catch(err => {
+    if (isStillActive()) console.warn("[PreviewPanel] Audio playback unavailable:", err);
   });
+  if (isStillActive()) {
+    monitor.start(startTimeMs, loopBounds?.endMs ?? timelineStore.duration, timelineStore.playbackRate);
+  }
 }
 
 function stopAudioPlayback() {
   audioPlaybackRequestId++;
+  monitor.stop();
   audioEngine.stopAll();
 }
 
@@ -653,7 +667,8 @@ const startSyncLoop = () => {
   if (animationFrameId) cancelAnimationFrame(animationFrameId);
   const loop = () => {
     if (!timelineStore.isPlaying) return;
-    publishPlaybackTime(basService.getCurrentTime());
+    const currentTime = basService.getCurrentTime();
+    if (publishPlaybackTime(currentTime)) monitor.tick(currentTime);
     if (timelineStore.isPlaying) animationFrameId = requestAnimationFrame(loop);
   };
   animationFrameId = requestAnimationFrame(loop);
@@ -1448,7 +1463,7 @@ const handleTimecodeJump = (timeMs: number) => {
               ref="referenceVideoRef"
               data-ui="preview-reference-video"
               :src="referenceMedia.url"
-              :muted="referenceMuted"
+              :muted="videoMuted"
               playsinline
               preload="auto"
               class="h-full w-full object-contain select-none"
@@ -1528,6 +1543,10 @@ const handleTimecodeJump = (timeMs: number) => {
 
     <!-- Playback Controls -->
     <PreviewPlaybackBar
+      :monitor-prefs="monitorPrefs"
+      :meter="monitor.meter"
+      :has-monitor-markers="hasMonitorMarkers"
+      @update-monitor="monitor.update"
       :current-timecode="currentTimecode"
       :duration-timecode="durationTimecode"
       :is-playing="isPlaying"

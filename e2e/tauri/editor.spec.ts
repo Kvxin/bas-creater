@@ -90,6 +90,23 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       }
     );
 
+    // #197: 监听偏好不依赖宿主提供音频输出设备。
+    const clickSelector = '[data-ui="metronome-toggle"]';
+    await waitForVisible(clickSelector);
+    const clickTrack = await $(clickSelector);
+    assert.equal(await clickTrack.getAttribute("aria-pressed"), "false");
+    await clickTrack.click();
+    await waitForVisible('[data-ui="monitor-popover"] [role="status"]');
+    assert.equal(await clickTrack.getAttribute("aria-pressed"), "true");
+    await $("#monitor-click").click();
+    assert.equal(await clickTrack.getAttribute("aria-pressed"), "false");
+    await $('[data-ui="monitor-settings"]').click();
+    const mute = await $('[data-ui="monitor-mute"]');
+    await mute.click();
+    assert.equal(await mute.getAttribute("aria-pressed"), "true");
+    await mute.click();
+    assert.equal(await mute.getAttribute("aria-pressed"), "false");
+
     // 3. 选中预置文本弹幕并在右侧属性面板修改内容（点击首个 <td> 单元格避免 WebKitWebDriver 对 <tr> 点击报不可交互，且满足 WDIO v10 strictSelectors）
     console.log("[e2e-tauri] Step 3: selecting seeded resource & editing danmaku content");
     const resourceCellSelector = '[data-ui="resources-list"] .resource-item td:first-child';

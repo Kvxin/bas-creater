@@ -160,6 +160,8 @@ test.describe("Preview Backdrop & Local Reference Media (#77)", () => {
         }))
       )
       .toMatchObject({ muted: true, loop: false });
+    await refPopover.locator('[data-ui="reference-mute-switch"]').click();
+    await expect(refVideo).toHaveJSProperty("muted", false);
 
     // 收起浮层，准备进入 Group A（2000ms）
     await page.locator('[data-ui="toggle-reference-popover"]').click();
@@ -221,10 +223,20 @@ test.describe("Preview Backdrop & Local Reference Media (#77)", () => {
 
     await page.locator(".preview-play-button").click();
     await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
+    const mute = page.locator('[data-ui="monitor-mute"]');
+    await mute.click();
+    await expect(refVideo).toHaveJSProperty("muted", true);
     await page.keyboard.press("Shift+Period");
     await expect(refVideo).toHaveJSProperty("playbackRate", 1.5);
+    await expect(refVideo).toHaveJSProperty("muted", true);
     await page.keyboard.press("Shift+Comma");
     await expect(refVideo).toHaveJSProperty("playbackRate", 1);
+    await expect(refVideo).toHaveJSProperty("muted", true);
+    const mutedAt = await refVideo.evaluate((el: HTMLVideoElement) => el.currentTime);
+    await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeGreaterThan(mutedAt);
+    await expect(refVideo).toHaveJSProperty("muted", true);
+    await mute.click();
+    await expect(refVideo).toHaveJSProperty("muted", false);
     await page.locator(".preview-play-button").click();
     await expect.poll(() => refVideo.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
 

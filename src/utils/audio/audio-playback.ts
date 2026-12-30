@@ -38,7 +38,7 @@ export async function scheduleAudioPlayback(options: ScheduleAudioPlaybackOption
 
   const playbackRate = normalizePlaybackRate(options.playbackRate);
   audioEngine.stopAll();
-  if (!audioResources.length) return;
+  if (!audioResources.length || typeof AudioContext === "undefined") return;
   await audioEngine.ensureResumed();
 
   if (!isStillActive()) return;
