@@ -23,6 +23,9 @@
 **BAS 导出体检（#138）**：`e2e/web/bas-profiler.spec.ts` 导入含嵌套分组、长路径、跨父文本起止范围的子片段、无目标按钮与自定义字体的工程，校验默认代码、指标、活跃列表、预检、定位与跳帧。覆盖完整工程、分组、选区、工作区、归零、精简、空范围和编译错误，并逐字比对剪贴板和下载文件。`e2e/tauri/editor.spec.ts` 在真实磁盘工程上往返切换页签并跳到峰值，对照操作前后的脚本、轨道和资产。桌面用例等待排行中的片段名称可见，再逐字核对名称的 `innerText` 和 `title`，两者均须包含完整的素材名、分隔符和编辑后的文本。
 
 ### 1. Web 端（Playwright）
+
+- 素材库夹具区分磁盘数据与加载后的工程：`buildSeededProjectData` 和 `SeededDiskProject.project` 使用 `serializeProjectData` 的返回类型，只从 `assets` 和 `bins` 建立素材树；`readDiskProjectSnapshot` 才返回包含派生字段的 `BasProjectData`。目录选择桥以实际的 `FileSystemHandle` 为接收者调用浏览器权限方法。
+- `pnpm test:e2e:web resource-library.spec.ts project-history.spec.ts` 覆盖素材箱的双击与键盘导航、窄面板改名、跨箱正文检索、排序及真实样式、鼠标多选与批量归档、撤销、失效选区、时间轴拖放载荷和旧历史回退。音频用临时项目里的两份 WAV，核对单播放器的失败重试、进度、暂停、换曲、静音、时间轴互斥及结束、换源、删除、卸载后的释放。
 - `e2e/web/editor-commands.spec.ts` 用真实键盘验证命令面板、焦点与模态守卫、最近记录、导入选择器与剪辑、速查分类、三语和主题；模拟 Mac 平台核对修饰键。可单跑 `pnpm test:e2e:web editor-commands.spec.ts`。
 - `e2e/web/keyboard-nudge.spec.ts` 覆盖画布焦点、连续微调与单步撤销、路径锚点、运动路点、父子选区、自动关键帧、锁定和时间轴按帧推移。`preview-loop-work-area.spec.ts` 和 `preview-reference-media.spec.ts` 分别验证工作区跳转重排音频和分组时间偏移下的参考视频同步。
 - `e2e/web/project-history.spec.ts` 验证五步编辑历史、跨步撤销与重做、方向键与 Enter 导航、三语切换、重开工程清空历史、窄屏标题栏、长列表定位、回退素材箱后另起分支与 OPFS 音频访问中断后的安全重试。可用 `pnpm test:e2e:web project-history.spec.ts` 单独运行。
@@ -54,6 +57,8 @@
 - `e2e/web/group-preview.spec.ts` 使用静音 PCM 文件和浏览器真实 Web Audio，记录音源偏移、时长、停止及循环重排；同时验证分组内外镜头、外层镜头路点的鼠标和键盘只读保护、2D/3D 拖拽、上下文只读、跨组父框、导出隔离、两层嵌套和播放态按钮跳转。跨组父框在字体一致时直接比较文字宽度，在字体缺失时以真实 BAS 子片段 `(100%, 100%)` 的位置校验右下角。用例清理音频 URL 并恢复原型方法。
 
 ### 2. Tauri 客户端（WebdriverIO + `tauri-driver`）
+
+- `e2e/tauri/editor.spec.ts` 在预置工程选择并试听外部 WAV，校验实际 `blob:` 播放时间和暂停。另载入带嵌套素材箱的临时工程，从正文搜索定位，拖进上级目录，在磁盘快照核对 `binId` 和一次撤销，时间轴仍引用原素材。
 - `e2e/tauri/editor.spec.ts` 的首项使用含 WAV 的临时工程，覆盖频谱、监听、历史、保存与倍速。后续各项通过 `openCleanProject` 重新加载隔离的 WebView，再以同一工程 ID 写入仅含一条文本轨的测试文件，避免新增资产、选区、撤销栈和弹窗影响下一项。布局与语言切换放在最后；每项独立录像。
 - `e2e/tauri/editor.spec.ts` 在隔离的磁盘工程中成组并复用同一素材，验证进组、上下文开关及返回根层时的 BAS 实例数量与可编辑选框数量。
 - `e2e/tauri/editor.spec.ts` 在无标记的预置工程核对监听浮层空态、节拍器快捷按钮与开关联动、全部静音及恢复，无需宿主音频设备。

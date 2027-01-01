@@ -42,6 +42,10 @@
   --timeline: #f1f1f4;
   --track-header: #fafafa;
   --preview: #e2e2e7;
+  --thumbnail-stage: #26262b;
+  --thumbnail-check: #38383e;
+  --thumbnail-shadow: #000;
+  --thumbnail-ink: #f4f4f5;
   --guide-canvas: rgb(255 255 255 / 0.78);
   --guide-smart: #e11d48;
   --guide-safe: #d97706;

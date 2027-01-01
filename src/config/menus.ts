@@ -561,13 +561,21 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
       { id: "delete", labelKey: "common.delete", action: "marker.delete", class: "text-destructive" }
     ]
   },
-  // 弹幕资源区域的弹幕列表的右键菜单区域
+  "resource-bin": {
+    labelKey: "resources.bins",
+    items: [
+      { id: "rename", labelKey: "common.rename", action: "bin.rename" },
+      { id: "move", labelKey: "resources.moveBin", action: "bin.move" },
+      { id: "delete", labelKey: "common.delete", action: "bin.delete", class: "text-destructive" }
+    ]
+  },
   "resource-item": {
     labelKey: "menus.resourceActions",
     items: [
       { id: "add", labelKey: "menus.addToTrack", action: "resource.addToTrack", disabled: (item) => item?.type === "audio-file" && useTimelineStore().activeGroupPath.length > 0 },
       { id: "rename", labelKey: "common.rename", action: "resource.rename" },
       { id: "duplicate", labelKey: "common.copy", action: "resource.duplicate" },
+      { id: "move", labelKey: "resources.moveToBin", action: "resource.move" },
       { id: "exportSvg", labelKey: "resources.exportSvg", action: "resource.exportSvg", hidden: item => item?.type !== "path" },
       { id: "sep2", separator: true, labelKey: "" },
       {
