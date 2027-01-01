@@ -155,10 +155,21 @@ BAS 同一微段共用插值进度，插入位置帧会切断其他通道的动�
 - 非基态关键帧优先。`src/core/keyframeChannels.ts` 的 `computeKeyframeNudgePlan` 复用单片段或跨片段批量移动计划，整批受绝对时间左界约束；恰好撞上基态时整体向原位回退至最近可用的 0.1ms 刻度。仅在时间完全相同处合并，不吸附邻帧。单帧未指定通道时移动其全部通道，指定通道时其他属性留在原时刻。沿用拖动的关键帧选区重映射。
 - 否则按未锁定片段的最早起点经 `resolveBatchClipDragDelta` 统一钳制到 0ms，再用 `shiftClipsStartTime` 移动资源、音频、摄像机或分组。轨道锁、摄像机父轨锁和分组作用域锁均生效。锁定关键帧不会触发片段移动。合批规则见 [编辑器状态与音频](editor-state-audio.md)。
 
+## 场景大纲与当前帧图层栈
+
+`src/components/editor/outliner/SceneOutlinerPanel.vue` 挂在资源栏。大纲、关系、图层共享 `src/core/sceneOutliner.ts` 的 `buildSceneHierarchyTree` 索引。筛选、折叠、插入线和播放采样时刻只属于当前面板，不进入工程、自动保存或历史。
+
+- **大纲**从 `rootTracks` 递归收集所有主轨、摄像机子轨、分组和片段。时间范围使用根时刻，锁定态包含父轨和祖先组。单击片段调用 `locateAndSelectClip`，在目标组换算局部时间；当前根时刻不在目标区间时跳到起点。同组支持 Ctrl/Cmd 多选。双击分组进入该组，右键待导航收起旧菜单后再打开对应的时间轴菜单。`toggleTrackVisibility` 可传入分组路径，省略时仍操作当前分组。
+- **关系**按 `parentClipId` 连树。`diagnoseParentClipLink` 复用预建的片段与素材索引，保留孤儿、父级类型错误、隐藏、禁用及两端越界的诊断。`buildSceneRelationsView` 对每个有效 3D 根片段，在片段起点和区间内的各候选镜头边界调用 `resolveActiveCameraEntry`，以半开区间计算实际命中并按镜头去重。分组穿透、继承目标和优先级由 `buildCameraSceneContext` 决定；完全被覆盖的镜头保留空列表。
+- **图层**使用 `activeGroupOffsetMs + currentTime`，即使进入分组仍展示根工程。`buildActiveLayerStack` 过滤隐藏、未独奏、禁用和 `[start, end)` 以外的弹幕，按原始 DOM 顺序输入 `sortCanvasOverlayItems`，反转后顶层在上。透明度按关键帧、特效、镜头和父链求值；有效值不超过 1% 或父级离场时仍可定位。`PreviewPanel.vue` 发布连续播放时钟使用 `setCurrentTime(time, "clock")`；播放中只在显式定位时递增 `playbackSeekRevision`，面板停止订阅每帧时间，暂停、步进和跳转会更新投影。
+- **拖拽**由 `useSceneLayerDrag` 按动画帧更新插入线和边缘滚动。`planSceneLayerDrop` 根据锚点换算完整活动同级中的目标位置，过滤搜索结果不改变排序依据。`computeLayerZIndexMoveChanges` 的下标从底部的 0 起算，表示移动后的最终位置。优先只改目标；拥挤时比较上推、下压及保留原值的方案，禁止改锁定项。跨父级或无解时拒绝放置。松手后 `moveSceneLayer` 重新核验当前文档、时刻与锁，一次同步写入所有相关 `clip.overrides.zIndex`，单步撤销。播放时禁用拖拽；Esc、失焦或取消手势会丢弃插入线。
+
 ## Verification
 
 ```sh
 node --import tsx --test tests/canvas-nudge.test.ts
+node --import tsx --test tests/canvas-zorder.test.ts
+pnpm test:e2e:web scene-outliner.spec.ts
 node --import tsx --test tests/timeline-store.test.ts tests/timeline-trim-ripple.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts tests/timeline-zoom-follow.test.ts tests/batch-clip-properties.test.ts
 node --import tsx --test tests/timeline-minimap.test.ts tests/project-schema.test.ts
 pnpm test:e2e:web timeline-minimap.spec.ts timeline-zoom-fit-follow.spec.ts

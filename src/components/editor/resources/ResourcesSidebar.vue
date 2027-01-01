@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { Folder, MessageSquareText, SquareMousePointer, Waypoints, AudioLines, Layers2 } from "lucide-vue-next";
+import { Folder, MessageSquareText, SquareMousePointer, Waypoints, AudioLines, Layers2, ListTree } from "lucide-vue-next";
 
 defineProps<{
   modelValue: string;
@@ -20,7 +20,8 @@ const tabs = computed(() => [
   { id: "button", icon: SquareMousePointer, label: t("danmu.type.button") },
   { id: "path", icon: Waypoints, label: t("danmu.type.path") },
   { id: "audio", icon: AudioLines, label: t("resources.tabAudio") },
-  { id: "effects", icon: Layers2, label: t("effects.title") }
+  { id: "effects", icon: Layers2, label: t("effects.title") },
+  { id: "outliner", icon: ListTree, label: t("outliner.title") }
 ]);
 </script>
 
@@ -32,6 +33,7 @@ const tabs = computed(() => [
     <button
       v-for="tab in tabs"
       :key="tab.id"
+      :data-tab="tab.id"
       @click="emit('update:modelValue', tab.id)"
       class="size-8 rounded-sm flex items-center justify-center transition-colors relative group shrink-0"
       :class="

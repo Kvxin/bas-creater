@@ -194,6 +194,19 @@ export const computeLayerZIndexChanges = (
   items: readonly CanvasOverlayZItem[],
   targetClipId: string,
   action: CanvasLayerAction
+): CanvasZIndexChange[] => planLayerMove(items, targetClipId, action);
+
+/** 输入保留原始 DOM 顺序。下标在活动同级中从底到顶计数，指移动完成后的最终位置。 */
+export const computeLayerZIndexMoveChanges = (
+  items: readonly CanvasOverlayZItem[],
+  targetClipId: string,
+  targetScopeIndex: number
+): CanvasZIndexChange[] => planLayerMove(items, targetClipId, targetScopeIndex);
+
+const planLayerMove = (
+  items: readonly CanvasOverlayZItem[],
+  targetClipId: string,
+  action: CanvasLayerAction | number
 ): CanvasZIndexChange[] => {
   const activeIndexed = items
     .map((item, order) => ({ item, order }))
@@ -216,17 +229,12 @@ export const computeLayerZIndexChanges = (
   const currentIdx = scope.findIndex((entry) => entry.clipId === targetClipId);
   if (currentIdx === -1) return [];
 
-  if ((action === "front" || action === "forward") && currentIdx === scope.length - 1) return [];
-  if ((action === "back" || action === "backward") && currentIdx === 0) return [];
-
-  const targetNewIdx =
-    action === "front"
-      ? scope.length - 1
-      : action === "back"
-        ? 0
-        : action === "forward"
-          ? currentIdx + 1
-          : currentIdx - 1;
+  const targetNewIdx = typeof action === "number" ? action : {
+    front: scope.length - 1, back: 0, forward: currentIdx + 1, backward: currentIdx - 1
+  }[action];
+  if (!Number.isInteger(targetNewIdx) || targetNewIdx < 0 || targetNewIdx >= scope.length || targetNewIdx === currentIdx) {
+    return [];
+  }
 
   if (targetNewIdx === scope.length - 1) {
     const topZ = scope[scope.length - 1]!.zIndex;
@@ -245,7 +253,7 @@ export const computeLayerZIndexChanges = (
   const below = desired[targetNewIdx - 1]!;
   const above = desired[targetNewIdx + 1]!;
   const candidatePool =
-    action === "forward"
+    targetNewIdx > currentIdx
       ? [below.zIndex + 1, above.zIndex - 1, below.zIndex, above.zIndex]
       : [above.zIndex - 1, below.zIndex + 1, above.zIndex, below.zIndex];
 
@@ -258,24 +266,17 @@ export const computeLayerZIndexChanges = (
     }
   }
 
-  const tryPushUp = (): number[] | null => {
+  // 没有空位时，最小上推、最小下压及保留目标原值覆盖所有最少改写方案。
+  // 只试前两者会漏掉只需移动一个邻居、无需修改目标值的情况。
+  const tryInsert = (targetZ: number): CanvasZIndexChange[] | null => {
     const zs = desired.map((entry) => entry.zIndex);
-    zs[targetNewIdx] = minNextZ(zs[targetNewIdx - 1]!, desired[targetNewIdx - 1]!.order, desired[targetNewIdx]!.order);
+    zs[targetNewIdx] = targetZ;
     for (let k = targetNewIdx + 1; k < desired.length; k += 1) {
       const minReq = minNextZ(zs[k - 1]!, desired[k - 1]!.order, desired[k]!.order);
       if (zs[k]! < minReq) {
         if (desired[k]!.locked) return null;
         zs[k] = minReq;
       }
-    }
-    return zs;
-  };
-
-  const tryPushDown = (): number[] | null => {
-    const zs = desired.map((entry) => entry.zIndex);
-    const maxAtTarget = maxPrevZ(zs[targetNewIdx + 1]!, desired[targetNewIdx]!.order, desired[targetNewIdx + 1]!.order);
-    if (zs[targetNewIdx]! > maxAtTarget) {
-      zs[targetNewIdx] = maxAtTarget;
     }
     for (let k = targetNewIdx - 1; k >= 0; k -= 1) {
       const maxAllow = maxPrevZ(zs[k + 1]!, desired[k]!.order, desired[k + 1]!.order);
@@ -284,11 +285,6 @@ export const computeLayerZIndexChanges = (
         zs[k] = maxAllow;
       }
     }
-    return zs;
-  };
-
-  const toChanges = (zs: number[] | null): CanvasZIndexChange[] | null => {
-    if (!zs) return null;
     for (let k = 1; k < desired.length; k += 1) {
       if (!isOrderValidPair(zs[k - 1]!, desired[k - 1]!.order, zs[k]!, desired[k]!.order)) {
         return null;
@@ -306,10 +302,7 @@ export const computeLayerZIndexChanges = (
     return changes;
   };
 
-  const upChanges = toChanges(tryPushUp());
-  const downChanges = toChanges(tryPushDown());
-  if (upChanges && downChanges) {
-    return upChanges.length <= downChanges.length ? upChanges : downChanges;
-  }
-  return upChanges ?? downChanges ?? [];
+  const options = [minNextZ(below.zIndex, below.order, moved!.order),
+    maxPrevZ(above.zIndex, moved!.order, above.order), moved!.zIndex];
+  return options.map(tryInsert).filter(changes => changes !== null).sort((a, b) => a.length - b.length)[0] ?? [];
 };
