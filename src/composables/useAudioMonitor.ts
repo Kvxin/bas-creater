@@ -1,4 +1,5 @@
 import { computed, onScopeDispose, reactive, ref, watch } from "vue";
+import { createSharedComposable } from "@vueuse/core";
 import {
   computeMetronomeEvents,
   computePeakMeterState,
@@ -19,12 +20,15 @@ function readPreferences() {
   }
 }
 
+// The library player shares output preferences, never the transport or metronome scheduler.
+export const useAudioMonitorPreferences = createSharedComposable(() => ref(readPreferences()));
+
 export function useAudioMonitor(
   engine: AudioEngine,
   markers: () => readonly TimelineMarker[],
   currentTimeMs: () => number
 ) {
-  const preferences = ref(readPreferences());
+  const preferences = useAudioMonitorPreferences();
   const meter = reactive(computePeakMeterState(0));
   const hasMarkers = computed(() => {
     const source = preferences.value.metronomeSource;

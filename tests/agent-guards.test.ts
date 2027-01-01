@@ -979,7 +979,6 @@ test("Vue SFCs use <script setup lang=\"ts\">, avoid Options API / defineCompone
     "src/components/editor/controls/TransformControls.vue",
     "src/components/editor/properties/PropertiesIdentityTab.vue",
     "src/components/editor/properties/PropertiesStyleTab.vue",
-    "src/components/editor/resources/ResourcesList.vue",
     "src/config/menus.ts",
     "src/core/basImport.ts",
     "src/core/keyframeChannels.ts",
@@ -1211,7 +1210,7 @@ test("Git hooks and ratchet ceilings enforce commit-msg, pre-commit, and KNOWN_*
     KNOWN_LEGACY_NATIVE_OVERLAY_FILES: 0,
     KNOWN_LEGACY_WINDOW_DIALOG_FILES: 0,
     KNOWN_LEGACY_PALETTE_COLORS: 0,
-    KNOWN_LEGACY_EXPLICIT_ANY_FILES: 11,
+    KNOWN_LEGACY_EXPLICIT_ANY_FILES: 10,
     KNOWN_LEGACY_LOCALE_BRANCH_FILES: 1
   };
   const thisFileText = readText("tests/agent-guards.test.ts");

@@ -1,82 +1,60 @@
 <script setup lang="ts">
-import { computed, ref, nextTick } from "vue";
+import { computed, ref, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ArrowDown, ArrowUp, ArrowUpDown, Folder, MessageSquareText, SquareMousePointer, Waypoints, AudioLines, Plus, Trash2 } from "lucide-vue-next";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, Folder, FolderPlus, ListFilter, Plus, Trash2 } from "lucide-vue-next";
 import { getCoreRowModel, getSortedRowModel, useVueTable, type ColumnDef, type SortingState } from "@tanstack/vue-table";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useResourceAudition } from "@/composables/useResourceAudition";
+import { useAudioMonitorPreferences } from "@/composables/useAudioMonitor";
+import { useResourceFiling } from "@/composables/useResourceFiling";
+import { useContextMenuStore } from "@/stores/contextMenu";
 import { useTimelineStore } from "@/stores/timeline";
 import type { AnyDanmu } from "@/types/danmu";
 import type { AudioResource } from "@/types/resource";
-
 import { getDefaultName, getItemName, getItemTypeLabel, formatDuration } from "@/utils/resourceUtils";
+import ResourceThumbnail from "./ResourceThumbnail.vue";
 
+type Item = AnyDanmu | AudioResource;
 const props = defineProps<{
-  items: Array<AnyDanmu | AudioResource>;
+  items: Item[];
   layout: "list" | "grid";
-  selectedId?: string | null;
+  selectedIds: string[];
+  currentBin: string | null;
+  binIds: Map<string, string | null>;
+  searching: boolean;
 }>();
-
 const emit = defineEmits<{
-  (e: "select", item: AnyDanmu | AudioResource): void;
-  (e: "delete", item: AnyDanmu | AudioResource): void;
-  (e: "update-name", item: AnyDanmu | AudioResource, name: string): void;
-  (e: "drag-start", item: AnyDanmu | AudioResource, event: DragEvent): void;
-  (e: "contextmenu", item: AnyDanmu | AudioResource, event: MouseEvent): void;
+  select: [ids: string[]];
+  delete: [item: Item];
+  "update-name": [item: Item, name: string];
+  "drag-start": [item: Item, event: DragEvent];
+  contextmenu: [item: Item, event: MouseEvent];
+  navigate: [id: string | null];
+  "new-bin": [];
+  "rename-bin": [id: string];
+  "delete-bin": [id: string];
 }>();
-
-const timelineStore = useTimelineStore();
 
 const { t, locale } = useI18n();
+const timelineStore = useTimelineStore();
+const context = useContextMenuStore();
+const grid = computed(() => props.layout === "grid");
+const monitor = useAudioMonitorPreferences();
+const { player, sourceId, playing, progress, failed, toggle, seek, release, updateProgress, fail } = useResourceAudition();
+const { breadcrumbs, folders, paths, moveRequest, destinations, moveAssets, move, startDrag, dragOver, drop, finishDrag, over } =
+  useResourceFiling(props);
+defineExpose({ moveAssets });
 
-// 编辑状态
-const editingId = ref<string | null>(null);
-const editingName = ref("");
-const hasInitialFocus = ref(false);
-
-// 设置 input ref 的回调函数（只在首次挂载时聚焦）
-const setEditInputRef = (el: any) => {
-  if (el && !hasInitialFocus.value) {
-    hasInitialFocus.value = true;
-    nextTick(() => {
-      el.focus?.();
-      el.select?.();
-    });
-  }
-};
-
-// 获取弹幕类型对应的图标
-const getIcon = (type: string) => {
-  switch (type) {
-    case "text":
-      return MessageSquareText;
-    case "button":
-      return SquareMousePointer;
-    case "path":
-      return Waypoints;
-    case "audio-file":
-      return AudioLines;
-    default:
-      return Folder;
-  }
-};
-
-const getItemDuration = (item: AnyDanmu | AudioResource): number | undefined => {
-  if (item.type === "audio-file") {
-    return (item as AudioResource).duration;
-  }
-  return (item as AnyDanmu).durationMs;
-};
-
-type ResourceSortRow = {
-  item: AnyDanmu | AudioResource;
-  name: string;
-  type: string;
-  duration: number | undefined;
-};
-type SortColumn = "name" | "type" | "duration";
+const sortKeys = ["name", "type", "duration"] as const;
+type SortColumn = typeof sortKeys[number];
+const sortOpen = ref(false);
+const getItemDuration = (item: Item) => item.type === "audio-file" ? item.duration : item.durationMs;
 const collator = computed(() => new Intl.Collator(locale.value, { numeric: true, sensitivity: "base" }));
-const tableData = computed<ResourceSortRow[]>(() => props.items.map(item => {
+const tableData = computed(() => props.items.map(item => {
   const duration = getItemDuration(item);
   return {
     item,
@@ -85,7 +63,7 @@ const tableData = computed<ResourceSortRow[]>(() => props.items.map(item => {
     duration: duration && Number.isFinite(duration) && duration > 0 ? duration : undefined
   };
 }));
-const columns: ColumnDef<ResourceSortRow>[] = [
+const columns: ColumnDef<typeof tableData.value[number]>[] = [
   { accessorKey: "name", sortingFn: (a, b) => collator.value.compare(a.original.name, b.original.name) },
   { accessorKey: "type", sortingFn: (a, b) => collator.value.compare(a.original.type, b.original.type) },
   { accessorKey: "duration", sortUndefined: "last" }
@@ -104,272 +82,240 @@ const table = useVueTable({
   }
 });
 const sortedItems = computed(() => table.getRowModel().rows.map(row => row.original.item));
-const toggleSort = (id: SortColumn) => {
+function toggleSort(id: SortColumn) {
   const column = table.getColumn(id);
   column?.toggleSorting(column.getIsSorted() === "asc");
-};
-const sortState = (id: SortColumn) => {
+  sortOpen.value = false;
+}
+function sortState(id: SortColumn) {
   const value = table.getColumn(id)?.getIsSorted();
   return value === "asc" ? "ascending" : value === "desc" ? "descending" : undefined;
-};
-const sortIcon = (id: SortColumn) => {
+}
+function sortIcon(id: SortColumn) {
   const value = table.getColumn(id)?.getIsSorted();
   return value === "asc" ? ArrowUp : value === "desc" ? ArrowDown : ArrowUpDown;
-};
+}
 
-// 点击列表项
-const handleItemClick = (item: AnyDanmu | AudioResource) => {
-  if (editingId.value && editingId.value !== item.id) {
-    cancelEdit();
+const nav = ref<HTMLElement>();
+const selected = computed(() => new Set(props.selectedIds));
+const selectedBin = ref<string>();
+const trail = computed(() => [{ id: null, name: t("resources.rootBin") }, ...breadcrumbs.value]);
+const pathFor = (id: string) => paths.value.get(props.binIds.get(id) ?? "") ?? t("resources.rootBin");
+const dropClass = "ring-1 ring-inset ring-primary bg-primary/10 hover:bg-primary/10";
+let anchor: string | undefined;
+watch(() => props.currentBin, () => {
+  selectedBin.value = undefined;
+  anchor = undefined;
+  if (nav.value) nav.value.scrollLeft = nav.value.scrollWidth;
+}, { flush: "post" });
+watch(selected, ids => { if (ids.size) selectedBin.value = undefined; });
+watch(() => props.items, items => {
+  if (sourceId.value && !items.some(item => item.id === sourceId.value)) release();
+  if (anchor && !items.some(item => item.id === anchor)) anchor = undefined;
+});
+function select(id: string, event: MouseEvent | KeyboardEvent) {
+  selectedBin.value = undefined;
+  const items = sortedItems.value;
+  const start = items.findIndex(item => item.id === anchor);
+  if (event.shiftKey && start >= 0) {
+    const end = items.findIndex(item => item.id === id);
+    emit("select", items.slice(Math.min(start, end), Math.max(start, end) + 1).map(item => item.id));
+  } else {
+    anchor = id;
+    const add = event.ctrlKey || event.metaKey;
+    if (!add) emit("select", [id]);
+    else if (selected.value.has(id)) emit("select", props.selectedIds.filter(key => key !== id));
+    else emit("select", [...props.selectedIds, id]);
   }
-  emit("select", item);
-};
-
-// 双击开始编辑名称
-const startEdit = (item: AnyDanmu | AudioResource, event: Event) => {
-  event.stopPropagation();
-  hasInitialFocus.value = false;
-  editingId.value = item.id;
-  editingName.value = item.name || "";
-};
-
-// 保存编辑
-const saveEdit = (item: AnyDanmu | AudioResource) => {
-  if (editingId.value === item.id) {
-    const newName = editingName.value.trim();
-    emit("update-name", item, newName);
+}
+function selectFolder(id: string) {
+  selectedBin.value = id;
+  anchor = undefined;
+  emit("select", []);
+}
+function showBinMenu(event: MouseEvent, id: string) {
+  context.show(event, "resource-bin", id, {
+    "bin.rename": () => emit("rename-bin", id),
+    "bin.delete": () => emit("delete-bin", id),
+    "bin.move": () => { moveRequest.value = { bin: id }; }
+  });
+}
+function leave(event: DragEvent) {
+  if (!(event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget))) {
+    over.value = undefined;
   }
-  cancelEdit();
-};
-
-// 取消编辑
-const cancelEdit = () => {
-  editingId.value = null;
-  editingName.value = "";
-};
-
-// 处理编辑输入框按键
-const handleEditKeydown = (event: KeyboardEvent, item: AnyDanmu | AudioResource) => {
-  if (event.key === "Enter") {
-    saveEdit(item);
-  } else if (event.key === "Escape") {
-    cancelEdit();
-  }
-};
-
-// 删除项
-const handleDeleteItem = (item: AnyDanmu | AudioResource, event: Event) => {
-  event.stopPropagation();
-  emit("delete", item);
-};
-
-// 拖拽处理
-const handleDragStart = (item: AnyDanmu | AudioResource, event: DragEvent) => {
+}
+function dragItem(item: Item, event: DragEvent) {
   emit("drag-start", item, event);
-};
+  startDrag(event, item.id);
+}
+function seekFromClick(event: MouseEvent) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  seek(event.detail ? (event.clientX - rect.left) / rect.width : 0);
+}
 
-const addToNewTrack = (item: AnyDanmu | AudioResource, event: Event) => {
-  event.stopPropagation();
+const editingId = ref<string>();
+const editingName = ref("");
+const inputs = ref<InstanceType<typeof Input>[]>([]);
+async function startEdit(item: Item) {
+  editingId.value = item.id;
+  editingName.value = item.name ?? "";
+  await nextTick();
+  inputs.value[0]?.focus();
+  inputs.value[0]?.select();
+}
+function saveEdit(item: Item) {
+  if (editingId.value !== item.id) return;
+  editingId.value = undefined;
+  emit("update-name", item, editingName.value.trim());
+}
+function addToNewTrack(item: Item) {
   if (item.type === "audio-file" && timelineStore.activeGroupPath.length) return;
   const trackId = timelineStore.addTrack();
   if (trackId) timelineStore.addClip(item, trackId, 0);
-};
+}
 </script>
 
 <template>
-  <div class="flex-1 flex flex-col min-w-0 overflow-hidden" data-ui="resources-list">
-    <div v-if="layout === 'list'" class="flex-1 overflow-y-auto scrollbar-hidden">
-      <Table class="table-fixed text-xs">
-        <colgroup>
-          <col />
-          <col class="w-16" />
-          <col class="w-20" />
-        </colgroup>
-        <TableHeader class="sticky top-0 z-10 bg-background">
-          <TableRow class="border-border/70 hover:bg-transparent">
-            <TableHead scope="col" class="h-9 pl-3 text-xs" :aria-sort="sortState('name')">
-              <button type="button" class="flex w-full items-center gap-1 hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-primary" @click="toggleSort('name')">
-                {{ t("common.name") }} <component :is="sortIcon('name')" class="size-3 shrink-0" aria-hidden="true" />
-              </button>
-            </TableHead>
-            <TableHead scope="col" class="h-9 px-1 text-xs" :aria-sort="sortState('type')">
-              <button type="button" class="flex w-full items-center justify-center gap-0.5 hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-primary" @click="toggleSort('type')">
-                {{ t("common.type") }} <component :is="sortIcon('type')" class="size-3 shrink-0" aria-hidden="true" />
-              </button>
-            </TableHead>
-            <TableHead scope="col" class="h-9 px-1 text-xs" :aria-sort="sortState('duration')">
-              <button type="button" class="flex w-full items-center justify-end gap-0.5 hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-primary" @click="toggleSort('duration')">
-                {{ t("common.duration") }} <component :is="sortIcon('duration')" class="size-3 shrink-0" aria-hidden="true" />
-              </button>
-            </TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow
-            v-for="item in sortedItems"
-            :key="item.id"
-            draggable="true"
-            tabindex="0"
-            :aria-selected="selectedId === item.id"
-            :data-state="selectedId === item.id ? 'selected' : undefined"
-            class="resource-item group cursor-pointer border-0 hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary"
-            @dragstart="handleDragStart(item, $event)"
-            @click="handleItemClick(item)"
-            @contextmenu.prevent="emit('contextmenu', item, $event)"
-            @keydown.enter.self.prevent="handleItemClick(item)"
-            @keydown.space.self.prevent="handleItemClick(item)"
-          >
-            <TableCell class="h-9 pl-3">
-              <div class="flex min-w-0 items-center gap-2.5">
-                <component :is="getIcon(item.type)" class="size-4 shrink-0 text-muted-foreground" :class="{ 'text-primary': selectedId === item.id }" />
-                <Input
-                  v-if="editingId === item.id"
-                  :ref="setEditInputRef"
-                  v-model="editingName"
-                  type="text"
-                  :placeholder="getDefaultName(item)"
-                  class="h-6 min-w-0 px-1.5 text-xs"
-                  @click.stop
-                  @keydown="handleEditKeydown($event, item)"
-                  @blur="saveEdit(item)"
-                />
-                <div
-                  v-else
-                  class="min-w-0 truncate font-medium text-foreground"
-                  :class="{ 'text-muted-foreground': !item.name }"
-                  :title="t('resources.itemTooltip', { name: getItemName(item) })"
-                  @dblclick="startEdit(item, $event)"
-                >
-                  {{ getItemName(item) }}
+  <div class="@container flex min-w-0 flex-1 flex-col overflow-hidden text-xs" data-ui="resources-list" @dragend="finishDrag">
+    <audio ref="player" preload="none" :muted="monitor.masterMuted" :volume="monitor.masterVolume"
+      @ended="release" @error="player?.error && fail()" @timeupdate="updateProgress" />
+    <div class="flex shrink-0 items-center gap-0.5 border-b border-border px-2 pb-1">
+      <Button v-if="currentBin" variant="ghost" size="icon-xs" :title="t('resources.up')" :aria-label="t('resources.up')"
+        @click="emit('navigate', breadcrumbs[breadcrumbs.length - 1]?.parentId ?? null)"><ArrowUp /></Button>
+      <nav ref="nav" class="scrollbar-hidden flex flex-1 items-center overflow-x-auto" :aria-label="t('resources.bins')">
+        <template v-for="(bin, i) in trail" :key="bin.id ?? -1">
+          <ChevronRight v-if="i" class="size-3 shrink-0 text-muted-foreground" />
+          <Button variant="ghost" class="h-6 max-w-28 px-1 transition-colors" :title="bin.name"
+            :aria-current="currentBin === bin.id ? 'page' : undefined"
+            :class="[currentBin !== bin.id && 'text-muted-foreground', over === bin.id && dropClass]"
+            @click="emit('navigate', bin.id)" @contextmenu="bin.id && showBinMenu($event, bin.id)"
+            @dragover="dragOver($event, bin.id)" @dragleave="leave" @drop="drop($event, bin.id)">
+            <span class="truncate">{{ bin.name }}</span>
+          </Button>
+        </template>
+      </nav>
+      <Button variant="ghost" size="icon-xs" :title="t('resources.newBin')" :aria-label="t('resources.newBin')"
+        @click="emit('new-bin')"><FolderPlus /></Button>
+      <Popover v-model:open="sortOpen">
+        <PopoverTrigger as-child>
+          <Button variant="ghost" size="icon-xs" :title="t('resources.sort')" :aria-label="t('resources.sort')">
+            <ListFilter />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" class="w-36 p-1">
+          <Button v-for="key in sortKeys" :key="key" variant="ghost" size="sm" class="w-full justify-between"
+            :class="{ 'bg-secondary': sortState(key) }" @click="toggleSort(key)">
+            {{ t(`common.${key}`) }} <component :is="sortIcon(key)" aria-hidden="true" />
+          </Button>
+        </PopoverContent>
+      </Popover>
+    </div>
+    <slot :path-for="pathFor" />
+    <p v-if="failed" role="alert" class="p-2 text-destructive">{{ t("resources.listenError") }}</p>
+
+    <div class="scrollbar-hidden flex-1 overflow-y-auto">
+      <component :is="grid ? 'div' : Table" class="table-fixed text-xs">
+        <template v-if="!grid">
+          <!-- Keep all three columns for the full-width folder cells, including in narrow panels. -->
+          <colgroup><col /><col class="w-14 @max-[224px]:w-0" /><col class="w-20 @max-[224px]:w-14" /></colgroup>
+          <TableHeader class="sticky top-0 z-10 bg-background">
+            <TableRow class="border-border/70 hover:bg-transparent">
+              <TableHead v-for="key in sortKeys" :key="key" scope="col" class="h-9 px-1 text-xs"
+                :class="key === 'type' && '@max-[224px]:px-0 @max-[224px]:[&>button]:hidden'" :aria-sort="sortState(key)">
+                <Button variant="ghost" size="sm" class="w-full gap-0.5 px-0" :title="t(`common.${key}`)" :class="{
+                  'justify-start pl-2': key === 'name', 'justify-end pr-1': key === 'duration'
+                }" @click="toggleSort(key)">
+                  <span class="truncate">{{ t(`common.${key}`) }}</span>
+                  <component :is="sortIcon(key)" class="size-3 shrink-0" aria-hidden="true" />
+                </Button>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+        </template>
+        <component :is="grid ? 'div' : TableBody" :class="grid && 'grid grid-cols-[repeat(auto-fill,minmax(min(7rem,100%),1fr))] gap-2 p-2'">
+          <component :is="grid ? 'div' : TableRow" v-for="bin in folders" :key="`bin:${bin.id}`" class="border-0">
+            <component :is="grid ? 'div' : TableCell" :colspan="grid ? undefined : 3" class="p-0">
+              <Button variant="ghost" draggable="true" :data-bin-id="bin.id" :title="bin.name" :aria-pressed="selectedBin === bin.id"
+                class="w-full justify-start gap-2 transition-colors" :class="[grid ? 'h-full min-h-14 border border-divider' : 'h-9',
+                  selectedBin === bin.id && 'bg-secondary', over === bin.id && dropClass]"
+                @click="selectFolder(bin.id)" @dblclick="emit('navigate', bin.id)" @keydown.enter.prevent="emit('navigate', bin.id)"
+                @contextmenu="showBinMenu($event, bin.id)" @dragstart="startDrag($event, bin.id, true)"
+                @dragover="dragOver($event, bin.id)" @dragleave="leave" @drop="drop($event, bin.id)">
+                <Folder class="size-4 shrink-0 text-primary" /><span class="flex-1 truncate text-left">{{ bin.name }}</span>
+                <span class="font-mono tabular-nums text-muted-foreground">{{ bin.count }}</span>
+              </Button>
+            </component>
+          </component>
+          <component :is="grid ? 'div' : TableRow" v-for="item in sortedItems" :key="item.id" draggable="true" tabindex="0"
+            :role="grid ? 'button' : undefined" :aria-selected="grid ? undefined : selected.has(item.id)"
+            :aria-pressed="grid ? selected.has(item.id) : undefined"
+            class="resource-item group relative cursor-pointer hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary"
+            :class="[grid ? 'flex min-w-0 flex-col rounded-sm border border-divider p-2' : 'border-0',
+              selected.has(item.id) && 'bg-secondary text-secondary-foreground ring-1 ring-inset ring-primary/60']"
+            @dragstart="dragItem(item, $event)" @click="select(item.id, $event)" @contextmenu.prevent="emit('contextmenu', item, $event)"
+            @keydown.enter.self.prevent="select(item.id, $event)" @keydown.space.self.prevent="select(item.id, $event)">
+            <component :is="grid ? 'div' : TableCell" :class="grid ? 'min-w-0' : 'h-9 py-1 pl-3 pr-1 @max-[224px]:pl-1'">
+              <div :class="grid ? 'min-w-0' : 'flex min-w-0 items-center gap-2 @max-[224px]:gap-1'">
+                <ResourceThumbnail :item="item" :compact="!grid" :playing="sourceId === item.id && playing"
+                  :disabled="timelineStore.isPlaying" @listen="toggle" />
+                <div class="min-w-0 flex-1">
+                  <Input v-if="editingId === item.id" ref="inputs" v-model="editingName" :placeholder="getDefaultName(item)"
+                    class="h-6 px-1.5 text-xs" @click.stop @keydown.enter.prevent="saveEdit(item)"
+                    @keydown.esc.prevent="editingId = undefined" @blur="saveEdit(item)" />
+                  <div v-else class="truncate font-medium" :class="{ 'text-muted-foreground': !item.name }"
+                    :title="t('resources.itemTooltip', { name: getItemName(item) })" @dblclick.stop="startEdit(item)">
+                    {{ getItemName(item) }}
+                  </div>
+                  <Button v-if="searching" variant="secondary" :title="pathFor(item.id)"
+                    class="block h-4 max-w-full truncate px-1 py-0 text-[10px] text-muted-foreground"
+                    @click.stop="emit('navigate', binIds.get(item.id) ?? null)">{{ pathFor(item.id) }}</Button>
                 </div>
               </div>
-            </TableCell>
-            <TableCell class="text-center">
+              <Button v-if="sourceId === item.id" variant="ghost" class="absolute inset-x-0 bottom-0 z-10 h-2 p-0"
+                :aria-label="t('resources.listenProgress')" :title="t('resources.listenProgress')" @click.stop="seekFromClick">
+                <span class="absolute inset-x-0 bottom-0 h-0.5 bg-muted"><span class="block h-full origin-left bg-primary"
+                  :style="{ transform: `scaleX(${progress})` }" /></span>
+              </Button>
+            </component>
+            <component :is="grid ? 'div' : TableCell" :class="grid ? 'mt-1' : 'px-0 text-center @max-[224px]:[&>span]:hidden'">
               <span class="rounded-sm bg-surface px-1.5 py-0.5 text-[11px] text-muted-foreground">{{ getItemTypeLabel(item.type) }}</span>
-            </TableCell>
-            <TableCell class="relative pr-3 text-right font-mono text-muted-foreground">
-              <span class="group-hover:opacity-0 group-focus-within:opacity-0">{{ formatDuration(getItemDuration(item)) }}</span>
-              <div class="absolute right-1 top-1/2 flex -translate-y-1/2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
-                <button type="button" class="size-6 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground" :title="t('resources.addToNewTrack')" :aria-label="t('resources.addToNewTrack')" @click="addToNewTrack(item, $event)">
-                  <Plus class="size-3" />
-                </button>
-                <button type="button" class="size-6 rounded-sm inline-flex items-center justify-center hover:bg-destructive/15 text-destructive" :title="t('common.delete')" :aria-label="t('common.delete')" @click="handleDeleteItem(item, $event)">
-                  <Trash2 class="size-3.5" />
-                </button>
+            </component>
+            <component :is="grid ? 'div' : TableCell" :class="!grid && 'relative pr-3 text-right @max-[224px]:px-1'">
+              <span class="font-mono tabular-nums text-muted-foreground" :class="grid ? 'absolute bottom-2 right-2 text-[11px]' : 'group-hover:opacity-0 group-focus-within:opacity-0'">
+                {{ formatDuration(getItemDuration(item)) }}
+              </span>
+              <div class="absolute flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                :class="grid ? 'top-2 right-2 rounded-sm bg-surface' : 'right-1 top-1/2 -translate-y-1/2'">
+                <Button variant="ghost" size="icon-xs" :title="t('resources.addToNewTrack')" :aria-label="t('resources.addToNewTrack')"
+                  @click.stop="addToNewTrack(item)"><Plus class="size-3" /></Button>
+                <Button variant="ghost" size="icon-xs" class="text-destructive hover:bg-destructive/15" :title="t('common.delete')"
+                  :aria-label="t('common.delete')" @click.stop="emit('delete', item)"><Trash2 /></Button>
               </div>
-            </TableCell>
-          </TableRow>
-          <TableRow v-if="items.length === 0" class="border-0 hover:bg-transparent">
-            <TableCell colspan="3">
-              <div class="flex h-36 flex-col items-center justify-center text-muted-foreground">
-                <Folder class="size-6 mb-3 text-tertiary" />
-                <span>{{ t("resources.empty") }}</span>
-                <span class="mt-1 text-xs">{{ t("resources.emptyHint") }}</span>
-              </div>
-            </TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
-    </div>
-    <div
-      v-else
-      class="flex-1 overflow-y-auto scrollbar-hidden grid auto-rows-min grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] content-start gap-2 p-2"
-    >
-      <div
-        v-for="item in items"
-        :key="item.id"
-        draggable="true"
-        @dragstart="handleDragStart(item, $event)"
-        @click="handleItemClick(item)"
-        @contextmenu.prevent="emit('contextmenu', item, $event)"
-        class="resource-item group cursor-pointer text-xs transition-colors"
-        role="button"
-        tabindex="0"
-        :aria-pressed="selectedId === item.id"
-        @keydown.enter.self.prevent="handleItemClick(item)"
-        @keydown.space.self.prevent="handleItemClick(item)"
-        :class="[
-          'relative flex min-h-28 flex-col justify-between rounded-sm border border-divider p-3 hover:border-border hover:bg-accent/60',
-          selectedId === item.id ? 'bg-secondary text-secondary-foreground ring-1 ring-inset ring-primary/60' : ''
-        ]"
-      >
-        <div
-          v-if="item.type === 'audio-file'"
-          class="mb-1 flex h-20 w-full items-center justify-center overflow-hidden rounded-sm bg-accent"
-        >
-          <img
-            v-if="item.coverUrl"
-            :src="item.coverUrl"
-            :alt="t('resources.coverAlt', { name: getItemName(item) })"
-            class="size-full object-cover"
-          />
-          <AudioLines v-else class="size-7 text-muted-foreground" />
-        </div>
-        <component
-          v-else
-          :is="getIcon(item.type)"
-          class="text-muted-foreground group-hover:text-foreground transition-colors shrink-0"
-          :class="['mb-1 size-5', { 'text-primary': selectedId === item.id }]"
-        />
-        <!-- 名称显示/编辑 -->
-        <div class="w-full min-w-0 pr-10">
-          <!-- 编辑模式 -->
-          <Input
-            v-if="editingId === item.id"
-            :ref="setEditInputRef"
-            v-model="editingName"
-            type="text"
-            :placeholder="getDefaultName(item)"
-            class="h-6 px-1.5 text-xs"
-            @click.stop
-            @keydown="handleEditKeydown($event, item)"
-            @blur="saveEdit(item)"
-          />
-          <!-- 显示模式 -->
-          <div
-            v-else
-            class="truncate font-medium text-foreground group-hover:text-accent-foreground"
-            :class="{ 'text-muted-foreground': !item.name }"
-            @dblclick="startEdit(item, $event)"
-            :title="t('resources.itemTooltip', { name: getItemName(item) })"
-          >
-            {{ getItemName(item) }}
-          </div>
-        </div>
-        <div class="flex w-full items-center justify-between gap-2 text-muted-foreground">
-          <span class="rounded-sm bg-surface px-1.5 py-0.5 text-[11px]">
-            {{ getItemTypeLabel(item.type) }}
-          </span>
-          <span class="font-mono text-[11px]">{{ formatDuration(getItemDuration(item)) }}</span>
-        </div>
-        <!-- 添加到轨道按钮 -->
-        <button
-          @click="addToNewTrack(item, $event)"
-          type="button"
-          class="absolute right-8 top-2 size-6 rounded-sm inline-flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-accent text-muted-foreground hover:text-foreground transition-all"
-          :title="t('resources.addToNewTrack')"
-        >
-          <Plus class="size-3" />
-        </button>
-        <!-- 删除按钮 -->
-        <button
-          @click="handleDeleteItem(item, $event)"
-          type="button"
-          class="absolute right-2 top-2 size-6 rounded-sm inline-flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-destructive/15 text-destructive transition-all"
-          :title="t('common.delete')"
-        >
-          <Trash2 class="size-3.5" />
-        </button>
-      </div>
-
-      <div
-        v-if="items.length === 0"
-        class="flex h-36 flex-col items-center justify-center text-muted-foreground"
-      >
-        <Folder class="size-6 mb-3 text-tertiary" />
+            </component>
+          </component>
+        </component>
+      </component>
+      <div v-if="!items.length && !folders.length" class="flex h-36 flex-col items-center justify-center px-3 text-muted-foreground">
+        <Folder class="mb-3 size-6 text-tertiary" />
         <span>{{ t("resources.empty") }}</span>
-        <span class="mt-1 text-xs">{{ t("resources.emptyHint") }}</span>
+        <span class="mt-1">{{ t("resources.emptyHint") }}</span>
       </div>
     </div>
+    <Dialog :open="!!moveRequest" @update:open="open => { if (!open) moveRequest = undefined; }">
+      <DialogContent class="sm:max-w-[380px]">
+        <DialogHeader>
+          <DialogTitle>{{ t(moveRequest && 'bin' in moveRequest ? 'resources.moveBin' : 'resources.moveAsset') }}</DialogTitle>
+          <DialogDescription>{{ t('resources.destination') }}</DialogDescription>
+        </DialogHeader>
+        <div class="min-w-0 max-h-[50vh] overflow-y-auto">
+          <Button v-for="id in destinations" :key="id ?? -1" variant="ghost" class="w-full justify-start"
+            @click="moveRequest && move(moveRequest, id)">
+            <Folder class="shrink-0" /><span class="truncate">{{ id === null ? t('resources.rootBin') : paths.get(id) }}</span>
+          </Button>
+          <span v-if="!destinations.length" class="text-xs text-muted-foreground">{{ t('resources.noDestination') }}</span>
+        </div>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

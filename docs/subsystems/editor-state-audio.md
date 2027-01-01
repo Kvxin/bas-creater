@@ -23,6 +23,15 @@
 
 ## 核心运行路径与协同契约
 
+### 素材库浏览、归档与试听
+
+- `ResourcesPanel.vue` 在空搜索时按当前素材箱和类型页签筛选。非空搜索在同一类型下跨箱检索自定义名称、本地化默认名称、文本正文和按钮文案。点击路径清空搜索并定位。`src/core/resourcePreview.ts` 沿父链构建面包屑，按子箱索引迭代统计素材数，两种方向均跳过重复节点。根目录由界面翻译，存储仍用 `null`。
+- `ResourcesList.vue` 两种布局共用 TanStack 的 `sortedItems`，子箱固定在素材前。列表可用宽度小于 224px 时隐藏类型列，仍可从排序按钮调整三列顺序。Shift 范围按当前排序计算，Ctrl/Cmd 切换成员。单选弹幕联动 `useDanmuStore` 和检查器，多选、音频选区及目录位置留在面板。跨箱定位、过滤或历史恢复后，只有可见素材能参与下一次批量移动。
+- `useResourceFiling` 仅接受当前面板发起且载荷匹配的拖放。素材保留时间轴使用的单项 `application/json`，另附 `application/x-danmakucut-asset-ids`；文件夹只带 `application/x-danmakucut-bin`。外部文件仍交给面板导入。文件夹、面包屑和移动对话框共用目标检查：阻止自引用、移入后代及失效目标。松手后同步调用 `moveAsset` 或 `moveBin`，一次撤销。删除箱时子箱和素材移到上级。工程仍只存 V7 的 `assets`、`bins` 等原有字段。
+- `ResourceThumbnail.vue` 用 `resolveDanmuDefaults` 的样式显示两行文本、按钮和内联 SVG，不实例化 BAS 播放器。路径优先使用合法 `viewBox`，否则使用 `computeAutoPathViewBox` 同时返回的路径和视口，空路径回退到 `0 0 100 100`。描边宽度仅在缩略图中按可读范围限制。
+- `useResourceAudition` 只复用一个媒体元素。点击进度条定位，键盘激活进度条回到开头；暂停保留位置。`useAudioMonitorPreferences` 在素材库和主预览间共享主音量与静音。时间轴起播即暂停试听，播放期间禁用试听。换曲、自然结束、删除、换源、过滤掉当前项或卸载均清除旧 `src`，只有音频 Store 释放对象 URL。过期的播放请求不能中断新曲；当前请求失败时清理并提示，可再试。
+- 验证：`node --import tsx --test tests/resource-preview.test.ts tests/asset-bins.test.ts`，双端交互见 [端到端测试](e2e-testing.md)。
+
 ### 本地 XML 弹幕批量导入
 
 `BilibiliXmlImportDialog.vue` 在组件内完成异步文件读取和 [XML 预处理](bas-compiler-import.md)，取消或切换项目即丢弃。确认后，`src/stores/timeline/bilibiliXmlImport.ts` 的 `importBilibiliXml` 校验当前作用域锁、目标素材箱、批次非空且未超限；`buildXmlTimeline` 在独立树上完成 V7 校验和回编译。失败时工程、选区和历史保持原状。成功时同一同步调用追加 `useAssetsStore().assets` 和当前层轨道，重算祖先时长并选中首个片段或分组。`useProjectHistory` 将素材与轨道合并为一步撤销，自动保存沿用现有 V7 数据，XML 字节和筛选选项不落盘。

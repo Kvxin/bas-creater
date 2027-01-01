@@ -15,7 +15,8 @@ import type { AudioResource } from "@/types/resource";
 import type { SerializedAudioMetadata } from "@/types/storage";
 import { pickDesktopAudio } from "@/services/storage/desktopProjectFile";
 import { pickBrowserAudio } from "@/services/storage/browserMediaFile";
-import { getItemName } from "@/utils/resourceUtils";
+import { getDefaultName, getItemName } from "@/utils/resourceUtils";
+import { matchesResourceQuery } from "@/core/resourcePreview";
 import { parseSvgMarkup } from "@/utils/svgImport";
 import { useSvgExport } from "@/composables/useSvgExport";
 import { resolveBoundResourceClip } from "@/core/batchClipProperties";
@@ -26,7 +27,7 @@ import type { SvgImportWarning } from "@/core/svgPath";
 import { isAbortError, toStructuredError } from "@/core/errors";
 import { formatErrorMessage } from "@/utils/errorMessage";
 import { extractAudioCover } from "@/utils/audio/audio-cover";
-import { LayoutGrid, List } from "lucide-vue-next";
+import { FolderInput, LayoutGrid, List } from "lucide-vue-next";
 import {
   hasDesktopProjectSession,
   projectSessionDirectory
@@ -43,7 +44,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 import EffectsLibrary from "./effects/EffectsLibrary.vue";
 import ResourcesSidebar from "./resources/ResourcesSidebar.vue";
@@ -61,8 +61,9 @@ const audioStore = useAudioStore();
 const assetsStore = useAssetsStore();
 const appDialog = useAppDialogStore();
 const exportSvg = useSvgExport();
-const ROOT_BIN_VALUE = "__root__";
+const list = ref<InstanceType<typeof ResourcesList>>();
 const currentBin = ref<string | null>(null);
+const dialogBinId = ref<string | null>(null);
 const rasterImport = ref<{ file?: File } | null>(null);
 const binDialogMode = ref<"create" | "rename" | "delete" | null>(null);
 const binDialogName = ref("");
@@ -78,52 +79,27 @@ const binDialogOpen = computed({
     }
   }
 });
-const activeBin = computed(() => assetsStore.bins.find(bin => bin.id === currentBin.value) ?? null);
+const dialogBin = computed(() => assetsStore.bins.find(bin => bin.id === dialogBinId.value));
 const binDialogTitle = computed(() => {
   if (binDialogMode.value === "delete") return t("resources.deleteBinTitle");
   if (binDialogMode.value === "rename") return t(renameTarget.value ? "resources.renameResourceTitle" : "resources.renameBinTitle");
   return t("resources.newBinTitle");
 });
-const selectedResourceId = ref<string | null>(null);
-// 历史跳转会整批替换素材和素材箱。清掉已失效的本地引用，避免下一次添加或移动写入不存在的目标。
-watch(() => [assetsStore.bins, assetsStore.assets], () => {
-  if (currentBin.value && !activeBin.value) currentBin.value = null;
-  if (selectedResourceId.value && !assetsStore.assets.some(asset => asset.id === selectedResourceId.value)) {
-    selectedResourceId.value = null;
-  }
+watch(() => assetsStore.bins.map(bin => bin.id), ids => {
+  if (currentBin.value && !ids.includes(currentBin.value)) currentBin.value = null;
 });
-const binOptions = computed(() => {
-  const result: Array<{ id: string; label: string }> = [];
-  const visit = (parentId: string | null, prefix: string, seen: Set<string>) => {
-    for (const bin of assetsStore.bins.filter(b => b.parentId === parentId)) {
-      if (seen.has(bin.id)) continue;
-      const label = prefix ? `${prefix} / ${bin.name}` : bin.name;
-      result.push({ id: bin.id, label });
-      visit(bin.id, label, new Set([...seen, bin.id]));
-    }
-  };
-  visit(null, "", new Set());
-  return result;
-});
-const binMoveOptions = computed(() => binOptions.value.filter(option => {
-  let id: string | null = option.id;
-  while (id) {
-    if (id === currentBin.value) return false;
-    id = assetsStore.bins.find(bin => bin.id === id)?.parentId ?? null;
-  }
-  return true;
-}));
 const openCreateBin = () => {
   binDialogName.value = "";
   binDialogError.value = "";
   renameTarget.value = null;
   binDialogMode.value = "create";
 };
-const openRenameBin = () => {
-  if (!activeBin.value) return;
+const openRenameBin = (id: string) => {
+  dialogBinId.value = id;
+  if (!dialogBin.value) return;
   renameTarget.value = null;
   binDialogError.value = "";
-  binDialogName.value = activeBin.value.name;
+  binDialogName.value = dialogBin.value.name;
   binDialogMode.value = "rename";
 };
 const openRenameResource = (item: AnyDanmu | AudioResource) => {
@@ -132,8 +108,9 @@ const openRenameResource = (item: AnyDanmu | AudioResource) => {
   binDialogError.value = "";
   binDialogMode.value = "rename";
 };
-const openDeleteBin = () => {
-  if (!activeBin.value) return;
+const openDeleteBin = (id: string) => {
+  dialogBinId.value = id;
+  if (!dialogBin.value) return;
   renameTarget.value = null;
   binDialogError.value = "";
   binDialogMode.value = "delete";
@@ -147,29 +124,17 @@ const confirmBinDialog = () => {
     }
     if (binDialogMode.value === "create") assetsStore.createBin(name, currentBin.value);
     else if (renameTarget.value) handleUpdateName(renameTarget.value, name);
-    else if (activeBin.value) assetsStore.renameBin(activeBin.value.id, name);
-  } else if (binDialogMode.value === "delete" && activeBin.value) {
-    const parentId = activeBin.value.parentId;
-    assetsStore.removeBin(activeBin.value.id);
-    currentBin.value = parentId;
+    else if (dialogBin.value) assetsStore.renameBin(dialogBin.value.id, name);
+  } else if (binDialogMode.value === "delete" && dialogBin.value) {
+    const { id, parentId } = dialogBin.value;
+    assetsStore.removeBin(id);
+    if (currentBin.value === id) currentBin.value = parentId;
   }
   binDialogOpen.value = false;
-};
-const moveCurrentBin = (value: unknown) => {
-  if (typeof value !== "string" || !currentBin.value) return;
-  const target = value === ROOT_BIN_VALUE ? null : value;
-  assetsStore.moveBin(currentBin.value, target);
-};
-const moveSelectedAsset = (value: unknown) => {
-  if (typeof value !== "string" || !selectedResourceId.value) return;
-  const target = value === ROOT_BIN_VALUE ? null : value;
-  assetsStore.moveAsset(selectedResourceId.value, target);
-  selectedResourceId.value = null;
 };
 const deleteOffline = (audio: SerializedAudioMetadata) => {
   timelineStore.removeClipsByResourceId(audio.id);
   if (assetsStore.assets.some(asset => asset.id === audio.id)) assetsStore.removeAsset(audio.id);
-  if (selectedResourceId.value === audio.id) selectedResourceId.value = null;
 };
 const contextMenu = useContextMenuStore();
 const { t } = useI18n();
@@ -184,6 +149,7 @@ const handleContextMenu = (item: AnyDanmu | AudioResource, event: MouseEvent) =>
     "resource.delete": data => handleDelete(data),
     "resource.rename": data => openRenameResource(data),
     "resource.duplicate": data => duplicateAsset(data),
+    "resource.move": () => list.value?.moveAssets(item.id),
     "resource.exportSvg": () => {
       const resource = danmuStore.danmus.find(d => d.id === item.id);
       if (resource?.type !== "path") return;
@@ -195,37 +161,50 @@ const handleContextMenu = (item: AnyDanmu | AudioResource, event: MouseEvent) =>
   });
 };
 
-// 根据当前 tab 过滤弹幕列表
-const filteredItems = computed<Array<AnyDanmu | AudioResource>>(() => {
-  let items: Array<AnyDanmu | AudioResource> = [];
+const query = computed(() => searchQuery.value.trim());
+const binIds = computed(() => new Map(assetsStore.assets.map(asset => [asset.id, asset.binId])));
+const filteredItems = computed(() => [...danmuStore.danmus, ...audioStore.audioResources].filter(item => {
+  const tab = item.type === "audio-file" ? "audio" : item.type;
+  if (activeTab.value !== "all" && activeTab.value !== tab) return false;
+  return query.value ? matchesResourceQuery(item, query.value, getDefaultName(item))
+    : (binIds.value.get(item.id) ?? null) === currentBin.value;
+}));
+const offlineItems = computed(() => (props.offlineAudio ?? []).filter(item =>
+  (activeTab.value === "all" || activeTab.value === "audio") && (query.value
+    ? matchesResourceQuery({ type: "audio-file", name: item.name }, query.value)
+    : binIds.value.get(item.id) === currentBin.value)));
 
-  if (activeTab.value === "all") {
-    items = [...danmuStore.danmus, ...audioStore.audioResources];
-  } else if (activeTab.value === "audio") {
-    items = audioStore.audioResources;
-  } else {
-    items = danmuStore.danmus.filter((d: AnyDanmu) => d.type === activeTab.value);
-  }
-
-  items = items.filter(item => (assetsStore.assets.find(asset => asset.id === item.id)?.binId ?? null) === currentBin.value);
-  // 简单的搜索过滤
-  if (searchQuery.value.trim()) {
-    const query = searchQuery.value.toLowerCase();
-    items = items.filter(item => getItemName(item).toLowerCase().includes(query));
-  }
-
-  return items;
+const localSelection = ref<string[]>([]);
+const visibleIds = computed(() => new Set([...filteredItems.value, ...offlineItems.value].map(item => item.id)));
+// A timeline selection can point into another bin. Never include hidden assets in a batch move.
+const selectedResourceIds = computed(() => {
+  const id = danmuStore.selectedId;
+  if (id) return visibleIds.value.has(id) ? [id] : [];
+  return localSelection.value.filter(key => visibleIds.value.has(key));
 });
-
-// 处理选中
-const handleSelect = (item: AnyDanmu | AudioResource) => {
-  selectedResourceId.value = item.id;
-  if (item.type !== "audio-file") {
+const selectionName = computed(() => {
+  const id = selectedResourceIds.value[0];
+  const item = filteredItems.value.find(row => row.id === id);
+  return item ? getItemName(item) : offlineItems.value.find(row => row.id === id)?.name;
+});
+watch(() => danmuStore.selectedId, () => { localSelection.value = []; }, { flush: "sync" });
+watch(visibleIds, visible => {
+  localSelection.value = localSelection.value.filter(id => visible.has(id));
+});
+function handleSelect(ids: string[]) {
+  const item = ids.length === 1 ? filteredItems.value.find(row => row.id === ids[0]) : null;
+  if (item && item.type !== "audio-file") {
     timelineStore.setSelectedClip(null);
     danmuStore.select(item.id);
+  } else {
+    danmuStore.select(null);
+    localSelection.value = ids;
   }
-  // 如果是音频，目前没有全局选中状态，或者可以在这里处理本地选中
-};
+}
+function navigate(id: string | null) {
+  currentBin.value = id;
+  searchQuery.value = "";
+}
 
 // 处理名称更新
 const handleUpdateName = (item: AnyDanmu | AudioResource, newName: string) => {
@@ -261,7 +240,6 @@ const handleDelete = (item: AnyDanmu | AudioResource) => {
   if (assetsStore.assets.some(asset => asset.id === item.id)) assetsStore.removeAsset(item.id);
   if (item.type === "audio-file") audioStore.remove(item.id);
   else danmuStore.remove(item.id);
-  if (selectedResourceId.value === item.id) selectedResourceId.value = null;
 };
 
 const getAudioDuration = (url: string): Promise<number> => {
@@ -560,7 +538,7 @@ usePanelCommands({
 // 处理拖拽开始
 const handleDragStart = (item: AnyDanmu | AudioResource, event: DragEvent) => {
   if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = "copy";
+    event.dataTransfer.effectAllowed = "copyMove";
     const transferData = {
       ...item,
       // File 对象无法序列化，手动处理
@@ -624,75 +602,60 @@ const toggleResourceLayout = () => {
         @import-subtitle="handleSubtitleImport"
         @import-xml="xmlFile = $event"
       />
-      <div class="flex flex-wrap items-center gap-1 px-2 py-1 border-b border-border text-xs">
-        <Select
-          :model-value="currentBin ?? ROOT_BIN_VALUE"
-          @update:model-value="value => { currentBin = value === ROOT_BIN_VALUE ? null : String(value); }"
-        >
-          <SelectTrigger size="sm" class="min-w-0 flex-1" :aria-label="t('resources.bins')">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem :value="ROOT_BIN_VALUE">{{ t("resources.rootBin") }}</SelectItem>
-            <SelectItem v-for="bin in binOptions" :key="bin.id" :value="bin.id">{{ bin.label }}</SelectItem>
-          </SelectContent>
-        </Select>
-        <Button type="button" variant="ghost" size="sm" class="h-7 px-1.5" @click="openCreateBin">{{ t("resources.newBin") }}</Button>
-        <Button v-if="currentBin" type="button" variant="ghost" size="sm" class="h-7 px-1.5" @click="openRenameBin">{{ t("common.rename") }}</Button>
-        <Button v-if="currentBin" type="button" variant="ghost" size="sm" class="h-7 px-1.5" @click="openDeleteBin">{{ t("common.delete") }}</Button>
-        <Select v-if="currentBin" :model-value="undefined" @update:model-value="moveCurrentBin">
-          <SelectTrigger size="sm" class="w-auto max-w-28" :aria-label="t('resources.moveBin')">
-            <SelectValue :placeholder="t('resources.moveBin')" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem :value="ROOT_BIN_VALUE">{{ t("resources.rootBin") }}</SelectItem>
-            <SelectItem v-for="bin in binMoveOptions" :key="bin.id" :value="bin.id">{{ bin.label }}</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select v-if="selectedResourceId" :model-value="undefined" @update:model-value="moveSelectedAsset">
-          <SelectTrigger size="sm" class="w-auto max-w-32" :aria-label="t('resources.moveAsset')">
-            <SelectValue :placeholder="t('resources.moveAsset')" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem :value="ROOT_BIN_VALUE">{{ t("resources.rootBin") }}</SelectItem>
-            <SelectItem v-for="bin in binOptions" :key="bin.id" :value="bin.id">{{ bin.label }}</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-
-      <div v-if="offlineAudio?.length" class="px-3 py-2 border-b border-border text-xs space-y-2">
-        <div class="text-destructive">{{ t("projects.offlineMedia") }}</div>
-        <div v-for="audio in offlineAudio.filter(a => (assetsStore.assets.find(asset => asset.id === a.id)?.binId ?? null) === currentBin)" :key="audio.id" class="flex items-center justify-between gap-2">
-          <button class="truncate" @click="selectedResourceId = audio.id">{{ audio.name }}</button>
-          <button class="underline shrink-0" @click="relinkAudio(audio)">{{ t("projects.relink") }}</button>
-          <button class="underline shrink-0" @click="deleteOffline(audio)">{{ t("common.delete") }}</button>
-        </div>
-      </div>
-
-      <!-- List -->
       <ResourcesList
+        ref="list"
         :items="filteredItems"
         :layout="resourceLayout"
-        :selected-id="danmuStore.selectedId"
+        :selected-ids="selectedResourceIds"
+        :current-bin="currentBin"
+        :bin-ids="binIds"
+        :searching="!!query"
+        @navigate="navigate"
+        @new-bin="openCreateBin"
+        @rename-bin="openRenameBin"
+        @delete-bin="openDeleteBin"
         @select="handleSelect"
         @update-name="handleUpdateName"
         @delete="handleDelete"
         @drag-start="handleDragStart"
         @contextmenu="handleContextMenu"
-      />
+      >
+        <template v-if="offlineItems.length" #default="{ pathFor }">
+          <div class="max-h-28 overflow-auto px-3 py-2 border-b border-border text-xs space-y-2">
+            <div class="text-destructive">{{ t("projects.offlineMedia") }}</div>
+            <div v-for="audio in offlineItems" :key="audio.id" class="flex items-center gap-1">
+              <div class="min-w-0 flex-1">
+                <Button variant="ghost" class="h-6 max-w-full px-1 text-xs" :aria-pressed="selectedResourceIds.includes(audio.id)"
+                  :class="{ 'bg-secondary': selectedResourceIds.includes(audio.id) }" @click="handleSelect([audio.id])">
+                  <span class="truncate">{{ audio.name }}</span>
+                </Button>
+                <Button v-if="query" variant="ghost" class="block h-5 w-full truncate p-0 text-left text-xs"
+                  @click="navigate(binIds.get(audio.id) ?? null)">{{ pathFor(audio.id) }}</Button>
+              </div>
+              <Button variant="ghost" class="size-6" :title="t('resources.moveToBin')" :aria-label="t('resources.moveToBin')"
+                @click="list?.moveAssets(audio.id)"><FolderInput class="size-3.5" /></Button>
+              <Button variant="ghost" class="h-6 px-1 text-xs underline" @click="relinkAudio(audio)">{{ t("projects.relink") }}</Button>
+              <Button variant="ghost" class="h-6 px-1 text-xs underline" @click="deleteOffline(audio)">{{ t("common.delete") }}</Button>
+            </div>
+          </div>
+        </template>
+      </ResourcesList>
 
       <!-- Footer: 弹幕数量统计 -->
       <div
         class="h-8 border-t border-border flex items-center justify-between gap-3 px-3 text-xs text-muted-foreground bg-background shrink-0"
       >
         <div class="flex min-w-0 items-center gap-3">
-          <span>{{
+          <span class="shrink-0 font-mono tabular-nums">{{
             t("resources.itemCount", {
               n: danmuStore.danmus.length + audioStore.audioResources.length
             })
           }}</span>
-          <span v-if="danmuStore.selected" class="truncate text-primary">
-            {{ t("resources.selected", { name: getItemName(danmuStore.selected) }) }}
+          <span v-if="selectedResourceIds.length > 1" class="truncate font-mono tabular-nums text-primary">
+            {{ t("resources.selectionCount", { n: selectedResourceIds.length }) }}
+          </span>
+          <span v-else-if="selectionName" class="truncate text-primary" :title="selectionName">
+            {{ t("resources.selected", { name: selectionName }) }}
           </span>
         </div>
         <button
@@ -710,8 +673,8 @@ const toggleResourceLayout = () => {
       <DialogContent class="sm:max-w-[420px]">
         <DialogHeader>
           <DialogTitle>{{ binDialogTitle }}</DialogTitle>
-          <DialogDescription v-if="binDialogMode === 'delete' && activeBin">
-            {{ t("resources.deleteBinConfirm", { name: activeBin.name }) }}
+          <DialogDescription v-if="binDialogMode === 'delete' && dialogBin">
+            {{ t("resources.deleteBinConfirm", { name: dialogBin.name }) }}
           </DialogDescription>
           <DialogDescription v-else>{{ t(renameTarget ? "resources.renameResourceDescription" : "resources.binNameDescription") }}</DialogDescription>
         </DialogHeader>

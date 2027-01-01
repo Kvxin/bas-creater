@@ -159,6 +159,22 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       await pauseForVideo();
     }
 
+    // #156: the desktop seed contains an external WAV. Check its loaded URL and the local selection.
+    const audioCell = '[data-ui="resources-list"] .resource-item td:first-child:has([title*="tones.wav"])';
+    await waitForVisible(audioCell);
+    await (await $(audioCell)).click();
+    await waitForVisible('.resource-item[aria-selected="true"] [title*="tones.wav"]');
+    const listenButton = `${audioCell} [data-ui="resource-thumbnail"] button`;
+    await browser.execute((selector: string) => document.querySelector<HTMLButtonElement>(selector)?.focus(), listenButton);
+    await waitForVisible(listenButton);
+    await (await $(listenButton)).click();
+    await browser.waitUntil(() => browser.execute(() => {
+      const player = document.querySelector<HTMLAudioElement>('[data-ui="resources-list"] audio');
+      return player?.src.startsWith("blob:") && !player.paused && player.currentTime > 0;
+    }), { timeout: 5000, interval: 50, timeoutMsg: "WAV audition did not start" });
+    await (await $(listenButton)).click();
+    await browser.waitUntil(() => browser.execute(() => document.querySelector<HTMLAudioElement>('[data-ui="resources-list"] audio')?.paused));
+
     // #197: 监听偏好不依赖宿主提供音频输出设备。
     const clickSelector = '[data-ui="metronome-toggle"]';
     await waitForVisible(clickSelector);
@@ -1142,6 +1158,53 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
       selectedOption
     );
     assert.deepEqual(selectedFps, ["60"]);
+    await holdEndFrame();
+  });
+
+  it("#156 browses nested bins, searches text and saves a move without changing clip references", async () => {
+    const state = loadDesktopState();
+    await browser.refresh();
+    await waitForVisible('[data-ui="projects-shell"]');
+    const project = buildSeededProjectData({ id: state.projectId, name: state.projectName, danmuContent: "Find this caption" });
+    project.bins.push({ id: "op", parentId: null, name: "OP" }, { id: "line", parentId: "op", name: "Lyrics" });
+    project.assets[0]!.binId = "line";
+    fs.writeFileSync(state.projectFilePath, JSON.stringify(project));
+    await openSeed(state);
+    const box = '[data-ui="resources-header"] input[type="text"]';
+    await waitForVisible('[data-bin-id="op"]');
+    await (await $(box)).setValue("caption");
+    const pathButton = '.resource-item button[title="OP / Lyrics"]';
+    await waitForVisible(pathButton);
+    await (await $(pathButton)).click();
+    await waitForVisible('nav button[title="Lyrics"]');
+    assert.equal(await (await $(box)).getValue(), "");
+    const thumbnail = '.resource-item [data-ui="resource-thumbnail"] span';
+    assert.equal(await browser.execute((sel: string) => document.querySelector(sel)?.textContent, thumbnail), "Find this caption");
+    await browser.execute(() => {
+      const transfer = new DataTransfer();
+      const fire = (el: Element, type: string) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      const item = document.querySelector(".resource-item")!;
+      const op = document.querySelector('nav button[title="OP"]')!;
+      fire(item, "dragstart");
+      fire(op, "dragover");
+      fire(op, "drop");
+      fire(item, "dragend");
+    });
+    const checkSavedBin = async (binId: string) => {
+      await browser.waitUntil(() => readDiskProjectSnapshot(state.projectFilePath).assets[0]?.binId === binId);
+      const clip = readDiskProjectSnapshot(state.projectFilePath).tracks[0]?.clips[0];
+      assert.ok(clip?.kind === "resource");
+      assert.equal(clip.resourceId, project.assets[0]!.id);
+    };
+    await checkSavedBin("op");
+    await (await $('nav button[title="OP"]')).click();
+    await waitForVisible(thumbnail);
+    await browser.execute(() => window.dispatchEvent(new KeyboardEvent("keydown", {
+      code: "KeyZ", key: "z", ctrlKey: true, cancelable: true
+    })));
+    await checkSavedBin("line");
+    await waitForVisible('[data-bin-id="line"]');
+    await waitForVisible(clipSelector);
     await holdEndFrame();
   });
 });
