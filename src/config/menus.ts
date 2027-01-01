@@ -3,6 +3,7 @@ import { useDanmuStore } from "@/stores/danmu";
 import { useClipDetailsStore } from "@/stores/clipDetails";
 import { useBasImportStore } from "@/stores/basImport";
 import { useSplitTextStore } from "@/stores/splitText";
+import { usePathTextDialog } from "@/stores/pathTextDialog";
 import { useParametricShapesStore } from "@/stores/parametricShapes";
 import type { KeyframeEasingPatch } from "@/core/keyframeChannels";
 import { findClipLocation, findTrackLocation, isTrackEmpty } from "@/core/timelineTracks";
@@ -129,6 +130,14 @@ const isClipDisabled = (clip: unknown): boolean => {
   return Boolean(
     useTimelineStore().trackLanes.flatMap((track) => track.clips).find((item) => item.id === clipId)?.disabled
   );
+};
+
+const pathTextType = (target: unknown) => {
+  const id = getMenuClipId(target);
+  const clip = id && findClipLocation(useTimelineStore().tracks, id)?.clip;
+  if (!clip || clip.kind !== "resource") return;
+  const type = useDanmuStore().danmus.find(item => item.id === clip.resourceId)?.type;
+  return type === "text" || type === "path" ? type : undefined;
 };
 
 const canSplitTextClip = (clip: unknown): boolean => {
@@ -299,6 +308,13 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
           item => item.id === clip.resourceId && item.type === "path"
         ),
         disabled: (clip) => useTimelineStore().effectScopeLocked || useTimelineStore().isTrackLocked(clip?.trackId)
+      },
+      {
+        id: "pathText",
+        labelKey: clip => pathTextType(clip) === "text" ? "pathText.fromText" : "pathText.fromPath",
+        action: "clip.pathText",
+        hidden: clip => !pathTextType(clip),
+        disabled: clip => useTimelineStore().effectScopeLocked || useTimelineStore().isTrackLocked(clip?.trackId)
       },
       {
         id: "splitText",
@@ -792,6 +808,10 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   },
   "clip.editPaths": clip => {
     void confirmPathEdit(resolveTargetClipIds(clip));
+  },
+  "clip.pathText": clip => {
+    const id = getMenuClipId(clip);
+    if (id && pathTextType(clip)) usePathTextDialog().open({ clipId: id });
   },
   "clip.splitText": (clip) => {
     if (typeof clip?.id === "string") useSplitTextStore().open(clip.id);

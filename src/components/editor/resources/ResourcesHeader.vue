@@ -8,6 +8,7 @@ import {
   SquareMousePointer,
   Waypoints,
   Shapes,
+  Spline,
   AudioLines,
   FileCode2,
   FileInput,
@@ -27,6 +28,7 @@ const emit = defineEmits<{
   (e: "update:searchQuery", value: string): void;
   (e: "add-danmu", type: DanmuType): void;
   (e: "new-shape"): void;
+  (e: "new-path-text"): void;
   (e: "upload-audio", file: File, path?: string): void;
   (e: "import-svg", file: File): void;
   (e: "import-raster"): void;
@@ -101,10 +103,10 @@ const handleSubtitleUpload = (event: Event) => {
 
 <template>
   <div class="@container flex flex-col bg-background shrink-0" data-ui="resources-header">
-    <div class="panel-heading flex h-auto! min-h-[var(--panel-header-height)] items-center justify-between gap-1 px-2 py-1 @max-[300px]:justify-center">
+    <div class="panel-heading flex h-auto! min-h-[var(--panel-header-height)] items-center justify-between gap-1 px-2 py-1 @max-[300px]:justify-center @max-[274px]:px-1">
       <span class="min-w-0 truncate @max-[300px]:hidden" :title="t('resources.title')">{{ t("resources.title") }}</span>
       <!-- 快捷添加按钮 -->
-      <div class="flex max-w-full shrink-0 flex-wrap justify-end gap-0.5 [&>button]:size-6 @max-[248px]:grid @max-[248px]:grid-cols-5 @max-[144px]:grid-cols-3">
+      <div class="flex max-w-full shrink-0 flex-wrap justify-end gap-0.5 [&>button]:size-6 @max-[274px]:gap-x-0 @max-[248px]:grid @max-[248px]:grid-cols-5 @max-[144px]:grid-cols-3">
         <button
           @click="emit('add-danmu', 'text')"
           class="size-7 rounded-sm inline-flex items-center justify-center hover:bg-accent text-muted-foreground hover:text-foreground transition-colors"
@@ -133,6 +135,11 @@ const handleSubtitleUpload = (event: Event) => {
           :title="t('shapes.title')" :aria-label="t('shapes.title')" :disabled="props.shapeLocked"
           @click="emit('new-shape')">
           <Shapes />
+        </Button>
+        <Button data-ui="new-path-text" variant="ghost" size="icon" class="text-muted-foreground"
+          :title="t('pathText.title')" :aria-label="t('pathText.title')" :disabled="props.shapeLocked"
+          @click="emit('new-path-text')">
+          <Spline />
         </Button>
         <button
           @click="triggerSvgImport"

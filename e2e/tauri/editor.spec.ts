@@ -761,6 +761,48 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await holdEndFrame();
   });
 
+  it("#171 creates a text ring with one shared style and undoes the entire group", async () => {
+    const state = await openCleanProject();
+    await waitForVisible('[data-ui="new-path-text"]');
+    await (await $('[data-ui="new-path-text"]')).click();
+    await waitForVisible('[data-ui="path-text-dialog"]');
+    // SVGTextElement 不属于 HTMLElement，逐字校验实际渲染尺寸和可见性。
+    const count = await browser.waitUntil(async () => browser.execute(() => {
+      const glyphs = Array.from(document.querySelectorAll('[data-ui="path-text-preview"] text'));
+      const visible = glyphs.every(glyph => {
+        const rect = glyph.getBoundingClientRect();
+        const style = getComputedStyle(glyph);
+        return glyph instanceof SVGTextElement && rect.width > 0 && rect.height > 0 &&
+          style.display !== "none" && style.visibility === "visible" && Number(style.opacity) > 0;
+      });
+      return visible ? glyphs.length : 0;
+    }), { timeout: 15_000, timeoutMsg: "Expected all glyphs to be visible in the SVG preview" });
+    assert.ok(count > 1);
+    await pauseForVideo();
+    const submit = await $('[data-ui="apply-path-text"]');
+    await submit.waitForEnabled();
+    await submit.click();
+    await waitForVisible('[data-ui="timeline-tracks"] [data-clip-kind="group"]');
+    await browser.waitUntil(() => {
+      const snapshot = readDiskProjectSnapshot(state.projectFilePath);
+      const group = snapshot.tracks.flatMap(track => track.clips).find(c => c.kind === "group");
+      if (!group || snapshot.version !== 7 || group.tracks.length !== count) return false;
+      const ids = new Set(group.tracks.map(track => track.clips[0]?.resourceId));
+      return ids.size === 1 && snapshot.assets.some(a => a.type === "text" && ids.has(a.id) &&
+        a.danmu.anchorX === 0.5 && a.danmu.anchorY === 0.5);
+    }, { timeout: 15_000, timeoutMsg: "Expected a V7 group with a single centered master" });
+    await browser.execute(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, cancelable: true }));
+    });
+    await browser.waitUntil(() => {
+      const snapshot = readDiskProjectSnapshot(state.projectFilePath);
+      return !snapshot.tracks.some(track => track.clips.some(c => c.kind === "group")) &&
+        snapshot.assets.filter(a => a.type === "text").length === 1;
+    }, { timeout: 15_000, timeoutMsg: "Undo should remove both the group and the new text asset" });
+    await holdEndFrame();
+  });
+
   it("#181 creates a spotlight", async () => {
     const state = await openCleanProject();
     // #181：跨 WebView2 / WebKit 验证聚光灯按画布比例显示，并持久化为单条标准路径。

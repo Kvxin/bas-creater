@@ -104,6 +104,16 @@
   - 属性面板继续传入根轨道树。BAS 导出体检可传入当前导出范围内可见资源片段的只读索引，复用已累加分组偏移、裁剪至工作区的全局时间。批量诊断只建一次索引，仍使用相同的 `0.05ms` 生命周期容差。缺失、隐藏或非文本父片段等编译错误仍由编译器拦截。
 - **持久化校验**：`src/core/projectSchema.ts` 只接受布尔 `disabled`，读取旧工程时缺省字段保持启用。测试覆盖禁用片段的编译展平、锁定轨道批量切换和 Schema 拒绝非法值。
 
+### 沿路径排版文字（#171）
+
+资源栏的 `ResourcesHeader.vue` 和时间轴文本、路径片段菜单通过 `usePathTextDialog` 打开 `TextOnPathDialog.vue`。文本入口读取母版与片段覆盖的正文和样式，路径入口预选片段。工程路径列表包含素材和嵌套实例，默认选最长的有效子路径，列表保留原始序号。可见实例使用当前 BAS 舞台的 SVG 屏幕矩阵消去视口平移与缩放；带父级的实例不可见时提示先显示，避免将父级坐标误作画布坐标。普通离线实例使用覆盖后的基础几何。生成后独立于原路径和原文本。
+
+`src/core/textOnPath.ts` 的 `samplePathArcLengthTable` 复用 `src/core/followPath.ts` 的 `arcTable` 与 `vectorArcTables`。正圆、可调起始角和扫角的圆弧、正弦波和二次贝塞尔拱形均在画布像素空间构造。`evaluatePathAtDistance` 二分求点，返回百分比位置、屏幕切线角和单位像素法向的百分比增量。闭合曲线按周长取模并保留展开转角。`layoutTextOnPath` 按 `splitGraphemes` 的顺序使用 `createTextMeasure` 测得的字宽，空白只占位，含空白最多 80 个字素。起始偏移与行程按路径长度计，字距和法向偏移按画布宽度计。铺满模式按剩余弧长分配间距，闭合路径计入首尾间隔；下弧正读对反向连续字盒执行镜像和正立校正。
+
+静态模式只写基态。错帧按顺序、倒序或从中心向两侧延迟出现，淡入或轻弹后保持到统一终点。流转按行程符号和整体缓动采样，每圈包含路径折点及端点，开放路径跨端点时在 0.1ms 时间网格上重新进入。`simplifyFollowPoints` 在相同时间比较位置和角度，采样容差为 0.65px 和 0.8°，每字最多 256 个关键帧。超预算、无有效几何、空文本和时长不足时禁止提交。`PathTextPreview.vue` 独立插值预览，体量只编译新增片段，关闭时释放动画帧与统计定时器。
+
+`src/stores/timeline/textOnPath.ts` 的 `createTextOnPathGroup` 复核当前轨、来源片段、祖先轨和 `effectScopeLocked`，在当前层游标处新建一轨一组。分组内每字单轨，`overrides` 只存正文、位姿和显现所需的初值。单个居中锚点母版经资产 Store 写入，修改字体、字号、颜色或描边会同步到所有字，既有落点保持不动。编译通过后同步写入母版和分组，选中新组，一次撤销还原；沿用工程 V7。`tests/text-on-path.test.ts` 覆盖真引擎往返、横竖画布、流转误差与锁定边界。
+
 ### 6. AE 风格抽象关键帧通道、特效通道与交互性能边界
 - **抽象能力注册与可扩展边界**：所有可动画属性在各自数据源声明抽象通道归属（`src/core/danmuProperties.ts` 的 `DANMU_PROPERTY_LIST[].keyframeChannel` 与 `src/core/camera.ts` 的 `CAMERA_PROPERTY_CHANNEL_MAP`，由 `tests/agent-guards.test.ts` 守卫 100% 覆盖）；时间轴与属性面板（`PropertiesAnimationTab.vue`、`CameraClipProperties.vue` 共用 `KeyframeChannelFilterBar.vue`）均经 `ClipKeyframeAdapter` 消费抽象通道，支持文本/按钮/路径弹幕、摄像机，以及未来任何新增的可关键帧片段。
 - **独立通道与快捷键**：选中可关键帧轨道/片段后，单按 `P`（位置）、`S`（缩放 / 摄像机 FOV）、`R`（旋转）、`T`（不透明度）、`E`（特效）单选展开对应通道，按住 `Shift` 可叠加展开多条通道，按 `U` 一键展开全部已设关键帧或特效的通道（再按收起）；原片段拆分快捷键调整为 AE 习惯的 `Ctrl/Cmd+Shift+D`。

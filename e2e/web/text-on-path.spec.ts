@@ -1,0 +1,134 @@
+import { expect, test, type Page } from "@playwright/test";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
+import { holdEndFrame, pauseForVideo } from "../shared/pacing";
+
+async function openProject(page: Page) {
+  await installWebDirectoryPickerBridge(page, `path-type-${Date.now()}`);
+  await page.goto("./");
+  await page.getByRole("button", { name: "新建项目" }).first().click();
+  await page.locator("#project-name").fill("沿线印章");
+  await selectProjectFolder(page);
+  await page.getByRole("button", { name: "创建项目" }).click();
+  await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
+}
+
+test("#171 previews a flowing ring without editing the stage, inserts and undoes a shared master", async ({ page }) => {
+  await openProject(page);
+  const open = page.getByRole("button", { name: "沿路径排版文字" });
+  await expect(open).toBeVisible();
+  await open.click();
+  const dialog = page.getByRole("dialog");
+  const input = dialog.locator("textarea");
+  await input.fill("字".repeat(81));
+  const apply = dialog.getByRole("button", { name: "生成分组" });
+  await expect(apply).toBeDisabled();
+  await input.fill("A 字🌙B");
+  await dialog.getByRole("combobox", { name: "动画模式" }).click();
+  await page.getByRole("option", { name: "沿路径流转" }).click();
+  const glyphs = dialog.locator("svg text");
+  await expect(glyphs).toHaveCount(4);
+  const before = await glyphs.first().getAttribute("transform");
+  await expect(glyphs.first()).not.toHaveAttribute("transform", before!);
+  await expect(dialog.getByText(/4 个字符.*BAS/)).toBeVisible();
+  const texts = page.locator("#danmaku .bas-danmaku-item-text");
+  await expect(texts).toHaveCount(0);
+  await pauseForVideo();
+  await apply.click();
+  await expect(dialog).toHaveCount(0);
+  const group = page.locator('[data-ui="timeline-tracks"] [data-clip-kind="group"]');
+  await expect(group).toHaveCount(1);
+  await expect(texts).toHaveCount(4);
+  await expect(page.locator(".resource-item")).toHaveCount(1);
+  await page.keyboard.press("Control+z");
+  await expect(group).toHaveCount(0);
+  await expect(page.locator(".resource-item")).toHaveCount(0);
+  await page.keyboard.press("Control+y");
+  await expect(texts).toHaveCount(4);
+  await page.locator(".resource-item td:first-child").click();
+  await page.getByRole("tab", { name: "样式" }).click();
+  await page.locator('[data-ui="style-field-fontFamily"]').click();
+  await page.getByText("Impact 标题", { exact: true }).click();
+  const color = page.getByRole("button", { name: "Text color" }).locator("..").getByRole("textbox");
+  await expect(color).toHaveValue("#FFFFFF");
+  await color.fill("#123456");
+  await color.blur();
+  await expect.poll(() => texts.evaluateAll(nodes => nodes.filter(n => {
+    const style = getComputedStyle(n.firstElementChild!);
+    return style.fontFamily.includes("Impact") && style.color === "rgb(18, 52, 86)";
+  }).length)).toBe(4);
+  await holdEndFrame();
+});
+
+test("#171 text context copies the instance content and style, supports subpaths and stagger controls", async ({ page }) => {
+  await openProject(page);
+  const header = page.locator('[data-ui="resources-header"]');
+  await header.getByRole("button", { name: "添加路径弹幕" }).click();
+  await page.locator('[data-ui="path-d-input"]').fill("M0 0H10 M0 50Q50 0 100 50");
+  await page.locator('[data-ui="path-d-input"]').blur();
+  await header.getByRole("button", { name: "添加文本弹幕" }).click();
+  const row = page.locator(".resource-item").last();
+  await row.hover();
+  await row.getByRole("button", { name: "添加到新轨道" }).click();
+  await page.locator("textarea:visible").first().fill("测试 ABC");
+  await page.getByRole("tab", { name: "样式" }).click();
+  await page.locator('[data-ui="style-field-fontFamily"]').click();
+  await page.getByText("微软雅黑", { exact: true }).click();
+  await page.locator('[data-ui="timeline-tracks"] [data-clip-kind="resource"]').click({ button: "right" });
+  await page.getByText("沿路径排版此文本…", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator("textarea")).toHaveValue("测试 ABC");
+  await expect(dialog.locator('[data-ui="font-family-picker"]')).toContainText("Microsoft YaHei");
+  await dialog.getByRole("combobox", { name: "路径来源" }).click();
+  await page.getByRole("option", { name: /素材 ·/ }).click();
+  const subpath = dialog.getByRole("combobox", { name: "子路径" });
+  await expect(subpath).toContainText("2");
+  await subpath.click();
+  await page.getByRole("option", { name: "子路径 1" }).click();
+  await expect(subpath).toContainText("1");
+  await dialog.getByRole("combobox", { name: "动画模式" }).click();
+  await page.getByRole("option", { name: "错帧显现" }).click();
+  await dialog.getByRole("combobox", { name: "显现效果" }).click();
+  await page.getByRole("option", { name: "轻弹缩放" }).click();
+  const interval = dialog.getByRole("spinbutton", { name: "间隔 (ms)" });
+  await interval.fill("2000");
+  const apply = dialog.getByRole("button", { name: "生成分组" });
+  await expect(apply).toBeDisabled();
+  await interval.fill("100");
+  await apply.click();
+  await expect(page.locator('[data-ui="timeline-tracks"] [data-clip-kind="group"]')).toHaveCount(1);
+  await expect(page.locator(".resource-item")).toHaveCount(3);
+  await holdEndFrame();
+});
+
+test("#171 aligns character centers with the real SVG and respects the track lock", async ({ page }) => {
+  await openProject(page);
+  await page.locator('[data-ui="new-shape"]').click();
+  await page.getByRole("button", { name: "新建片段" }).click();
+  const clip = page.locator('[data-ui="timeline-tracks"] [data-clip-kind="resource"]');
+  await clip.click({ button: "right" });
+  const menu = page.getByText("在此路径上排版文字…", { exact: true });
+  await expect(menu).toBeVisible();
+  await menu.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("textarea").fill("沿线排版");
+  await dialog.getByRole("button", { name: "生成分组" }).click();
+  const texts = page.locator("#danmaku .bas-danmaku-item-text");
+  await expect(texts).toHaveCount(4);
+  const errors = await texts.evaluateAll(items => {
+    const path = document.querySelector<SVGPathElement>("#danmaku svg path")!;
+    const matrix = path.getScreenCTM()!;
+    const length = path.getTotalLength();
+    const points = Array.from({ length: 4000 }, (_, i) => path.getPointAtLength(length * i / 4000).matrixTransform(matrix));
+    return items.map(item => {
+      const r = item.firstElementChild!.getBoundingClientRect();
+      return Math.min(...points.map(p => Math.hypot(r.x + r.width / 2 - p.x, r.y + r.height / 2 - p.y)));
+    });
+  });
+  expect(Math.max(...errors)).toBeLessThan(1);
+  await page.keyboard.press("Control+z");
+  await expect(texts).toHaveCount(0);
+  await clip.click();
+  await page.locator('[data-ui="track-lock-toggle"]').last().click();
+  await expect(page.getByRole("button", { name: "沿路径排版文字" })).toBeDisabled();
+  await holdEndFrame();
+});

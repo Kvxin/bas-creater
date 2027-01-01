@@ -18,6 +18,7 @@ import camera from "./camera";
 import updates from "./updates";
 import xmlImport from "./xmlImport";
 import shapes from "./shapes";
+import pathText from "./pathText";
 import history from "./history";
 
 /**
@@ -39,6 +40,7 @@ export const messages = {
     updates: updates["zh-CN"],
     xmlImport: xmlImport["zh-CN"],
     shapes: shapes["zh-CN"],
+    pathText: pathText["zh-CN"],
     effects: effects["zh-CN"],
     groups: groups["zh-CN"],
     camera: camera["zh-CN"],
@@ -62,6 +64,7 @@ export const messages = {
     updates: updates.en,
     xmlImport: xmlImport.en,
     shapes: shapes.en,
+    pathText: pathText.en,
     effects: effects.en,
     groups: groups.en,
     camera: camera.en,
@@ -85,6 +88,7 @@ export const messages = {
     updates: updates.ja,
     xmlImport: xmlImport.ja,
     shapes: shapes.ja,
+    pathText: pathText.ja,
     effects: effects.ja,
     groups: groups.ja,
     camera: camera.ja,

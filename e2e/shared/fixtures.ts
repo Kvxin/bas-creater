@@ -41,7 +41,7 @@ export interface SeededProjectOptions {
  * 构造一份通过现行 Schema（PROJECT_VERSION）校验的测试工程对象。
  * 统一复用 src/core/projectSchema.ts，保证测试夹具始终与最新工程格式一致。
  */
-export function buildSeededProjectData(options: SeededProjectOptions = {}): BasProjectData {
+export function buildSeededProjectData(options: SeededProjectOptions = {}): ReturnType<typeof serializeProjectData> {
   const id = options.id ?? "e2e_proj_seeded";
   const name = options.name ?? "E2E Seeded Project";
   const trackName = options.trackName ?? "轨道 1";
@@ -107,7 +107,7 @@ export interface SeededDiskProject {
   rootDir: string;
   projectDir: string;
   projectFilePath: string;
-  project: BasProjectData;
+  project: ReturnType<typeof buildSeededProjectData>;
 }
 
 /** 在系统临时目录创建一份合法的磁盘 `.basproj` 工程文件，不触碰宿主用户文件。 */

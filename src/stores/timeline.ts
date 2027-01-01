@@ -172,6 +172,7 @@ import { createTimelineGroups } from "@/stores/timeline/groups";
 import { createTimelineBasImport } from "@/stores/timeline/basImport";
 import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
 import { createScreenTransitionActions } from "@/stores/timeline/screenTransitions";
+import { createPathTextActions } from "@/stores/timeline/textOnPath";
 import { createTimelinePathEditing } from "@/stores/timeline/pathEditing";
 import { createTimelineSubtitleImport } from "@/stores/timeline/subtitleImport";
 import { createTimelineXmlImport } from "@/stores/timeline/bilibiliXmlImport";
@@ -3343,6 +3344,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     ...basImport,
     ...svgImport,
     ...createScreenTransitionActions(context, () => projectCanvas.value),
+    ...createPathTextActions(context, () => projectCanvas.value),
     ...createTimelinePathEditing(context, projectCanvas, parentReferenceSizes, cleanupRemovedClipReferences),
     ...subtitleImport,
     ...xmlImport,
