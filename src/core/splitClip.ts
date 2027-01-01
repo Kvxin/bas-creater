@@ -32,6 +32,17 @@ export interface SplitTimelineClipParts {
   right: TimelineClip;
 }
 
+/** 只改写新生成的右侧副本。必须等所有轨道的左右段 ID 都确定后再调用。 */
+export function remapSplitReferences(clip: TimelineClip, rightIds: ReadonlyMap<string, string>) {
+  const resolve = (id: string) => rightIds.get(id) ?? id;
+  if (clip.kind === "resource" && clip.parentClipId) clip.parentClipId = resolve(clip.parentClipId);
+  if (clip.kind !== "camera") return;
+  if (clip.targetClipIds) clip.targetClipIds = clip.targetClipIds.map(resolve);
+  if (clip.inheritedTargets) {
+    clip.inheritedTargets = { ...clip.inheritedTargets, clipIds: clip.inheritedTargets.clipIds.map(resolve) };
+  }
+}
+
 /** 在不修改源片段的前提下预计算左右两半，供单片段和批量拆分共享。 */
 export const splitTimelineClipParts = (
   clip: TimelineResourceClip | TimelineCameraClip,
@@ -109,19 +120,28 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
   if (keyframes.length > 0) {
     const hasAnimatedContent = keyframes.some((keyframe) => keyframe.properties.content !== undefined);
     const hasAnimatedText = keyframes.some((keyframe) => keyframe.properties.text !== undefined);
+    const hasAnimatedColor = keyframes.some((keyframe) => keyframe.properties.color !== undefined);
+    // 静态文案和基色留在资源或 overrides，不能把求值快照写成与特效争用的宿主通道。
     const stripUnanimatedTextProps = (props: TimelineKeyframeProperties): TimelineKeyframeProperties => {
-      if (hasAnimatedContent && hasAnimatedText) return props;
+      if (hasAnimatedContent && hasAnimatedText && hasAnimatedColor) return props;
       const cleaned = { ...props };
       if (!hasAnimatedContent) delete cleaned.content;
       if (!hasAnimatedText) delete cleaned.text;
+      if (!hasAnimatedColor) delete cleaned.color;
       return cleaned;
     };
-    const { z: _z, ...rightProperties } = getEffectiveKeyframePropertiesAtTime(resource, clip, offsetMs, reference);
-    const splitKeyframeProperties = stripUnanimatedTextProps(rightProperties);
+    const { z: _z, ...atSplit } = getEffectiveKeyframePropertiesAtTime(resource, clip, offsetMs, reference);
+    const splitKeyframeProperties = stripUnanimatedTextProps(atSplit);
+    // 正偏移基帧仍在右段：保留原基态及其两侧的累积起点，切点另存为局部零帧。
+    const rightProperties = rightBaseKeyframeTimeMs === undefined
+      ? atSplit
+      : getBaseKeyframeProperties({ ...resource, ...clip.overrides } as AnyDanmu);
     const leftKeyframes = keyframes.filter((keyframe) => keyframe.timeMs <= offsetMs);
-    const next = keyframes.find((keyframe) => keyframe.timeMs > offsetMs);
+    // 左扩展产生的纯保持段没有被截走的动画起点，不额外生成零帧。
+    const needsRightStart = rightBaseKeyframeTimeMs !== undefined && leftKeyframes.length > 0;
 
     const points = getKeyframeTimelinePoints(resource, clip);
+    const next = points.find(point => point.timeMs > offsetMs);
     let prevPoint = points[0];
     for (const point of points) {
       if (point.timeMs <= offsetMs) prevPoint = point;
@@ -188,7 +208,7 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
           ...(index > 0 && keyframe.easing ? { easing: keyframe.easing } : {})
         });
       }
-      if (rightBaseKeyframeTimeMs !== undefined && !rightKeyframes.some((keyframe) => keyframe.timeMs === 0)) {
+      if (needsRightStart) {
         rightKeyframes.unshift({
           id: createKeyframeId(),
           timeMs: 0,
@@ -226,8 +246,8 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
 
     const rightKeyframes = keyframes
       .filter((keyframe) => keyframe.timeMs > offsetMs)
-      .map((keyframe, index) => {
-        const nextEasing = index === 0 && isMidSegmentSplit ? splitRightEasing : keyframe.easing;
+      .map((keyframe) => {
+        const nextEasing = next?.id === keyframe.id && isMidSegmentSplit ? splitRightEasing : keyframe.easing;
         const { easing: _oldEasing, ...rest } = keyframe;
         return {
           ...rest,
@@ -238,13 +258,12 @@ export function splitClipAnimation(clip: TimelineResourceClip, resource: AnyDanm
           ...(nextEasing ? { easing: nextEasing } : {})
         };
       });
-    if (splitZ !== undefined && rightZ === undefined && !rightKeyframes.some((keyframe) => keyframe.timeMs === 0)) {
+    if (needsRightStart) {
       rightKeyframes.unshift({
         id: createKeyframeId(),
         timeMs: 0,
-        properties: { z: splitZ },
-        interpolation: next?.interpolation ?? "linear",
-        ...(splitRightEasing ? { easing: splitRightEasing } : {})
+        properties: splitZ === undefined ? splitKeyframeProperties : { ...splitKeyframeProperties, z: splitZ },
+        interpolation: "linear"
       });
     }
 

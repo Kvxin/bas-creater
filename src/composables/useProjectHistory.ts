@@ -31,7 +31,8 @@ type Snapshot = ProjectHistoryData & {
 };
 
 type Metadata = { id: number; timestamp: number; summary: ProjectHistorySummary | { code: "initial" | "earliest" } };
-type Entry = { before: string; after: string; metadata: Metadata };
+type RippleView = { currentTime: number; inMs: number | null; outMs: number | null };
+type Entry = { before: string; after: string; metadata: Metadata; ripple?: { before: RippleView; after: RippleView } };
 const entryBytes = (entry: Entry) => (entry.before.length + entry.after.length) * 2;
 const matchesFile = (file: File, expected: { size?: number; type?: string }) =>
   (expected.size === undefined || file.size === expected.size) && (!expected.type || !file.type || file.type === expected.type);
@@ -107,19 +108,20 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
     state.tracks, state.markers, state.fps, state.canvas, state.assets, state.bins, state.loadedAudioIds
   ]);
 
-  const commit = (captured?: string) => {
+  const commit = (captured?: string, ripple?: Entry["ripple"]) => {
     if (!dirty || isHydrating.value || applying || disposed) return;
     dirty = false;
     const after = captured ?? snapshot();
-    if (baseline === after) return;
+    const areaChanged = ripple && (ripple.before.inMs !== ripple.after.inMs || ripple.before.outMs !== ripple.after.outMs);
+    if (baseline === after && !areaChanged) return;
     const beforeState = JSON.parse(baseline) as Snapshot;
     const afterState = JSON.parse(after) as Snapshot;
-    if (projectData(beforeState) !== projectData(afterState)) {
+    if (areaChanged || projectData(beforeState) !== projectData(afterState)) {
       const metadata = {
         id: ++nextId, timestamp: Date.now(), summary: summarizeProjectHistoryChange(beforeState, afterState)
       };
       const next = journal.value.slice(0, cursor.value);
-      next.push({ before: baseline, after, metadata });
+      next.push({ before: baseline, after, metadata, ripple });
       let bytes = next.reduce((sum, entry) => sum + entryBytes(entry), 0);
       while (next.length > MAX_ENTRIES || bytes > MAX_BYTES) {
         const removed = next.shift()!;
@@ -162,6 +164,25 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
     }
   };
   provide(nudgeKey, runNudge);
+  // 只有波纹事务附带操作前后视图；单独拖动播放头、工作区不应写历史或触发快照。
+  const rippleView = (): RippleView => ({
+    currentTime: timeline.currentTime, inMs: timeline.workAreaInMs, outMs: timeline.workAreaOutMs
+  });
+  const stopRippleHistory = timeline.$onAction(({ name, after }) => {
+    if (name !== "insertBlankTimeAtPlayhead" && name !== "extractWorkArea") return;
+    if (isHydrating.value || applying || disposed) return;
+    flushNudge();
+    commit();
+    const before = rippleView();
+    const previous = snapshot();
+    after(result => {
+      if (!result.applied) return;
+      baseline = previous;
+      // 仅顺移工作区端点时不会触发文档监听，也必须让旧分支上挂起的音频恢复失效。
+      if (!dirty) markDirty();
+      commit(undefined, { before, after: rippleView() });
+    });
+  });
   watch(() => [timeline.selectedClipIds, timeline.selectedClipId, timeline.selectedKeyframeId,
     timeline.selectedKeyframeChannel, timeline.selectedKeyframeKeys, timeline.activeGroupPath], () => {
     if (!nudging) flushNudge();
@@ -205,7 +226,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
     }
   }, { flush: "sync", immediate: true });
 
-  const apply = (state: Snapshot, resources: AudioResource[]) => {
+  const apply = (state: Snapshot, resources: AudioResource[], ripple?: RippleView) => {
     applying = true;
     try {
       for (const resource of resources) {
@@ -222,6 +243,11 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
       const nextCanvas = state.canvas ?? DEFAULT_COORDINATE_REFERENCE;
       timeline.setProjectCanvas(nextCanvas.width, nextCanvas.height);
       timeline.switchGroupView(state.activeGroupPath);
+      if (ripple) {
+        timeline.isPlaying = false;
+        timeline.setWorkArea(ripple.inMs, ripple.outMs);
+        timeline.currentTime = ripple.currentTime;
+      }
       if (state.selectedTrackId && !state.selectedClipIds.length) {
         timeline.selectTrack(state.selectedTrackId);
       } else {
@@ -243,8 +269,10 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
   const restore = async (target: number): Promise<boolean> => {
     if (target === cursor.value || target < 0 || target > journal.value.length) return false;
     // 保留原快捷键的选区语义：向后取下一次编辑前的选区，向前取目标编辑后的选区。
-    const value = target < cursor.value ? journal.value[target]!.before : journal.value[target - 1]!.after;
-    const state = JSON.parse(value) as Snapshot;
+    const backward = target < cursor.value;
+    const entry = journal.value[backward ? target : target - 1]!;
+    const side = backward ? "before" : "after";
+    const state = JSON.parse(entry[side]) as Snapshot;
     const atRevision = revision;
     const request = Symbol();
     pendingRestore.value = request;
@@ -300,7 +328,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
         void dialog.alert(t("resources.historyAudioUnavailable", { name: unavailableName }));
         return false;
       }
-      apply(state, resources);
+      apply(state, resources, entry.ripple?.[side]);
       applied = true;
       cursor.value = target;
       return true;
@@ -370,6 +398,7 @@ export function useProjectHistory(isHydrating: Ref<boolean>, projectId: string, 
   });
   onBeforeUnmount(() => {
     disposed = true;
+    stopRippleHistory();
     reset();
     window.removeEventListener("keydown", onKeyDown);
     window.removeEventListener("pointerdown", onPointerDown, true);

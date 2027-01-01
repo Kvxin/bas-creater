@@ -206,6 +206,13 @@ const labelItems: MenuItem[] = [
   { id: "labelSeparator", labelKey: "", separator: true }
 ];
 
+export const timelineTimeItems = [
+  { id: "insertBlank", labelKey: "timeline.ripple.insert", action: "timeline.insertBlank" },
+  { id: "extract", labelKey: "timeline.ripple.extract", action: "timeline.extract", disabled: () => !useTimelineStore().hasWorkArea },
+  { id: "selectForward", labelKey: "commands.selectForward", action: "timeline.selectForward" },
+  { id: "selectBackward", labelKey: "commands.selectBackward", action: "timeline.selectBackward" }
+] as const;
+
 export const MENU_REGISTRY: Record<string, MenuConfig> = {
   // 轨道列表相关右键菜单区域
   "track-header": {
@@ -526,6 +533,8 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "timeline-ruler": {
     labelKey: "menus.workAreaActions",
     items: [
+      ...timelineTimeItems,
+      { id: "sepTime", separator: true, labelKey: "" },
       {
         id: "setIn",
         labelKey: "menus.workAreaSetIn",

@@ -373,6 +373,49 @@ test("edits, rehydration and disposal supersede pending audio restores and relea
   }
 });
 
+test("a work-area-only ripple forks history and supersedes an in-flight audio redo", async ctx => {
+  const hydrating = ref(true);
+  let resolve!: (value: AudioResource) => void;
+  const { result: history, assets, audio, timeline } = mount(ctx, () =>
+    useProjectHistory(hydrating, "ripple", () => new Promise(done => { resolve = done; })));
+  assets.upsertAsset(base.assets[0]!);
+  timeline.loadTimeline([{ ...lane("one"), type: "danmu", clips: [{ ...clip, startTime: 0, duration: 5000 }] }]);
+  hydrating.value = false;
+  assets.upsertAsset(audioAsset);
+  audio.add(resource());
+  await nextTick();
+  timeline.setFps(48);
+  await nextTick();
+  const rewind = history.jumpTo(0);
+  resolve(resource());
+  assert.ok(await rewind);
+  assert.equal(history.redoCount.value, 2);
+
+  timeline.setCurrentTime(1000);
+  timeline.setWorkArea(null, 2000);
+  const tracks = timeline.rootTracks;
+  const pending = history.jumpTo(2);
+  assert.ok(history.isRestoring.value);
+  assert.ok(timeline.insertBlankTimeAtPlayhead(500, { mode: "keep" }).applied);
+  assert.equal(timeline.rootTracks, tracks);
+  assert.equal(timeline.workAreaOutMs, 2500);
+  const provisional = resource();
+  resolve(provisional);
+  assert.equal(await pending, false);
+  await assert.rejects(fetch(provisional.url));
+  assert.equal(audio.audioResources.length, 0);
+  assert.equal(history.currentIndex.value, 1);
+  assert.equal(history.redoCount.value, 0);
+  assert.equal(await history.redo(), false);
+  assert.ok(await history.undo());
+  assert.equal(timeline.workAreaOutMs, 2000);
+  assert.equal(history.currentIndex.value, 0);
+  assert.equal(history.redoCount.value, 1);
+  assert.ok(await history.redo());
+  assert.equal(timeline.workAreaOutMs, 2500);
+  assert.equal(audio.audioResources.length, 0);
+});
+
 test("the same audio path cannot silently substitute a file with a different size", async ctx => {
   const { result: history, audio, assets } = mount(ctx, () => useProjectHistory(ref(false), "relinked"));
   assets.upsertAsset(audioAsset);

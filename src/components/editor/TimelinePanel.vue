@@ -6,6 +6,7 @@ import { Camera, EyeOff, FolderOpen, Link2, Lock, Sparkles } from "lucide-vue-ne
 import { ArrowDown, ArrowUp, Search, X } from "lucide-vue-next";
 import TimeRuler from "./TimeRuler.vue";
 import TimelineToolbar from "./timeline/TimelineToolbar.vue";
+import InsertBlankDialog from "./timeline/InsertBlankDialog.vue";
 import ScreenTransitionDialog from "@/components/dialogs/ScreenTransitionDialog.vue";
 import TimelineMinimap from "./timeline/TimelineMinimap.vue";
 import TimelineTrackHeaders from "./timeline/TimelineTrackHeaders.vue";
@@ -111,6 +112,30 @@ const danmuStore = useDanmuStore();
 const audioStore = useAudioStore();
 const { triggerAudioScrub, stopScrub } = useAudioScrub();
 const contextMenu = useContextMenuStore();
+
+const insertBlankOpen = ref(false);
+const timeEditResult = ref<ReturnType<typeof timelineStore.extractWorkArea> | null>(null);
+const timeEditStatus = computed(() => {
+  const result = timeEditResult.value;
+  if (!result) return "";
+  const messages: string[] = [];
+  if (result.reason) messages.push(t(`timeline.ripple.${result.reason}`));
+  if (result.skippedLockedTracks) messages.push(t("timeline.ripple.skipped", { n: result.skippedLockedTracks }));
+  if (result.protectedGroups.length) messages.push(t("timeline.ripple.protected", {
+    n: result.protectedGroups.length, names: result.protectedGroups.join(", ")
+  }));
+  return messages.join(" · ");
+});
+
+const timeActions = {
+  "timeline.insertBlank": () => {
+    timelineStore.isPlaying = false;
+    insertBlankOpen.value = true;
+  },
+  "timeline.extract": () => { timeEditResult.value = timelineStore.extractWorkArea(); },
+  "timeline.selectForward": () => { timeEditResult.value = timelineStore.selectClipsFromPlayhead("forward"); },
+  "timeline.selectBackward": () => { timeEditResult.value = timelineStore.selectClipsFromPlayhead("backward"); }
+};
 
 const transitionTarget = ref<{ trackId: string | null } | null>(null);
 function openTransition(trackId?: string | null) {
@@ -1328,7 +1353,7 @@ const handleRulerContextMenu = (event: MouseEvent, timeMs: number) => {
   event.stopPropagation();
   contextMenu.show(event, "timeline-ruler", {
     timeMs: Math.min(Math.max(0, timeMs), timelineStore.duration)
-  });
+  }, timeActions);
 };
 
 const handleMarkerUpdate = (markerId: string, timeMs: number) => {
@@ -1807,6 +1832,14 @@ usePanelCommands({
 const handleKeyDown = (e: KeyboardEvent) => {
   if (e.isComposing || document.querySelector("[role='dialog']")) return;
   const shortcut = editorShortcut(e);
+  if (shortcut === "selectForward" || shortcut === "selectBackward") {
+    if (isNavigationKeyReserved(e) || contextMenu.visible || insertBlankOpen.value) return;
+    // 自定义浮层不是 Reka Dialog，打开后焦点可能仍在时间轴或预览栏的触发按钮上。
+    if (document.querySelector(".timebase-popover, .marker-popover, .preview-reference-popover, .preview-menu")) return;
+    e.preventDefault();
+    if (!e.repeat) timeActions[`timeline.${shortcut}`]();
+    return;
+  }
   if (shortcut === "nudgeFrame" || shortcut === "nudgeTenFrames") {
     if (isNavigationKeyReserved(e) || !timelineStore.selectedClipIds.length) return;
     e.preventDefault();
@@ -2213,6 +2246,11 @@ function handleVolumeSelect(clipId: string) {
 <template>
   <div class="panel workbench-panel h-full w-full overflow-x-hidden overflow-y-auto flex flex-col select-none relative" data-ui="timeline-panel">
     <p v-if="effectDropError" role="alert" class="px-3 py-1 text-xs text-destructive">{{ effectDropError }}</p>
+    <div v-if="timeEditStatus" class="flex items-center gap-2 pl-3 pr-1 text-xs text-caution" data-ui="timeline-edit-status">
+      <p role="status" class="min-w-0 flex-1 truncate" :title="timeEditStatus">{{ timeEditStatus }}</p>
+      <Button size="icon-xs" variant="ghost" :title="t('timeline.ripple.dismiss')" :aria-label="t('timeline.ripple.dismiss')"
+        @click="timeEditResult = null"><X /></Button>
+    </div>
     <TimelineToolbar
       v-model:waveform-view="waveformView"
       :has-audio-track="audioTracks.length > 0"
@@ -2222,9 +2260,12 @@ function handleVolumeSelect(clipId: string) {
       @zoom-out="zoomOut"
       @zoom-fit="zoomToFit"
       @edit-marker="beginMarkerEdit"
+      @time-edit="timeActions[$event]()"
       @search="openTimelineSearch(false)"
       @transition="openTransition(timelineStore.selectedTrackId)"
     />
+    <InsertBlankDialog v-if="insertBlankOpen" @close="insertBlankOpen = false"
+      @insert="(ms, options) => timeEditResult = timelineStore.insertBlankTimeAtPlayhead(ms, options)" />
     <ScreenTransitionDialog
       v-if="transitionTarget"
       :track-id="transitionTarget.trackId"

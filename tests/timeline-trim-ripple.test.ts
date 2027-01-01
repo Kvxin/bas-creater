@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRenderer, defineComponent, effectScope, h, nextTick, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
+import type { AnyDanmu } from "../src/types/danmu";
 import type {
   TimelineCameraClip,
   TimelineClip,
@@ -9,13 +10,18 @@ import type {
   TimelineResourceClip,
   TimelineTrack
 } from "../src/types/timeline";
-import { compileTimelineToBas } from "../src/core/compiler";
-import { buildInstance, defaultEffectParams } from "../src/core/effects";
-import { getEffectiveDanmuAtTime } from "../src/core/keyframes";
+import { basNameForClip, compileTimelineToBas } from "../src/core/compiler";
+import { buildCameraSceneContext, resolveActiveCameraEntry } from "../src/core/camera";
+import { editorShortcut } from "../src/core/shortcuts";
+import { planExtractWorkArea, planInsertBlankTime, selectClipsRelativeToPlayhead } from "../src/core/timelineTimeRipple";
+import { buildInstance, defaultEffectParams, resolveEffectColorAtTime } from "../src/core/effects";
+import { evaluateClipZAtTime, getEffectiveDanmuAtTime } from "../src/core/keyframes";
 import {
   computeSameTrackRippleDeletePlan,
-  computeTrimClipToPlayhead
+  computeTrimClipToPlayhead,
+  diagnoseParentClipLink
 } from "../src/core/timelineTracks";
+import colorGradient from "../src/effects/plugins/color-gradient";
 import fadeIn from "../src/effects/plugins/fade-in";
 import { GLOBAL_COMMANDS, MENU_REGISTRY } from "../src/config/menus";
 import { useProjectHistory } from "../src/composables/useProjectHistory";
@@ -25,7 +31,7 @@ import { useAssetsStore } from "../src/stores/assets";
 import { useAudioStore } from "../src/stores/audio";
 import { useDanmuStore } from "../src/stores/danmu";
 import { useTimelineStore } from "../src/stores/timeline";
-import { parseBas } from "./helpers/basParser";
+import { parseBas, pretreatBas } from "./helpers/basParser";
 
 const setup = () => {
   setActivePinia(createPinia());
@@ -189,6 +195,596 @@ function mountHistory<T>(setupFn: () => T) {
     unmount: () => app.unmount()
   };
 }
+
+const markerTimes = (...times: number[]) => times.map((timeMs) => ({ id: `m${timeMs}`, timeMs }));
+
+test("global ripple: keep mode shifts starts, scoped markers and work area, undo restores the actual pre-edit view", async () => {
+  await withDomStubs(async () => {
+    const { timeline } = setup();
+    timeline.loadTimeline([
+      makeTrack("video", [makeTextClip("cross", "video", 500), makeTextClip("next", "video", 1500)]),
+      makeTrack("second", [makeTextClip("at", "second", 1000)]),
+      makeTrack("fixed", [makeTextClip("lock", "fixed", 1000)], { locked: true })
+    ], { markers: markerTimes(999.9, 1000, 2500) });
+    const { result: history, unmount } = mountHistory(() => useProjectHistory(ref(false), "insert"));
+    try {
+      timeline.setCurrentTime(1000);
+      timeline.setWorkArea(800, 1800);
+      const starts = () => timeline.trackLanes.flatMap(track => track.clips.map(clip => clip.startTime));
+      const result = timeline.insertBlankTimeAtPlayhead(2000);
+      assert.deepEqual(starts(), [500, 3500, 3000, 1000]);
+      assert.equal(result.skippedLockedTracks, 1);
+      assert.deepEqual(timeline.markers.map(marker => marker.timeMs), [999.9, 3000, 4500]);
+      assert.deepEqual(timeline.workArea, { startMs: 800, endMs: 3800 });
+      await nextTick();
+      assert.equal(history.undoCount.value, 1);
+      assert.ok(await history.undo());
+      assert.deepEqual(starts(), [500, 1500, 1000, 1000]);
+      assert.deepEqual(timeline.rootMarkers, markerTimes(999.9, 1000, 2500));
+      assert.deepEqual(timeline.workArea, { startMs: 800, endMs: 1800 });
+      assert.ok(await history.redo());
+      assert.deepEqual(timeline.workArea, { startMs: 800, endMs: 3800 });
+      assert.ok(await history.undo());
+      timeline.insertBlankTimeAtPlayhead(500, { shiftMarkers: false });
+      assert.deepEqual(timeline.rootMarkers, markerTimes(999.9, 1000, 2500));
+      assert.deepEqual(starts(), [500, 2000, 1500, 1000]);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+test("work-area-only ripple is one step, but a clamped or empty insertion is a no-op", async () => {
+  await withDomStubs(async () => {
+    const { timeline } = setup();
+    timeline.loadTimeline([makeTrack("t", [makeTextClip("cross", "t", 0, 5000)])]);
+    const { result: history, unmount } = mountHistory(() => useProjectHistory(ref(false), "area-only"));
+    try {
+      timeline.setCurrentTime(1000);
+      assert.equal(timeline.insertBlankTimeAtPlayhead(500).reason, "empty");
+      timeline.setWorkArea(500, 5000);
+      assert.equal(timeline.insertBlankTimeAtPlayhead(500).reason, "empty");
+      assert.equal(history.undoCount.value, 0);
+      timeline.setWorkArea(null, 2000);
+      assert.ok(timeline.insertBlankTimeAtPlayhead(500).applied);
+      assert.equal(timeline.workAreaOutMs, 2500);
+      assert.equal(history.undoCount.value, 1);
+      assert.ok(await history.undo());
+      assert.equal(timeline.workAreaInMs, null);
+      assert.equal(timeline.workAreaOutMs, 2000);
+      assert.ok(await history.redo());
+      assert.equal(timeline.workAreaOutMs, 2500);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+test("global ripple: extraction removes [In, Out), closes the gap and restores markers, area and playhead in one undo", async () => {
+  await withDomStubs(async () => {
+    const { timeline } = setup();
+    timeline.loadTimeline([makeTrack("t", [
+      makeTextClip("before", "t", 0), makeTextClip("inside", "t", 1000), makeTextClip("after", "t", 2000)
+    ])], { markers: markerTimes(999.9, 1000, 1999.9, 2000, 2010) });
+    const { result: history, unmount } = mountHistory(() => useProjectHistory(ref(false), "extract"));
+    try {
+      timeline.setWorkArea(1000, 2000);
+      timeline.setCurrentTime(2345.6);
+      timeline.extractWorkArea();
+      assert.deepEqual(timeline.tracks[0]!.clips.map(c => [c.id, c.startTime]), [["before", 0], ["after", 1000]]);
+      assert.deepEqual(timeline.markers.map(m => [m.id, m.timeMs]), [["m999.9", 999.9], ["m2000", 1000], ["m2010", 1010]]);
+      assert.equal(timeline.currentTime, 1000);
+      assert.equal(timeline.workArea, null);
+      await nextTick();
+      assert.equal(history.undoCount.value, 1);
+      assert.ok(await history.undo());
+      assert.deepEqual(timeline.rootMarkers, markerTimes(999.9, 1000, 1999.9, 2000, 2010));
+      assert.equal(timeline.tracks[0]!.clips.length, 3);
+      assert.deepEqual(timeline.workArea, { startMs: 1000, endMs: 2000 });
+      assert.equal(timeline.currentTime, 2345.6);
+      assert.ok(await history.redo());
+      assert.equal(timeline.workArea, null);
+      assert.equal(timeline.currentTime, 1000);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+test("directional selection: A, Shift+A, Mod+A are distinct; ruler exposes all four actions", () => {
+  const key = { code: "KeyA", key: "a" };
+  assert.equal(editorShortcut(key), "selectForward");
+  assert.equal(editorShortcut({ ...key, shiftKey: true }), "selectBackward");
+  assert.equal(editorShortcut({ ...key, altKey: true }), undefined);
+  for (const mod of [{ ctrlKey: true }, { metaKey: true }]) {
+    assert.equal(editorShortcut({ ...key, ...mod }), "selectAll");
+  }
+  for (const action of ["timeline.insertBlank", "timeline.extract", "timeline.selectForward", "timeline.selectBackward"]) {
+    assert.ok(MENU_REGISTRY["timeline-ruler"]!.items.some(item => item.action === action));
+  }
+});
+
+test("directional selection: exact edges and stale single-clip editing state", () => {
+  const { timeline } = setup();
+  const effect = buildInstance(fadeIn, "text", defaultEffectParams(fadeIn), { span: [0, 500] }, 1000);
+  timeline.loadTimeline([makeTrack("t", [makeTextClip("left", "t", 0), makeTextClip("right", "t", 1000, 1000, { effects: [effect] })])]);
+  timeline.setCurrentTime(1000);
+  timeline.setSelectedClip("right");
+  timeline.selectedKeyframeId = "kf";
+  timeline.selectedKeyframeChannel = "position";
+  timeline.selectedKeyframeKeys = [{ clipId: "right", keyframeId: "kf", channel: "position" }];
+  timeline.setEditingEffect("right", effect.id);
+  assert.equal(timeline.editingEffect?.effect.id, effect.id);
+  timeline.selectClipsFromPlayhead("forward");
+  assert.equal(timeline.selectedKeyframeId, null);
+  assert.equal(timeline.selectedKeyframeChannel, null);
+  assert.deepEqual(timeline.selectedKeyframeKeys, []);
+  assert.equal(timeline.editingEffect, null);
+  assert.deepEqual(timeline.selectedClipIds, ["right"]);
+  timeline.selectClipsFromPlayhead("backward");
+  assert.deepEqual(timeline.selectedClipIds, ["left"]);
+});
+
+const rippleGroup = (id: string, startTime: number, duration: number): TimelineGroupClip => ({
+  kind: "group", id, name: id, trackId: "groups", startTime, duration,
+  tracks: [makeTrack(`${id}_track`, [makeTextClip(`${id}_inner`, `${id}_track`, 0, duration)])]
+});
+
+test("pure directional selection uses 0.1ms edges, expanded cameras and both lock levels, without descending groups", () => {
+  const tracks = [
+    makeTrack("groups", [makeTextClip("end", "groups", 0.1, 0.2), rippleGroup("cross", 0, 1), makeTextClip("start", "groups", 0.3)], {
+      expanded: true,
+      subTracks: [
+        { id: "cam", kind: "camera", name: "cam", visible: true, locked: false, clips: [makeCameraClip("c", "cam", 0)] },
+        { id: "fixed", kind: "camera", name: "fixed", visible: true, locked: true, clips: [makeCameraClip("f", "fixed", 0)] }
+      ]
+    }),
+    makeTrack("locked", [makeTextClip("locked", "locked", 0)], {
+      locked: true, expanded: true,
+      subTracks: [{ id: "sub", kind: "camera", name: "sub", visible: true, locked: false, clips: [makeCameraClip("s", "sub", 0)] }]
+    }),
+    makeTrack("audio", [makeAudioClip("a", "audio", 0.3)], { type: "audio" })
+  ];
+  assert.deepEqual(selectClipsRelativeToPlayhead(tracks, 0.3, "forward"), ["cross", "start", "c", "a"]);
+  assert.deepEqual(selectClipsRelativeToPlayhead(tracks, 0.3, "forward", { startsOnly: true }), ["start", "a"]);
+  assert.deepEqual(selectClipsRelativeToPlayhead(tracks, 0.3, "backward"), ["end", "cross", "c"]);
+  tracks[0]!.subTracksCollapsed = true;
+  assert.deepEqual(selectClipsRelativeToPlayhead(tracks, 0.3, "forward"), ["cross", "start", "a"]);
+  assert.deepEqual(selectClipsRelativeToPlayhead(tracks, 0, "backward"), []);
+});
+
+test("half-open edits classify empty groups by start and keep sub-frame edges exact", () => {
+  const tracks = [makeTrack("groups", [
+    makeTextClip("before", "groups", 0.1, 0.2),
+    { ...rippleGroup("atIn", 0.3, 0), tracks: [] },
+    { ...rippleGroup("atOut", 0.6, 0), tracks: [] },
+    makeTextClip("after", "groups", 0.7, 0.3)
+  ])];
+  const options = { rootMarkers: markerTimes(0.2, 0.3, 0.5, 0.6), workArea: { inMs: 0.3, outMs: 0.6 } };
+  const insert = planInsertBlankTime(tracks, 0.3, 0.1, options)!;
+  assert.deepEqual(insert.tracks[0]!.clips.map(c => c.startTime), [0.1, 0.4, 0.7, 0.8]);
+  assert.deepEqual(insert.rootMarkers.map(m => m.timeMs), [0.2, 0.4, 0.6, 0.7]);
+  assert.deepEqual(insert.workArea, { inMs: 0.4, outMs: 0.7 });
+  const extract = planExtractWorkArea(tracks, { startMs: 0.3, endMs: 0.6 }, options)!;
+  assert.deepEqual(extract.tracks[0]!.clips.map(c => [c.id, c.startTime]), [["before", 0.1], ["atOut", 0.3], ["after", 0.4]]);
+  assert.deepEqual(extract.rootMarkers.map(m => [m.id, m.timeMs]), [["m0.2", 0.2], ["m0.6", 0.3]]);
+  assert.equal(planExtractWorkArea(tracks, { startMs: 1, endMs: 1 }), null);
+});
+
+test("both ripple plans preserve animation, sliced effects, audio source, same-cut and later references on collapsed lanes", () => {
+  const { danmu } = setup();
+  const base = danmu.danmus[0]!;
+  const options = { resources: new Map([[base.id, base]]), audioDurations: new Map([["res_audio", 4500]]) };
+  const parent = makeTextClip("p", "main", 0, 4000, {
+    keyframes: [{ id: "k", timeMs: 4000, properties: { x: "100%" }, easing: "cubic-bezier(0.25,0.1,0.25,1)" }],
+    effects: [buildInstance(fadeIn, "text", defaultEffectParams(fadeIn), { span: [500, 3500] }, 4000)]
+  });
+  const child = makeTextClip("ch", "kids", 0, 4000, {
+    parentClipId: "p", keyframes: [{ id: "s", timeMs: 4000, properties: { x: "100%" }, easing: "steps(8,end)" }]
+  });
+  const camera = makeCameraClip("cam", "sub", 0, 4000, {
+    targetClipIds: ["p", "ch"], inheritedTargets: { trackId: "main", clipIds: ["ch"] },
+    keyframes: [{ id: "ck", timeMs: 4000, properties: { camX: 40 }, easing: "steps(8,end)" }]
+  });
+  const tracks = [
+    makeTrack("kids", [child, makeTextClip("late", "kids", 3000, 500, { parentClipId: "p" })]),
+    makeTrack("main", [parent], {
+      subTracks: [{ id: "sub", kind: "camera", name: "camera", visible: true, locked: false, clips: [camera] }]
+    }),
+    makeTrack("audio", [makeAudioClip("a", "audio", 0, 4000, 500)], { type: "audio" }),
+    makeTrack("groups", [rippleGroup("safe", 0, 3000), rippleGroup("move", 3000, 500)]),
+    makeTrack("locked", [makeTextClip("fixed", "locked", 0, 4000)], { locked: true,
+      subTracks: [{ id: "sub2", kind: "camera", name: "fixed", visible: true, locked: false, clips: [makeCameraClip("blocked", "sub2", 0, 4000)] }]
+    })
+  ];
+  const before = structuredClone(tracks);
+  for (const insert of [true, false]) {
+    const plan = insert ? planInsertBlankTime(tracks, 1000, 2000, { ...options, mode: "split" })
+      : planExtractWorkArea(tracks, { startMs: 1000, endMs: 2000 }, options);
+    assert.ok(plan);
+    const [kids, main, audio, groups, fixed] = plan.tracks;
+    const [left, right] = main!.clips as TimelineResourceClip[];
+    const rightChild = kids!.clips[1] as TimelineResourceClip;
+    const rightCam = main!.subTracks![0]!.clips[1] as TimelineCameraClip;
+    const start = insert ? 3000 : 1000;
+    const offset = insert ? 1000 : 2000;
+    assert.deepEqual([left!.duration, right!.startTime, right!.duration], [1000, start, 4000 - offset]);
+    assert.equal(left!.id, "p");
+    assert.notEqual(right!.id, "p");
+    assert.equal(rightChild.parentClipId, right!.id);
+    assert.equal(kids!.clips[2]!.parentClipId, right!.id);
+    assert.deepEqual(rightCam.targetClipIds, [right!.id, rightChild.id]);
+    assert.deepEqual(rightCam.inheritedTargets, { trackId: "main", clipIds: [rightChild.id] });
+    assert.deepEqual(main!.subTracks![0]!.clips[0]!.targetClipIds, ["p", "ch"]);
+    assert.equal(rightCam.camera.camX, offset / 100);
+    assert.equal(rightCam.startTime, start);
+    assert.equal(rightChild.keyframes![0]!.interpolation, "step");
+    assert.match(right!.keyframes![0]!.easing!, /^cubic-bezier/);
+    assert.deepEqual(left!.effects![0]!.span, [500, 1000]);
+    assert.deepEqual(right!.effects![0]!.span, [0, 3500 - offset]);
+    assert.notEqual(left!.effects![0]!.id, right!.effects![0]!.id);
+    for (const t of [0, 250, 500, 999]) {
+      const x = (clip: TimelineResourceClip, ms: number) => parseFloat(String(getEffectiveDanmuAtTime(base, clip, ms).x));
+      assert.ok(Math.abs(x(parent, t) - x(left!, t)) < 0.01);
+      assert.ok(Math.abs(x(parent, offset + t) - x(right!, start + t)) < 0.01);
+      assert.equal(x(child, offset + t), x(rightChild, start + t));
+    }
+    assert.deepEqual(audio!.clips.map(c => [c.startTime, c.duration, c.sourceInMs]), [[0, 1000, 500], [start, 4000 - offset, offset + 500]]);
+    assert.equal(plan.skippedLockedTracks, 2);
+    assert.deepEqual(fixed, before[4]);
+    assert.deepEqual(plan.protectedGroups, ["safe"]);
+    assert.deepEqual(groups!.clips[0], before[3]!.clips[0]);
+    assert.equal(groups!.clips[1]!.startTime, insert ? 5000 : 2000);
+    assert.deepEqual(tracks, before);
+  }
+});
+
+for (const operation of ["extract", "insert"] as const) {
+  const apply = (timeline: ReturnType<typeof useTimelineStore>) => {
+    timeline.setWorkArea(1000, 2000);
+    timeline.setCurrentTime(1000);
+    return operation === "extract" ? timeline.extractWorkArea() : timeline.insertBlankTimeAtPlayhead(500, { mode: "split" });
+  };
+
+  for (const scope of ["targets", "track"] as const) {
+    test(`${operation} inside a group preserves the external ${scope} camera on both 3D halves`, () => {
+      const { timeline } = setup();
+      const offset = scope === "targets" ? 0 : 800;
+      timeline.loadTimeline([makeTrack("main", [makeTextClip("layer", "main", offset, 5000, { threeD: true })])]);
+      const camera = scope === "targets" ? timeline.addCameraForClip("layer")
+        : timeline.addCameraClip({ trackId: "main", scope, startTime: offset, duration: 5000 });
+      assert.ok(camera);
+      timeline.setSelectedClip("layer");
+      const group = timeline.createGroup()!;
+      timeline.enterGroup(group.id);
+      const original = timeline.rootTracks;
+      const before = JSON.stringify(original);
+      assert.ok(apply(timeline).applied);
+      const [left, right] = timeline.tracks[0]!.clips;
+      const scene = buildCameraSceneContext(timeline.rootTracks);
+      for (const part of [left!, right!]) {
+        assert.equal(resolveActiveCameraEntry(scene, part.id, offset + part.startTime + 100)?.clip.id, camera.id);
+      }
+      const external = timeline.rootTracks.find(t => t.id === "main")!.subTracks![0]!.clips[0]!;
+      assert.deepEqual(scope === "targets" ? external.targetClipIds : external.inheritedTargets?.clipIds, ["layer", right!.id]);
+      assert.equal(JSON.stringify(original), before);
+    });
+  }
+
+  test(`${operation} moves a grouped child with the right parent without changing group-local time`, () => {
+    const { timeline, danmu } = setup();
+    timeline.loadTimeline([
+      makeTrack("main", [makeTextClip("parent", "main", 0, 5000)]),
+      makeTrack("kids", [makeTextClip("child", "kids", 3000, 1000, { parentClipId: "parent" })])
+    ]);
+    timeline.setSelectedClip("child");
+    const group = timeline.createGroup()!;
+    const original = JSON.stringify(group);
+    assert.ok(apply(timeline).applied);
+    const link = diagnoseParentClipLink(timeline.rootTracks, "child", danmu.danmus);
+    assert.deepEqual(link.issues, []);
+    assert.equal(link.parentClipId, timeline.tracks[0]!.clips[1]!.id);
+    assert.equal(link.childGlobalStart, operation === "extract" ? 2000 : 3500);
+    assert.equal(timeline.tracks[1]!.clips[0]!.tracks![0]!.clips[0]!.startTime, 0);
+    assert.equal(JSON.stringify(group), original);
+  });
+
+  for (const locked of ["child", "camera"]) test(`${operation} rejects a required locked ${locked} rewrite atomically`, () => {
+    const { timeline } = setup();
+    const group = rippleGroup("kids", 3000, 1000);
+    group.tracks[0]!.clips[0]!.parentClipId = "parent";
+    group.tracks[0]!.locked = true;
+    const inner = rippleGroup("inner", 2000, 5000);
+    const camera = makeCameraClip("external", "sub", 2000, 5000, {
+      scope: "track", inheritedTargets: { trackId: "main", clipIds: ["inner_inner"] }
+    });
+    const tracks = locked === "child"
+      ? [makeTrack("main", [makeTextClip("parent", "main", 0, 5000)]), makeTrack("groups", [group])]
+      : [makeTrack("groups", [inner]), makeTrack("main", [], { type: "danmu", locked: true,
+          subTracks: [{ id: "sub", kind: "camera", name: "cam", visible: true, locked: false, clips: [camera] }]
+        })];
+    timeline.loadTimeline(tracks, { markers: markerTimes(1000, 3000) });
+    if (locked === "camera") timeline.enterGroup("inner");
+    const before = JSON.stringify(timeline.rootTracks);
+    assert.equal(apply(timeline).reason, "references");
+    assert.equal(JSON.stringify(timeline.rootTracks), before);
+    assert.deepEqual(timeline.rootMarkers, markerTimes(1000, 3000));
+    assert.deepEqual(timeline.workArea, { startMs: 1000, endMs: 2000 });
+  });
+
+  test(`${operation} uses global time for unsplit references and leaves earlier locked targets alone`, () => {
+    const { timeline, danmu } = setup();
+    const inner = rippleGroup("inner", 2000, 5000);
+    const earlier = makeCameraClip("earlier", "sub", 2000, 1000, { targetClipIds: ["inner_inner"] });
+    const later = makeCameraClip("later", "late", 4000, 1000, { targetClipIds: ["inner_inner"] });
+    timeline.loadTimeline([makeTrack("groups", [inner]), makeTrack("outer", [
+      makeTextClip("early", "outer", 2000, 1000, { parentClipId: "inner_inner" }),
+      makeTextClip("lateChild", "outer", 4000, 1000, { parentClipId: "inner_inner" })
+    ], { subTracks: [
+      { id: "sub", kind: "camera", name: "early", visible: true, locked: true, clips: [earlier] },
+      { id: "late", kind: "camera", name: "late", visible: true, locked: false, clips: [later] }
+    ] })]);
+    timeline.enterGroup("inner");
+    assert.ok(apply(timeline).applied);
+    const rightId = timeline.tracks[0]!.clips[1]!.id;
+    const outer = timeline.rootTracks[1]!;
+    assert.equal(outer.clips[0]!.parentClipId, "inner_inner");
+    assert.deepEqual(outer.subTracks![0]!.clips[0], earlier);
+    assert.equal(diagnoseParentClipLink(timeline.rootTracks, "lateChild", danmu.danmus).status, "ok");
+    assert.equal(outer.clips[1]!.parentClipId, rightId);
+    assert.deepEqual(outer.subTracks![1]!.clips[0]!.targetClipIds, [rightId]);
+  });
+}
+
+const animatedResources: AnyDanmu[] = [
+  { id: "text", type: "text", content: "base" },
+  { id: "button", type: "button", text: "base" },
+  { id: "path", type: "path", d: "M0 0L10 10" }
+];
+for (const resource of animatedResources) {
+  for (const insert of [true, false]) {
+    test(`${insert ? "split insertion" : "extraction"} preserves ${resource.type} before a delayed base and its later easing`, () => {
+      const options = { resources: new Map([[resource.id, resource]]) };
+      const clip = makeTextClip("animated", "t", 0, 5000, {
+        resourceId: resource.id, overrides: { x: "20%" }, baseKeyframeTimeMs: 2000, z: 20,
+        keyframes: [
+          { id: "early", timeMs: 0, properties: { x: "80%", z: 80 } },
+          { id: "late", timeMs: 4000, properties: { x: "60%", z: 60 }, easing: insert ? "ease-in" : "steps(4,end)" }
+        ]
+      });
+      const tracks = [makeTrack("t", [clip])];
+      const plan = insert ? planInsertBlankTime(tracks, 1000, 500, { ...options, mode: "split" })
+        : planExtractWorkArea(tracks, { startMs: 500, endMs: 1000 }, options);
+      const [left, right] = plan!.tracks[0]!.clips;
+      const x = (part: TimelineClip, local: number) => getEffectiveDanmuAtTime(resource, part, part.startTime + local).x;
+      assert.equal(x(right!, 500), "35%");
+      assert.equal(right!.baseKeyframeTimeMs, 1000);
+      assert.equal(right!.overrides?.x, "20%");
+      assert.equal(right!.z, 20);
+      assert.equal(right!.keyframes![0]!.timeMs, 0);
+      assert.equal(right!.keyframes![0]!.properties.x, "50%");
+      assert.equal(right!.keyframes!.at(-1)!.easing, clip.keyframes![1]!.easing);
+      for (const t of [0, 250, left!.duration]) {
+        assert.equal(x(left!, t), x(clip, t));
+        assert.equal(evaluateClipZAtTime(left!, t), evaluateClipZAtTime(clip, t));
+      }
+      for (const t of [0, 500, 1000, 1499, 1500, 2000, 3000]) {
+        assert.equal(x(right!, t), x(clip, t + 1000));
+        assert.equal(evaluateClipZAtTime(right!, t), evaluateClipZAtTime(clip, t + 1000));
+      }
+    });
+  }
+}
+
+for (const operation of ["split insertion", "extraction"] as const) {
+  const insert = operation === "split insertion";
+  const rightOffset = insert ? 1000 : 2000;
+  const edit = (resource: AnyDanmu, clip: TimelineResourceClip) => {
+    const tracks = [makeTrack("t", [clip])];
+    assert.equal(parseBas(compileTimelineToBas(tracks, [resource])).defs.length, 1);
+    const resources = new Map([[resource.id, resource]]);
+    const plan = insert ? planInsertBlankTime(tracks, 1000, 500, { resources, mode: "split" })
+      : planExtractWorkArea(tracks, { startMs: 1000, endMs: 2000 }, { resources });
+    assert.ok(plan);
+    const parsed = parseBas(compileTimelineToBas(plan.tracks, [resource]));
+    assert.equal(parsed.defs.length, 2);
+    return { parts: plan.tracks[0]!.clips, parsed };
+  };
+
+  for (const easing of [undefined, "steps(5,end)"]) {
+    const label = `${operation} (${easing ?? "linear"})`;
+    for (const type of ["text", "button"] as const) {
+      test(`${label} keeps the ${type} gradient without creating host color keyframes`, () => {
+        const resource: AnyDanmu = type === "text"
+          ? { id: "r", type, content: "host", x: "0%", color: 0xffffff }
+          : { id: "r", type, text: "host", x: "0%", textColor: 0xffffff };
+        const clip = makeTextClip("host", "t", 0, 4000, {
+          resourceId: resource.id,
+          overrides: easing && type === "text" ? { color: 0x123456 } : undefined,
+          keyframes: [{ id: "move", timeMs: 4000, properties: { x: "80%" }, easing }],
+          effects: [buildInstance(colorGradient, type, defaultEffectParams(colorGradient), { span: [0, 4000] }, 4000)]
+        });
+        const { parts, parsed } = edit(resource, clip);
+        const animations: Record<string, { duration: number; valueEnd: { color?: number } }[]> = pretreatBas(parsed).animations;
+        for (const [index, part] of parts.entries()) {
+          assert.ok(part.kind === "resource");
+          const offset = index === 0 ? 0 : rightOffset;
+          const end = index === 0 ? 1000 : 4000;
+          const effect = part.effects?.[0];
+          assert.ok(effect && effect.pluginId === colorGradient.id);
+          assert.deepEqual(effect.span, [0, end - offset]);
+          assert.deepEqual(effect.range, [offset / 4000, end / 4000]);
+          assert.ok(part.keyframes?.length);
+          for (const frame of part.keyframes) assert.equal("color" in frame.properties, false);
+          const base = getEffectiveDanmuAtTime(resource, { ...part, effects: [] }, part.startTime);
+          assert.ok(base.type === type);
+          assert.equal(base.type === "text" ? base.color : base.textColor, easing && type === "text" ? 0x123456 : 0xffffff);
+          for (const t of [0, part.duration / 2, part.duration]) {
+            const sample = getEffectiveDanmuAtTime(resource, part, part.startTime + t);
+            assert.ok(sample.type === type);
+            assert.equal(sample.x, getEffectiveDanmuAtTime(resource, clip, offset + t).x);
+            assert.equal(sample.type === "text" ? sample.color : sample.textColor,
+              resolveEffectColorAtTime(clip.effects, offset + t, 4000));
+          }
+          const segments = animations[basNameForClip(part.id)]!;
+          const gradient = segments.filter(s => s.duration > 0 && s.valueEnd.color !== undefined);
+          assert.ok(gradient.length > 0);
+          assert.equal(gradient.at(-1)!.valueEnd.color, resolveEffectColorAtTime(clip.effects, end, 4000));
+        }
+      });
+    }
+
+    test(`${label} preserves explicit host color animation, fade and the gradient conflict`, () => {
+      const resource: AnyDanmu = { id: "r", type: "text", content: "host", color: 0x808080 };
+      const clip = makeTextClip("host", "t", 0, 4000, {
+        resourceId: resource.id,
+        keyframes: [{ id: "black", timeMs: 4000, properties: { color: 0 }, easing }],
+        effects: [buildInstance(fadeIn, "text", defaultEffectParams(fadeIn), { span: [0, 4000] }, 4000)]
+      });
+      const { parts } = edit(resource, clip);
+      for (const [index, part] of parts.entries()) {
+        assert.ok(part.kind === "resource");
+        assert.equal(part.effects?.[0]?.pluginId, fadeIn.id);
+        assert.ok(part.keyframes?.some(frame => frame.properties.color !== undefined));
+        for (const t of [0, part.duration / 2, part.duration]) {
+          const sample = getEffectiveDanmuAtTime(resource, part, part.startTime + t);
+          const original = getEffectiveDanmuAtTime(resource, clip, (index === 0 ? 0 : rightOffset) + t);
+          assert.ok(sample.type === "text" && original.type === "text");
+          assert.equal(sample.color, original.color);
+          assert.equal(sample.opacity, original.opacity);
+        }
+        const gradient = buildInstance(colorGradient, "text", defaultEffectParams(colorGradient), { span: [0, part.duration] }, part.duration);
+        const conflict = { ...part, effects: [gradient] };
+        assert.throws(() => compileTimelineToBas([makeTrack("t", [conflict])], [resource]), /Effect timing conflicts with animated color/);
+      }
+    });
+  }
+}
+
+test("extract one-sided trims, removes whole groups and empty cameras, and cleans links across the root", () => {
+  const { timeline, assets } = setup();
+  assets.upsertAsset({ id: "res_audio", type: "audio-file", binId: null, audio: { id: "res_audio", name: "test", duration: 3000 } });
+  timeline.loadTimeline([
+    makeTrack("groups", [rippleGroup("whole", 1000, 1000), rippleGroup("protected", 1900, 500)], {
+      subTracks: [{ id: "empty", kind: "camera", name: "empty", visible: true, locked: false, clips: [makeCameraClip("del", "empty", 1000)] }]
+    }),
+    makeTrack("t", [
+      makeTextClip("left", "t", 0, 1500, {
+        keyframes: [{ id: "outside", timeMs: 1400, properties: { x: "50%" } }],
+        effects: [buildInstance(fadeIn, "text", defaultEffectParams(fadeIn), { span: [500, 1500] }, 1500)]
+      }),
+      makeTextClip("right", "t", 1500, 1000, { parentClipId: "whole_inner", keyframes: [
+        { id: "r", timeMs: 1000, properties: { x: "100%" }, easing: "steps(4,end)" }
+      ] })
+    ], { subTracks: [{ id: "cam", kind: "camera", name: "cam", visible: true, locked: false, clips: [
+      makeCameraClip("keep", "cam", 2000, 500, { targetClipIds: ["whole_inner", "right"], inheritedTargets: { trackId: "t", clipIds: ["whole_inner"] } })
+    ] }] }),
+    makeTrack("audio", [makeAudioClip("sound", "audio", 1400, 1800, 100)], { type: "audio" })
+  ]);
+  timeline.setWorkArea(1000, 2000);
+  assert.deepEqual(timeline.extractWorkArea().protectedGroups, ["protected"]);
+  assert.deepEqual(timeline.tracks[0]!.clips.map(c => [c.id, c.startTime]), [["protected", 1900]]);
+  assert.equal(timeline.tracks[0]!.subTracks, undefined);
+  const [left, right] = timeline.tracks[1]!.clips;
+  assert.equal(left!.duration, 1000);
+  assert.equal(left!.keyframes![0]!.timeMs, 1400);
+  assert.deepEqual(left!.effects![0]!.span, [500, 1000]);
+  assert.deepEqual([right!.id, right!.startTime, right!.duration, right!.parentClipId], ["right", 1000, 500, undefined]);
+  assert.equal(right!.overrides?.x, "50%");
+  const cam = timeline.tracks[1]!.subTracks![0]!.clips[0]!;
+  assert.deepEqual(cam.targetClipIds, ["right"]);
+  assert.deepEqual(cam.inheritedTargets!.clipIds, []);
+  const sound = timeline.tracks[2]!.clips[0]!;
+  assert.deepEqual([sound.startTime, sound.duration, sound.sourceInMs], [1000, 1200, 700]);
+});
+
+test("nested ripple filters markers by the old inclusive scope before retiming, and rejects locked ancestors", () => {
+  const { timeline } = setup();
+  const group = rippleGroup("nested", 200, 3000);
+  timeline.loadTimeline([makeTrack("outer", [{ kind: "group", id: "g", trackId: "outer", startTime: 800, duration: 3200,
+    tracks: [makeTrack("groups", [group])] }])], { markers: markerTimes(999.9, 1000, 1999.9, 2000, 3000, 4000, 4000.1) });
+  timeline.enterGroup("g");
+  timeline.enterGroup("nested");
+  timeline.setCurrentTime(1000);
+  timeline.setWorkArea(1000, 2000);
+  timeline.rootTracks[0]!.locked = true;
+  const original = JSON.stringify(timeline.rootTracks);
+  assert.equal(timeline.insertBlankTimeAtPlayhead(500, { mode: "split" }).reason, "locked");
+  assert.equal(timeline.extractWorkArea().reason, "locked");
+  assert.equal(timeline.selectClipsFromPlayhead("forward").reason, "locked");
+  assert.equal(JSON.stringify(timeline.rootTracks), original);
+  assert.deepEqual(timeline.rootMarkers, markerTimes(999.9, 1000, 1999.9, 2000, 3000, 4000, 4000.1));
+  timeline.rootTracks[0]!.locked = false;
+  timeline.extractWorkArea();
+  assert.deepEqual(timeline.rootMarkers.map(m => m.timeMs), [999.9, 1000, 1999.9, 2000, 3000, 4000.1]);
+  timeline.insertBlankTimeAtPlayhead(1500);
+  assert.deepEqual(timeline.rootMarkers.map(m => m.timeMs), [999.9, 1000, 1999.9, 3500, 4000.1, 4500]);
+  assert.equal(timeline.rootDuration, 4500);
+});
+
+test("invalid times, bad animation and out-of-bounds source windows never partially apply a ripple", () => {
+  const { timeline, assets } = setup();
+  assets.upsertAsset({ id: "res_audio", type: "audio-file", binId: null, audio: { id: "res_audio", name: "test", duration: 3000 } });
+  timeline.loadTimeline([makeTrack("t", [makeTextClip("shift", "t", 2000)]),
+    makeTrack("audio", [makeAudioClip("a", "audio", 0, 3000, 0.1)], { type: "audio" })], { markers: markerTimes(1000) });
+  timeline.setCurrentTime(1000);
+  assert.equal(timeline.extractWorkArea().applied, false);
+  timeline.setWorkArea(1000, 2000);
+  const before = JSON.stringify(timeline.rootTracks);
+  for (const delta of [0, -1, 0.01, NaN, Infinity, Number.MAX_VALUE]) assert.equal(timeline.insertBlankTimeAtPlayhead(delta).applied, false);
+  assert.equal(timeline.insertBlankTimeAtPlayhead(500, { mode: "split" }).applied, false);
+  assert.equal(timeline.extractWorkArea().applied, false);
+  assert.equal(JSON.stringify(timeline.rootTracks), before);
+  timeline.tracks[1] = makeTrack("bad", [makeTextClip("bad", "bad", 0, 3000, { keyframes: [
+    { id: "k", timeMs: 3000, properties: { x: "80%" }, easing: "invalid" }
+  ] })]);
+  assert.equal(timeline.extractWorkArea().applied, false);
+  assert.equal(timeline.tracks[0]!.clips[0]!.startTime, 2000);
+  assert.deepEqual(timeline.workArea, { startMs: 1000, endMs: 2000 });
+  assert.deepEqual(timeline.rootMarkers, markerTimes(1000));
+});
+
+test("a locked external camera prevents destructive cleanup; an unlocked one is cleaned across scopes", async () => {
+  await withDomStubs(async () => {
+    const { timeline } = setup();
+    const nested = rippleGroup("nested", 500, 2000);
+    const external = makeCameraClip("camera", "sub", 0, 3000, {
+      targetClipIds: ["nested_inner"], inheritedTargets: { trackId: "main", clipIds: ["nested_inner"] }
+    });
+    timeline.loadTimeline([makeTrack("groups", [nested]), makeTrack("main", [], { type: "danmu", subTracks: [
+      { id: "sub", name: "cam", kind: "camera", locked: true, visible: true, clips: [external] }
+    ] })], { markers: markerTimes(499.9, 500, 2499.9, 2500, 2500.1) });
+    const { result: history, unmount } = mountHistory(() => useProjectHistory(ref(false), "locked-reference"));
+    try {
+      timeline.enterGroup("nested");
+      timeline.setWorkArea(0, 2000);
+      const original = JSON.stringify(timeline.rootTracks);
+      assert.equal(timeline.extractWorkArea().reason, "references");
+      await nextTick();
+      assert.equal(history.undoCount.value, 0);
+      assert.equal(JSON.stringify(timeline.rootTracks), original);
+      assert.deepEqual(timeline.markers.map(m => m.timeMs), [0, 1999.9, 2000]);
+      timeline.leaveGroup();
+      timeline.toggleTrackLock("sub");
+      timeline.enterGroup("nested");
+      timeline.setWorkArea(0, 2000);
+      assert.ok(timeline.extractWorkArea().applied);
+      assert.deepEqual(timeline.rootMarkers.map(m => m.timeMs), [499.9, 500, 2500.1]);
+      assert.equal(timeline.duration, 0);
+      const camera = timeline.rootTracks[1]!.subTracks![0]!.clips[0]!;
+      assert.deepEqual(camera.targetClipIds, []);
+      assert.deepEqual(camera.inheritedTargets?.clipIds, []);
+      assert.equal(history.undoCount.value, 2);
+      assert.ok(await history.undo());
+      assert.deepEqual(timeline.activeGroupPath, ["nested"]);
+      assert.equal(timeline.duration, 2000);
+      assert.deepEqual(timeline.workArea, { startMs: 0, endMs: 2000 });
+      assert.deepEqual(timeline.rootTracks[1]!.subTracks![0]!.clips[0]!.targetClipIds, ["nested_inner"]);
+    } finally {
+      unmount();
+    }
+  });
+});
 
 test("computeTrimClipToPlayhead validates boundaries, minDuration, group exclusion, and audio sourceInMs", () => {
   const text = makeTextClip("c1", "t1", 1000, 3000);

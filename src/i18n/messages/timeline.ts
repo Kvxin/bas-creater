@@ -160,6 +160,15 @@ const zhCN = {
     detectedCount: '已检测 {n} 个节拍',
     beatItemTitle: '节拍标记 · {time}（点击跳转，右键编辑时间）',
   },
+  ripple: {
+    edit: '编辑', insert: '在播放头插入空白时间', extract: '波纹提取工作区（移除区间并前移闭合）',
+    duration: '空白时长', example: '2s / 500ms / 00:03.000', invalidTime: '请输入大于零的时长，例如 2s、500ms 或 00:03.000。',
+    crossing: '跨越播放头的片段', keep: '保持片段完整', split: '在播放头自动拆分并顺移',
+    markers: '同步顺移播放头及之后的标记', confirm: '插入', dismiss: '关闭提示',
+    skipped: '已跳过 {n} 条锁定轨道', protected: '已保留 {n} 个跨界分组：{names}',
+    locked: '外层分组所在轨道已锁定。', references: '需要更新锁定片段的引用，未执行波纹编辑。',
+    invalid: '无法完成波纹编辑，请检查片段时间、素材长度和关键帧缓动。', empty: '没有可移动或移除的内容。'
+  },
   workArea: {
     rangeTitle: '工作区 · {start} – {end}（双击或 {shortcut} 清除）',
     inMarker: '入点 · {time}',
@@ -367,6 +376,15 @@ const en: typeof zhCN = {
     detectedCount: 'Detected {n} beats',
     beatItemTitle: 'Beat marker · {time} (click to seek, right-click to edit time)',
   },
+  ripple: {
+    edit: 'Edit', insert: 'Insert blank time at playhead', extract: 'Extract work area and close gap',
+    duration: 'Blank duration', example: '2s / 500ms / 00:03.000', invalidTime: 'Enter a positive duration, e.g. 2s, 500ms or 00:03.000.',
+    crossing: 'Clips crossing the playhead', keep: 'Keep clips intact', split: 'Split at playhead and shift right',
+    markers: 'Shift markers at and after the playhead', confirm: 'Insert', dismiss: 'Dismiss notice',
+    skipped: 'Locked tracks skipped: {n}', protected: 'Groups kept intact ({n}): {names}',
+    locked: 'An enclosing group is on a locked track.', references: 'Ripple edit canceled because it would change a reference in a locked clip.',
+    invalid: 'Ripple edit failed. Check clip timing, source length and keyframe easing.', empty: 'Nothing to move or remove.'
+  },
   workArea: {
     rangeTitle: 'Work area · {start} – {end} (double-click or {shortcut} to clear)',
     inMarker: 'Work area In · {time}',
@@ -570,6 +588,15 @@ const ja: typeof zhCN = {
     detectError: '音声のデコードに失敗したため、ビートマーカーを追加できませんでした。',
     detectedCount: '{n} 個のビートを検出',
     beatItemTitle: 'ビートマーカー · {time}（クリックで移動、右クリックで時刻を編集）',
+  },
+  ripple: {
+    edit: '編集', insert: '再生ヘッドに空白時間を挿入', extract: 'ワークエリアを削除して間隔を詰める',
+    duration: '空白の長さ', example: '2s / 500ms / 00:03.000', invalidTime: '正の時間を入力してください（例：2s、500ms、00:03.000）。',
+    crossing: '再生ヘッドをまたぐクリップ', keep: 'クリップを分割しない', split: '再生ヘッドで分割して右に移動',
+    markers: '再生ヘッド以降のマーカーも移動', confirm: '挿入', dismiss: '通知を閉じる',
+    skipped: 'ロック中のトラックを {n} 本スキップしました', protected: '境界をまたぐグループを {n} 個保持しました：{names}',
+    locked: '上位グループのトラックがロックされています。', references: 'ロック中のクリップの参照先を変更する必要があるため、リップル編集を中止しました。',
+    invalid: 'リップル編集に失敗しました。時間、素材の長さ、イージングを確認してください。', empty: '移動または削除できる内容がありません。'
   },
   workArea: {
     rangeTitle: 'ワークエリア · {start} – {end}（ダブルクリックまたは {shortcut} で消去）',

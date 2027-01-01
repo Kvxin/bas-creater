@@ -60,6 +60,8 @@ export const SHORTCUT_REGISTRY = [
   gesture("playback", "removeMarker", "Alt+click", "marker"),
   gesture("playback", "cancelSnap", "Shift+drag", "ruler"),
   binding("timeline", "selectAll", "Mod+A"),
+  binding("timeline", "selectForward", "A"),
+  binding("timeline", "selectBackward", "Shift+A"),
   binding("timeline", "copy", "Mod+C"),
   binding("timeline", "cut", "Mod+X"),
   binding("timeline", "paste", "Mod+V"),

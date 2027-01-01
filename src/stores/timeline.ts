@@ -52,7 +52,11 @@ import { findEffectTimingConflict } from "@/core/compiler";
 import type { CanvasAlignAction, CanvasAlignTarget } from "@/core/canvasAlign";
 import { buildAnchorCompensationPatch, type TextAnchor } from "@/core/canvasAnchor";
 import { resolveDanmuDefaults } from "@/core/danmuDefaults";
-import { splitCameraClip, splitClipAnimation, splitTimelineClipParts } from "@/core/splitClip";
+import { remapSplitReferences, splitCameraClip, splitClipAnimation, splitTimelineClipParts } from "@/core/splitClip";
+import {
+  LockedRippleReferenceError, planExtractWorkArea, planInsertBlankTime, selectClipsRelativeToPlayhead,
+  type InsertBlankOptions, type PlayheadDirection, type TimeRipplePlan
+} from "@/core/timelineTimeRipple";
 import { planTextSplitLayout, type TextSplitMode } from "@/core/textSplit";
 import { buildPenPath, type PenAnchor } from "@/core/svgPath";
 import { createTextMeasure, estimateTextAnchorSize } from "@/utils/textMeasure";
@@ -123,6 +127,7 @@ import {
 import { detectAudioBeatsFromUrl } from "@/utils/audio/audio-beats";
 import {
   applyClipUpdates,
+  areSubTracksExpanded,
   applyTrackType,
   canMoveTrackInList,
   clearTrackTypeIfEmpty,
@@ -267,7 +272,7 @@ export const useTimelineStore = defineStore("timeline", () => {
   const setPlaybackRate = (rate: number) => {
     playbackRate.value = normalizePlaybackRate(rate);
   };
-  // 纯运行时预览循环与入/出点工作区状态，不写入 .basproj Schema，也不进入撤销栈。
+  // 预览循环和工作区不落盘。单独设置不入历史，跨轨波纹事务会附带操作前后的入/出点。
   const loopEnabled = ref(false);
   const workAreaInMs = ref<number | null>(null);
   const workAreaOutMs = ref<number | null>(null);
@@ -918,8 +923,10 @@ export const useTimelineStore = defineStore("timeline", () => {
     if (!removed.size) return;
     visitTimelineClips(rootTracks.value, (clip) => {
       if (clip.kind !== "camera") return;
-      if (clip.targetClipIds?.length) clip.targetClipIds = clip.targetClipIds.filter((id) => !removed.has(id));
-      if (clip.inheritedTargets) {
+      if (clip.targetClipIds?.some(id => removed.has(id))) {
+        clip.targetClipIds = clip.targetClipIds.filter((id) => !removed.has(id));
+      }
+      if (clip.inheritedTargets?.clipIds.some(id => removed.has(id))) {
         clip.inheritedTargets.clipIds = clip.inheritedTargets.clipIds.filter((id) => !removed.has(id));
       }
     });
@@ -2398,23 +2405,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
     if (entries.length === 0) return { count: 0, rightClipIds: [] };
     const idMap = new Map(entries.map((entry) => [entry.clip.id, entry.right.id]));
-    for (const entry of entries) {
-      if (entry.right.kind === "resource" && entry.right.parentClipId) {
-        const remapped = idMap.get(entry.right.parentClipId);
-        if (remapped) entry.right.parentClipId = remapped;
-      }
-      if (entry.right.kind === "camera") {
-        if (entry.right.targetClipIds) {
-          entry.right.targetClipIds = entry.right.targetClipIds.map((id) => idMap.get(id) ?? id);
-        }
-        if (entry.right.inheritedTargets) {
-          entry.right.inheritedTargets = {
-            ...entry.right.inheritedTargets,
-            clipIds: entry.right.inheritedTargets.clipIds.map((id) => idMap.get(id) ?? id)
-          };
-        }
-      }
-    }
+    for (const entry of entries) remapSplitReferences(entry.right, idMap);
 
     if (keep === "both" || keep === "right") {
       visitTimelineClips(rootTracks.value, (item) => {
@@ -2536,7 +2527,9 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const setSelectedClips = (ids: string[], primaryId?: string | null) => {
-    const validIds = [...new Set(ids)].filter((id) => findClipLocation(id));
+    // 全选及波纹后的选区校验按当前层批量查找，避免每个 ID 都重扫全轨道。
+    const available = ids.length > 1 ? new Set(trackLanes.value.flatMap(track => track.clips.map(clip => clip.id))) : null;
+    const validIds = [...new Set(ids)].filter(id => available ? available.has(id) : findClipLocation(id));
     const primary = primaryId && validIds.includes(primaryId) ? primaryId : (validIds[0] ?? null);
     const changed = primary !== primarySelectedClipId.value;
     const selectionCountChanged = validIds.length !== selectedClipIds.value.length;
@@ -2639,6 +2632,87 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   const rippleRemoveSelectedClips = (): number => rippleRemoveClips(selectedClipIds.value);
+
+  type TimeEditResult = Pick<TimeRipplePlan, "skippedLockedTracks" | "protectedGroups"> & {
+    applied: boolean;
+    reason?: "locked" | "references" | "invalid" | "empty";
+  };
+
+  const clearClipDetailSelection = () => {
+    selectedKeyframeId.value = null;
+    selectedKeyframeChannel.value = null;
+    selectedKeyframeKeys.value = [];
+    editingEffectId.value = null;
+  };
+
+  const selectClipsFromPlayhead = (direction: PlayheadDirection): TimeEditResult => {
+    if (effectScopeLocked.value) return { applied: false, reason: "locked", skippedLockedTracks: 0, protectedGroups: [] };
+    const ids = selectClipsRelativeToPlayhead(tracks.value, currentTime.value, direction);
+    setSelectedClips(ids);
+    clearClipDetailSelection();
+    const skippedLockedTracks = tracks.value.reduce((count, track) => count + Number(track.locked) +
+      (areSubTracksExpanded(track) ? track.subTracks!.filter(sub => track.locked || sub.locked).length : 0), 0);
+    return { applied: true, skippedLockedTracks, protectedGroups: [] };
+  };
+
+  const applyTimeRipple = (insert?: InsertBlankOptions & { deltaMs: number }): TimeEditResult => {
+    const reject = (reason: TimeEditResult["reason"]): TimeEditResult =>
+      ({ applied: false, reason, skippedLockedTracks: 0, protectedGroups: [] });
+    if (effectScopeLocked.value) return reject("locked");
+    const area = workArea.value;
+    if (!insert && !area) return reject("empty");
+    const audioDurations = new Map<string, number>();
+    for (const asset of useAssetsStore().assets) {
+      if (asset.type === "audio-file" && asset.audio.duration !== undefined) audioDurations.set(asset.id, asset.audio.duration);
+    }
+    for (const audio of useAudioStore().audioResources) {
+      if (audio.duration !== undefined) audioDurations.set(audio.id, audio.duration);
+    }
+    const options = {
+      groupPath: activeGroupPath.value,
+      resources: new Map(useDanmuStore().danmus.map(resource => [resource.id, resource])),
+      audioDurations, reference: canvasReferenceSize.value ?? undefined,
+      rootMarkers: rootMarkers.value, markerScope: activeMarkerScope.value,
+      workArea: { inMs: workAreaInMs.value, outMs: workAreaOutMs.value }
+    };
+    let plan: TimeRipplePlan | null;
+    try {
+      plan = insert
+        ? planInsertBlankTime(rootTracks.value, currentTime.value, insert.deltaMs, { ...options, ...insert })
+        : planExtractWorkArea(rootTracks.value, area!, options);
+    } catch (error) {
+      if (error instanceof LockedRippleReferenceError) return reject("references");
+      // 动画切片、源窗口或时间越界：不允许只闭合部分轨道。
+      return reject("invalid");
+    }
+    if (!plan) return reject("invalid");
+
+    const { skippedLockedTracks, protectedGroups } = plan;
+    const trackChanges = plan.tracks !== rootTracks.value;
+    const markerChanges = plan.rootMarkers !== rootMarkers.value;
+    if (!trackChanges && !markerChanges) {
+      // 保持完整时最长片段可能没动，出点右移后会被原有时长钳回原位。
+      const normalized = normalizeWorkArea(plan.workArea, { durationMs: duration.value, fps: fps.value });
+      if (normalized.inMs === workAreaInMs.value && normalized.outMs === workAreaOutMs.value) {
+        return { applied: false, reason: "empty", skippedLockedTracks, protectedGroups };
+      }
+    }
+    isPlaying.value = false;
+    if (trackChanges) {
+      rootTracks.value = plan.tracks;
+      clearClipDetailSelection();
+    }
+    if (markerChanges) rootMarkers.value = plan.rootMarkers;
+    workAreaInMs.value = plan.workArea.inMs;
+    workAreaOutMs.value = plan.workArea.outMs;
+    recalculateDuration();
+    if (!insert) currentTime.value = area!.startMs;
+    return { applied: true, skippedLockedTracks, protectedGroups };
+  };
+
+  const insertBlankTimeAtPlayhead = (deltaMs: number, options: InsertBlankOptions = {}) =>
+    applyTimeRipple({ ...options, deltaMs });
+  const extractWorkArea = () => applyTimeRipple();
 
   const clearWorkArea = () => {
     workAreaInMs.value = null;
@@ -3385,6 +3459,9 @@ export const useTimelineStore = defineStore("timeline", () => {
     canRippleRemoveSelectedClips,
     rippleRemoveClips,
     rippleRemoveSelectedClips,
+    insertBlankTimeAtPlayhead,
+    extractWorkArea,
+    selectClipsFromPlayhead,
     enterGroup,
     leaveGroup,
     navigateToGroup,
