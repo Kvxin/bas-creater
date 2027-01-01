@@ -162,6 +162,12 @@
 
 `planFollowPath` 让曲线预设和工程路径共用弧长采样，先用 `evaluateEasing` 计算整体进度，再映射到正向或逆向的弧长区间。切线按像素计算并展开连续角度；只对 `ANIMATABLE_KEYS_BY_TYPE` 含 `rotateZ` 的目标写入朝向。固定 4–60 段，自适应同时控制同一时刻的像素偏差与转角偏差，保留变速直线上的必要点。最终输出标准的百分比坐标、线性微段和可选角度，BAS 编译、导入与 v7 格式沿用现有契约。`node --import tsx --test tests/follow-path.test.ts` 通过真实解析器校验圆周和贝塞尔的时间、位置与旋转往返。
 
+## 阵列路径旋转
+
+`src/core/svgPath.ts` 的 `rotateSvgPathGeometry` 以规范化 `viewBox` 中心旋转，无视口时以路径包围盒中心旋转。`applyTransformToPathD` 在高精度模式下对弧线端点、半径和轴角使用与起点一致的精度，避免直径两端舍入后产生弧心偏移。`computeAutoPathViewBox` 包含描边斜接留白；宽度不足 1 时同步放大几何、视口和描边，显示尺寸扣除放大倍率。无有效几何时拒绝整批旋转。
+
+`DefPath` 仅给一个尺寸时按视口比例推导另一个，都未提供时取视口宽度的整数部分；无视口时忽略宽高。旋转后的宽高分别按新旧视口比换算，显式百分比保持百分比；中心补偿计入原有留白和 `xMidYMid meet` 的等比映射。`src/core/arrayCloner.ts` 将补偿乘实例缩放后换回工程百分比，同步加到基态及已有位置关键帧。各副本覆盖 `d`、`viewBox`、显示尺寸与必要的描边宽度，共享路径母版样式。输出仍是标准 `def path`，不引入旋转支架或路径动态缩放。对应测试为 `tests/array-cloner.test.ts` 和 `e2e/web/array-cloner.spec.ts`。
+
 ## Verification
 
 ```sh

@@ -1,0 +1,136 @@
+import { expect, test, type Page } from "@playwright/test";
+import { installWebDirectoryPickerBridge, selectProjectFolder } from "./helpers/fsaBridge";
+import { holdEndFrame } from "../shared/pacing";
+
+async function createProject(page: Page) {
+  await installWebDirectoryPickerBridge(page, `array-${Date.now()}`);
+  await page.goto("./");
+  await page.getByRole("button", { name: "新建项目" }).first().click();
+  await page.locator("#project-name").fill("阵列");
+  await selectProjectFolder(page);
+  await page.getByRole("button", { name: "创建项目" }).click();
+  await expect(page.locator('[data-ui="editor-shell"]')).toBeVisible();
+}
+
+const resources = (page: Page) => page.locator('[data-ui="timeline-tracks"] [data-clip-kind="resource"]');
+const groups = (page: Page) => page.locator('[data-ui="timeline-tracks"] [data-clip-kind="group"]');
+
+test("#137 text array previews all layouts and undoes the entire group", async ({ page }) => {
+  await createProject(page);
+  await page.locator('[data-ui="resources-header"] button[title="添加文本弹幕"]').click();
+  const row = page.locator(".resource-item").first();
+  await row.hover();
+  await row.locator('button[aria-label="添加到新轨道"]').click();
+  await resources(page).click({ button: "right" });
+  await page.getByText("阵列复制…", { exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  const points = dialog.locator("svg [data-copy]");
+  await expect(points).toHaveCount(6);
+  await dialog.getByRole("tab", { name: "网格" }).click();
+  await dialog.locator("#array-rows").fill("2");
+  await expect(points).toHaveCount(8);
+  await dialog.getByRole("tab", { name: "环形" }).click();
+  await dialog.locator("#array-count").fill("12");
+  await expect(points).toHaveCount(12);
+  await expect(page.locator("#danmaku .bas-danmaku-item-text")).toHaveCount(1);
+  await dialog.locator('[data-ui="array-apply"]').click();
+  await expect(groups(page)).toHaveCount(1);
+  await expect(resources(page)).toHaveCount(0);
+  await expect(page.locator("#danmaku .bas-danmaku-item-text")).toHaveCount(12);
+  await page.keyboard.press("Control+z");
+  await expect(groups(page)).toHaveCount(0);
+  await expect(resources(page)).toHaveCount(1);
+  await page.keyboard.press("Control+y");
+  await groups(page).dblclick();
+  await expect(resources(page)).toHaveCount(12);
+  await holdEndFrame();
+});
+
+test("#137 path array from the canvas bakes rotation without moving the pivot and preserves one-step undo", async ({ page }) => {
+  await createProject(page);
+  await page.locator('[data-ui="resources-header"] button[title="添加路径弹幕"]').click();
+  const row = page.locator(".resource-item").first();
+  await row.hover();
+  await row.locator('button[aria-label="添加到新轨道"]').click();
+  await page.locator('[data-path-preset="star"]').click();
+  const stage = page.locator("#danmaku .bas-danmaku-item-path svg");
+  const item = page.locator(".transform-target");
+  await expect(item).toBeVisible();
+  const original = await stage.locator("path").getAttribute("d");
+  // Rotate the actual start of the drawn contour around the original viewport center.
+  const geometry = (i: number) => stage.nth(i).evaluate(el => {
+    const p = el.querySelector("path")!;
+    const r = el.getBoundingClientRect();
+    const start = p.getPointAtLength(0).matrixTransform(p.getScreenCTM()!);
+    return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, x: start.x, y: start.y };
+  });
+  const before = await geometry(0);
+  const rect = (await item.boundingBox())!;
+  await page.mouse.click(rect.x + rect.width * 0.3, rect.y + rect.height * 0.3, { button: "right" });
+  await page.locator('[data-menu-action="clip.arrayClone"]').click();
+  const dialog = page.locator('[data-ui="array-dialog"]');
+  await dialog.locator("#array-count").fill("2");
+  await dialog.locator("#array-dxPercent").fill("0");
+  await dialog.locator("#array-rotateZStep").fill("45");
+  await expect(dialog.locator('[data-copy="2"] path')).toHaveAttribute("transform", "rotate(45)");
+  await dialog.getByRole("switch", { name: "打包为嵌套分组" }).click();
+  await dialog.locator('[data-ui="array-apply"]').click();
+  await expect(stage).toHaveCount(2);
+  await expect(groups(page)).toHaveCount(0);
+  const index = await stage.nth(0).locator("path").getAttribute("d") === original ? 1 : 0;
+  const rotated = await geometry(index);
+  const x = before.x - before.cx, y = before.y - before.cy;
+  expect(Math.abs(rotated.x - before.cx - (x - y) * Math.SQRT1_2)).toBeLessThan(0.25);
+  expect(Math.abs(rotated.y - before.cy - (x + y) * Math.SQRT1_2)).toBeLessThan(0.25);
+  await page.keyboard.press("Control+z");
+  await expect(resources(page)).toHaveCount(1);
+  await expect(stage.locator("path")).toHaveAttribute("d", original!);
+  await resources(page).click({ button: "right" });
+  await page.locator('[data-menu-action="clip.arrayClone"]').click();
+  await dialog.getByRole("tab", { name: "环形" }).click();
+  await dialog.getByRole("combobox").click();
+  await page.getByRole("option", { name: "沿切线" }).click();
+  await dialog.locator("#array-count").fill("8");
+  await expect(dialog.locator("[data-copy]")).toHaveCount(8);
+  await dialog.getByRole("switch", { name: "保留源片段" }).click();
+  await dialog.locator('[data-ui="array-apply"]').click();
+  await expect(stage).toHaveCount(9);
+  await expect(groups(page)).toHaveCount(1);
+  await expect(resources(page)).toHaveCount(1);
+  await page.keyboard.press("Control+z");
+  await expect(stage).toHaveCount(1);
+  await expect(groups(page)).toHaveCount(0);
+  await holdEndFrame();
+});
+
+test("#137 buttons hide rotation, reject oversized grids, and can keep the source on separate tracks", async ({ page }) => {
+  await createProject(page);
+  await page.locator('[data-ui="resources-header"] button[title="添加按钮弹幕"]').click();
+  const row = page.locator(".resource-item").first();
+  await row.hover();
+  await row.locator('button[aria-label="添加到新轨道"]').click();
+  await resources(page).click({ button: "right" });
+  await page.locator('[data-menu-action="clip.arrayClone"]').click();
+  const dialog = page.locator('[data-ui="array-dialog"]');
+  await expect(dialog.locator("#array-rotateZStep")).toHaveCount(0);
+  await dialog.getByRole("tab", { name: "环形" }).click();
+  await expect(dialog.getByRole("combobox")).toHaveCount(0);
+  await dialog.getByRole("tab", { name: "网格" }).click();
+  await dialog.locator("#array-rows").fill("20");
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(dialog.locator('[data-ui="array-apply"]')).toBeDisabled();
+  await dialog.locator("#array-rows").fill("2");
+  await dialog.locator("#array-cols").fill("2");
+  await dialog.getByRole("switch", { name: "保留源片段" }).click();
+  await dialog.getByRole("switch", { name: "打包为嵌套分组" }).click();
+  await dialog.locator('[data-ui="array-apply"]').click();
+  await expect(resources(page)).toHaveCount(5);
+  await expect(page.locator("#danmaku .bas-danmaku-item-button")).toHaveCount(5);
+  await resources(page).last().click({ button: "right" });
+  await expect(page.locator('[data-menu-action="clip.arrayClone"]')).toHaveAttribute("data-disabled", "");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+z");
+  await expect(resources(page)).toHaveCount(1);
+  await expect(page.locator(".resource-item")).toHaveCount(1);
+  await holdEndFrame();
+});

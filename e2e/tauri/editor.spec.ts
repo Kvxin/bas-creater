@@ -514,6 +514,60 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await holdEndFrame();
   });
 
+  it("#137 saves one array with a shared asset and undoes it on disk", async () => {
+    const state = await openCleanProject();
+    const before = readDiskProjectSnapshot(state.projectFilePath);
+    await browser.execute((selector: string) => {
+      const clip = document.querySelector(selector)!;
+      const { x, y } = clip.getBoundingClientRect();
+      clip.dispatchEvent(new MouseEvent("contextmenu", { button: 2, clientX: x + 5, clientY: y + 5, bubbles: true, cancelable: true }));
+    }, clipSelector);
+    const menu = '[data-menu-action="clip.arrayClone"]:not([data-disabled])';
+    await waitForVisible(menu);
+    // WebView2 can send a coordinate click to the next entry when the menu flips above the clip.
+    // Check the final hit target and activate that entry in the same frame.
+    await browser.waitUntil(() => browser.execute((selector: string) => {
+      const item = document.querySelector<HTMLElement>(selector);
+      if (!item) return false;
+      const rect = item.getBoundingClientRect();
+      if (document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) !== item) return false;
+      item.click();
+      return true;
+    }, menu), { timeoutMsg: "Array command is not clickable" });
+    await waitForVisible('[data-ui="array-apply"]');
+    await browser.waitUntil(() => browser.execute(() => document.querySelectorAll('[data-copy]').length === 6));
+    await (await $('[data-ui="array-apply"]')).click();
+    await browser.waitUntil(() => browser.execute(() => document.querySelectorAll('#danmaku .bas-danmaku-item-text').length === 6));
+    const diskMatches = (undo: boolean) => {
+      try {
+        const project = readDiskProjectSnapshot(state.projectFilePath);
+        assert.deepEqual(project.assets, before.assets);
+        assert.equal(project.version, 7);
+        if (undo) assert.deepEqual(project.tracks, before.tracks);
+        else {
+          const group = project.tracks[0]!.clips[0]!;
+          assert.ok(group.kind === "group");
+          assert.equal(group.tracks.length, 6);
+          for (const track of group.tracks) {
+            assert.equal(track.clips.length, 1);
+            assert.equal(track.clips[0]!.resourceId, before.tracks[0]!.clips[0]!.resourceId);
+            assert.equal(track.clips[0]!.trackId, track.id);
+          }
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    await browser.waitUntil(() => diskMatches(false), { timeout: 15_000, interval: 300 });
+    await browser.execute(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    await browser.waitUntil(() => diskMatches(true), { timeout: 15_000, interval: 300 });
+    await holdEndFrame();
+  });
+
   it("#126 follows a vector path", async () => {
     const state = await openCleanProject();
     console.log("[e2e-tauri] follow-path preview, disk keyframes and undo (#126)");

@@ -24,6 +24,11 @@
 
 ## `public/bas.js` 运行时边界
 
+**旋转 SVG 半椭圆时，弧线终点与起点必须使用相同的中间精度。**
+- **原因与证据**：将两个半弧构成的 80×40 椭圆旋转 45°，起点保留九位小数而 `A` 终点仅保留三位，直径变短后两半弧心错开，宽度从 63.24555 变为 63.13969。只对比新视口和已变形路径的包围盒会漏检。
+- **防护方式**：`src/core/svgPath.ts` 的 `applyTransformToPathD` 将当前数值格式传入 `transformArcByMatrix`。`tests/array-cloner.test.ts` 独立用椭圆半轴及旋转角求理论宽高，覆盖四个角度。
+- **Seen**: 1×（2027-01-01，#137）
+
 **父级坐标的参照尺寸取决于 BAS 的 `defSize`。**
 - **原因与证据**：`public/bas.js` 的 `defSize` 以指定字族在 Canvas 上测量，`getStyleIn` 另为 DOM 追加 `sans-serif`。缺少 SimHei 的 Linux 环境中，父文本的字形宽度和子坐标的 100% 相差约 10 屏幕像素。指定不存在的字体后，在 Windows 也复现了约 14 像素的差异。
 - **防护方式**：保留 `PreviewPanel.refreshParentReferenceSizes` 与 `defSize` 一致的字体串。`e2e/web/group-preview.spec.ts` 同时验证字体一致时的文字宽度与字体缺失时的 BAS 子片段实际落点，避免调整坐标算法去适配特定平台的字体。

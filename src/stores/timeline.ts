@@ -168,7 +168,8 @@ import {
   computeAudioClipTrimReset,
   type AudioTimingPatch
 } from "@/core/audioScrub";
-import { createTimelineGroups } from "@/stores/timeline/groups";
+import { createTimelineGroups, insertClipArray } from "@/stores/timeline/groups";
+import type { ArrayCloneOptions } from "@/core/arrayCloner";
 import { createTimelineBasImport } from "@/stores/timeline/basImport";
 import { createTimelineSvgImport } from "@/stores/timeline/svgImport";
 import { createScreenTransitionActions } from "@/stores/timeline/screenTransitions";
@@ -466,6 +467,14 @@ export const useTimelineStore = defineStore("timeline", () => {
   });
 
   type EffectTarget = { track: TimelineTrack; clip: TimelineResourceClip; resource: AnyDanmu };
+
+  const getArraySource = (clipId: string) =>
+    selectedClipIds.value.length === 1 && selectedClipId.value === clipId ? getEffectTarget(clipId) : null;
+
+  const cloneClipAsArray = (clipId: string, options: Partial<ArrayCloneOptions>) => {
+    const target = getArraySource(clipId);
+    return !!target && insertClipArray(context, target, options, projectCanvas.value);
+  };
 
   const applyFollowPath = (clipId: string, options: FollowPathOptions) => {
     if (selectedClipIds.value.length !== 1 || selectedClipId.value !== clipId) return false;
@@ -3400,6 +3409,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     parentReferenceSizes,
     followPreview,
     applyFollowPath,
+    getArraySource,
+    cloneClipAsArray,
     canvasAlignTargetIds,
     setCanvasAlignTargetIds,
     pathNodeEditClipId,

@@ -477,10 +477,11 @@ const transformArcByMatrix = (
   m: SvgTransformMatrix,
   det: number,
   tx: (x: number, y: number) => number,
-  ty: (x: number, y: number) => number
+  ty: (x: number, y: number) => number,
+  print: (value: number) => string
 ): string => {
-  const x1pStr = formatNum(tx(x1, y1));
-  const y1pStr = formatNum(ty(x1, y1));
+  const x1pStr = print(tx(x1, y1));
+  const y1pStr = print(ty(x1, y1));
   let rx = Math.abs(rxIn);
   let ry = Math.abs(ryIn);
   if (rx < 1e-9 || ry < 1e-9) {
@@ -525,7 +526,7 @@ const transformArcByMatrix = (
     Math.abs(q) < 1e-12 && Math.abs(diff) < 1e-12 ? 0 : (Math.atan2(2 * q, diff) * 180) / (2 * Math.PI);
   const newSweep = det < 0 ? (sweep ? 0 : 1) : sweep;
 
-  return `A${formatNum(newRx)} ${formatNum(newRy)} ${formatNum(newRotDeg)} ${largeArc} ${newSweep} ${x1pStr} ${y1pStr}`;
+  return `A${print(newRx)} ${print(newRy)} ${print(newRotDeg)} ${largeArc} ${newSweep} ${x1pStr} ${y1pStr}`;
 };
 
 /**
@@ -657,7 +658,8 @@ export const applyTransformToPathD = (d: string, transform: SvgTransformInput, f
             m,
             det,
             tx,
-            ty
+            ty,
+            print
           )
         );
         cx = nx;
@@ -3124,6 +3126,53 @@ export const hasMultiplePathContours = (d: string) => {
 
 const dimension = (value: number | string | undefined, size: number) =>
   typeof value === "string" && value.endsWith("%") ? (Number(value.slice(0, -1)) * size) / 100 : Number(value ?? 0);
+
+/** Bake a rotation around the source viewport. Offsets are in canvas pixels before the clip's scale. */
+export function rotateSvgPathGeometry(path: PathDanmu, angleDeg: number, reference = DEFAULT_COORDINATE_REFERENCE) {
+  const d = path.d ?? "";
+  if (!Number.isFinite(angleDeg) || !parseSvgPathCommands(d, true).length) return null;
+  const vb = parseViewBox(normalizeViewBoxString(path.viewBox) ?? undefined);
+  const bounds = computePathBoundingBox(d);
+  if (!bounds) return null;
+  const [left, top, w, h] = vb ?? [bounds.minX, bounds.minY, bounds.width || 1, bounds.height || 1];
+  const cx = vb ? left + w / 2 : bounds.minX + bounds.width / 2;
+  const cy = vb ? top + h / 2 : bounds.minY + bounds.height / 2;
+  const rad = (angleDeg * Math.PI) / 180;
+  const a = Math.cos(rad), b = Math.sin(rad);
+  const rotated = applyTransformToPathD(d, { a, b, c: -b, d: a, e: cx - a * cx + b * cy, f: cy - b * cx - a * cy }, true);
+  const stroke = path.borderWidth ?? 0;
+  const tight = computeAutoPathViewBox(rotated, stroke * SVG_DEFAULT_MITER_LIMIT, 0.001);
+  const box = parseViewBox(tight?.viewBox);
+  if (!tight || !box) return null;
+  const [x, y, width, height] = box;
+  const factor = tight.scaleFactor;
+  const widthScale = width / (factor * w);
+  const heightScale = height / (factor * h);
+
+  // DefPath ignores dimensions without a viewBox. With one dimension the SVG derives the other;
+  // with both, preserveAspectRatio can leave gutters on either axis.
+  let oldW = vb ? dimension(path.width, reference.width) : w;
+  let oldH = vb ? dimension(path.height, reference.height) : h;
+  if (!oldW && !oldH) oldW = Math.trunc(w) || w;
+  if (!oldW) oldW = oldH * w / h;
+  if (!oldH) oldH = oldW * h / w;
+  if (![oldW, oldH].every(n => Number.isFinite(n) && n > 0)) return null;
+  const unit = Math.min(oldW / w, oldH / h);
+  const resize = (raw: PathDanmu["width"], size: number, ratio: number) =>
+    vb && typeof raw === "string" && raw.endsWith("%") ? `${Number(raw.slice(0, -1)) * ratio}%` : size * ratio;
+  const overrides: Partial<PathDanmu> = {
+    d: tight.d,
+    viewBox: tight.viewBox,
+    width: resize(path.width, oldW, widthScale),
+    height: resize(path.height, oldH, heightScale)
+  };
+  if (tight.scaled && stroke) overrides.borderWidth = stroke * factor;
+  return {
+    overrides, widthScale, heightScale,
+    offsetX: (vb ? oldW / 2 : cx) - oldW * widthScale / 2 + ((x + width / 2) / factor - cx) * unit,
+    offsetY: (vb ? oldH / 2 : cy) - oldH * heightScale / 2 + ((y + height / 2) / factor - cy) * unit
+  };
+}
 
 /** 对齐 DefPath.itemsTemplateOne，只有一个尺寸时 SVG 通过 viewBox 推导另一个尺寸。 */
 const projectPath = (path: PathDanmu, reference: CoordinateReferenceSize, positionReference = reference) => {

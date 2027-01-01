@@ -3,6 +3,7 @@ import { useDanmuStore } from "@/stores/danmu";
 import { useClipDetailsStore } from "@/stores/clipDetails";
 import { useBasImportStore } from "@/stores/basImport";
 import { useSplitTextStore } from "@/stores/splitText";
+import { useArrayCloneStore } from "@/stores/arrayClone";
 import { useParametricShapesStore } from "@/stores/parametricShapes";
 import type { KeyframeEasingPatch } from "@/core/keyframeChannels";
 import { findClipLocation, findTrackLocation, isTrackEmpty } from "@/core/timelineTracks";
@@ -155,6 +156,13 @@ export interface MenuConfig {
 }
 
 // --- 1. 菜单定义 (结构) ---
+const arrayCloneItem: MenuItem = {
+  id: "arrayClone",
+  labelKey: "arrayClone.menu",
+  action: "clip.arrayClone",
+  disabled: data => !useTimelineStore().getArraySource(getMenuClipId(data) ?? "")
+};
+
 const pathItems: MenuItem[] = [
   {
     id: "mergePaths",
@@ -290,6 +298,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
     items: [
       ...labelItems,
       { id: "detail", labelKey: "common.details", action: "clip.viewDetails" },
+      arrayCloneItem,
       ...pathItems,
       {
         id: "invertPath",
@@ -582,6 +591,7 @@ export const MENU_REGISTRY: Record<string, MenuConfig> = {
   "canvas-item": {
     labelKey: "menus.canvasItemActions",
     items: [
+      arrayCloneItem,
       ...pathItems,
       {
         id: "bringToFront",
@@ -792,6 +802,10 @@ export const GLOBAL_COMMANDS: Record<string, (data: any) => void> = {
   },
   "clip.editPaths": clip => {
     void confirmPathEdit(resolveTargetClipIds(clip));
+  },
+  "clip.arrayClone": data => {
+    const id = getMenuClipId(data);
+    if (id && useTimelineStore().getArraySource(id)) useArrayCloneStore().clipId = id;
   },
   "clip.splitText": (clip) => {
     if (typeof clip?.id === "string") useSplitTextStore().open(clip.id);
