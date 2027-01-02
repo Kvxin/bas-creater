@@ -48,6 +48,8 @@ import { useAudioStore } from "@/stores/audio";
 import { i18n } from "@/i18n";
 import { getItemName } from "@/utils/resourceUtils";
 import { useDanmuStore } from "@/stores/danmu";
+import { buildActiveLayerStack, buildSceneHierarchyTree, planSceneLayerDrop } from "@/core/sceneOutliner";
+import { resolveGroupTarget } from "@/core/groupPreview";
 import { findEffectTimingConflict } from "@/core/compiler";
 import type { CanvasAlignAction, CanvasAlignTarget } from "@/core/canvasAlign";
 import { buildAnchorCompensationPatch, type TextAnchor } from "@/core/canvasAnchor";
@@ -2487,8 +2489,10 @@ export const useTimelineStore = defineStore("timeline", () => {
   };
 
   // 更新当前时间
-  const setCurrentTime = (time: number) => {
+  const playbackSeekRevision = ref(0);
+  const setCurrentTime = (time: number, source: "seek" | "clock" = "seek") => {
     currentTime.value = Math.max(0, Math.min(time, duration.value));
+    if (isPlaying.value && source === "seek") playbackSeekRevision.value += 1;
   };
 
   /**
@@ -3257,8 +3261,24 @@ export const useTimelineStore = defineStore("timeline", () => {
     setTrackExpandedChannels(trackId, next);
   };
 
-  const toggleTrackVisibility = (trackId: string) => {
-    const track = findTrackLocation(tracks.value, trackId)?.track;
+  const moveSceneLayer = (sourceId: string, anchorId: string, before: boolean): boolean => {
+    if (isPlaying.value) return false;
+    // 松手重新检查整棵树的可见性、祖先锁和同级关系，不能只查当前进入的分组。
+    const scene = buildSceneHierarchyTree(rootTracks.value, useDanmuStore().danmus);
+    const layers = buildActiveLayerStack(scene, roundTimelineMs(activeGroupOffsetMs.value + currentTime.value),
+      projectCanvas.value, cameraPreviewEnabled.value);
+    const changes = planSceneLayerDrop(layers, sourceId, anchorId, before);
+    if (!changes) return false;
+    for (const { clipId, zIndex } of changes) {
+      const clip = scene.byId.get(clipId)!.clip!;
+      if (clip.kind === "resource") clip.overrides = { ...clip.overrides, zIndex };
+    }
+    return true;
+  };
+
+  const toggleTrackVisibility = (trackId: string, path = activeGroupPath.value) => {
+    const scope = path.length ? resolveGroupTarget(rootTracks.value, path)?.group.tracks : rootTracks.value;
+    const track = scope && findTrackLocation(scope, trackId)?.track;
     if (track && track.type !== "audio") {
       track.visible = !track.visible;
     }
@@ -3607,6 +3627,8 @@ export const useTimelineStore = defineStore("timeline", () => {
     splitClipLeft,
     splitClipRight,
     setCurrentTime,
+    playbackSeekRevision,
+    moveSceneLayer,
     jumpToTimecode,
     setSelectedClip,
     locateAndSelectClip,

@@ -46,6 +46,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 import EffectsLibrary from "./effects/EffectsLibrary.vue";
+import SceneOutlinerPanel from "./outliner/SceneOutlinerPanel.vue";
 import ResourcesSidebar from "./resources/ResourcesSidebar.vue";
 import ResourcesHeader from "./resources/ResourcesHeader.vue";
 import BilibiliXmlImportDialog from "@/components/dialogs/BilibiliXmlImportDialog.vue";
@@ -602,6 +603,7 @@ const toggleResourceLayout = () => {
     <BilibiliXmlImportDialog v-if="xmlFile" :file="xmlFile" :bin-id="currentBin" @close="xmlFile = null" />
 
     <EffectsLibrary v-if="activeTab === 'effects'" />
+    <SceneOutlinerPanel v-else-if="activeTab === 'outliner'" />
     <!-- List Content -->
     <div v-else class="relative flex-1 flex flex-col min-w-0 bg-background overflow-hidden">
       <div

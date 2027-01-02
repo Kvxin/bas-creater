@@ -730,7 +730,7 @@ function publishPlaybackTime(currentTime: number): boolean {
   }
   publishingClock = true;
   try {
-    timelineStore.setCurrentTime(currentTime);
+    timelineStore.setCurrentTime(currentTime, "clock");
   } finally {
     publishingClock = false;
   }

@@ -19,6 +19,7 @@ import updates from "./updates";
 import xmlImport from "./xmlImport";
 import shapes from "./shapes";
 import history from "./history";
+import outliner from "./outliner";
 
 /**
  * Aggregates every namespace module into the per-locale message tree consumed
@@ -35,6 +36,7 @@ import history from "./history";
 export const messages = {
   "zh-CN": {
     history: history["zh-CN"],
+    outliner: outliner["zh-CN"],
     commands: commands["zh-CN"],
     updates: updates["zh-CN"],
     xmlImport: xmlImport["zh-CN"],
@@ -58,6 +60,7 @@ export const messages = {
   },
   en: {
     history: history.en,
+    outliner: outliner.en,
     commands: commands.en,
     updates: updates.en,
     xmlImport: xmlImport.en,
@@ -81,6 +84,7 @@ export const messages = {
   },
   ja: {
     history: history.ja,
+    outliner: outliner.ja,
     commands: commands.ja,
     updates: updates.ja,
     xmlImport: xmlImport.ja,

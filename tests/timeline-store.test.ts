@@ -42,6 +42,53 @@ const group = (id: string, trackId: string, startTime: number, tracks: TimelineT
 const allIds = (clip: TimelineClip): string[] =>
   clip.kind === "group" ? [clip.id, ...clip.tracks.flatMap((item) => [item.id, ...item.clips.flatMap(allIds)])] : [clip.id];
 
+test("outliner moves across group boundaries recheck locks, preserve overrides and undo together", async () => {
+  const { timeline, danmu } = setup();
+  const hydrating = ref(true);
+  const history = mountHistory(hydrating, "scene-layers");
+  try {
+    const layer = (id: string) => track(`t${id}`, [textClip(id, `t${id}`, 0, { overrides: { opacity: 0.8 } })]);
+    timeline.loadTimeline([layer("a"), layer("b"), track("outer", [group("g", "outer", 100, [layer("c"), layer("d")])]), layer("e")]);
+    timeline.enterGroup("g");
+    timeline.setCurrentTime(400);
+    const state = () => JSON.stringify(timeline.rootTracks);
+    timeline.rootTracks[2]!.locked = true;
+    const locked = state();
+    assert.equal(timeline.moveSceneLayer("c", "e", true), false);
+    assert.equal(state(), locked);
+    timeline.rootTracks[2]!.locked = false;
+    timeline.isPlaying = true;
+    const revision = timeline.playbackSeekRevision;
+    timeline.setCurrentTime(401, "clock");
+    assert.equal(timeline.playbackSeekRevision, revision);
+    timeline.setCurrentTime(410);
+    assert.equal(timeline.playbackSeekRevision, revision + 1);
+    assert.equal(timeline.moveSceneLayer("e", "c", true), false);
+    timeline.isPlaying = false;
+    hydrating.value = false;
+    await nextTick();
+    const before = state();
+    assert.equal(timeline.moveSceneLayer("e", "b", true), true);
+    await nextTick();
+    const after = state();
+    assert.equal(after.match(/"zIndex"/g)?.length, 2);
+    assert.equal(after.match(/"opacity":0.8/g)?.length, 5);
+    assert.equal(danmu.danmus[0]!.zIndex, undefined);
+    assert.deepEqual(timeline.activeGroupPath, ["g"]);
+    history.dispatchKeyDown({ key: "z", ctrlKey: true });
+    await nextTick();
+    assert.equal(state(), before);
+    history.dispatchKeyDown({ key: "y", ctrlKey: true });
+    await nextTick();
+    assert.equal(state(), after);
+    timeline.toggleTrackVisibility("ta", []);
+    assert.equal(timeline.rootTracks[0]!.visible, false);
+    assert.deepEqual(timeline.activeGroupPath, ["g"]);
+  } finally {
+    history.unmount();
+  }
+});
+
 test("locked group protects child audio volume, mute and trim even on an unlocked inner track", () => {
   const { timeline, audio } = setup();
   audio.add({ id: "a", type: "audio-file", name: "a.wav", url: "blob:a", file: new File([], "a.wav"), duration: 3000 });

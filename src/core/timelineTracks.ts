@@ -413,7 +413,7 @@ export interface ParentClipCandidate {
   hidden: boolean;
 }
 
-interface IndexedResourceClip {
+export interface IndexedResourceClip {
   clip: TimelineResourceClip;
   globalStart: number;
   globalEnd: number;
@@ -471,7 +471,7 @@ export const formatClipDisplayLabel = (clip: TimelineResourceClip, resource?: An
 export const diagnoseParentClipLink = (
   rootTracks: TimelineTrack[] | ReadonlyMap<string, IndexedResourceClip>,
   clipId: string,
-  resources: AnyDanmu[] = []
+  resources: AnyDanmu[] | ReadonlyMap<string, AnyDanmu> = []
 ): ParentClipLinkDiagnosis => {
   const indexed = Array.isArray(rootTracks) ? indexResourceClips(rootTracks) : rootTracks;
   const child = indexed.get(clipId);
@@ -480,7 +480,7 @@ export const diagnoseParentClipLink = (
     return { status: "none", issues: [], parentHidden: false };
   }
 
-  const resourceById = new Map(resources.map(item => [item.id, item]));
+  const resourceById = Array.isArray(resources) ? new Map(resources.map(item => [item.id, item])) : resources;
   const parent = indexed.get(parentClipId);
   if (!parent) {
     return {
@@ -496,7 +496,7 @@ export const diagnoseParentClipLink = (
   const parentResource = resourceById.get(parent.clip.resourceId);
   const parentLabel = formatClipDisplayLabel(parent.clip, parentResource);
   const issues: ParentClipIssue[] = [];
-  if (resources.length > 0 && parentResource?.type !== "text") {
+  if (resourceById.size > 0 && parentResource?.type !== "text") {
     issues.push("invalidParentType");
   }
   if (!parent.visible) {

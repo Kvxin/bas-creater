@@ -1056,6 +1056,28 @@ describe("DanmakuCut Tauri Desktop E2E", () => {
     await holdEndFrame();
   });
 
+  it("#178 locates a layer and persists track visibility without saving the scene view", async () => {
+    const state = await openCleanProject();
+    const layer = '[data-scene-clip="e2e_clip_1"]';
+    await (await $('[data-ui="resources-tabs"] [data-tab="outliner"]')).click();
+    await waitForVisible(layer);
+    await (await $(`${layer} [data-ui="scene-select"]`)).click();
+    await (await $(`${layer} [data-ui="scene-visibility"]`)).click();
+    await browser.waitUntil(() => readDiskProjectSnapshot(state.projectFilePath).tracks[0]?.visible === false);
+    await (await $('[data-view="outline"]')).click();
+    const restore = '[data-scene-track="e2e_track_1"] [data-ui="scene-visibility"]';
+    await waitForVisible(restore);
+    await (await $(restore)).click();
+    await browser.waitUntil(() => readDiskProjectSnapshot(state.projectFilePath).tracks[0]?.visible === true);
+    await (await $('[data-view="layers"]')).click();
+    await waitForVisible(layer);
+    const snapshot = readDiskProjectSnapshot(state.projectFilePath);
+    assert.equal(snapshot.version, 7);
+    assert.equal(hasEditedText(snapshot), true);
+    assert.equal(JSON.stringify(snapshot).includes("outliner"), false);
+    await holdEndFrame();
+  });
+
   it("#184 toggles panels, changes language and checks new project preferences", async () => {
     const state = await openCleanProject();
     // #184: 面板切换和创建偏好不能污染当前工程或触发标题栏拖动。
