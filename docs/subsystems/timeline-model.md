@@ -166,9 +166,18 @@ BAS 同一微段共用插值进度，插入位置帧会切断其他通道的动�
 - 非基态关键帧优先。`src/core/keyframeChannels.ts` 的 `computeKeyframeNudgePlan` 复用单片段或跨片段批量移动计划，整批受绝对时间左界约束；恰好撞上基态时整体向原位回退至最近可用的 0.1ms 刻度。仅在时间完全相同处合并，不吸附邻帧。单帧未指定通道时移动其全部通道，指定通道时其他属性留在原时刻。沿用拖动的关键帧选区重映射。
 - 否则按未锁定片段的最早起点经 `resolveBatchClipDragDelta` 统一钳制到 0ms，再用 `shiftClipsStartTime` 移动资源、音频、摄像机或分组。轨道锁、摄像机父轨锁和分组作用域锁均生效。锁定关键帧不会触发片段移动。合批规则见 [编辑器状态与音频](editor-state-audio.md)。
 
+## 阵列复制（#137）
+
+`src/config/menus.ts` 的 `timeline-clip` 和 `canvas-item` 共用 `clip.arrayClone`。仅当前层单选且可编辑的弹幕资源片段可用。`src/components/dialogs/ArrayCloneDialog.vue` 在本地保存参数，按当前工程画幅调用 `src/core/arrayCloner.ts` 的 `arrayLayout` 绘制锚点、朝向、顺序与相对大小；悬停可读深度和错帧时间。预览不写工程、不分配副本 ID、不触发舞台重编译。按钮不显示旋转选项。无效输入、超限或保存前目标变化时保留弹窗提示。
+
+- `planArrayCloneClips` 最多生成 64 项。线性首项位于源基态，缩放倍率为 `max(0.01, 1 + 序号 × 缩放增量)`（序号从零起）。环形默认以画布中心为圆心，半径按宽度百分比计算；整圈不重复末点，扇形包含两端。关闭正圆补偿时在实际像素空间求椭圆径向和切线。网格以原位置为左上角或中心；逐行、逐列依次发射，同一对角线或距中心等远的格子同时开始。
+- `cloneClip` 重建片段、关键帧与特效 ID，保留同一 `resourceId`。清除副本的 `parentClipId`，源位置按脱离父级后的百分比解释。基态与已有稀疏通道同步平移，保留缓动和裁剪窗口；不透明度限制在 0～1，非零 Z 步长将所有副本设为 3D。文本直接叠加角度，路径使用[旋转烘焙](bas-compiler-import.md#阵列路径旋转)，按钮忽略旋转。
+- `useTimelineStore.cloneClipAsArray` 复核单选、素材、当前作用域、轨道锁与分组祖先锁。`src/stores/timeline/groups.ts` 的 `insertClipArray` 在独立数据上规划，默认替换原片、以最早起点打包，组内时间归零，`getTimelineDuration` 求时长；也可展开为同层多轨或保留原片。替换时优先复用来源轨，有时间冲突则另开轨道。外部子片段跟随替换后的首个副本，指定目标与父轨摄像机保留对副本的作用；需要改写锁定的关联片段时整批拒绝。成功后同步重算祖先时长、选中组或全部副本，`useProjectHistory` 单步撤销。沿用 V7，未增加持久化字段。
+
 ## Verification
 
 ```sh
+node --import tsx --test tests/array-cloner.test.ts
 node --import tsx --test tests/canvas-nudge.test.ts
 node --import tsx --test tests/timeline-store.test.ts tests/timeline-trim-ripple.test.ts tests/keyframe-channels.test.ts tests/filmstrip.test.ts tests/clip-instances.test.ts tests/timeline-zoom-follow.test.ts tests/batch-clip-properties.test.ts
 node --import tsx --test tests/timeline-minimap.test.ts tests/project-schema.test.ts

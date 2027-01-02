@@ -1,4 +1,5 @@
 import app from "./app";
+import arrayClone from "./arrayClone";
 import commands from "./commands";
 import projects from "./projects";
 import errors from "./errors";
@@ -35,6 +36,7 @@ import history from "./history";
 export const messages = {
   "zh-CN": {
     history: history["zh-CN"],
+    arrayClone: arrayClone["zh-CN"],
     commands: commands["zh-CN"],
     updates: updates["zh-CN"],
     xmlImport: xmlImport["zh-CN"],
@@ -58,6 +60,7 @@ export const messages = {
   },
   en: {
     history: history.en,
+    arrayClone: arrayClone.en,
     commands: commands.en,
     updates: updates.en,
     xmlImport: xmlImport.en,
@@ -81,6 +84,7 @@ export const messages = {
   },
   ja: {
     history: history.ja,
+    arrayClone: arrayClone.ja,
     commands: commands.ja,
     updates: updates.ja,
     xmlImport: xmlImport.ja,

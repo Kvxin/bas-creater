@@ -1,8 +1,12 @@
-import type { TimelineClip, TimelineGroupClip, TimelineTrack } from "@/types/timeline";
+import type { TimelineClip, TimelineGroupClip, TimelineResourceClip, TimelineTrack } from "@/types/timeline";
+import type { AnyDanmu } from "@/types/danmu";
+import type { CoordinateReferenceSize } from "@/core/coordinates";
+import { planArrayCloneClips, type ArrayCloneOptions } from "@/core/arrayCloner";
+import { roundTimelineMs } from "@/core/timeline";
 import { i18n } from "@/i18n";
 import { useAudioStore } from "@/stores/audio";
 import { useDanmuStore } from "@/stores/danmu";
-import { createTimelineId, getTimelineDuration, getTrackLanes, visitTimelineClips } from "@/core/timelineGroups";
+import { createTimelineId, getTimelineDuration, getTrackLanes, visitTimelineClipEntries, visitTimelineClips } from "@/core/timelineGroups";
 import { clearTrackTypeIfEmpty, cloneClip, isTrackEmpty } from "@/core/timelineTracks";
 import type { TimelineStoreContext } from "./context";
 
@@ -32,6 +36,80 @@ const keepTrackCamerasOn = (track: TimelineTrack, clipIds: string[]) => {
     }
   }
 };
+
+/** Build the entire replacement off the live tree. Recheck incoming references before changing any track. */
+export function insertClipArray(
+  ctx: TimelineStoreContext,
+  target: { track: TimelineTrack; clip: TimelineResourceClip; resource: AnyDanmu },
+  options: Partial<ArrayCloneOptions>,
+  reference: CoordinateReferenceSize
+) {
+  const { track, clip: source, resource } = target;
+  const tracks = ctx.tracks.value;
+  const index = tracks.indexOf(track);
+  if (index < 0) return false;
+  const plan = planArrayCloneClips(source, resource, options, reference);
+  if (!plan) return false;
+  const { clips } = plan;
+  const grouped = options.wrapInGroup !== false;
+  const startTime = Math.min(...clips.map(c => c.startTime));
+  const name = i18n.global.t("arrayClone.title");
+  const makeTrack = (clip: TimelineClip, i: number): TimelineTrack => ({
+    id: clip.trackId, type: "danmu", name: `${name} ${i + 1}`, clips: [clip], muted: false, locked: false,
+    visible: track.visible, ...(track.solo ? { solo: true } : {})
+  });
+  const output = clips.map(makeTrack);
+  if (grouped) {
+    for (const clip of clips) clip.startTime = roundTimelineMs(clip.startTime - startTime);
+    const group: TimelineGroupClip = {
+      id: createTimelineId("clip"), kind: "group", name, startTime, trackId: createTimelineId("track"),
+      duration: getTimelineDuration(output), tracks: output.slice()
+    };
+    for (const child of group.tracks) {
+      child.visible = true;
+      delete child.solo;
+    }
+    output.splice(0, output.length, makeTrack(group, 0));
+  }
+  const first = output[0]!.clips[0]!;
+  const replaceInPlace = !options.keepSource && !track.clips.some(c => c !== source &&
+    c.startTime < first.startTime + first.duration && c.startTime + c.duration > first.startTime);
+  const moved = replaceInPlace ? (grouped ? [] : clips.slice(1)) : clips;
+  const ids = clips.map(c => c.id);
+  const remap = (list: string[]) => list.flatMap(id => id !== source.id ? [id] : options.keepSource ? [id, ...ids] : ids);
+  const updates: Array<() => void> = [];
+  let blocked = false;
+  visitTimelineClipEntries(ctx.rootTracks.value, ({ clip, parentTrack, locked }) => {
+    if (clip.kind === "resource" && !options.keepSource && clip.parentClipId === source.id) {
+      blocked ||= locked;
+      updates.push(() => { clip.parentClipId = ids[0]; });
+    }
+    if (clip.kind !== "camera") return;
+    if (clip.targetClipIds?.includes(source.id)) {
+      blocked ||= locked;
+      updates.push(() => { clip.targetClipIds = remap(clip.targetClipIds!); });
+    }
+    if (clip.inheritedTargets?.clipIds.includes(source.id)) {
+      blocked ||= locked;
+      updates.push(() => { clip.inheritedTargets!.clipIds = remap(clip.inheritedTargets!.clipIds); });
+    }
+    if (moved.length && parentTrack === track && (clip.scope ?? "track") === "track") blocked ||= locked;
+  });
+  if (blocked) return false;
+  for (const update of updates) update();
+  keepTrackCamerasOn(track, moved.map(c => c.id));
+  if (replaceInPlace) {
+    first.trackId = track.id;
+    track.clips.splice(track.clips.indexOf(source), 1, first);
+    output.shift();
+  } else if (!options.keepSource) {
+    track.clips.splice(track.clips.indexOf(source), 1);
+  }
+  tracks.splice(index + 1, 0, ...output);
+  ctx.recalculateDuration();
+  ctx.setSelectedClips(grouped ? [first.id] : ids);
+  return true;
+}
 
 export const createTimelineGroups = (ctx: TimelineStoreContext) => {
   const {

@@ -30,7 +30,7 @@ export async function installWebDirectoryPickerBridge(page: Page, workspaceName:
         | ((this: FileSystemHandle, desc?: { mode?: string }) => Promise<PermissionState>)
         | undefined;
 
-      proto.queryPermission = async function (desc?: { mode?: string }): Promise<PermissionState> {
+      proto.queryPermission = async function (this: FileSystemHandle, desc?: { mode?: string }): Promise<PermissionState> {
         if (typeof origQuery === "function") {
           try {
             const state = await origQuery.call(this, desc);
@@ -42,7 +42,7 @@ export async function installWebDirectoryPickerBridge(page: Page, workspaceName:
         return "granted";
       };
 
-      proto.requestPermission = async function (desc?: { mode?: string }): Promise<PermissionState> {
+      proto.requestPermission = async function (this: FileSystemHandle, desc?: { mode?: string }): Promise<PermissionState> {
         if (typeof origRequest === "function") {
           try {
             const state = await origRequest.call(this, desc);
