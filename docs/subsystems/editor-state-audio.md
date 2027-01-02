@@ -51,7 +51,9 @@
 - `useProjectAutoSave` 每次挂载只创建一个 `useProjectHistory(isHydrating, projectId)` 实例，通过 `history` 返回给 `EditorLayout.vue`。历史只存在于当前会话内存，工程文件、自动备份与 BAS 均不含历史数据。
 - **水合期隔离**：加载、导入或重置工程时 `isHydrating = true`，屏蔽自动保存，清空记录并取消待恢复请求；水合结束采样 `baseline` 并建立索引 0 的初始状态。卸载同样使请求失效。历史跳转仅用 `applying` 防止回写产生新历史，自动保存仍会保存还原后的工程。
 - **历史快照边界（`useProjectHistory`）**：
-  - 仅持久化字段（`tracks`、`markers`、`fps`、`canvas`、`assets`、`bins`、`loadedAudioIds`）变化才入栈，纯选区/分组导航切换不产生新条目；快照通过 JSON replacer 剥离 `blob:` 前缀 `coverUrl`，并同步记录/恢复 `selectedKeyframeKeys`。
+  - 常规编辑仅持久化字段（`tracks`、`markers`、`fps`、`canvas`、`assets`、`bins`、`loadedAudioIds`）变化才入栈，纯选区/分组导航切换不产生新条目；快照通过 JSON replacer 剥离 `blob:` 前缀 `coverUrl`，并同步记录/恢复 `selectedKeyframeKeys`。
+  - [跨轨波纹](timeline-model.md)的 `insertBlankTimeAtPlayhead` 和 `extractWorkArea` 通过 Pinia `$onAction` 收口上一笔编辑、采样当前作用域与选区，在成功返回时同步提交一次。仅这两类条目附带 `RippleView`（操作前后播放头及原始入、出点），包括仅改变工作区的波纹；撤销和重做切回对应层级后恢复局部视图并保持暂停。拒绝或无变化不入栈。单独移动播放头、设置工作区及方向全选仍不提交，不增加逐帧监听，也不改变自动保存或工程格式。
+  - 成功波纹若只移动工作区端点、未触发文档监听，仍通过 `markDirty` 推进 `revision`。正在读取音频的旧历史跳转会由 `stale` 拒绝并释放临时 URL，不能覆盖新分支或推进游标。回归见 `tests/project-history.test.ts`。
   - 同步深监听（`flush: "sync"`）标记脏并推迟到 `nextTick` 提交，但**在 `pointerdown..pointerup` 拖拽或文本框 `focusin..focusout` 期间挂起合并为单条快照**。从编辑输入框直接切换到命令搜索时先提交上一个输入框的编辑，随后执行的命令单独入栈。
   - `commit` 仅在工程数据改变时调用一次 `summarizeProjectHistoryChange`，记录递增 `id`、毫秒时间戳和语义键/参数。依次比较画布、帧率、标记、轨道树、素材箱和素材；按 ID 追踪嵌套分组和摄像机子轨。分组变化优先于随之生成的轨道；新增片段优先于新轨；裁剪优先于同步的位移与关键帧偏移。无法细分的编辑使用 `projectEdited`。显示时由 `src/i18n/messages/history.ts` 翻译。
   - `journal` 按时间排列，`currentIndex` 前缀对应 `undoCount`，后缀对应 `redoCount`；只读 `entries` 公开元数据和 `index`、`isCurrent`、`isFuture`，不暴露快照。新编辑截断后缀。保持 `MAX_ENTRIES = 100` 和 `MAX_BYTES = 10 MiB`（前后快照字符串长度之和乘 2），超限从头淘汰，索引 0 改为最早可达状态并沿用相应时间戳。

@@ -23,6 +23,7 @@
 **BAS 导出体检（#138）**：`e2e/web/bas-profiler.spec.ts` 导入含嵌套分组、长路径、跨父文本起止范围的子片段、无目标按钮与自定义字体的工程，校验默认代码、指标、活跃列表、预检、定位与跳帧。覆盖完整工程、分组、选区、工作区、归零、精简、空范围和编译错误，并逐字比对剪贴板和下载文件。`e2e/tauri/editor.spec.ts` 在真实磁盘工程上往返切换页签并跳到峰值，对照操作前后的脚本、轨道和资产。桌面用例等待排行中的片段名称可见，再逐字核对名称的 `innerText` 和 `title`，两者均须包含完整的素材名、分隔符和编辑后的文本。
 
 ### 1. Web 端（Playwright）
+- `pnpm test:e2e:web timeline-ripple.spec.ts` 使用真实导入的文本与 WAV 构造多轨工程，从编辑菜单、标尺和工作区右键执行两种插空和半开区间提取，核对父子与摄像机映射、锁定引用的原子拒绝、源入点、标记、播放头、工作区及拆分插空的撤销、重做和再次撤销。提取重做后从拼接点播放，通过原生 `AudioBufferSourceNode.start` 的偏移和时长验证音源窗口，允许解码期间播放头前进。另验预览、真实 BAS 导出解析、方向全选、输入/弹窗/预览倍速菜单焦点隔离、时长格式和标记开关。
 - `e2e/web/editor-commands.spec.ts` 用真实键盘验证命令面板、焦点与模态守卫、最近记录、导入选择器与剪辑、速查分类、三语和主题；模拟 Mac 平台核对修饰键。可单跑 `pnpm test:e2e:web editor-commands.spec.ts`。
 - `e2e/web/keyboard-nudge.spec.ts` 覆盖画布焦点、连续微调与单步撤销、路径锚点、运动路点、父子选区、自动关键帧、锁定和时间轴按帧推移。`preview-loop-work-area.spec.ts` 和 `preview-reference-media.spec.ts` 分别验证工作区跳转重排音频和分组时间偏移下的参考视频同步。
 - `e2e/web/project-history.spec.ts` 验证五步编辑历史、跨步撤销与重做、方向键与 Enter 导航、三语切换、重开工程清空历史、窄屏标题栏、长列表定位、回退素材箱后另起分支与 OPFS 音频访问中断后的安全重试。可用 `pnpm test:e2e:web project-history.spec.ts` 单独运行。

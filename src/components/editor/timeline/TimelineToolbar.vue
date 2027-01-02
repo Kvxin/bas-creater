@@ -5,6 +5,8 @@ import { onClickOutside, useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { timelineTimeItems } from "@/config/menus";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { isWaveformView, WAVEFORM_VIEWS, type WaveformView } from "@/utils/audio/constants";
 import {
@@ -69,6 +71,7 @@ const emit = defineEmits<{
   (e: "zoom-out"): void;
   (e: "zoom-fit"): void;
   (e: "edit-marker", marker: TimelineMarker): void;
+  (e: "time-edit", action: (typeof timelineTimeItems)[number]["action"]): void;
   (e: "search"): void;
   (e: "transition"): void;
 }>();
@@ -80,6 +83,7 @@ const waveformView = defineModel<WaveformView>("waveformView", { required: true 
 const waveformTitle = computed(() => t("audio.view", { mode: t(`audio.${waveformView.value}`) }));
 
 const { combo, keys } = useCommandLabels();
+const editOpen = ref(false);
 const scrubTitle = computed(() => t("audio.scrub", { shortcut: combo("scrub") }));
 const splitElementTitle = computed(() => `${t("menus.splitElement")} (${combo("split")})`);
 const createGroupTitle = computed(() => t("groups.createHint", { shortcut: combo("group") }));
@@ -497,6 +501,26 @@ const cancelJumpTimeInput = () => {
       </button>
 
       <div class="mx-0.5 h-4 w-px bg-divider shrink-0"></div>
+
+      <Popover v-model:open="editOpen">
+        <PopoverTrigger as-child>
+          <Button variant="ghost" size="sm" class="shrink-0 gap-1 text-xs" data-ui="timeline-edit-trigger">
+            {{ t("timeline.ripple.edit") }}<ChevronDown class="size-3" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="start" class="w-max max-w-[90vw] p-1" data-ui="timeline-edit-menu">
+          <Button
+            v-for="item in timelineTimeItems" :key="item.id" variant="ghost" size="sm"
+            class="flex w-full justify-between gap-4 text-xs" :data-menu-action="item.action"
+            :disabled="'disabled' in item && item.disabled()" @click="editOpen = false; emit('time-edit', item.action)"
+          >
+            <span class="min-w-0 truncate">{{ t(item.labelKey) }}</span>
+            <span v-if="item.id === 'selectForward' || item.id === 'selectBackward'" class="text-muted-foreground">
+              {{ combo(item.id) }}
+            </span>
+          </Button>
+        </PopoverContent>
+      </Popover>
 
       <!-- 磁吸开关 & 时间轴标记 -->
       <button

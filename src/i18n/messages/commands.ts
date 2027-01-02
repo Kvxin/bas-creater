@@ -79,6 +79,8 @@ const labels = {
   follow: ["切换播放自动跟随", "Toggle playhead follow", "再生ヘッドの自動追従を切り替える"],
   autoKeyframe: ["切换自动关键帧", "Toggle auto keyframes", "自動キーフレームを切り替える"],
   selectAll: ["全选当前范围片段", "Select all clips in scope", "現在の範囲のクリップをすべて選択"],
+  selectForward: ["从播放头向右全选", "Select forward from playhead", "再生ヘッドから右をすべて選択"],
+  selectBackward: ["从播放头向左全选", "Select backward from playhead", "再生ヘッドから左をすべて選択"],
   copy: ["复制关键帧或片段", "Copy keyframes or clips", "キーフレームまたはクリップをコピー"],
   cut: ["剪切关键帧或片段", "Cut keyframes or clips", "キーフレームまたはクリップを切り取る"],
   paste: ["粘贴关键帧或片段", "Paste keyframes or clips", "キーフレームまたはクリップを貼り付ける"],
