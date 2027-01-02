@@ -5,6 +5,8 @@ import ClipDetailsDialog from "@/components/dialogs/ClipDetailsDialog.vue";
 import BasImportDialog from "@/components/dialogs/BasImportDialog.vue";
 import SubtitleImportDialog from "@/components/dialogs/SubtitleImportDialog.vue";
 import SplitTextDialog from "@/components/dialogs/SplitTextDialog.vue";
+import TextOnPathDialog from "@/components/dialogs/TextOnPathDialog.vue";
+import { usePathTextDialog } from "@/stores/pathTextDialog";
 import AppDialogHost from "@/components/dialogs/AppDialogHost.vue";
 import { onBeforeUnmount } from "vue";
 import { useEventListener } from "@vueuse/core";
@@ -13,6 +15,7 @@ import { useAppUpdateStore } from "@/stores/appUpdate";
 import AppUpdatePanel from "@/components/AppUpdatePanel.vue";
 
 const updates = useAppUpdateStore();
+const pathText = usePathTextDialog();
 const { t } = useI18n();
 onBeforeUnmount(updates.start());
 // 编辑器的全局快捷键不受 inert 限制，安装期间在捕获阶段阻断，避免保存后又产生编辑。
@@ -36,6 +39,7 @@ useEventListener(
     <BasImportDialog />
     <SubtitleImportDialog />
     <SplitTextDialog />
+    <TextOnPathDialog v-if="pathText.request" v-bind="pathText.request" @close="pathText.close" />
     <AppDialogHost />
   </div>
   <AppUpdatePanel

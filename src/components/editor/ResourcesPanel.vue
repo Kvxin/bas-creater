@@ -6,6 +6,7 @@ import { useI18n } from "vue-i18n";
 import { useDanmuStore } from "@/stores/danmu";
 import { useTimelineStore } from "@/stores/timeline";
 import { useParametricShapesStore } from "@/stores/parametricShapes";
+import { usePathTextDialog } from "@/stores/pathTextDialog";
 import { useAudioStore } from "@/stores/audio";
 import { useAssetsStore } from "@/stores/assets";
 import { useAppDialogStore } from "@/stores/appDialog";
@@ -57,6 +58,7 @@ const props = defineProps<{ projectId: string; offlineAudio?: SerializedAudioMet
 const danmuStore = useDanmuStore();
 const timelineStore = useTimelineStore();
 const shapes = useParametricShapesStore();
+const pathText = usePathTextDialog();
 const audioStore = useAudioStore();
 const assetsStore = useAssetsStore();
 const appDialog = useAppDialogStore();
@@ -618,6 +620,7 @@ const toggleResourceLayout = () => {
         @add-danmu="handleAddDanmu"
         :shape-locked="shapes.locked"
         @new-shape="shapes.open({ binId: currentBin })"
+        @new-path-text="pathText.open({ binId: currentBin })"
         @upload-audio="handleAudioUpload"
         @import-svg="handleSvgImport"
         @import-raster="rasterImport = {}"

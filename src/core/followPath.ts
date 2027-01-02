@@ -73,7 +73,7 @@ const pixels = (value: number | string | undefined, axis: "x" | "y", ref: Coordi
   parsePercentOrPixels(value, axis, ref) * (axis === "x" ? ref.width : ref.height) / 100;
 
 /** 在投影后建表，不能直接在百分比空间算长度或用贝塞尔参数代替弧长。 */
-function arcTable(curves: Curve[], index: number) {
+export function arcTable(curves: Curve[], index: number) {
   const knots: Knot[] = [];
   let length = 0;
   for (const curve of curves) {
@@ -184,7 +184,7 @@ export type FollowError = "invalid" | "empty" | "parent" | "precision";
 const MAX_SEGMENTS = 1024;
 
 /** 以时间为自变量的折线抽稀。点到直线的垂距会抹去直线上的整体缓动。 */
-function simplify(points: FollowPoint[], tolerance: number) {
+export function simplifyFollowPoints(points: FollowPoint[], tolerance: number, maxSegments = MAX_SEGMENTS, degrees = 3) {
   const kept = new Set([0, points.length - 1]);
   const ranges: Array<[number, number]> = [[0, points.length - 1]];
   while (ranges.length) {
@@ -198,17 +198,24 @@ function simplify(points: FollowPoint[], tolerance: number) {
       const f = (p.timeMs - a.timeMs) / (b.timeMs - a.timeMs);
       const error = Math.max(
         distance(p, { x: lerp(a.x, b.x, f), y: lerp(a.y, b.y, f) }) / tolerance,
-        p.rotateZ === undefined ? 0 : Math.abs(p.angle - lerp(a.angle, b.angle, f)) / 3
+        p.rotateZ === undefined ? 0 : Math.abs(p.angle - lerp(a.angle, b.angle, f)) / degrees
       );
       if (error > worst) { worst = error; split = i; }
     }
     if (split < 0 && hi > lo + 1 && a.rotateZ !== undefined && Math.abs(b.angle - a.angle) > 180) split = (lo + hi) >> 1;
     if (split < 0) continue;
     kept.add(split);
-    if (kept.size > MAX_SEGMENTS + 1) return [];
+    if (kept.size > maxSegments + 1) return [];
     ranges.push([lo, split], [split, hi]);
   }
   return points.filter((_, i) => kept.has(i));
+}
+
+export function timeAtPathProgress(easing: EasingPreset, progress: number) {
+  if (easing === "linear") return progress;
+  const curve = PRESET_CUBIC_BEZIERS[easing];
+  const [x1, y1, x2, y2] = curve;
+  return evaluateCubicBezierAtU(curve, solveCubicBezierUForX([y1, x1, y2, x2], progress)).x;
 }
 
 export function planFollowPath(
@@ -275,17 +282,12 @@ export function planFollowPath(
     for (const knot of table.knots) {
       const p = (knot.length / table.length - from) / (to - from);
       if (p <= 0 || p >= 1) continue;
-      let t = p;
-      if (easing !== "linear") {
-        const curve = PRESET_CUBIC_BEZIERS[easing];
-        const [x1, y1, x2, y2] = curve;
-        t = evaluateCubicBezierAtU(curve, solveCubicBezierUForX([y1, x1, y2, x2], p)).x;
-      }
+      const t = timeAtPathProgress(easing, p);
       times.add(roundKeyframeTime(lerp(start, end, t)));
     }
   }
   const samples = [...times].sort((a, b) => a - b).map(at);
-  const points = segments ? samples : simplify(samples, tolerance);
+  const points = segments ? samples : simplifyFollowPoints(samples, tolerance);
   if (!points.length || points.some(p => !Number.isFinite(p.x + p.y + p.angle)) ||
       (orient && points.some((p, i) => i && Math.abs(p.angle - points[i - 1]!.angle) > 180.0001))) return "precision";
   // 抽稀后检查两帧之间的实际轨迹。超过容差时继续细分，直至满足精度或到达时间网格极限。
